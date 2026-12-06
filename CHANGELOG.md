@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project are listed here, one section per release, newest first.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Until 1.0 there is
+no stable API: a minor version may change any public item, and the entry says how.
+
+## [Unreleased]
+
+## [0.1.0]
+
+First release of the Rust workspace in `rust/`.
+
+- `money`: `Price`, `Quantity` and `Money` with its `Currency` as distinct exact-decimal types; `InstrumentSpec` (tick, lot, minimum notional, settlement currency, price sign) and `TickTable` for tiered price grids. Rounding only at `Price::round_to_tick`, `TickTable::round` and `Money::settle`, each with an explicit `Rounding` mode.
+- `session`: a FIX-style session (logon, heartbeats and test requests, sequence and sending-time checks, logout) as a pure state machine; time is an argument and every phase change is reported.
+- `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two processes, with socket-directory and peer-uid checks, reconnects and a bounded shutdown.
+- CI: format, clippy, tests, a fuzz build and checks that nothing private leaks into the repository.
+
+Depend on the crates from this repository at this tag (see the README's quick start). Minimum Rust version 1.97.
+
+[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.1.0
