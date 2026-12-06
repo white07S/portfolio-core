@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# `std` only: the default feature set would pull serde in.
+rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
+thiserror = "2"
+session = { path = "crates/session" }
+serde_json = "1"
+serde = "1"
+tokio = "1"
+rustix = "1"
+tempfile = "3"
+proptest = "1"
+
+# Declared once, inherited by every member (`[lints] workspace = true`).
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"                     # no unwrap outside tests
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"         # money uses checked arithmetic, in every profile
+float_arithmetic = "deny"                # no floats near price, quantity or money
+disallowed_types = "deny"                # clippy.toml: f64 and f32 are not amount types
+expect_used = "deny"                     # no `expect` outside tests (clippy.toml allows it there)
+wildcard_enum_match_arm = "deny"
+allow_attributes_without_reason = "deny" # every opt-out says why
+disallowed_methods = "deny"              # clippy.toml: one clock, no detached tasks

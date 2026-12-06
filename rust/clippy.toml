@@ -1,0 +1,20 @@
+# Tests may unwrap, expect, panic and index; the workspace lints forbid all four elsewhere.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+arithmetic-side-effects-allowed-unary = ["rust_decimal::Decimal"]
+# No float can hold or carry an amount: `float_arithmetic` misses a float that is only stored.
+disallowed-types = [
+    { path = "f64", reason = "amounts are Decimal; a float loses digits" },
+    { path = "f32", reason = "amounts are Decimal; a float loses digits" },
+]
+# Decision code takes `now` as an argument; only the transport's clock module reads a clock.
+# A task is spawned only into an owned JoinSet, so its end and its panic reach an owner.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "read time through session-uds' clock module" },
+    { path = "std::time::Instant::now", reason = "read time through session-uds' clock module" },
+    { path = "tokio::time::Instant::now", reason = "read time through session-uds' clock module" },
+    { path = "tokio::spawn", reason = "spawn into an owned JoinSet that joins or aborts the task" },
+    { path = "tokio::task::spawn", reason = "spawn into an owned JoinSet that joins or aborts the task" },
+]

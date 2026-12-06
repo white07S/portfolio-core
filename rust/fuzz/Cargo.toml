@@ -1,0 +1,28 @@
+# Fuzz targets for the session codec. Run with cargo-fuzz (nightly):
+#   cargo +nightly fuzz run decode
+# Kept out of the main workspace so the stable toolchain never builds libFuzzer.
+[package]
+name = "session-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+session = { path = "../crates/session" }
+session-uds = { path = "../crates/session-uds" }
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace: not a member of the one above.
+[workspace]
+members = ["."]

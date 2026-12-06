@@ -1,0 +1,169 @@
+# portfolio-core
+
+Generic building blocks for trading and portfolio software, written in Rust:
+
+- `money`: prices, quantities and amounts as exact decimal types, with the venue's tick, lot and
+  minimum-notional rules;
+- `session`: a FIX-style session (logon, heartbeats, sequence and sending-time checks, logout)
+  as a pure state machine;
+- `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
+  processes on one machine.
+
+Nothing here depends on a particular broker, account, host or deployment: what differs between
+programs comes in through constructors, configuration and interfaces.
+
+## Quick start
+
+The crates are not on crates.io. Depend on them from this repository at a release tag, next to
+`rust_decimal`:
+
+```toml
+[dependencies]
+money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.1.0" }
+session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.1.0" }
+rust_decimal = "1.43"
+```
+
+Then price an order and start a session:
+
+```rust
+use std::sync::Arc;
+
+use money::{Currency, InstrumentSpec, Money, Price, PriceSign, Quantity, Rounding, notional};
+use rust_decimal::Decimal;
+use session::{
+    Action, CompId, Config, Event, Heartbeat, Role, Session, Timeouts, Timestamp, step,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // An instrument quoted in steps of 0.01, traded in whole units, at least 100 per order.
+    let usd = Currency::new("USD", 2)?;
+    let spec = InstrumentSpec::new(
+        Decimal::new(1, 2),
+        Decimal::ONE,
+        Decimal::new(100, 0),
+        usd,
+        PriceSign::Positive,
+    )?;
+
+    // 25.0049 is off the grid: a buy limit rounds down, and says so.
+    let price = Price::round_to_tick(Decimal::new(250_049, 4), &spec, Rounding::Down)?;
+    let qty = Quantity::new(Decimal::new(8, 0), &spec)?;
+    spec.check_order(price, qty)?;
+    let cost = Money::settle(notional(price, qty)?, spec.settlement(), Rounding::HalfEven)?;
+    assert_eq!(cost.amount(), Decimal::new(200_00, 2));
+
+    // A session's first step: the initiator sends its Logon.
+    let role = Role::Initiator {
+        target: CompId::new("server")?,
+        heartbeat: Heartbeat::from_secs(30)?,
+    };
+    let config = Arc::new(Config::new(CompId::new("client")?, role, Timeouts::default())?);
+    let now = Timestamp::from_unix_millis(1_700_000_000_000);
+    let session = Session::new(config, now);
+    let (_session, actions) = step::<String>(&session, Event::Start { now });
+    for action in actions {
+        match action {
+            Action::Send(msg) => println!("encode and write {msg:?}"),
+            Action::Deliver(event) => println!("record {event:?}"),
+            Action::Disconnect => println!("close the connection"),
+        }
+    }
+    Ok(())
+}
+```
+
+A complete acceptor over a Unix socket is the quick start of
+[`session-uds`](rust/crates/session-uds/README.md). To build and test this repository:
+
+```sh
+cd rust
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+The examples in this README run as doc-tests of the `money` crate.
+
+## How it works
+
+```text
+  your program
+  ├── money          values: Price, Quantity, Money, InstrumentSpec, TickTable
+  └── session        decisions: (session, event with the time) -> (session, actions)
+        ▲
+        └── session-uds   I/O: socket, codec, clock, reconnect; feeds events, performs actions
+```
+
+**money.** `Price`, `Quantity` and `Money` are distinct types over `rust_decimal::Decimal`; no
+float holds an amount (clippy denies `f32` and `f64` in the workspace). A `Currency` is a code
+and a scale chosen by the program; `Money` carries its currency, and adding two currencies is an
+error. An `InstrumentSpec` holds the tick, the lot, the minimum notional, the settlement currency
+and whether prices may be zero or negative; `TickTable` holds a tiered price grid. Arithmetic is
+exact: a result that would need rounding is refused with a `MoneyError`. Rounding happens only
+at `Price::round_to_tick`, `TickTable::round` and `Money::settle`, and each takes a `Rounding`
+mode, so the direction is written where the decision is made. Keep totals unrounded and settle
+once.
+
+**session.** The state machine does no I/O and reads no clock. Every `Event` carries the current
+time, and `step` returns the next session and a list of `Action`s: messages to send, events to
+record, and whether to disconnect. Every phase change is reported as an event, so the phase can
+be rebuilt from the records. Because time is an argument, a test can drive an hour of heartbeats
+in microseconds. The protocol and its limits are in the
+[`session` README](rust/crates/session/README.md).
+
+**session-uds.** The transport owns everything with side effects: the socket and its directory
+checks, the peer's uid, the JSON codec, the clock, deadlines, reconnects and shutdown. It turns
+bytes and time into `session` events and performs the actions `step` returns. Another transport
+can drive `session` the same way.
+
+## Configuration
+
+Settings are values passed to constructors; each refuses a value outside its bounds with an
+error naming the option, and nothing is rounded or clamped.
+
+**session** (`Config::new(me, role, timeouts)`):
+
+| Option | Type | Default | Bounds |
+|---|---|---|---|
+| `Config::me` | `CompId` | required | 1 to 32 ASCII letters, digits, `-`, `_`, `.` |
+| `Role::Initiator { target }` | `CompId` | required | as above; not `me` |
+| `Role::Initiator { heartbeat }` | `Heartbeat` | required | whole seconds, 1 s to 3600 s |
+| `Role::Acceptor { peers }` | `PeerSet` | required | at least one, no repeats, not `me` |
+| `Role::Acceptor { heartbeats }` | `HeartbeatRange` | 1 s to 60 s | each end 1 s to 3600 s, min <= max |
+| `Timeouts::with_logon` | `Duration` | 10 s | 1 s to 300 s |
+| `Timeouts::with_logout` | `Duration` | 2 s | 100 ms to 60 s |
+| `Timeouts::with_max_latency` | `Duration` | 120 s | 1 s to 3600 s |
+
+**session-uds** (`TransportConfig::default()` and its `with_*` methods):
+
+| Option | Default | Bounds | Meaning |
+|---|---|---|---|
+| `max_connections` | 8 | 1 to 1024 | connections the acceptor serves at once |
+| `io_timeout` | 2 s | 10 ms to 60 s | bound on one connect, one write, the stale-socket probe |
+| `tick` | 250 ms | 10 ms to 1 s | how often deadlines are checked |
+| `reconnect` | 1 s to 30 s | each 10 ms to 1 h, min <= max | initiator's backoff between attempts |
+| `accept_retry` | 100 ms to 5 s | each 10 ms to 1 h, min <= max | acceptor's backoff after a temporary `accept` error |
+
+The socket path, the `session` configuration and the application's codec go in an `Endpoint`.
+
+**money** has no settings: the program supplies its currencies (`Currency::new(code, scale)`:
+1 to 8 upper-case ASCII letters or digits, scale at most 18), each instrument's
+`InstrumentSpec`, and tiered grids as `TickTable::new` pairs or `TickTable::parse` text
+(`0:0.001;2:0.002;20:0.01`, at most `TickTable::MAX_STEPS` = 64 steps).
+
+## Deployment
+
+These are libraries: there is nothing to deploy. A program depends on them at a pinned release,
+by tag as in the quick start or by `rev`, and commits its `Cargo.lock`. The minimum supported
+Rust version is 1.97 (edition 2024); `rust/rust-toolchain.toml` pins the toolchain this
+repository is built and tested with. `session-uds` needs a Unix platform and Tokio.
+
+## Stability
+
+Until 1.0 there is no stable API: a minor version may change any public item, and the
+changelog says how. The public API is what the generated documentation shows. `rust_decimal`'s
+`Decimal` appears in public signatures, so its major version is part of this crate's.
+
+## Licence
+
+Licensed under the Apache License, Version 2.0 (see `LICENSE` and `NOTICE`).
