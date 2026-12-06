@@ -7,7 +7,8 @@ Generic building blocks for trading and portfolio software, written in Rust:
 - `session`: a FIX-style session (logon, heartbeats, sequence and sending-time checks, logout)
   as a pure state machine;
 - `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
-  processes on one machine.
+  processes on one machine;
+- `venue-access`: read-only and read-write connection modes with a startup agreement check.
 
 Nothing here depends on a particular broker, account, host or deployment: what differs between
 programs comes in through constructors, configuration and interfaces.
@@ -89,6 +90,7 @@ The examples in this README run as doc-tests of the `money` crate.
 ```text
   your program
   ├── money          values: Price, Quantity, Money, InstrumentSpec, TickTable
+  ├── venue-access   access: ReadOnly by default; check the venue before constructing operations
   └── session        decisions: (session, event with the time) -> (session, actions)
         ▲
         └── session-uds   I/O: socket, codec, clock, reconnect; feeds events, performs actions
@@ -120,6 +122,21 @@ can drive `session` the same way.
 
 Settings are values passed to constructors; each refuses a value outside its bounds with an
 error naming the option, and nothing is rounded or clamped.
+
+**venue-access** (new in the unreleased workspace):
+
+| Option | Type | Default | Accepted values |
+|---|---|---|---|
+| connection access | `Access` | `ReadOnly` | `read_only`, `read_write` |
+
+Parse configuration strings with `str::parse::<venue_access::Access>()`; anything else returns
+`InvalidAccess`. Before serving requests, compare the configured mode to the actual mode
+reported by the venue with `configured.check_reported(reported)?`. A mismatch refuses startup
+and names both values. Do not construct place, modify or cancel operations at all in read-only
+mode; construct them only for a checked read-write connection. Safety gates remain separate
+code rules, including allowing cancels while a read-write connection's gate is closed. The
+[`venue-access` README](rust/crates/venue-access/README.md) contains tested configuration and
+route-construction examples. The type does not itself enforce the application's route wiring.
 
 **session** (`Config::new(me, role, timeouts)`):
 

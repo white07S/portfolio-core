@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `venue-access`: validated read-only/read-write connection modes, a read-only default, typed
+  parsing and startup mismatch errors, and examples that construct write operations only for
+  read-write connections.
+
 ## [0.1.0]
 
 First release of the Rust workspace in `rust/`.
