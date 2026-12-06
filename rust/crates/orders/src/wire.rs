@@ -1,0 +1,186 @@
+//! The boundary with `contracts`: wire records become validated domain values, and back.
+//! Amounts on the wire are decimal text; here they become `money` types checked against the
+//! instrument.
+
+use std::str::FromStr;
+
+use contracts::{
+    ClientOrderId, Event, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified,
+    OrderModify, OrderPlace, OrderRejected,
+};
+use money::{InstrumentSpec, MoneyError, Price, Quantity};
+use rust_decimal::Decimal;
+
+use crate::command::{CancelOrder, Command, EmptyModify, ModifyOrder, PlaceOrder};
+use crate::order::{Fill, OrderEvent};
+
+/// Why an event is not a command or an order event this crate can use.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WireError {
+    /// A well-formed event of another kind.
+    #[error("`{0}` is not an order record of the kind asked for")]
+    WrongKind(&'static str),
+    #[error("field `{field}` is not a decimal: `{text}`")]
+    NotDecimal { field: &'static str, text: String },
+    #[error("field `{field}` is not valid for the instrument: {source}")]
+    Amount {
+        field: &'static str,
+        #[source]
+        source: MoneyError,
+    },
+    #[error(transparent)]
+    EmptyModify(#[from] EmptyModify),
+}
+
+fn decimal(field: &'static str, text: &str) -> Result<Decimal, WireError> {
+    Decimal::from_str(text).map_err(|_| WireError::NotDecimal {
+        field,
+        text: text.to_owned(),
+    })
+}
+
+fn quantity(field: &'static str, text: &str, spec: &InstrumentSpec) -> Result<Quantity, WireError> {
+    Quantity::new(decimal(field, text)?, spec).map_err(|source| WireError::Amount { field, source })
+}
+
+fn price(field: &'static str, text: &str, spec: &InstrumentSpec) -> Result<Price, WireError> {
+    Price::new(decimal(field, text)?, spec).map_err(|source| WireError::Amount { field, source })
+}
+
+fn opt_price(
+    field: &'static str,
+    text: Option<&String>,
+    spec: &InstrumentSpec,
+) -> Result<Option<Price>, WireError> {
+    text.map(|t| price(field, t, spec)).transpose()
+}
+
+impl Command {
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "every other kind of event, now or later, is simply not this kind"
+    )]
+    /// Reads a command event, checking its amounts against `spec`.
+    pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<Self, WireError> {
+        match event {
+            Event::OrderPlace(e) => Ok(Self::Place(PlaceOrder::new(
+                e.command_id.clone(),
+                e.client_order_id.clone(),
+                e.side,
+                quantity("quantity", &e.quantity, spec)?,
+                opt_price("limit_price", e.limit_price.as_ref(), spec)?,
+                e.deadline_ms,
+            ))),
+            Event::OrderModify(e) => Ok(Self::Modify(ModifyOrder::new(
+                e.command_id.clone(),
+                e.client_order_id.clone(),
+                e.quantity
+                    .as_deref()
+                    .map(|t| quantity("quantity", t, spec))
+                    .transpose()?,
+                opt_price("limit_price", e.limit_price.as_ref(), spec)?,
+                e.deadline_ms,
+            )?)),
+            Event::OrderCancel(e) => Ok(Self::Cancel(CancelOrder::new(
+                e.command_id.clone(),
+                e.client_order_id.clone(),
+                e.deadline_ms,
+            ))),
+            other => Err(WireError::WrongKind(other.type_name())),
+        }
+    }
+
+    /// The wire record of this command.
+    #[must_use]
+    pub fn to_event(&self) -> Event {
+        match self {
+            Self::Place(c) => Event::OrderPlace(OrderPlace {
+                command_id: c.command_id.clone(),
+                client_order_id: c.client_order_id.clone(),
+                side: c.side,
+                quantity: c.quantity.value().to_string(),
+                limit_price: c.limit_price.map(|p| p.value().to_string()),
+                deadline_ms: c.deadline_ms,
+            }),
+            Self::Modify(c) => Event::OrderModify(OrderModify {
+                command_id: c.command_id.clone(),
+                client_order_id: c.client_order_id.clone(),
+                quantity: c.quantity.map(|q| q.value().to_string()),
+                limit_price: c.limit_price.map(|p| p.value().to_string()),
+                deadline_ms: c.deadline_ms,
+            }),
+            Self::Cancel(c) => Event::OrderCancel(OrderCancel {
+                command_id: c.command_id.clone(),
+                client_order_id: c.client_order_id.clone(),
+                deadline_ms: c.deadline_ms,
+            }),
+        }
+    }
+}
+
+impl OrderEvent {
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "every other kind of event, now or later, is simply not this kind"
+    )]
+    /// Reads an execution event and says which order it is about. Only the five `order.*`
+    /// execution events convert; `CommandUnknown`, `CommandConfirmed` and `CommandRefused` come from the caller's
+    /// own knowledge of what it sent and have no wire record.
+    pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<(ClientOrderId, Self), WireError> {
+        match event {
+            Event::OrderAcknowledged(e) => Ok((e.client_order_id.clone(), Self::Acknowledged)),
+            Event::OrderRejected(e) => Ok((
+                e.client_order_id.clone(),
+                Self::Rejected {
+                    reason: e.reason.clone(),
+                },
+            )),
+            Event::OrderFilled(e) => Ok((
+                e.client_order_id.clone(),
+                Self::Filled(Fill {
+                    execution_id: e.execution_id.clone(),
+                    quantity: quantity("quantity", &e.quantity, spec)?,
+                    price: price("price", &e.price, spec)?,
+                }),
+            )),
+            Event::OrderCancelled(e) => Ok((e.client_order_id.clone(), Self::Cancelled)),
+            Event::OrderModified(e) => Ok((
+                e.client_order_id.clone(),
+                Self::Modified {
+                    quantity: quantity("quantity", &e.quantity, spec)?,
+                    limit_price: opt_price("limit_price", e.limit_price.as_ref(), spec)?,
+                },
+            )),
+            other => Err(WireError::WrongKind(other.type_name())),
+        }
+    }
+
+    /// The wire record of this event for `order`, or `None` for the two events that have none.
+    #[must_use]
+    pub fn to_event(&self, order: &ClientOrderId) -> Option<Event> {
+        let client_order_id = order.clone();
+        match self {
+            Self::Acknowledged => Some(Event::OrderAcknowledged(OrderAcknowledged { client_order_id })),
+            Self::Rejected { reason } => Some(Event::OrderRejected(OrderRejected {
+                client_order_id,
+                reason: reason.clone(),
+            })),
+            Self::Filled(f) => Some(Event::OrderFilled(OrderFilled {
+                client_order_id,
+                execution_id: f.execution_id.clone(),
+                quantity: f.quantity.value().to_string(),
+                price: f.price.value().to_string(),
+            })),
+            Self::Cancelled => Some(Event::OrderCancelled(OrderCancelled { client_order_id })),
+            Self::Modified {
+                quantity,
+                limit_price,
+            } => Some(Event::OrderModified(OrderModified {
+                client_order_id,
+                quantity: quantity.value().to_string(),
+                limit_price: limit_price.map(|p| p.value().to_string()),
+            })),
+            Self::CommandUnknown { .. } | Self::CommandConfirmed { .. } | Self::CommandRefused { .. } => None,
+        }
+    }
+}

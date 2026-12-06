@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::name::{ClientOrderId, CommandId, ExecutionId};
+
 /// The sequence numbers at the moment of a session change: the last number sent and the last
 /// number received on the connection, `0` while none has been. (The `session` crate numbers
 /// messages from 1 on every connection.)
@@ -75,6 +77,84 @@ pub struct SessionPeerStatusChanged {
     pub sequence: SequenceNumbers,
 }
 
+/// Which way an order trades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderSide {
+    Buy,
+    Sell,
+}
+
+// Amounts are decimal text ("25.01"), never JSON numbers, so no reader rounds them through a
+// float. Absent options are `null`. The `orders` crate turns the text into `money` types.
+
+/// `order.place`: a command to place an order. `limit_price` is `null` for a market order.
+/// `deadline_ms` (Unix epoch, UTC) is when the command stops being worth sending.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderPlace {
+    pub command_id: CommandId,
+    pub client_order_id: ClientOrderId,
+    pub side: OrderSide,
+    pub quantity: String,
+    pub limit_price: Option<String>,
+    pub deadline_ms: i64,
+}
+
+/// `order.modify`: a command to change a working order. A `null` field stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderModify {
+    pub command_id: CommandId,
+    pub client_order_id: ClientOrderId,
+    pub quantity: Option<String>,
+    pub limit_price: Option<String>,
+    pub deadline_ms: i64,
+}
+
+/// `order.cancel`: a command to cancel an order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderCancel {
+    pub command_id: CommandId,
+    pub client_order_id: ClientOrderId,
+    pub deadline_ms: i64,
+}
+
+/// `order.acknowledged`: the venue accepted the order and it is working.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderAcknowledged {
+    pub client_order_id: ClientOrderId,
+}
+
+/// `order.rejected`: the venue refused the order for good.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderRejected {
+    pub client_order_id: ClientOrderId,
+    /// The venue's own words, passed on as reported.
+    pub reason: String,
+}
+
+/// `order.filled`: one execution. `quantity` and `price` are this fill's, not running totals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderFilled {
+    pub client_order_id: ClientOrderId,
+    pub execution_id: ExecutionId,
+    pub quantity: String,
+    pub price: String,
+}
+
+/// `order.cancelled`: the order is cancelled; what it filled before stays filled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderCancelled {
+    pub client_order_id: ClientOrderId,
+}
+
+/// `order.modified`: the order now has this total `quantity` and `limit_price`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderModified {
+    pub client_order_id: ClientOrderId,
+    pub quantity: String,
+    pub limit_price: Option<String>,
+}
+
 /// Every event this crate defines, at the version this crate writes and reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -83,6 +163,14 @@ pub enum Event {
     SessionLogout(SessionLogout),
     SessionPeerDead(SessionPeerDead),
     SessionPeerStatusChanged(SessionPeerStatusChanged),
+    OrderPlace(OrderPlace),
+    OrderModify(OrderModify),
+    OrderCancel(OrderCancel),
+    OrderAcknowledged(OrderAcknowledged),
+    OrderRejected(OrderRejected),
+    OrderFilled(OrderFilled),
+    OrderCancelled(OrderCancelled),
+    OrderModified(OrderModified),
 }
 
 pub(crate) const GATEWAY_LOGIN_CHANGED: &str = "gateway.login_state_changed";
@@ -90,6 +178,14 @@ pub(crate) const SESSION_LOGON: &str = "session.logon";
 pub(crate) const SESSION_LOGOUT: &str = "session.logout";
 pub(crate) const SESSION_PEER_DEAD: &str = "session.peer_dead";
 pub(crate) const SESSION_PEER_STATUS_CHANGED: &str = "session.peer_status_changed";
+pub(crate) const ORDER_PLACE: &str = "order.place";
+pub(crate) const ORDER_MODIFY: &str = "order.modify";
+pub(crate) const ORDER_CANCEL: &str = "order.cancel";
+pub(crate) const ORDER_ACKNOWLEDGED: &str = "order.acknowledged";
+pub(crate) const ORDER_REJECTED: &str = "order.rejected";
+pub(crate) const ORDER_FILLED: &str = "order.filled";
+pub(crate) const ORDER_CANCELLED: &str = "order.cancelled";
+pub(crate) const ORDER_MODIFIED: &str = "order.modified";
 
 impl Event {
     /// The wire `type`.
@@ -101,6 +197,14 @@ impl Event {
             Self::SessionLogout(_) => SESSION_LOGOUT,
             Self::SessionPeerDead(_) => SESSION_PEER_DEAD,
             Self::SessionPeerStatusChanged(_) => SESSION_PEER_STATUS_CHANGED,
+            Self::OrderPlace(_) => ORDER_PLACE,
+            Self::OrderModify(_) => ORDER_MODIFY,
+            Self::OrderCancel(_) => ORDER_CANCEL,
+            Self::OrderAcknowledged(_) => ORDER_ACKNOWLEDGED,
+            Self::OrderRejected(_) => ORDER_REJECTED,
+            Self::OrderFilled(_) => ORDER_FILLED,
+            Self::OrderCancelled(_) => ORDER_CANCELLED,
+            Self::OrderModified(_) => ORDER_MODIFIED,
         }
     }
 
@@ -120,6 +224,14 @@ impl Serialize for Event {
             Self::SessionLogout(e) => e.serialize(serializer),
             Self::SessionPeerDead(e) => e.serialize(serializer),
             Self::SessionPeerStatusChanged(e) => e.serialize(serializer),
+            Self::OrderPlace(e) => e.serialize(serializer),
+            Self::OrderModify(e) => e.serialize(serializer),
+            Self::OrderCancel(e) => e.serialize(serializer),
+            Self::OrderAcknowledged(e) => e.serialize(serializer),
+            Self::OrderRejected(e) => e.serialize(serializer),
+            Self::OrderFilled(e) => e.serialize(serializer),
+            Self::OrderCancelled(e) => e.serialize(serializer),
+            Self::OrderModified(e) => e.serialize(serializer),
         }
     }
 }

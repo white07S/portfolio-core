@@ -41,7 +41,8 @@ mod name;
 
 pub use envelope::{DecodeError, Envelope};
 pub use events::{
-    Event, GatewayLoginChanged, LoginState, LogoutReason, SequenceNumbers, SessionLogon, SessionLogout,
-    SessionPeerDead, SessionPeerStatusChanged,
+    Event, GatewayLoginChanged, LoginState, LogoutReason, OrderAcknowledged, OrderCancel, OrderCancelled,
+    OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide, SequenceNumbers,
+    SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged,
 };
-pub use name::{EventId, InvalidName, Source, Subject};
+pub use name::{ClientOrderId, CommandId, EventId, ExecutionId, InvalidName, Source, Subject};

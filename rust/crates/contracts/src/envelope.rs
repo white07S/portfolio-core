@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{
-    Event, GATEWAY_LOGIN_CHANGED, SESSION_LOGON, SESSION_LOGOUT, SESSION_PEER_DEAD,
-    SESSION_PEER_STATUS_CHANGED,
+    Event, GATEWAY_LOGIN_CHANGED, ORDER_ACKNOWLEDGED, ORDER_CANCEL, ORDER_CANCELLED, ORDER_FILLED,
+    ORDER_MODIFIED, ORDER_MODIFY, ORDER_PLACE, ORDER_REJECTED, SESSION_LOGON, SESSION_LOGOUT,
+    SESSION_PEER_DEAD, SESSION_PEER_STATUS_CHANGED,
 };
 use crate::name::{EventId, InvalidName, Source, Subject};
 
@@ -91,6 +92,14 @@ impl Envelope {
             SESSION_LOGOUT => Event::SessionLogout(data_v1(ty, version, data)?),
             SESSION_PEER_DEAD => Event::SessionPeerDead(data_v1(ty, version, data)?),
             SESSION_PEER_STATUS_CHANGED => Event::SessionPeerStatusChanged(data_v1(ty, version, data)?),
+            ORDER_PLACE => Event::OrderPlace(data_v1(ty, version, data)?),
+            ORDER_MODIFY => Event::OrderModify(data_v1(ty, version, data)?),
+            ORDER_CANCEL => Event::OrderCancel(data_v1(ty, version, data)?),
+            ORDER_ACKNOWLEDGED => Event::OrderAcknowledged(data_v1(ty, version, data)?),
+            ORDER_REJECTED => Event::OrderRejected(data_v1(ty, version, data)?),
+            ORDER_FILLED => Event::OrderFilled(data_v1(ty, version, data)?),
+            ORDER_CANCELLED => Event::OrderCancelled(data_v1(ty, version, data)?),
+            ORDER_MODIFIED => Event::OrderModified(data_v1(ty, version, data)?),
             _ => return Err(DecodeError::UnknownType(wire.event_type)),
         };
         Ok(Self {
