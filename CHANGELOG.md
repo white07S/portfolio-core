@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `contracts`: order identities (`ClientOrderId`, `CommandId`, `ExecutionId`) and the first order
+  records: `order.place`, `order.modify`, `order.cancel` and the execution events
+  `order.acknowledged`, `order.rejected`, `order.filled`, `order.cancelled`, `order.modified`,
+  all at version 1, with amounts as decimal text.
+- `orders`: typed place, modify and cancel commands with deadlines, the three command outcomes
+  (success, definitive refusal, unknown), and `Order::apply`, the single transition function:
+  duplicate executions change nothing, fills after a cancel apply, overfills are recorded and
+  flagged, and contradicting events are kept for reconciliation. Conversion to and from the
+  `contracts` records checks amounts against `money`'s `InstrumentSpec`.
 - `venue-access`: validated read-only/read-write connection modes, a read-only default, typed
   parsing and startup mismatch errors, and examples that construct write operations only for
   read-write connections.

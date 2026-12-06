@@ -1,0 +1,17 @@
+[package]
+name = "orders"
+description = "Order commands, the order lifecycle as one transition function, and the conversion from the wire events in `contracts`. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+contracts.workspace = true
+money.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
