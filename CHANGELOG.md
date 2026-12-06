@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `portfolio`: atomic execution deduplication scoped by venue/account, exact FIFO positions,
+  cash, cost basis and realized profit; deterministic replay and explicit complete-snapshot
+  reconciliation with typed differences, foreign executions and auditable exception hooks.
+- `money`: expose the existing exact checked decimal operations in `money::arithmetic`
+  for shared accounting rules; their overflow and inexact-result behavior is unchanged.
+
 - `contracts`: order identities (`ClientOrderId`, `CommandId`, `ExecutionId`) and the first order
   records: `order.place`, `order.modify`, `order.cancel` and the execution events
   `order.acknowledged`, `order.rejected`, `order.filled`, `order.cancelled`, `order.modified`,

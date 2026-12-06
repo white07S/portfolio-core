@@ -1,6 +1,7 @@
 //! Price, quantity and money as distinct types, and the venue's tick and lot grids.
 //! Decimal only; exact arithmetic; rounding only at named sites, each with an explicit mode.
 
+pub mod arithmetic;
 mod error;
 mod money;
 mod ticks;

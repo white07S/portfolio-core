@@ -15,6 +15,7 @@ rust_decimal = { version = "1.43", default-features = false, features = ["std"] 
 thiserror = "2"
 session = { path = "crates/session" }
 money = { path = "crates/money" }
+orders = { path = "crates/orders" }
 contracts = { path = "crates/contracts" }
 serde_json = "1"
 serde = "1"
