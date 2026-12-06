@@ -124,7 +124,7 @@ impl OrderEvent {
         reason = "every other kind of event, now or later, is simply not this kind"
     )]
     /// Reads an execution event and says which order it is about. Only the five `order.*`
-    /// execution events convert; `CommandUnknown` and `CommandRefused` come from the caller's
+    /// execution events convert; `CommandUnknown`, `CommandConfirmed` and `CommandRefused` come from the caller's
     /// own knowledge of what it sent and have no wire record.
     pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<(ClientOrderId, Self), WireError> {
         match event {
@@ -180,7 +180,7 @@ impl OrderEvent {
                 quantity: quantity.value().to_string(),
                 limit_price: limit_price.map(|p| p.value().to_string()),
             })),
-            Self::CommandUnknown { .. } | Self::CommandRefused { .. } => None,
+            Self::CommandUnknown { .. } | Self::CommandConfirmed { .. } | Self::CommandRefused { .. } => None,
         }
     }
 }

@@ -46,6 +46,11 @@ pub enum OrderEvent {
     CommandUnknown {
         command_id: CommandId,
     },
+    /// A modify or cancel was confirmed by the venue. It settles only that command; the
+    /// caller correlates it with the `Modified` or `Cancelled` event it came with.
+    CommandConfirmed {
+        command_id: CommandId,
+    },
     /// A modify or cancel was definitively refused; the order is as it was.
     CommandRefused {
         command_id: CommandId,
@@ -62,6 +67,7 @@ impl OrderEvent {
             Self::Cancelled => "cancelled",
             Self::Modified { .. } => "modified",
             Self::CommandUnknown { .. } => "command_unknown",
+            Self::CommandConfirmed { .. } => "command_confirmed",
             Self::CommandRefused { .. } => "command_refused",
         }
     }
@@ -169,7 +175,7 @@ impl Order {
             .filter(|excess| *excess > Decimal::ZERO)
     }
     /// Modify and cancel commands whose outcome is unknown and not yet resolved by a
-    /// `Modified`, `Cancelled`, `CommandRefused` event or a fresh look at the venue.
+    /// `CommandConfirmed` or `CommandRefused` event for that command.
     #[must_use]
     pub fn unresolved(&self) -> &[CommandId] {
         &self.unresolved
@@ -193,8 +199,9 @@ impl Order {
     ///
     /// "by amount" is `PartiallyFilled` while `filled < quantity`, else `Filled`. A `Filled`
     /// event with a known execution id is a duplicate in every status. A fill after a cancel
-    /// applies (the order stays `Cancelled`). `CommandUnknown` and `CommandRefused` keep the
-    /// list of unresolved commands and never change the status.
+    /// applies (the order stays `Cancelled`). `CommandUnknown`, `CommandConfirmed` and
+    /// `CommandRefused` keep the list of unresolved commands and never change the status;
+    /// `Modified` and `Cancelled` do not settle any command, since they name none.
     pub fn apply(&mut self, event: OrderEvent) -> Applied {
         match self.step(&event) {
             Ok(applied) => applied,
@@ -246,7 +253,6 @@ impl Order {
             }
             OrderEvent::Cancelled => match status {
                 Status::PendingNew | Status::Working | Status::PartiallyFilled => {
-                    self.unresolved.clear();
                     Ok(self.move_to(Status::Cancelled))
                 }
                 Status::Cancelled => Ok(Applied::Duplicate),
@@ -274,7 +280,7 @@ impl Order {
                 self.unresolved.push(command_id.clone());
                 Ok(Applied::Changed)
             }
-            OrderEvent::CommandRefused { command_id, .. } => {
+            OrderEvent::CommandConfirmed { command_id } | OrderEvent::CommandRefused { command_id, .. } => {
                 match self.unresolved.iter().position(|c| c == command_id) {
                     Some(at) => {
                         self.unresolved.remove(at);

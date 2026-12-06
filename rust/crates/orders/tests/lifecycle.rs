@@ -264,13 +264,22 @@ fn unknown_and_refused_commands_leave_the_status_alone() {
 }
 
 #[test]
-fn a_confirmed_cancel_settles_an_unknown_one() {
+fn a_confirmation_settles_only_its_own_command() {
     let mut order = order_in(Status::Working);
-    order.apply(OrderEvent::CommandUnknown {
-        command_id: cid("cmd-c"),
-    });
+    for id in ["cmd-m", "cmd-c"] {
+        order.apply(OrderEvent::CommandUnknown { command_id: cid(id) });
+    }
+    // A cancel or modify confirmation names no command, so it settles none.
+    order.apply(modified(5));
     order.apply(OrderEvent::Cancelled);
-    assert!(order.unresolved().is_empty());
+    assert_eq!(order.unresolved(), [cid("cmd-m"), cid("cmd-c")]);
+
+    let confirm = OrderEvent::CommandConfirmed {
+        command_id: cid("cmd-m"),
+    };
+    assert_eq!(order.apply(confirm.clone()), Applied::Changed);
+    assert_eq!(order.apply(confirm), Applied::Duplicate);
+    assert_eq!(order.unresolved(), [cid("cmd-c")]);
 }
 
 #[test]

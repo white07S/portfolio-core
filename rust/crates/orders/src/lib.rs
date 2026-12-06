@@ -18,7 +18,7 @@
 //!
 //! Sending a command ends in one of three [`CommandOutcome`]s: `Success`, a definitive `Refused`,
 //! or `Unknown` (a timeout or a lost connection: it may have taken effect). Unknown is not
-//! failure: record it with [`OrderEvent::CommandUnknown`], then settle it from what the venue
+//! failure: record it with [`OrderEvent::CommandUnknown`], then settle it with [`OrderEvent::CommandConfirmed`] or [`OrderEvent::CommandRefused`] from what the venue
 //! reports or from a reconciliation.
 //!
 //! # The lifecycle
