@@ -6,6 +6,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `session-uds`: a test and a README note showing that the acceptor's heartbeat interval comes from
+  its configured range, and that no transport setting is fixed in the crate.
 - `venue-access`: validated read-only/read-write connection modes, a read-only default, typed
   parsing and startup mismatch errors, and examples that construct write operations only for
   read-write connections.

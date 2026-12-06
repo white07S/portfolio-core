@@ -163,6 +163,11 @@ with a `session::ConfigError` naming the option. Session options are in the `ses
 | `reconnect` | 1 s to 30 s | each 10 ms to 1 h, min <= max | initiator's backoff between attempts |
 | `accept_retry` | 100 ms to 5 s | each 10 ms to 1 h, min <= max | acceptor's backoff after a temporary `accept` error |
 
+No transport setting is fixed inside the crate. The heartbeat interval is a session option: the
+initiator sets it in `Role::Initiator { heartbeat }`, and the acceptor accepts the interval in
+the peer's Logon if it lies in `Role::Acceptor { heartbeats }` (default 1 s to 60 s), refusing
+any other. A peer silent for 2.4 intervals is declared dead.
+
 ## Limits
 
 - Linux and other Unix systems with `SO_PEERCRED`-style credentials; tested on Linux only.

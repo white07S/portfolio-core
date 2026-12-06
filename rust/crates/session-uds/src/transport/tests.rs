@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rustix::io::Errno;
-use session::{Body, Delivered, Heartbeat, LogoutReason, Msg, Phase, SeqNum};
+use session::{Body, Delivered, Heartbeat, HeartbeatRange, LogoutReason, Msg, PeerSet, Phase, Role, SeqNum};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -591,4 +591,74 @@ async fn a_task_stuck_past_the_drain_deadline_is_aborted_and_reported() {
         })
     );
     assert!(rx.try_recv().is_err(), "nothing after the abort");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_acceptor_with_a_non_default_interval_declares_a_silent_peer_dead_after_2_4_intervals() {
+    let interval = Duration::from_secs(2);
+    let range = HeartbeatRange::new(
+        Heartbeat::new(interval).unwrap(),
+        Heartbeat::new(interval).unwrap(),
+    )
+    .unwrap();
+    let role = Role::Acceptor {
+        peers: PeerSet::new([id(CLIENT)]).unwrap(),
+        heartbeats: range,
+    };
+    let session = Config::new(id(SERVER), role, session::Timeouts::default()).unwrap();
+    let dir = directory();
+    let path = dir.path().join("session.sock");
+    let (_out, outgoing) = watch::channel(None);
+    let (stop, stop_rx) = watch::channel(false);
+    let (reports, mut rx) = reports();
+    let server = tokio::spawn(accept(
+        endpoint(&path, session, TransportConfig::default()),
+        outgoing,
+        reports,
+        stop_rx,
+    ));
+    tokio::task::yield_now().await; // Let the acceptor bind before the first connect.
+
+    let mut peer = BufReader::new(UnixStream::connect(&path).await.unwrap());
+    let logon = from_client(
+        1,
+        Body::Logon {
+            heartbeat: Heartbeat::new(interval).unwrap(),
+        },
+    );
+    peer.get_mut().write_all(logon.as_bytes()).await.unwrap();
+    assert!(matches!(read_msg(&mut peer).await.body, Body::Logon { .. }));
+    phase(&mut rx, is_active).await;
+
+    // The peer now says nothing. Dead means silence for 2.4 intervals, here 4.8 s.
+    let silent_since = Instant::now();
+    let lost = until(&mut rx, |r| {
+        matches!(
+            r,
+            Report::Session {
+                event: Delivered::Lost { .. },
+                ..
+            }
+        )
+    })
+    .await;
+    let waited = silent_since.elapsed();
+    assert!(
+        matches!(
+            lost,
+            Report::Session {
+                event: Delivered::Lost {
+                    reason: LogoutReason::HeartbeatTimeout
+                },
+                ..
+            }
+        ),
+        "{lost:?}"
+    );
+    let tick = TransportConfig::default().tick();
+    let dead_at = interval.mul_f64(2.4);
+    assert!(waited >= dead_at && waited <= dead_at + tick, "{waited:?}");
+
+    stop.send(true).unwrap();
+    server.await.unwrap().unwrap();
 }
