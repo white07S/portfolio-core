@@ -23,7 +23,7 @@ tx.commit().await?;
 ```rust,ignore
 let relay = outbox::Relay::new(pool, jetstream, outbox::RelayConfig::default(), |stuck| {
     eprintln!("event {} is stuck: {:?}", stuck.id, stuck.last_error);
-});
+})?;
 relay.run(shutdown_signal).await?;
 ```
 
@@ -37,13 +37,23 @@ service tx: state + outbox row ──commit──▶ relay: read unsent (in orde
 ```
 
 If the process dies after a publish but before the mark commits, the row is published again and
-JetStream drops it as a duplicate. That holds inside the stream's duplicate window (two minutes by
-default); make it longer than the longest outage you accept, and let consumers deduplicate by
-event id too.
+JetStream drops it as a duplicate, but only inside the stream's duplicate window (two minutes by
+default). A republish after the window is stored again. Make the window longer than the longest
+outage you accept, and have consumers deduplicate by event id: delivery is at least once.
 
 A failed publish records the error and a retry time (exponential backoff, capped) and stops the
-cycle, so later rows do not overtake it. A row still unsent after `RelayConfig::budget` calls your
-alert hook once; the relay keeps retrying it at the capped interval.
+cycle, so later rows do not overtake it. After `max_attempts` failures the row is parked: it and
+the rows behind it wait. Every unsent row older than `RelayConfig::budget`, parked or waiting
+behind a parked one, calls your alert hook (at least once). To resume a parked row after fixing
+the cause, run as the relay's role:
+
+```sql
+SET LOCAL outbox.relay = 'on';
+UPDATE outbox SET attempts = 0, next_attempt_at = now() WHERE id = '...';
+```
+
+`Relay::new` returns an error for an unusable config (zero batch size, attempts, timeout, poll
+interval or budget, or `backoff_max` below `backoff_base`).
 
 ## Configuration
 
@@ -55,6 +65,7 @@ alert hook once; the relay keeps retrying it at the capped interval.
 | `ack_timeout`   | wait for one acknowledgement                              | 5 s     |
 | `backoff_base`  | wait before the first retry, doubled after each failure   | 500 ms  |
 | `backoff_max`   | longest wait between retries                              | 30 s    |
+| `max_attempts`  | failures before a row is parked                           | 20      |
 | `budget`        | time unsent before the alert hook is called               | 300 s   |
 | `poll_interval` | sleep when nothing was sent                               | 500 ms  |
 

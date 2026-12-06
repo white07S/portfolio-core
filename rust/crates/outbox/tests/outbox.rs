@@ -173,7 +173,7 @@ async fn a_crash_between_commit_and_publish_publishes_once_after_restart() {
     tx.rollback().await.unwrap();
 
     // After the restart a new relay publishes it, and a second one finds nothing left.
-    let relay = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {});
+    let relay = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {}).unwrap();
     assert_eq!(relay.run_once().await.unwrap(), 1);
     assert_eq!(relay.run_once().await.unwrap(), 0);
     assert_eq!(stream_len(&mut env).await, 1);
@@ -193,7 +193,7 @@ async fn a_lost_mark_sent_is_dropped_as_a_duplicate_by_jetstream() {
     insert(&mut tx, &envelope("evt-1", &subject)).await.unwrap();
     tx.commit().await.unwrap();
 
-    let relay = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {});
+    let relay = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {}).unwrap();
     assert_eq!(relay.run_once().await.unwrap(), 1);
 
     // The mark never reached the database: the row is unsent again.
@@ -221,7 +221,7 @@ async fn rows_are_published_in_order_and_a_failure_holds_back_later_rows() {
     insert(&mut tx, &envelope("evt-3", &good)).await.unwrap();
     tx.commit().await.unwrap();
 
-    let relay = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {});
+    let relay = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {}).unwrap();
     assert_eq!(relay.run_once().await.unwrap(), 1);
     assert_eq!(
         relay.run_once().await.unwrap(),
@@ -254,7 +254,8 @@ async fn a_row_past_its_budget_calls_the_alert_hook_once() {
             calls.fetch_add(1, Ordering::SeqCst);
             seen.lock().unwrap().push(stuck.clone());
         }
-    });
+    })
+    .unwrap();
 
     relay.run_once().await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0, "within its budget");
@@ -282,8 +283,8 @@ async fn two_relays_at_once_publish_each_row_once() {
     }
     tx.commit().await.unwrap();
 
-    let a = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {});
-    let b = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {});
+    let a = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {}).unwrap();
+    let b = Relay::new(env.pool.clone(), env.js.clone(), fast(), |_| {}).unwrap();
     let (x, y) = tokio::join!(a.run_once(), b.run_once());
     assert_eq!(x.unwrap().saturating_add(y.unwrap()), 20);
     assert_eq!(stream_len(&mut env).await, 20);
@@ -316,4 +317,51 @@ async fn a_duplicate_id_is_refused_and_rows_are_hidden_from_other_transactions()
 fn relay_is_send(r: Relay) {
     fn send<T: Send>(_: T) {}
     send(r);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres and nats-server"]
+async fn a_row_behind_a_blocked_one_is_alerted_and_a_parked_row_stops_being_retried() {
+    let env = setup("parked").await;
+    let mut tx = env.pool.begin().await.unwrap();
+    insert(&mut tx, &envelope("evt-1", "outbox-test.nowhere"))
+        .await
+        .unwrap();
+    insert(&mut tx, &envelope("evt-2", "outbox-test.later"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let ids = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let config = RelayConfig {
+        budget: Duration::from_secs(1),
+        max_attempts: 2,
+        batch_size: 1,
+        ..fast()
+    };
+    let relay = Relay::new(env.pool.clone(), env.js.clone(), config, {
+        let ids = ids.clone();
+        move |stuck| ids.lock().unwrap().push(stuck.id.clone())
+    })
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    for _ in 0..5 {
+        relay.run_once().await.unwrap();
+    }
+    let mut got = ids.lock().unwrap().clone();
+    got.sort();
+    assert_eq!(
+        got,
+        ["evt-1", "evt-2"],
+        "each overdue row once, even behind the blocked one"
+    );
+    let mut tx = env.pool.begin().await.unwrap();
+    tx.execute("SELECT set_config('outbox.relay', 'on', true)")
+        .await
+        .unwrap();
+    let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM outbox WHERE id = 'evt-1'")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 2, "parked after max_attempts");
 }

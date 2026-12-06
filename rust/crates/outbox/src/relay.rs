@@ -22,8 +22,12 @@ pub struct RelayConfig {
     pub backoff_base: Duration,
     /// Longest wait between retries.
     pub backoff_max: Duration,
+    /// Publish attempts a row gets. After that many failures the row is parked: the relay stops
+    /// publishing it, and the rows behind it, until an operator resets its `attempts` (see the
+    /// crate docs). The alert hook is the signal to do so.
+    pub max_attempts: u32,
     /// How long a row may stay unsent, from its insertion, before the alert hook is called.
-    /// The relay keeps retrying it, at `backoff_max`, after that.
+    /// Every unsent row is checked, not only the ones the relay is about to publish.
     pub budget: Duration,
     /// How long [`Relay::run`] sleeps when there was nothing to send.
     pub poll_interval: Duration,
@@ -36,9 +40,36 @@ impl Default for RelayConfig {
             ack_timeout: Duration::from_secs(5),
             backoff_base: Duration::from_millis(500),
             backoff_max: Duration::from_secs(30),
+            max_attempts: 20,
             budget: Duration::from_secs(300),
             poll_interval: Duration::from_millis(500),
         }
+    }
+}
+
+impl RelayConfig {
+    /// Refuses a configuration that would make the relay spin or do nothing.
+    fn validate(&self) -> Result<(), Error> {
+        let bad = |why: &str| Err(Error::Config(why.to_owned()));
+        if self.batch_size == 0 {
+            return bad("batch_size must be at least 1");
+        }
+        if self.max_attempts == 0 {
+            return bad("max_attempts must be at least 1");
+        }
+        if self.ack_timeout.is_zero() {
+            return bad("ack_timeout must be positive");
+        }
+        if self.poll_interval.is_zero() {
+            return bad("poll_interval must be positive");
+        }
+        if self.budget.is_zero() {
+            return bad("budget must be positive");
+        }
+        if self.backoff_max < self.backoff_base {
+            return bad("backoff_max must not be shorter than backoff_base");
+        }
+        Ok(())
     }
 }
 
@@ -69,9 +100,6 @@ struct Unsent {
     payload: String,
     attempts: u32,
     due: bool,
-    over_budget: bool,
-    alerted: bool,
-    last_error: Option<String>,
 }
 
 impl Unsent {
@@ -84,29 +112,30 @@ impl Unsent {
             payload: row.try_get("payload")?,
             attempts: u32::try_from(attempts).unwrap_or(0),
             due: row.try_get("due")?,
-            over_budget: row.try_get("over_budget")?,
-            alerted: row.try_get("alerted")?,
-            last_error: row.try_get("last_error")?,
         })
     }
 }
 
 impl Relay {
-    /// `alert` is called once for each row that is still unsent after `config.budget`. It runs
-    /// inside the relay's cycle: keep it quick (send a notice, bump a metric) and do not block.
-    /// It is called at least once: a crash right after the call may repeat it.
+    /// `alert` is called for each row that is still unsent after `config.budget`, whether or not
+    /// the relay has reached it. It runs inside the relay's cycle: keep it quick (send a notice,
+    /// bump a metric) and do not block. It is called at least once per row: a crash right after
+    /// the call, before the cycle commits, may repeat it.
+    ///
+    /// Fails if `config` is unusable (a zero batch size, a zero poll interval, ...).
     pub fn new(
         pool: PgPool,
         jetstream: Context,
         config: RelayConfig,
         alert: impl Fn(&StuckEvent) + Send + Sync + 'static,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Error> {
+        config.validate()?;
+        Ok(Self {
             pool,
             jetstream,
             config,
             alert: Box::new(alert),
-        }
+        })
     }
 
     /// Publishes until `shutdown` completes. A cycle in progress finishes first. A database error
@@ -154,23 +183,14 @@ impl Relay {
             return Ok(0);
         }
 
-        let rows = self.read_unsent(&mut tx).await?;
-        for row in rows.iter().filter(|r| r.over_budget && !r.alerted) {
-            (self.alert)(&StuckEvent {
-                id: row.id.clone(),
-                subject: row.subject.clone(),
-                attempts: row.attempts,
-                last_error: row.last_error.clone(),
-            });
-            sqlx::query("UPDATE outbox SET alerted_at = now() WHERE seq = $1")
-                .bind(row.seq)
-                .persistent(false)
-                .execute(&mut *tx)
-                .await?;
-        }
+        self.alert_overdue(&mut tx).await?;
 
+        let rows = self.read_unsent(&mut tx).await?;
         let mut sent = 0;
-        for row in rows.iter().take_while(|r| r.due) {
+        for row in rows
+            .iter()
+            .take_while(|r| r.due && r.attempts < self.config.max_attempts)
+        {
             match self.publish(row).await {
                 Ok(()) => {
                     sqlx::query(
@@ -203,16 +223,44 @@ impl Relay {
         Ok(sent)
     }
 
-    async fn read_unsent(&self, tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Unsent>, Error> {
+    /// Calls the hook for every unsent row past its budget that has not been alerted yet, wherever
+    /// it sits in the queue, and records that it was.
+    async fn alert_overdue(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Error> {
         let rows = sqlx::query(
-            "SELECT seq, id, subject, payload, attempts, last_error, \
-                    next_attempt_at <= now() AS due, \
-                    now() - created_at > ($2::bigint)::float8 * interval '1 millisecond' AS over_budget, \
-                    alerted_at IS NOT NULL AS alerted \
-             FROM outbox WHERE sent_at IS NULL ORDER BY seq LIMIT $1",
+            "SELECT seq, id, subject, attempts, last_error FROM outbox \
+             WHERE sent_at IS NULL AND alerted_at IS NULL \
+               AND now() - created_at > ($2::bigint)::float8 * interval '1 millisecond' \
+             ORDER BY seq LIMIT $1",
         )
         .bind(i64::from(self.config.batch_size))
         .bind(millis(self.config.budget))
+        .persistent(false)
+        .fetch_all(&mut **tx)
+        .await?;
+        for row in &rows {
+            let attempts: i32 = row.try_get("attempts")?;
+            (self.alert)(&StuckEvent {
+                id: row.try_get("id")?,
+                subject: row.try_get("subject")?,
+                attempts: u32::try_from(attempts).unwrap_or(0),
+                last_error: row.try_get("last_error")?,
+            });
+            sqlx::query("UPDATE outbox SET alerted_at = now() WHERE seq = $1")
+                .bind(row.try_get::<i64, _>("seq")?)
+                .persistent(false)
+                .execute(&mut **tx)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn read_unsent(&self, tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Unsent>, Error> {
+        let rows = sqlx::query(
+            "SELECT seq, id, subject, payload, attempts, \
+                    next_attempt_at <= now() AS due \
+             FROM outbox WHERE sent_at IS NULL ORDER BY seq LIMIT $1",
+        )
+        .bind(i64::from(self.config.batch_size))
         .persistent(false)
         .fetch_all(&mut **tx)
         .await?;
@@ -263,5 +311,35 @@ mod tests {
         };
         let waits: Vec<_> = [0, 1, 2, 3, 4, 100].map(|n| backoff(&c, n).as_secs()).into();
         assert_eq!(waits, [1, 2, 4, 8, 10, 10]);
+    }
+
+    #[test]
+    fn an_unusable_config_is_refused() {
+        let d = RelayConfig::default;
+        assert!(d().validate().is_ok());
+        let zero = Duration::ZERO;
+        for config in [
+            RelayConfig { batch_size: 0, ..d() },
+            RelayConfig {
+                max_attempts: 0,
+                ..d()
+            },
+            RelayConfig {
+                poll_interval: zero,
+                ..d()
+            },
+            RelayConfig {
+                ack_timeout: zero,
+                ..d()
+            },
+            RelayConfig { budget: zero, ..d() },
+            RelayConfig {
+                backoff_base: Duration::from_secs(2),
+                backoff_max: Duration::from_secs(1),
+                ..d()
+            },
+        ] {
+            assert!(matches!(config.validate(), Err(Error::Config(_))), "{config:?}");
+        }
     }
 }
