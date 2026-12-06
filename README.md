@@ -163,6 +163,7 @@ route-construction examples. The type does not itself enforce the application's 
 | `tick` | 250 ms | 10 ms to 1 s | how often deadlines are checked |
 | `reconnect` | 1 s to 30 s | each 10 ms to 1 h, min <= max | initiator's backoff between attempts |
 | `accept_retry` | 100 ms to 5 s | each 10 ms to 1 h, min <= max | acceptor's backoff after a temporary `accept` error |
+| heartbeat interval | set in `session`, not here | see the `session` table | the initiator's `heartbeat`; the acceptor takes the peer's Logon interval if within `heartbeats`; a silent peer is declared dead after 2.4 intervals |
 
 The socket path, the `session` configuration and the application's codec go in an `Endpoint`.
 
