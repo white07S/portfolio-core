@@ -1,0 +1,60 @@
+# What every pull request and every release must pass: formatting, clippy with warnings as
+# errors, the tests (doc-tests included, so the README's example runs), the fuzz target's build
+# and the decoder's never-panics properties with more cases. The toolchain is the one
+# rust/rust-toolchain.toml names.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version && cargo clippy --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+      - name: cargo clippy -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  # The fuzz target lives in its own workspace (rust/fuzz). Build it on the pinned stable
+  # toolchain so it cannot rot, and run the decoder's never-panics properties with more cases
+  # than the default test run.
+  fuzz-target-and-decoder-properties:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+      - name: Build the fuzz target (stable, no coverage instrumentation)
+        working-directory: rust/fuzz
+        run: cargo build --locked
+      - name: Decoder never-panics properties, 20000 cases each
+        env:
+          PROPTEST_CASES: "20000"
+        run: cargo test -p session-uds --locked --lib -- never_panics
