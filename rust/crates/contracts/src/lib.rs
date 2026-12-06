@@ -1,0 +1,47 @@
+//! The wire types services exchange: an event envelope, the first events, and the rule for
+//! versions. Serde types only; the crate does no I/O.
+//!
+//! # The envelope
+//!
+//! Every message is one JSON object:
+//!
+//! | field            | meaning                                                                  |
+//! |------------------|--------------------------------------------------------------------------|
+//! | `id`             | chosen by the publisher; also the broker's message id, so a republished  |
+//! |                  | event is dropped as a duplicate                                          |
+//! | `type`           | the event's name, such as `session.logon`                                |
+//! | `version`        | the version of that type's `data`                                        |
+//! | `occurred_at_ms` | when the fact happened, milliseconds since the Unix epoch (UTC)          |
+//! | `source`         | the service that publishes it                                            |
+//! | `subject`        | the broker subject it is published on                                    |
+//! | `data`           | the event's own fields                                                   |
+//!
+//! [`Envelope::encode`] writes it, [`Envelope::decode`] reads it.
+//!
+//! # The version rule
+//!
+//! Each event type has its own version, starting at 1.
+//!
+//! - **Adding a field is compatible** and keeps the version. A reader ignores fields it does not
+//!   know, so a reader built before the field existed still reads the event. A new field must
+//!   therefore be optional for readers: they must not need it.
+//! - **Changing or removing a field is a new version.** That includes its type, its meaning, the
+//!   set of values an enum allows, and making an optional field required.
+//! - **A reader refuses an unknown version loudly**: [`Envelope::decode`] returns
+//!   [`DecodeError::UnsupportedVersion`] and never guesses at the fields. The same holds for an
+//!   unknown `type` ([`DecodeError::UnknownType`]). The caller decides what refusing means for
+//!   its stream; it must not drop the event silently.
+//!
+//! A publisher that moves to a new version keeps publishing the old one until every reader
+//! understands the new one; a reader that supports both versions matches on both.
+
+mod envelope;
+mod events;
+mod name;
+
+pub use envelope::{DecodeError, Envelope};
+pub use events::{
+    Event, GatewayLoginChanged, LoginState, LogoutReason, SequenceNumbers, SessionLogon, SessionLogout,
+    SessionPeerDead, SessionPeerStatusChanged,
+};
+pub use name::{EventId, InvalidName, Source, Subject};
