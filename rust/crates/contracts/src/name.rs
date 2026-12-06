@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 /// Longest accepted name, in bytes.
 const MAX_LEN: usize = 256;
 
-/// Why a string is not an [`EventId`], [`Source`] or [`Subject`].
+/// Why a string is not an [`EventId`], [`Source`], [`Subject`], [`ClientOrderId`], [`CommandId`]
+/// or [`ExecutionId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidName {
     #[error("must not be empty")]
@@ -91,6 +92,24 @@ name! {
     /// The broker subject an event is published on. Dot-separated tokens; no wildcards.
     Subject,
     |raw| if raw.contains(['*', '>']) { Err(InvalidName::Wildcard) } else { Ok(()) }
+}
+
+name! {
+    /// The identity of one order, chosen by the party that places it. Place, modify and cancel
+    /// commands for the order all carry it.
+    ClientOrderId, |_| Ok(())
+}
+
+name! {
+    /// The identity of one command. A command that is sent again after an unknown outcome keeps
+    /// its id, so the receiver can recognise it; place, modify and cancel never share one.
+    CommandId, |_| Ok(())
+}
+
+name! {
+    /// The venue's identity of one execution (one fill). The same execution reported twice
+    /// carries the same id.
+    ExecutionId, |_| Ok(())
 }
 
 #[cfg(test)]

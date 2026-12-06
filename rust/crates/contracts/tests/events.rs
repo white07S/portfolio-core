@@ -8,9 +8,19 @@
 //! Every event: its golden JSON (the wire format, fixed), its round trip, and the version rule.
 
 use contracts::{
-    DecodeError, Envelope, Event, EventId, GatewayLoginChanged, LoginState, LogoutReason, SequenceNumbers,
-    SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged, Source, Subject,
+    ClientOrderId, CommandId, DecodeError, Envelope, Event, EventId, ExecutionId, GatewayLoginChanged,
+    LoginState, LogoutReason, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified,
+    OrderModify, OrderPlace, OrderRejected, OrderSide, SequenceNumbers, SessionLogon, SessionLogout,
+    SessionPeerDead, SessionPeerStatusChanged, Source, Subject,
 };
+
+fn cmd(raw: &str) -> CommandId {
+    CommandId::new(raw).unwrap()
+}
+
+fn order(raw: &str) -> ClientOrderId {
+    ClientOrderId::new(raw).unwrap()
+}
 
 const SEQ: SequenceNumbers = SequenceNumbers {
     last_sent: 7,
@@ -99,6 +109,89 @@ fn cases() -> Vec<(Event, String)> {
             golden(
                 "session.peer_status_changed",
                 &format!(r#"{{"peer":"broker","status":"degraded","sequence":{SEQ_JSON}}}"#),
+            ),
+        ),
+        (
+            Event::OrderPlace(OrderPlace {
+                command_id: cmd("cmd-p1"),
+                client_order_id: order("ord-1"),
+                side: OrderSide::Buy,
+                quantity: "10".into(),
+                limit_price: Some("25.01".into()),
+                deadline_ms: 1_700_000_005_000,
+            }),
+            golden(
+                "order.place",
+                r#"{"command_id":"cmd-p1","client_order_id":"ord-1","side":"buy","quantity":"10","limit_price":"25.01","deadline_ms":1700000005000}"#,
+            ),
+        ),
+        (
+            Event::OrderModify(OrderModify {
+                command_id: cmd("cmd-m1"),
+                client_order_id: order("ord-1"),
+                quantity: None,
+                limit_price: Some("25.02".into()),
+                deadline_ms: 1_700_000_005_000,
+            }),
+            golden(
+                "order.modify",
+                r#"{"command_id":"cmd-m1","client_order_id":"ord-1","quantity":null,"limit_price":"25.02","deadline_ms":1700000005000}"#,
+            ),
+        ),
+        (
+            Event::OrderCancel(OrderCancel {
+                command_id: cmd("cmd-c1"),
+                client_order_id: order("ord-1"),
+                deadline_ms: 1_700_000_005_000,
+            }),
+            golden(
+                "order.cancel",
+                r#"{"command_id":"cmd-c1","client_order_id":"ord-1","deadline_ms":1700000005000}"#,
+            ),
+        ),
+        (
+            Event::OrderAcknowledged(OrderAcknowledged {
+                client_order_id: order("ord-1"),
+            }),
+            golden("order.acknowledged", r#"{"client_order_id":"ord-1"}"#),
+        ),
+        (
+            Event::OrderRejected(OrderRejected {
+                client_order_id: order("ord-1"),
+                reason: "unknown instrument".into(),
+            }),
+            golden(
+                "order.rejected",
+                r#"{"client_order_id":"ord-1","reason":"unknown instrument"}"#,
+            ),
+        ),
+        (
+            Event::OrderFilled(OrderFilled {
+                client_order_id: order("ord-1"),
+                execution_id: ExecutionId::new("exec-1").unwrap(),
+                quantity: "4".into(),
+                price: "25.01".into(),
+            }),
+            golden(
+                "order.filled",
+                r#"{"client_order_id":"ord-1","execution_id":"exec-1","quantity":"4","price":"25.01"}"#,
+            ),
+        ),
+        (
+            Event::OrderCancelled(OrderCancelled {
+                client_order_id: order("ord-1"),
+            }),
+            golden("order.cancelled", r#"{"client_order_id":"ord-1"}"#),
+        ),
+        (
+            Event::OrderModified(OrderModified {
+                client_order_id: order("ord-1"),
+                quantity: "8".into(),
+                limit_price: None,
+            }),
+            golden(
+                "order.modified",
+                r#"{"client_order_id":"ord-1","quantity":"8","limit_price":null}"#,
             ),
         ),
     ]
