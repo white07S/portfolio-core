@@ -8,6 +8,9 @@ Generic building blocks for trading and portfolio software, written in Rust:
   as a pure state machine;
 - `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
   processes on one machine;
+- `contracts`: the event envelope, its version rule and the first events, including the order
+  commands and execution events;
+- `orders`: typed order commands and a deterministic order lifecycle with no I/O;
 - `venue-access`: read-only and read-write connection modes with a startup agreement check.
 
 Nothing here depends on a particular broker, account, host or deployment: what differs between
