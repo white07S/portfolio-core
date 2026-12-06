@@ -49,10 +49,12 @@ pub struct SessionLogon {
     pub sequence: SequenceNumbers,
 }
 
-/// `session.logout`: a session with `peer` ended, announced by the peer or not.
+/// `session.logout`: a session ended, announced by the peer or not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionLogout {
-    pub peer: String,
+    /// The peer's CompId; `null` when the session ended before Logon identified one (a logon
+    /// timeout, a disconnect on a fresh acceptor).
+    pub peer: Option<String>,
     pub reason: LogoutReason,
     pub sequence: SequenceNumbers,
 }

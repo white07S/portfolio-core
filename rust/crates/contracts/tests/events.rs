@@ -60,13 +60,24 @@ fn cases() -> Vec<(Event, String)> {
         ),
         (
             Event::SessionLogout(SessionLogout {
-                peer: "broker".into(),
+                peer: Some("broker".into()),
                 reason: LogoutReason::HeartbeatTimeout,
                 sequence: SEQ,
             }),
             golden(
                 "session.logout",
                 &format!(r#"{{"peer":"broker","reason":"heartbeat_timeout","sequence":{SEQ_JSON}}}"#),
+            ),
+        ),
+        (
+            Event::SessionLogout(SessionLogout {
+                peer: None,
+                reason: LogoutReason::LogonTimeout,
+                sequence: SEQ,
+            }),
+            golden(
+                "session.logout",
+                &format!(r#"{{"peer":null,"reason":"logon_timeout","sequence":{SEQ_JSON}}}"#),
             ),
         ),
         (
