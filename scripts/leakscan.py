@@ -31,6 +31,7 @@ TOOL_NAMES = {"claude", "claude code", "codex", "chatgpt", "copilot"}
 TOOL_DOMAINS = ("anthropic.com", "openai.com")
 IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 IPV6 = re.compile(r"(?<![0-9A-Za-z:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){1,7}(?::(?:\d{1,3}\.){3}\d{1,3})?(?![0-9A-Za-z:]|\.\d)")
+TEXT_TRAILER = re.compile(r"(?m)^[ \t>*-]*([A-Za-z][A-Za-z-]*)[ \t]*:")
 SCISSORS = "# ------------------------ >8 ------------------------"
 
 
@@ -178,8 +179,12 @@ def main():
             with open(sys.argv[2], encoding="utf-8", errors="replace") as f:
                 text = f.read()
             problems = denied(text, entries)
-            if sys.argv[1] == "text" and WORKERS.search(text):
-                problems.append("names an automated worker or tool credit")
+            if sys.argv[1] == "text":
+                # A pull request's text has no trailer block: a credit line anywhere counts.
+                problems += [f"a trailer is not allowed: {trailer_name(m.group(1))}" for m in TEXT_TRAILER.finditer(text)
+                             if TRAILER_KEYS.match(m.group(1))]
+                if WORKERS.search(text):
+                    problems.append("names an automated worker or tool credit")
     except (ScanError, OSError) as e:
         print(f"leakscan: {e}", file=sys.stderr)
         return 2

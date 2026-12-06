@@ -2,8 +2,9 @@
 # scripts/leakscan.py on the code (the deny-list), the commits (messages, authors) and a pull
 # request's title and body (no tool trailers or worker names, none of the deny-list's words); the
 # messages and the pull request's text go through gitleaks too. The deny-list is the repository
-# secret DENY_LIST, never in the repository; a pull request that gets no secrets (from a fork, or a
-# bot's) runs the other checks, and the maintainers' review stands in for the deny-list.
+# secret DENY_LIST, never in the repository; a pull request that gets no secrets (from a fork, or
+# Dependabot's) runs the other checks, and the maintainers' review stands in for the deny-list;
+# anything else without the secret fails.
 name: leaks
 
 on:
@@ -65,14 +66,15 @@ jobs:
       - name: The deny-list, from the repository secret
         env:
           DENY_LIST: ${{ secrets.DENY_LIST }}
+          EVENT: ${{ github.event_name }}
           FORK: ${{ github.event.pull_request.head.repo.fork || false }}
           ACTOR: ${{ github.actor }}
         run: |
           if [ -n "$DENY_LIST" ]; then
             umask 077; printf '%s\n' "$DENY_LIST" > "$RUNNER_TEMP/deny.txt"
             echo "DENY_LIST_FILE=$RUNNER_TEMP/deny.txt" >> "$GITHUB_ENV"
-          elif [ "$FORK" = "true" ] || [[ "$ACTOR" == *"[bot]" ]]; then
-            echo "::notice::this run gets no secrets (a fork's or a bot's pull request): the deny-list is checked in review"
+          elif [ "$EVENT" = pull_request ] && { [ "$FORK" = "true" ] || [ "$ACTOR" = "dependabot[bot]" ]; }; then
+            echo "::notice::this run gets no secrets (a fork's or Dependabot's pull request): the deny-list is checked in review"
           else
             echo "::error::the repository secret DENY_LIST is not set"; exit 1
           fi
