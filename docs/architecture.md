@@ -175,6 +175,502 @@ enforces it. The node starts halted. Holds are journal records, so a restart nev
 - Nothing leaves the node before its record is committed.
 - Inputs and outputs are recorded in one sequence, so a replay reproduces the decisions.
 
+## Node
+
+This section fixes the kernel contract for implementation. It adds no running node and does not
+change the [Base types](#base-types) contract. The first implementation favours one owner and
+explicit commit boundaries; a faster queue or store must preserve the same observable behaviour.
+
+### A turn and its commit
+
+One turn consumes **one admitted input**, runs its synchronous consequences to completion, and
+produces a bounded, ordered list of outputs. Its mathematical contract is:
+
+```text
+step(committed_state, input, now) -> (candidate_state, outputs, disposition)
+
+admit -> step -> append complete turn -> durable commit -> install state -> release outputs
+                     no I/O                 outside the turn
+```
+
+`now` is one `clock::Timestamp`, sampled by the runner when it selects the input, not by an
+engine. It is recorded even if the input is refused. Source event time remains separate from
+this processing time. Configuration, instrument definitions, strategy state and deterministic
+id counters are part of the state or its immutable manifest; there is no ambient randomness.
+
+Initially there is **one pending turn**. Two state banks are allocated at start-up: committed
+and working. Before `step`, the working bank is reset from the committed bank using bounded,
+allocation-free copying, including engine and strategy state. The turn writes only the working
+bank. After commit the banks swap. Read handles cannot escape the call, so no reader sees
+uncommitted state. This costs a state copy; it makes rollback explicit without inventing a
+transaction protocol for every engine. Measure that cost with the whole-turn benchmark before
+replacing it with dirty pages or an undo log. A strategy must support bounded state copying and
+deterministic restoration to run in this kernel.
+
+An ordinary refusal (for example an order failing risk) is a successful turn with a rejection
+fact. A structural failure, such as exhausting the bus or a state table, discards **all** working
+changes and ordinary outputs. The kernel resets the working bank, records the input as
+`NotApplied`, and uses reserved slots to produce a coded fault and a request for a node hold;
+controls applies that hold in the same turn. The input is retained for reconciliation, not
+silently treated as applied. This also covers a fill that cannot be booked. Only a later,
+explicit reconciliation input may retry it after the cause is resolved.
+For a failed timer turn, the reserved fault transition also suspends that timer generation;
+otherwise an overdue timer would be selected and fail forever. Its suspended status is durable
+and rearming requires a later reconciliation input. No business effect from the failed turn is
+kept.
+
+While append/commit is in flight, new arrivals wait in a bounded ingress queue; they do not run
+against candidate state and are not acknowledged. Backpressure reaches the adapters. A source
+that cannot pause must report a gap on resumption; it cannot overwrite an accepted input.
+Ingress overflow latches an out-of-turn stop on further exposure sends until a journalled
+`IngressGap` input has been processed. The latch can only restrict sending, never authorise it.
+Separate reserved ingress slots carry a coalesced gap fault and lifecycle control. Reserved
+fault/lifecycle work precedes timers and ordinary ingress at the next boundary; ordinary inputs
+keep FIFO admission order. The recorded order, rather than thread scheduling, is what replay
+reproduces.
+
+The storage operation already takes a slice of **complete turns** and returns a committed end
+position. Initially the slice has length one. Later batching may stage several sequential turns
+in a bounded speculative bank and append them atomically, retaining committed state until the
+whole batch commits. No output or acknowledgement from the batch is released early. This changes
+the runner and its buffers, not `step` or message order; pipelining is not implemented first.
+
+An append error known to precede commit leaves committed state unchanged. A lost commit reply
+is **unknown**, not failure: stop admission and sending, read the expected journal positions,
+and compare the complete turn identity and contents. An identical committed turn is installed
+once; a confirmed absent turn may be retried unchanged; different contents or an unreadable
+store stops recovery. A process must not retry by giving the same input a new identity.
+
+**Start-up:** acquire exclusive ownership of the journal stream, validate its versions and
+manifest, restore a snapshot and replay its committed suffix with external outputs disabled.
+With no snapshot, start from the journal's initial manifest and replay all turns. Preserve the
+historical trading state during replay so decisions remain reproducible. Then, before live
+admission or order delivery, commit a `Start` lifecycle input that adds a non-expiring start-up
+hold: the live node starts **halted**, regardless of its last historical state. Existing holds
+remain. Reconciliation and the normal approval rules must release the start-up hold. Pending
+order commands are reconciled by their original ids before any resend; a restored record is not
+permission to bypass the start-up hold. Read-only reconciliation can run while halted.
+
+**Shutdown:** stop normal admission, finish or resolve the pending commit, then process a `Stop`
+lifecycle input through a reserved ingress slot. Commit its halt and stop scheduling strategy
+work. Drain eligible committed deliveries up to a configured deadline and leave the remainder
+durably pending; an unresolved venue send stays unknown. Take an optional snapshot only at a
+committed boundary. Do not clear holds or require a successful drain to preserve recoverability.
+A forced stop relies on the same recovery path as a crash.
+
+### Message vocabulary and size
+
+Inputs and outputs are closed Rust enums with exhaustive matches, not strings, trait objects or
+an arbitrary payload escape hatch. Their initial variants are:
+
+| Set | Variants and contents |
+|---|---|
+| Input: market data | `Bar`, `Quote`, `Trade` using `market-data`; `InstrumentRevision` selects an already loaded definition by id and revision |
+| Input: venue facts | acknowledgement, rejection, cancellation, execution, reconciliation row/end, session status and command-delivery outcome; ids and coded reasons, not venue text |
+| Input: timer | `TimerFired { timer_id, generation, scheduled_at }` |
+| Input: operator | halt, cancel, reconciliation request and hold-release request, each with a command id and authenticated principal tag |
+| Input: approval | decision, request id, scope, principal tag and expiry; authentication happens at the port, validity against current state in controls |
+| Input: lifecycle/fault | `Start`, `Stop`, `IngressGap`, delivery check/failure and calendar exhaustion, emitted by the runner's restricted ingress handle |
+| Output: order command | place, modify or cancel, with stable command and client order ids and a deadline |
+| Output: fact to publish | data accepted/rejected, order/portfolio change, timer scheduled/cancelled, trading-state/hold change, command disposition and reconciliation result |
+| Output: notice | severity, stable code, scope and correlation ids |
+| Output: request for a hold | source, scope, reason code and requested restriction; only controls turns it into a hold-change fact |
+
+Reconciliation is a sequence of bounded rows plus an end marker, not a vector in one message.
+Until dynamic instrument loading is designed, definitions and their revisions are loaded at
+start-up; an unknown revision is refused with a hold request. Large tick tables never enter the
+bus. This is the initial policy for the instrument-update question listed under Base types.
+
+**Budget:** each complete in-memory input, output or internal bus envelope, including its tag
+and sequencing metadata, is at most **512 bytes**, with at most 16-byte alignment. This is a
+project budget, not a claim about a cache line. It leaves space for inline scoped execution ids
+without allowing collections to hide in a message. Tests pin exact sizes on supported targets
+and enforce the ceiling. Changing the budget requires a design change and new benchmarks.
+Values have no pointers, `String`, `Vec`, `Box`, references or heap-backed error chains. Proof
+values need not be `Copy`: a fixed-size, move-only capability prevents accidental reuse.
+Borrowed read/write handles are call arguments, never bus messages.
+
+Every journal stream has a persistent 128-bit identity. Within it, `RecordSeq` starts at 1 and
+increases by one for every input and output; 0 means before the first record. A turn's id is its
+input's sequence number. Each output names that input as its cause and carries its output index.
+Internal bus deliveries use `(turn_id, delivery_index)` and do not consume journal positions.
+These are distinct from venue sequence numbers and execution ids. Counters use checked `u64`
+arithmetic, with journal positions capped at `i64::MAX` for the first store; exhaustion stops
+admission before wraparound. Admission reserves enough positions for the maximum turn plus the
+fault path. Command ids are generated deterministically from the configured namespace and
+persisted counter, within the venue's validated id limit, and never regenerated on retry.
+
+### Bus order and authority
+
+The first bus is an array allocated at start-up with a read cursor and a write cursor, cleared
+between turns. Messages appended during a handler run go to the tail: delivery is breadth-first,
+never a recursive callback. Each message is delivered to its subscribers in this fixed order:
+validators, data, strategy, risk, controls, execution, portfolio. An absent subscription does
+nothing. Registration builds fixed subscriber bitsets indexed by the closed message tag at
+start-up; there are no strings, hash lookups, new subscriptions or allocated closures in a turn.
+This gives one total delivery order, including messages emitted by different engines.
+
+There are two explicit barriers around ordinary delivery. Before strategy runs for an input,
+controls processes relevant status/hold requests and performs its preventative check. After the
+ordinary queue drains, all pending hold requests are applied and controls performs the final
+check on staged order commands. Only then are permitted commands added to the output list.
+Thus a finding later in a turn cannot leave an earlier staged exposure command authorised. Rejected staged
+commands produce coded dispositions. Cancels use their separate path and do not need exposure
+proofs. Engine internals and risk calculations remain separate design work.
+Strategy subscribes to accepted data/accounting facts and its own timer events, not raw venue
+executions: the owning engine updates state before a strategy can react to that fact. Barrier
+processing is a fixed kernel phase, not subscriber registration that can change the order.
+
+| Producer | Authority it receives |
+|---|---|
+| Data | accepted data facts and the market-data write handle |
+| Strategy | order intents and hold/notice requests; no command or cache-write constructor |
+| Risk | the only constructor of move-only `PassedOrder`, after checking an intent |
+| Controls | the only constructor of `ClearedOrder` from a passed order; hold/state changes |
+| Execution | commands from a cleared order, or cancels; order-state and execution facts |
+| Portfolio | accounting facts from a successfully booked execution |
+| Every engine | a restricted hold/notice emitter, with its source fixed by construction |
+
+The bus and its unrestricted enqueue operation are private to the node. Each producer gets a
+distinct emitter exposing only its permitted methods. Proof types have private fields in the
+module that performs the check, no public constructor, `Default`, deserializer or unchecked
+conversion. The strategy callback cannot name private engine modules or obtain an emitter for
+another engine. These privacy boundaries need compile-fail tests paired with valid-path tests.
+In particular, an order-output variant contains an execution-owned opaque value, not a publicly
+constructible `orders::Command`. The runtime's orders port accepts a committed dispatch
+capability built only after journal confirmation and the final dispatch guard. Decoded journal
+fields are data, not a way to deserialize or forge these capabilities; restore validates them
+through replay and the recovery checks before delivery.
+
+The existing `orders::NewExecution::apply` and `FillBook` remain the single fill-booking path.
+Their borrowed witnesses stay within a direct execution-to-portfolio call; only the resulting
+fixed-size accounting facts go on the bus. Moving a witness through the bus would break both
+the no-pointer rule and the ledger's exclusive admission borrow.
+
+A future ring buffer replaces the cursor array's storage and enqueue/dequeue mechanics only.
+It does not add engine threads, reorder messages or replace compiler-enforced emitters. Both
+implementations must pass the same ordering, overflow and zero-allocation tests. A full queue
+aborts the turn through its reserved fault path; it never drops the oldest message.
+
+### Cache ownership and bounds
+
+The cache is the in-memory state used for decisions, not another database or a second set of
+accounting rules. It exposes borrowed read views. Its owning engine receives the sole mutable
+handle for its partition; the node privately splits those handles for one call at a time.
+There is no public general-purpose `get_mut` or clonable write handle.
+
+| Partition | Writer | Contents |
+|---|---|---|
+| Instruments and current market data | Data | active preloaded revision, latest bar/quote/trade per configured instrument/feed, freshness and gap status |
+| Orders and execution deduplication | Execution | existing `Order` state and `ExecutionLedger`; pending command identities and outcomes |
+| Positions and cash | Portfolio | existing `Book` accounting, with bounded storage; no second execution-id set |
+| Reservations | Risk | exposure reserved against working orders |
+| Holds and approvals | Controls | active holds, pending approval requests, reconciliation status |
+| Timers and sequencing | Kernel | timer heap, generations, deterministic counters and committed position |
+| Strategy state | Strategy | explicitly bounded, replayable state included in the turn's state bank |
+
+All capacities are supplied and validated at start-up: ingress, bus deliveries per turn, outputs
+per turn, instruments/revisions/feeds, orders, ledger entries, positions/lots/currencies,
+reservations, holds/approvals, timers and strategy state. There is no universal safe trading
+capacity, so these are required configuration values, with checked memory-size arithmetic and
+fallible reservation before start. Validation includes space for **both** banks, the buffers,
+and one non-evictable kernel hold plus a fixed three-output fault reserve (fault, hold request,
+hold-change fact). Repeated faults update the same sticky kernel hold rather than allocating
+new holds; each fault remains in the journal and release requires reconciliation. Ordinary work
+cannot consume the reserve. Fault handling runs directly, without using the exhausted ordinary
+bus. Each timer entry has a suspended state, so recording its failure needs no additional slot.
+
+A full partition refuses the operation and invokes the turn's `NotApplied` path. Latest market
+data may replace the value for the same key; it cannot evict another instrument to make space.
+Terminal orders are reclaimed only after their outcomes are durable and reconciliation and
+deduplication retention requirements are met. The existing execution ledger's horizon rule
+continues to govern its eviction; young ids are never dropped. Lots are not merged or discarded
+to fit. The portfolio storage implementation must add preflight capacity checks before it joins
+the kernel; today's growing maps and vectors do not satisfy this contract.
+
+Restore loads the complete decision state, not just the visible cache: reservations, holds,
+strategy state, timer generations and id counters matter too. A snapshot carries all retained
+ledger entries; without one, replay rebuilds them and applies the ledger's horizon rule using
+recorded turn time. Different capacity or manifest settings cannot silently alter historical
+decisions. A run with changed settings needs an explicit validated migration while halted,
+recorded at a new manifest boundary; the first implementation refuses such changes on resume.
+
+### Journal format, storage and delivery
+
+The journal is the authoritative history. Version 1 stores logical records with these fields:
+
+| Field | Meaning |
+|---|---|
+| `format_version`, `message_version`, `kind` | explicit versions and stable tags; never Rust enum discriminants or a memory dump |
+| `stream_id`, `seq`, `turn_id`, `cause_seq` | stream identity, total position, owning turn and causation (absent for its input) |
+| `now`, `source`, `source_key` | recorded processing time, configured source tag and optional fixed-size delivery identity |
+| `payload` | the complete input or output, including coded refusals and hold changes |
+
+A turn frame records its input first, then its outputs in bus/finalisation order, followed by a
+footer with disposition, record count and end position. The footer is framing, not another bus
+message. Even a turn with no outputs has a committed input and footer. Internal intermediate
+messages are reproducible consequences, not separate inputs. The initial manifest records
+configuration, definitions, calendar data, initial balances, strategy/build identity and the
+initial deterministic counters; snapshots and turns refer to that immutable manifest.
+The immutable manifest is stored durably before the first turn and is not an engine message.
+
+The initial storage encoding is explicit versioned JSON through the existing serde ecosystem,
+outside the turn. There is one schema in `journal`, separate from `contracts::Envelope` and
+Rust memory layout. Timestamps encode signed nanoseconds; exact amounts use the base types'
+documented text forms. Ordered arrays and fixed field encodings make comparisons stable; no
+hash-map iteration decides order. A single encoded message is limited to 16 KiB, a conservative
+wire bound checked before append; manifest and snapshot blobs have separate startup-validated
+limits. Unknown fields, tags and versions are refused, not defaulted. Use the JSON parser,
+not a hand-written decoder. Binary encoding and custom disk framing are deferred.
+
+The `journal` crate owns the storage port and durable record schema. Its operations are:
+
+- **Append:** expected previous end position plus one or more complete turns and their source
+  delivery receipts. Atomically store records, footer, new end position, receipts and delivery
+  obligations. Return success only when durable. An identical retry at the same positions
+  returns the existing result; different contents are a conflict. The expected-end comparison
+  and exclusive stream ownership prevent two writers from committing divergent histories.
+- **Read from a position:** return bounded pages in ascending sequence order, with complete
+  framing and the committed end position; never expose a partial turn as committed. This also
+  resolves an unknown append result. Gaps or conflicting records stop recovery.
+- **Snapshot:** read the latest valid snapshot, or store one at an exact committed turn end,
+  atomically publishing its manifest/version, position and complete state blob. A failed
+  snapshot leaves the previous one usable. Versioned decode validates state before use.
+- **Delivery progress:** read pending obligations and mark acknowledged or explicitly suppressed
+  destinations by record identity. Progress is durable and never edits the historical payload.
+  A suppression must reference a committed disposition turn; transport acknowledgements alone
+  are not venue execution facts.
+
+The first production implementation is `journal-postgres`: one transaction owns the append,
+inbox receipt and outbox insertions, and requires synchronous durable commit. No transaction
+stays open across publication or a venue call. The same port has an in-memory implementation
+for contract tests; it models commit visibility and unknown outcomes, not physical durability.
+A future local store must sync the complete frame before acknowledging it. Snapshots accelerate
+restore but do not authorise deletion of an input, pending delivery or required audit history.
+The initial implementation does not compact the journal.
+
+**Reuse of `outbox`.** The journal output is the logical outbox record; it is never independently
+written after commit. `journal-postgres` converts a publishable record to `contracts::Envelope`
+and calls the existing `outbox::insert` on the **same transaction**. The resulting row is a
+delivery projection, with its identity derived from `(stream_id, seq)`, not another decision.
+Input records may be exported to an audit subscriber through the same projection. Projection
+selection is fixed in the manifest, and each selected record has one row, protected by a unique
+id. Never run two publishers for the same obligation (for example a journal scanner and the
+outbox relay). Reuse `outbox::Relay` for ordered broker publication, its retry/parking behaviour
+and alert hook. One node stream uses serial appends and its own ordered projection; the existing
+relay's insertion order does not promise global order across unrelated concurrent writers.
+
+**Publishing once means one logical identity and one applied effect**, not exactly one network
+attempt. A crash after broker acknowledgement but before the sent marker can republish the same
+record. The existing outbox's broker duplicate window is not a permanent guarantee. Receivers
+deduplicate by stable event id in their effect transaction; replay never creates new delivery
+rows. A stuck publication blocks later records for that destination and raises a coded delivery
+fault. Notice delivery uses the same durable identity where its destination supports it.
+
+Order delivery is a separate destination, also driven solely by committed journal obligations.
+It preserves order for commands and uses the same command id on any safe retry. At actual send,
+the runner applies a read-only dispatch guard against current holds, session state and deadline,
+with no intervening turn before initiating the call. This guard can only restrict an already
+committed command; it cannot authorise a new command or mutate decision state. A delayed or
+restored command whose proof is stale returns as a delivery-check input for a new journalled
+disposition; it is not sent on the strength of old clearance. A suppressed command retains its
+reservation until execution resolves its state. An unknown send is reconciled by id; without an idempotent or
+queryable venue operation it stays halted for operator reconciliation, not a blind retry.
+Destinations retain the journal order they consume but do not share an acknowledgement cursor:
+an order awaiting reconciliation cannot prevent audit/hold notices from being published.
+
+**Inbox integration ([#10](https://github.com/white07S/portfolio-core/issues/10)).** The durable
+unique key is `(source, delivery_id)`, with the original payload compared on a duplicate.
+`journal-postgres` checks and records that receipt in the turn-append transaction, alongside the
+decision and its outbox rows. A duplicate with identical contents acknowledges the original
+result without installing candidate state or emitting outputs again; conflicting contents
+stop processing and request reconciliation. The adapter keeps variable-length external ids
+outside the turn and supplies a fixed receipt reference; the original identity and payload
+remain durable. The broker acknowledgement follows commit, never enqueue or `step`.
+For `NotApplied`, acknowledgement means the input is durably retained for reconciliation, not
+that its business effect occurred. The planned inbox's poison-message parking and alert hook
+handle undecodable/unknown-version inputs before admission; the node gets a coded fault input
+and hold request. Do not copy the inbox's deduplication into the bus or portfolio. Inbox receipt
+deduplication and the venue's execution-id ledger protect different identities and both remain.
+
+### Timers, calendars and replay
+
+Timers are a bounded min-heap in kernel state, ordered by `(deadline, timer_id, generation)`.
+Scheduling and cancellation are deterministic state changes with corresponding output facts.
+They become eligible only after their turn commits. Timers are one-shot; a recurring timer
+explicitly schedules its next deadline, so missed periods are not silently collapsed. A timer
+deadline must be later than the scheduling turn's `now`; checked arithmetic refuses overflow.
+
+After reserved lifecycle/fault work, the runner samples time once and selects one due timer,
+if any, in heap order; otherwise it selects the oldest admitted external input. At most
+`timer_burst_limit` consecutive timer turns may precede an already queued external input; the
+next turn selects that input and resets the burst counter. This positive startup setting
+defaults to 64 and prevents a rapidly rearmed timer from starving venue facts or operator
+commands; it is recorded with the scheduler version in the manifest. The burst counter is part
+of snapshot state. The sample is the selected turn's `now`. A firing is its own journalled
+input, carrying its original deadline and generation, and is consumed only when that turn
+commits. Cancellation/rearming increments the generation so an old firing cannot trigger new
+work. Equal deadlines therefore
+have a deterministic order. External inputs keep their relative FIFO order; deadlines take
+priority within the burst bound. Excessive timer lateness is visible as a coded finding, not a
+reason to rewrite history.
+
+During replay, `SimulatedClock` advances to each recorded input's `now`. The same timer heap
+checks a recorded firing's id, generation, deadline and due status, then consumes it through
+the same turn. Do not also inject live firings: the journal already records whether an external
+arrival or a timer was selected. A simulation without a journal uses the same scheduler,
+advancing simulated time to the next feed event or deadline; ties select timers first within
+the same burst bound. After restore, overdue timers are processed in the same order while the
+start-up hold remains active. Before live admission, the runner verifies that its clock has
+reached the last committed `now`; a backwards reading stops admission until the clock recovers.
+It never rewrites historical times or silently clamps a clock failure.
+
+The core holds a validated, immutable calendar of UTC half-open intervals `[open, close)`,
+session ids, instrument/venue associations and an explicit coverage range. It provides lookup
+and next-boundary operations; no locale, time-zone database or holiday service is read in a
+turn. A deployment supplies versioned sessions, holidays, breaks and early closes, resolving
+local time and daylight-saving ambiguity before loading. Persist the resolved intervals and
+their version in the manifest so replay uses the same calendar. Intervals must be ordered,
+non-overlapping within a session stream and within coverage. Outside coverage is **unknown**,
+not open or closed: controls requests a halt. A boundary timer reports coverage exhaustion even
+when no market data arrives. Calendar replacement initially requires a halted restart and an
+explicit manifest migration.
+
+Replay uses the same `step`, bus and bounded state; it feeds only recorded inputs with their
+recorded times. It compares every regenerated output, its order, identity and disposition with
+the journal, and compares final logical state, including timers, holds, reservations and ledger
+entries. It does not feed recorded outputs back as fresh inputs or perform external I/O.
+Comparison is field-for-field, not memory bytes or unstable hash-map order. A mismatch fails at
+the first position; a different strategy/build version requires an explicit migration or the
+original replay implementation, never silently accepted divergence.
+
+The implementation's replay test must run a made-up trace with market data, an order, a partial
+fill, an identical duplicate, a conflicting execution, a timer, a hold and its approval. Replay
+it from genesis and from a mid-trace snapshot and require identical outputs and state. Repeat
+with stops before append, after commit before release, and after publish before its progress
+mark; assert no uncommitted output, no double accounting, and retries with the original ids.
+These are acceptance tests to add with the implementation, not tests this document has run.
+
+### Errors and holds
+
+Turn errors are a closed code plus fixed-size scope and correlation fields. Initial codes cover
+`InvalidInput`, `UnknownInstrument`, `StaleData`, `IngressGap`, `CapacityReached`,
+`ArithmeticOverflow`, `DuplicateConflict`, `ExecutionTooOld`, `CalendarUnavailable`,
+`DeliveryUnknown` and `InvariantViolation`. Persisted codes have explicit stable wire names;
+new meanings get new codes. Rendering text, attaching vendor diagnostics and logging occur
+outside the turn. Existing order rejection and ledger error codes are reused or explicitly
+mapped; no text matching decides recovery.
+
+An ordinary invalid request produces a rejection fact, not a global halt. Missing trusted data,
+an unbookable fill, a sequence gap, exhausted safety state, a duplicate conflict, arithmetic
+failure in state accounting, an unknown delivery outcome or an invariant violation requests a
+hold. The initial fallback is a node-scoped halt; engines may request a narrower scope only
+when they can prove the affected scope. Only controls places/releases holds, and no setting
+disables the kernel fault hold. Cancels remain eligible subject to transport availability and
+durability. If the journal itself is unavailable, the runner stops sending immediately and
+reports an operational error outside the turn; it cannot claim a hold or notice was committed.
+A panic is a process failure requiring restore, not a recoverable coded rejection.
+
+### Crates and migration
+
+Keep bus, cache, timers, messages and the engine-chain wiring as modules of a new pure **`node`**
+crate. Their shared privacy boundary keeps proof constructors and write handles unforgeable
+without a cycle of message and engine crates. Engine modules own their proofs and partitions;
+their algorithms are outside this issue. Extracting a module into a crate later requires a real
+consumer or dependency boundary, not a second implementation of its rules.
+
+**`journal`** is a separate crate for the versioned schema and storage/delivery ports, shared by
+the runner, replay tools and stores. It may encode/decode outside the turn but performs no I/O.
+**`node-runtime`** drives admission, clocks, commits and delivery through ports; it contains no
+trading decisions. **`journal-postgres`** implements the journal with SQL and reuses the existing
+outbox and planned inbox. A user's binary is the composition root that constructs adapters and
+hands them to the runner; strategies receive only the node's restricted context.
+
+The dependency sketch below extends the Base types sketch without changing those contracts.
+Arrows point to dependencies; the rows list direct project dependencies, not every third-party
+library. Bus/cache/timer modules introduce no additional crates.
+
+```text
+  market-data      -> ids, money, clock
+  instruments      -> ids, money
+  contracts        -> ids
+  orders           -> contracts, ids, money, clock, instruments
+  portfolio        -> orders, contracts, ids, money
+  session          -> clock
+  session-uds      -> session, clock                  [transport]
+  outbox           -> contracts                      [Postgres / broker]
+  inbox            -> contracts                      [planned, #10]
+
+  node             -> clock, ids, money, market-data, instruments, orders, portfolio
+  journal          -> node                           [schema and ports, no I/O]
+  node-runtime     -> node, journal, clock            [runner, runtime allowed]
+  journal-postgres -> journal, contracts, outbox, inbox [storage adapter]
+  application      -> node-runtime, journal-postgres, chosen edge adapters
+```
+
+The existing `orders -> contracts` edge brings serialization into the graph today. It does not
+permit calling a codec in a turn: allocation tests and API review still apply. The pure node
+must never depend on `node-runtime`, `outbox`, `inbox` or a store. Dependency-policy entries must
+classify every new crate and enforce that direction. This is one durable state owner (with
+transactional delivery to external peers), not a distributed engine or shared mutable cache.
+
+| Existing code | Migration for users building from main |
+|---|---|
+| `clock`, `market-data`, `ids`, `money` | Reuse values and clocks unchanged; add kernel types in `node`, not alternate timestamps or ids |
+| `instruments::InstrumentSet` | Reuse immutable definitions; add a startup revision catalogue only when the node needs revision selection |
+| `orders::Order`, `ExecutionLedger`, `NewExecution::apply` | Keep lifecycle and the sole execution deduplication/booking path; complete fixed-size scope and preallocated storage work before using it in a turn |
+| `portfolio::Book` | Preserve accounting rules and `FillBook`; replace growing storage with bounded startup storage and add allocation-free state copying/preflight, documenting API changes when implemented |
+| `contracts` | Keep external envelopes at the edge; add versioned journal export events when needed, never pass their strings through the bus |
+| `outbox` | Keep `insert`, `Relay` and existing users; add journal projections in the storage transaction, not a new relay or a second history |
+| `session`, `session-uds`, `venue-access` | Keep transport/liveness/access roles; none becomes a decision-kernel dependency |
+
+No released API or storage schema changes in this documentation change. New migrations are
+additive and versioned; any later break in a public interface requires its own migration note.
+The open fixed-size ledger work in [#50](https://github.com/white07S/portfolio-core/pull/50) and
+decision-rule checks in [#48](https://github.com/white07S/portfolio-core/pull/48) should be reused,
+not reimplemented. Neither currently proves a whole node turn is allocation-free.
+
+### Open kernel questions
+
+The first implementation choices above stand while these extensions remain unresolved:
+
+- Which measured state sizes justify replacing the two banks with an undo log or page overlay?
+  The first whole-turn benchmark must report state-copy cost separately.
+- What binary encoding and local-disk store, if any, improve the measured bottleneck? The port
+  contract is fixed; a custom file format needs a separate crash-recovery design.
+- How should a live node load new instrument definitions, calendars or configuration without
+  invalidating replay? The initial implementation requires explicit halted migration.
+- How should journal archival/compaction preserve audit obligations, inbox deduplication and
+  old strategy replay implementations? No deletion policy is selected here.
+- What per-venue resend/reconciliation guarantees can adapters offer for unknown commands?
+  Until their contract tests prove them, unknown means halt and reconcile.
+
+### Implementation slices
+
+These are proposed issue scopes, each intended for one pull request; they are not filed issues.
+They name kernel support and contract tests, not the risk/controls/execution algorithms.
+
+| Slice | Depends on | One-PR completion criterion |
+|---|---|---|
+| N1: node message and error vocabulary | base types, fixed-size ledger scope | Closed inputs/outputs, sequence types and fixed-size code mapping; size and overflow tests |
+| N2: bus and producer authority | N1 | Cursor queue, frozen subscription table, restricted emitters and proof ownership skeleton; order/overflow and compile-fail tests |
+| N3: bounded portfolio storage | existing portfolio | Capacity configuration, preflight and reusable state copying; existing accounting tests plus allocation/capacity refusal tests |
+| N4: cache partitions and state banks | N1, N3 | Private write-handle split, complete bounded copy/restore contract; isolation and full-capacity tests with small test engines |
+| N5: timers and calendars | N1 | Heap/generations, UTC interval validation, deterministic scheduler and coverage tests; no calendar provider |
+| N6: pure turn and fault path | N2, N4, N5 | One input through test engines, barriers, rollback and reserved halt outputs; zero-allocation and determinism tests |
+| N7: journal schema and storage contract | N1, N4 | Versioned frame/manifest/snapshot codec, port and in-memory fake; malformed/version/atomic append and identical-retry tests |
+| N8: runner commit/lifecycle | N6, N7 | One pending turn, backpressure, unknown-commit resolution, start halted and bounded shutdown against fake ports |
+| N9: Postgres append/read/snapshot | N7 | Durable transaction, exclusive writer and expected-end check; competing-writer and reopen tests, no publication yet |
+| N10: durable delivery projection | N9, existing outbox | Same-transaction projection, one publisher, stable ids and independent destination progress; publish/mark crash tests |
+| N11: inbox admission bridge | N8, N9, #10 | Receipt and journal append in one transaction, post-commit acknowledgement, poison parking/fault bridge; redelivery/conflict tests |
+| N12: replay and snapshot equivalence | N8 | Recorded-input driver, output/state comparison and the trace above; no live adapters |
+| N13: dispatch boundary | N8, N10, engine permission interfaces | Current-state dispatch check, stale/unknown-command dispositions and id-preserving recovery against a fake orders port |
+| N14: whole-turn checks | N6, N12, existing decision-rule CI | Extend allocation, dependency and instruction-count checks to the node, including failure paths and state-copy cost |
+
+N2 and N6 use minimal test engines until engine implementations exist. Storage implementation
+N9 must not enable external delivery before N10/N13 and the relevant engine gates are in place.
+Each slice updates configuration documentation and public migration notes for the API it adds.
+
 ## The data port
 
 There is one way for market data to come in: the data port delivers typed events (bar, quote,
