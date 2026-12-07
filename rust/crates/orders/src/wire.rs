@@ -2,8 +2,6 @@
 //! Amounts on the wire are decimal text; here they become `money` types checked against the
 //! instrument.
 
-use std::str::FromStr;
-
 use contracts::{
     ClientOrderId, Event, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified,
     OrderModify, OrderPlace, OrderRejected,
@@ -33,18 +31,20 @@ pub enum WireError {
 }
 
 fn decimal(field: &'static str, text: &str) -> Result<Decimal, WireError> {
-    Decimal::from_str(text).map_err(|_| WireError::NotDecimal {
+    Decimal::from_str_exact(text).map_err(|_| WireError::NotDecimal {
         field,
         text: text.to_owned(),
     })
 }
 
 fn quantity(field: &'static str, text: &str, spec: &InstrumentSpec) -> Result<Quantity, WireError> {
-    Quantity::new(decimal(field, text)?, spec).map_err(|source| WireError::Amount { field, source })
+    spec.quantity(decimal(field, text)?)
+        .map_err(|source| WireError::Amount { field, source })
 }
 
 fn price(field: &'static str, text: &str, spec: &InstrumentSpec) -> Result<Price, WireError> {
-    Price::new(decimal(field, text)?, spec).map_err(|source| WireError::Amount { field, source })
+    spec.price(decimal(field, text)?)
+        .map_err(|source| WireError::Amount { field, source })
 }
 
 fn opt_price(
@@ -98,15 +98,15 @@ impl Command {
                 command_id: c.command_id.clone(),
                 client_order_id: c.client_order_id.clone(),
                 side: c.side,
-                quantity: c.quantity.value().to_string(),
-                limit_price: c.limit_price.map(|p| p.value().to_string()),
+                quantity: c.quantity.to_decimal().to_string(),
+                limit_price: c.limit_price.map(|p| p.to_decimal().to_string()),
                 deadline_ms: c.deadline_ms,
             }),
             Self::Modify(c) => Event::OrderModify(OrderModify {
                 command_id: c.command_id.clone(),
                 client_order_id: c.client_order_id.clone(),
-                quantity: c.quantity.map(|q| q.value().to_string()),
-                limit_price: c.limit_price.map(|p| p.value().to_string()),
+                quantity: c.quantity.map(|q| q.to_decimal().to_string()),
+                limit_price: c.limit_price.map(|p| p.to_decimal().to_string()),
                 deadline_ms: c.deadline_ms,
             }),
             Self::Cancel(c) => Event::OrderCancel(OrderCancel {
@@ -168,8 +168,8 @@ impl OrderEvent {
             Self::Filled(f) => Some(Event::OrderFilled(OrderFilled {
                 client_order_id,
                 execution_id: f.execution_id.clone(),
-                quantity: f.quantity.value().to_string(),
-                price: f.price.value().to_string(),
+                quantity: f.quantity.to_decimal().to_string(),
+                price: f.price.to_decimal().to_string(),
             })),
             Self::Cancelled => Some(Event::OrderCancelled(OrderCancelled { client_order_id })),
             Self::Modified {
@@ -177,8 +177,8 @@ impl OrderEvent {
                 limit_price,
             } => Some(Event::OrderModified(OrderModified {
                 client_order_id,
-                quantity: quantity.value().to_string(),
-                limit_price: limit_price.map(|p| p.value().to_string()),
+                quantity: quantity.to_decimal().to_string(),
+                limit_price: limit_price.map(|p| p.to_decimal().to_string()),
             })),
             Self::CommandUnknown { .. } | Self::CommandConfirmed { .. } | Self::CommandRefused { .. } => None,
         }

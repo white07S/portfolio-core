@@ -1,15 +1,16 @@
 //! Price, quantity and money as distinct types, and the venue's tick and lot grids.
 //! Exact arithmetic; rounding only at named sites, each with an explicit mode. These types are
-//! `Decimal`; [`fixed`] holds integer counterparts of price and quantity.
+//! fixed-point counts for prices and quantities; cash and settlement use `Decimal`.
 
 pub mod arithmetic;
 mod error;
-pub mod fixed;
+mod fixed;
 mod money;
 mod ticks;
 
 pub use error::MoneyError;
-pub use money::{Currency, InstrumentSpec, Money, Price, PriceSign, Quantity, Rounding, notional};
+pub use fixed::{Notional, Price, Quantity, Size, notional};
+pub use money::{Currency, InstrumentSpec, Money, PriceSign, Rounding};
 pub use ticks::TickTable;
 
 // The repository README's examples run as doc-tests of this crate.

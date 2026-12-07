@@ -8,7 +8,7 @@
 )]
 
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-use money::{Currency, InstrumentSpec, MoneyError, Price, PriceSign, Quantity};
+use money::{Currency, InstrumentSpec, MoneyError, PriceSign};
 use orders::{Fill, Order, OrderEvent, PlaceOrder, Status};
 use portfolio::{
     ApplyError, ApplyOutcome, Balance, Book, Difference, Execution, ForeignPolicy, InstrumentId,
@@ -34,8 +34,8 @@ fn book() -> Book {
 }
 fn spec() -> InstrumentSpec {
     InstrumentSpec::new(
-        dec("0.00000000000001"),
-        dec("0.00000000000001"),
+        dec("0.000000001"),
+        dec("0.000000001"),
         Decimal::ZERO,
         usd(),
         PriceSign::Any,
@@ -50,8 +50,8 @@ fn execution(id: &str, side: OrderSide, quantity: &str, price: &str) -> Executio
         side,
         fill: Fill {
             execution_id: ExecutionId::new(id).unwrap(),
-            quantity: Quantity::new(dec(quantity), &spec()).unwrap(),
-            price: Price::new(dec(price), &spec()).unwrap(),
+            quantity: spec().quantity(dec(quantity)).unwrap(),
+            price: spec().price(dec(price)).unwrap(),
         },
         currency: usd(),
     }
@@ -156,7 +156,7 @@ fn late_and_overfilled_orders_still_contribute_every_execution() {
         CommandId::new("place-1").unwrap(),
         first.client_order_id.clone(),
         first.side,
-        Quantity::new(dec("3"), &spec()).unwrap(),
+        spec().quantity(dec("3")).unwrap(),
         None,
         1000,
     );
@@ -176,12 +176,17 @@ fn late_and_overfilled_orders_still_contribute_every_execution() {
 #[test]
 fn every_failed_application_rolls_back_including_deduplication() {
     let huge = "79228162514264337593543950335";
-    // Notional overflow, cash overflow, then silent decimal rounding in a sum.
+    // A notional that cannot convert to Decimal, cash overflow, then an inexact cash sum.
     let cases = [
         (
             vec![],
-            execution("bad", OrderSide::Buy, "2", huge),
-            MoneyError::Overflow,
+            execution(
+                "bad",
+                OrderSide::Buy,
+                "9223372036.854775807",
+                "9223372036.854775807",
+            ),
+            MoneyError::OutOfRange,
         ),
         (
             vec![cash(huge)],
@@ -193,11 +198,6 @@ fn every_failed_application_rolls_back_including_deduplication() {
             execution("bad", OrderSide::Sell, "1", "0.1"),
             MoneyError::Inexact,
         ),
-        (
-            vec![],
-            execution("bad", OrderSide::Buy, "1.00000000000001", "1000000000000000.1"),
-            MoneyError::Inexact,
-        ),
     ];
     for (opening, fill, error) in cases {
         let mut book = Book::new(scope(), opening).unwrap();
@@ -206,46 +206,42 @@ fn every_failed_application_rolls_back_including_deduplication() {
         assert_eq!(book, before);
         assert!(book.execution(&fill.fill.execution_id).is_none());
     }
-    // Cash remains zero; the position quantity alone overflows.
+}
+
+#[test]
+fn failure_after_consuming_candidate_lots_does_not_change_the_book() {
+    // The full fill has an exact notional, but closing only part of the old lot does not.
     let mut book = book();
-    book.apply(&execution("1", OrderSide::Buy, huge, "0")).unwrap();
+    book.apply(&execution(
+        "1",
+        OrderSide::Buy,
+        "7000000000",
+        "7000000000.000000001",
+    ))
+    .unwrap();
     let before = book.clone();
     assert_eq!(
-        book.apply(&execution("retry", OrderSide::Buy, "1", "0")),
-        Err(ApplyError::Arithmetic(MoneyError::Overflow))
+        book.apply(&execution("retry", OrderSide::Sell, "6999999999.999999999", "0")),
+        Err(ApplyError::Arithmetic(MoneyError::Inexact))
     );
     assert_eq!(book, before);
+    // The failed execution id was not consumed.
     assert_eq!(
-        book.apply(&execution("retry", OrderSide::Sell, "1", "0")),
+        book.apply(&execution("retry", OrderSide::Sell, "7000000000", "0")),
         Ok(ApplyOutcome::Applied)
     );
 }
 
 #[test]
-fn failure_after_consuming_candidate_lots_does_not_change_the_book() {
-    // The cash delta and new quantity fit, but closing a short would overflow realized profit.
-    let huge = "79228162514264337593543950335";
-    let mut book = Book::new(scope(), vec![cash(&format!("-{huge}"))]).unwrap();
-    book.apply(&execution("1", OrderSide::Buy, "1", "0")).unwrap();
-    book.apply(&execution("2", OrderSide::Sell, "1", huge)).unwrap();
-    book.apply(&execution("3", OrderSide::Sell, "1", "0")).unwrap();
+fn inexact_basis_leaves_cash_and_position_unchanged() {
+    // Arrange for cash to cancel exactly, while adding a fine amount to a large basis cannot.
+    let mut book = Book::new(scope(), vec![cash("49000000000000000000.000000001")]).unwrap();
+    book.apply(&execution("1", OrderSide::Buy, "7000000000", "7000000000"))
+        .unwrap();
     let before = book.clone();
     assert_eq!(
-        book.apply(&execution("4", OrderSide::Buy, "1", "-1")),
-        Err(ApplyError::Arithmetic(MoneyError::Overflow))
-    );
-    assert_eq!(book, before);
-}
-
-#[test]
-fn basis_overflow_leaves_cash_and_position_unchanged() {
-    let huge = "79228162514264337593543950335";
-    let mut book = Book::new(scope(), vec![cash(huge)]).unwrap();
-    book.apply(&execution("1", OrderSide::Buy, "1", huge)).unwrap();
-    let before = book.clone();
-    assert_eq!(
-        book.apply(&execution("2", OrderSide::Buy, "1", "1")),
-        Err(ApplyError::Arithmetic(MoneyError::Overflow))
+        book.apply(&execution("2", OrderSide::Buy, "0.000000001", "0.000000001")),
+        Err(ApplyError::Arithmetic(MoneyError::Inexact))
     );
     assert_eq!(book, before);
 }

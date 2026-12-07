@@ -14,10 +14,32 @@ no stable API: a minor version may change any public item, and the entry says ho
   `session-uds` keeps milliseconds on the wire and adds `accept_with_clock` / `initiate_with_clock`
   for supplied clocks. Default real time is anchored once per transport run, across reconnects;
   restart the transport to obtain a new wall-time anchor after a clock correction.
-- `money`: fixed-point `Price`, `Quantity`, `Size` (64-bit counts of 10^-9) and `Notional`
-  (128-bit count of 10^-18) in `money::fixed`, beside the decimal types, with checked arithmetic
-  and lossless-or-refused `Decimal` conversion. `MoneyError` gains `TooPrecise` and `OutOfRange`:
-  an exhaustive `match` on it needs the two new arms.
+- `money`: replace the decimal `Price` and `Quantity` with fixed-point counts of 10^-9;
+  expose `Size` and `Notional` at the crate root and remove the temporary `money::fixed` path.
+  Arithmetic is checked; `MoneyError` gains `TooPrecise` and `OutOfRange`. Exhaustive matches
+  need the new arms. Instrument ticks, lots and tier edges must fit nine decimal places and
+  the price/quantity range; extra trailing zeros are accepted. `Money` and cash remain decimal.
+- `orders`: filled totals and overfill amounts use `Size`. Amounts still travel as decimal
+  text with the same event fields and versions; writers omit trailing zeros. Reading amounts
+  refuses precision loss, range violations and off-grid values.
+
+### Price and quantity migration from v0.1.0
+
+| v0.1.0 | After |
+|---|---|
+| `Price::new(d, &spec)` | `spec.price(d)` |
+| `Quantity::new(d, &spec)` | `spec.quantity(d)` |
+| `Price::round_to_tick(d, &spec, mode)` | `spec.round_price(d, mode)` |
+| `price.value()`, `qty.value()` | `price.to_decimal()`, `qty.to_decimal()` |
+| `notional(price, qty)` returns a `Decimal` | it returns a `Notional`; call `to_decimal()` before `Money::settle` |
+
+`InstrumentSpec` remains in `money`. `notional` is now infallible, but converting a notional
+that cannot fit `Decimal` returns `OutOfRange`. A tick, lot or price with more than nine decimal
+places, or outside ±9 223 372 036.854775807, was accepted by v0.1.0 and is now refused.
+Quantities must be above zero and fit the same positive bound; `Size` additionally allows zero.
+Rounding remains explicit through `spec.round_price(d, mode)`.
+
+### Other changes
 
 - `portfolio`: atomic execution deduplication scoped by venue/account, exact FIFO positions,
   cash, cost basis and realized profit; deterministic replay and explicit complete-snapshot

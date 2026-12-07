@@ -4,10 +4,11 @@
 
 use rust_decimal::Decimal;
 
-use crate::MoneyError;
 use crate::money::{Rounding, round_to_step};
+use crate::{MoneyError, Price};
 
 /// A tiered tick table: edges strictly increasing from 0, increments positive.
+/// Every edge and increment must fit the fixed-point price range and precision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TickTable {
     steps: Vec<(Decimal, Decimal)>,
@@ -23,13 +24,17 @@ impl TickTable {
         Self::new(vec![(Decimal::ZERO, tick)])
     }
 
-    pub fn new(steps: Vec<(Decimal, Decimal)>) -> Result<Self, MoneyError> {
+    pub fn new(mut steps: Vec<(Decimal, Decimal)>) -> Result<Self, MoneyError> {
         let ok = !steps.is_empty()
             && steps.len() <= Self::MAX_STEPS
             && steps.first().is_some_and(|(edge, _)| edge.is_zero())
             && steps.iter().all(|(_, inc)| *inc > Decimal::ZERO)
             && steps.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0));
         if ok {
+            for (edge, increment) in &mut steps {
+                *edge = Price::from_decimal(*edge)?.to_decimal();
+                *increment = Price::from_decimal(*increment)?.to_decimal();
+            }
             Ok(Self { steps })
         } else {
             Err(MoneyError::InvalidTickTable)
@@ -67,7 +72,8 @@ impl TickTable {
     /// Whether `price` is a valid limit: positive and a multiple of its own increment.
     #[must_use]
     pub fn on_grid(&self, price: Decimal) -> bool {
-        price > Decimal::ZERO
+        Price::from_decimal(price).is_ok()
+            && price > Decimal::ZERO
             && self
                 .tick_at(price)
                 .and_then(|t| price.checked_rem(t))
@@ -80,6 +86,7 @@ impl TickTable {
     pub fn round(&self, price: Decimal, mode: Rounding) -> Result<Decimal, MoneyError> {
         let tick = self.tick_at(price).ok_or(MoneyError::NonPositivePrice)?;
         let out = round_to_step(price, tick, mode)?.normalize();
+        Price::from_decimal(out)?;
         if self.on_grid(out) {
             Ok(out)
         } else {

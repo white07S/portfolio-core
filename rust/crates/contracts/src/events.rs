@@ -86,7 +86,8 @@ pub enum OrderSide {
 }
 
 // Amounts are decimal text ("25.01"), never JSON numbers, so no reader rounds them through a
-// float. Absent options are `null`. The `orders` crate turns the text into `money` types.
+// float. Absent options are `null`. The `orders` crate validates text as fixed-point `money`
+// values and writes it without trailing zeros; these records retain the received text.
 
 /// `order.place`: a command to place an order. `limit_price` is `null` for a market order.
 /// `deadline_ms` (Unix epoch, UTC) is when the command stops being worth sending.
