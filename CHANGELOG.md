@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `clock`: runtime-free nanosecond `Timestamp`, the `Clock` trait, anchored `RealClock` and
+  explicitly advanced `SimulatedClock`, which refuses backwards time. `session::Timestamp`
+  remains a re-export: `from_unix_millis(i64)` now saturates to the nanosecond range
+  (approximately 1677–2262), and `unix_millis()` rounds down, including before the epoch.
+  Use `from_unix_nanos` / `unix_nanos` for full precision. `plus` and `since` retain nanoseconds.
+  `session-uds` keeps milliseconds on the wire and adds `accept_with_clock` / `initiate_with_clock`
+  for supplied clocks. Default real time is anchored once per transport run, across reconnects;
+  restart the transport to obtain a new wall-time anchor after a clock correction.
+
 - `portfolio`: atomic execution deduplication scoped by venue/account, exact FIFO positions,
   cash, cost basis and realized profit; deterministic replay and explicit complete-snapshot
   reconciliation with typed differences, foreign executions and auditable exception hooks.

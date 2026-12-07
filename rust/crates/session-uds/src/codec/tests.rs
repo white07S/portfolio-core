@@ -398,8 +398,10 @@ proptest! {
         let line = render(&fields);
         let decoded = decode(&Notes, &line);
         prop_assert!(decoded.is_ok(), "{line}: {decoded:?}");
-        let decoded = decoded.unwrap();
-        prop_assert_eq!(decode(&Notes, &encode(&Notes, &decoded).unwrap()), Ok(decoded));
+        let mut decoded = decoded.unwrap();
+        let encoded = encode(&Notes, &decoded).unwrap();
+        decoded.sent_at = Timestamp::from_unix_millis(decoded.sent_at.unix_millis());
+        prop_assert_eq!(decode(&Notes, &encoded), Ok(decoded));
     }
 
     #[test]
@@ -414,11 +416,14 @@ proptest! {
 
     #[test]
     fn the_decoder_never_panics_on_arbitrary_text(text in any::<String>()) {
-        if let Ok(m) = decode(&Raw, &text) {
+        if let Ok(mut m) = decode(&Raw, &text) {
             // The decoder takes any payload that fits the line; the encoder keeps room for the
             // header, so a larger payload decodes but is refused on the way back.
             match encode(&Raw, &m) {
-                Ok(line) => prop_assert_eq!(decode(&Raw, &line), Ok(m)),
+                Ok(line) => {
+                    m.sent_at = Timestamp::from_unix_millis(m.sent_at.unix_millis());
+                    prop_assert_eq!(decode(&Raw, &line), Ok(m));
+                },
                 Err(EncodeError::PayloadTooLong { .. }) => {}
                 Err(e) => prop_assert!(false, "a decoded message must encode: {}", e),
             }
@@ -551,7 +556,7 @@ fn boundary_messages() -> impl Strategy<Value = Msg<String>> {
         let id = CompId::new(&"c".repeat(id_len)).unwrap();
         Msg {
             seq: SeqNum::new(seq).unwrap(),
-            sent_at: Timestamp::from_unix_millis(at),
+            sent_at: Timestamp::from_unix_nanos(at),
             sender: id.clone(),
             target: id,
             body: Body::App(payload(depth, pad)),
@@ -560,10 +565,11 @@ fn boundary_messages() -> impl Strategy<Value = Msg<String>> {
 }
 
 proptest! {
-    /// The encoder boundary law: anything `encode` accepts, `decode` returns unchanged.
+    /// Accepted messages preserve their payload and round timestamps down to wire milliseconds.
     #[test]
-    fn whatever_the_encoder_accepts_decodes_unchanged(m in boundary_messages()) {
+    fn whatever_the_encoder_accepts_decodes_at_wire_precision(mut m in boundary_messages()) {
         if let Ok(line) = encode(&Raw, &m) {
+            m.sent_at = Timestamp::from_unix_millis(m.sent_at.unix_millis());
             prop_assert_eq!(decode(&Raw, &line), Ok(m));
         }
     }
@@ -579,9 +585,10 @@ fn the_boundary_generator_reaches_the_depth_and_size_limits() {
     let strategy = boundary_messages();
     let mut seen = BTreeMap::new();
     for _ in 0..2_000 {
-        let m = strategy.new_tree(&mut runner).unwrap().current();
+        let mut m = strategy.new_tree(&mut runner).unwrap().current();
         let outcome = match encode(&Raw, &m) {
             Ok(line) => {
+                m.sent_at = Timestamp::from_unix_millis(m.sent_at.unix_millis());
                 assert_eq!(decode(&Raw, &line), Ok(m.clone()));
                 let Body::App(p) = &m.body else { unreachable!() };
                 if p.len() > MAX_APP_PAYLOAD - 40 && within_depth(p, MAX_APP_DEPTH - 1) {
@@ -631,4 +638,18 @@ fn a_payload_between_the_encoder_budget_and_the_line_limit_decodes_but_does_not_
         );
     }
     assert_eq!(decode(&Raw, &frame(&payload(largest + 1))), Err(Garbled::TooLong));
+}
+
+#[test]
+fn sending_time_rounds_down_to_wire_milliseconds() {
+    for (nanos, millis) in [(1_999_999, 1), (-1, -1), (-1_000_001, -2)] {
+        let mut msg = msg(1, Body::Heartbeat { test_req_id: None });
+        msg.sent_at = Timestamp::from_unix_nanos(nanos);
+        let line = encode(&Notes, &msg).unwrap();
+        let wire: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(wire["52"], millis);
+        let decoded = decode(&Notes, &line).unwrap();
+        assert_eq!(decoded.sent_at, Timestamp::from_unix_millis(millis));
+        assert!(decoded.sent_at <= msg.sent_at);
+    }
 }

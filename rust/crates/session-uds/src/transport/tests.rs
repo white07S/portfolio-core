@@ -13,13 +13,13 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::*;
-use crate::clock::Clock;
 use crate::codec;
 use crate::connection::drain_budget;
 use crate::test_support::{
-    CLIENT, HB, Note, Notes, SERVER, acceptor_config, directory, id, initiator_config, phase, reports,
-    shared, socket_path, until,
+    CLIENT, HB, Note, Notes, SERVER, TestClock, acceptor_config, directory, id, initiator_config, phase,
+    reports, shared, socket_path, until,
 };
+use clock::Clock;
 
 impl Incoming for mpsc::Receiver<io::Result<UnixStream>> {
     async fn next(&mut self) -> io::Result<UnixStream> {
@@ -42,7 +42,7 @@ fn endpoint(socket: &Path, session: Config, transport: TransportConfig) -> Endpo
 fn from_client(n: u64, body: Body<Note>) -> String {
     let m = Msg {
         seq: SeqNum::new(n).unwrap(),
-        sent_at: Clock::new().now(),
+        sent_at: TestClock::new().now(),
         sender: id(CLIENT),
         target: id(SERVER),
         body,
@@ -117,7 +117,8 @@ async fn both_ends_exchange_messages_log_out_and_reconnect() {
     let (_to_client, server_out) = watch::channel(Some(Note::Level(1)));
     let (stop_server, server_stop) = watch::channel(false);
     let (server_reports, mut server_rx) = reports();
-    let server = tokio::spawn(accept(
+    let server = tokio::spawn(accept_with_clock(
+        Arc::new(TestClock::new()),
         endpoint(&path, acceptor_config(), transport),
         server_out.clone(),
         server_reports.clone(),
@@ -128,7 +129,8 @@ async fn both_ends_exchange_messages_log_out_and_reconnect() {
     let (_to_server, client_out) = watch::channel(Some(Note::Text("hello".into())));
     let (stop_client, client_stop) = watch::channel(false);
     let (client_reports, mut client_rx) = reports();
-    let client = tokio::spawn(initiate(
+    let client = tokio::spawn(initiate_with_clock(
+        Arc::new(TestClock::new()),
         endpoint(&path, initiator_config(), transport),
         client_out,
         client_reports,
@@ -181,7 +183,8 @@ async fn both_ends_exchange_messages_log_out_and_reconnect() {
 
     // A new acceptor on the same path: the initiator comes back with a new connection id.
     let (stop_server, server_stop) = watch::channel(false);
-    let server = tokio::spawn(accept(
+    let server = tokio::spawn(accept_with_clock(
+        Arc::new(TestClock::new()),
         endpoint(&path, acceptor_config(), transport),
         server_out,
         server_reports,
@@ -219,7 +222,8 @@ async fn the_acceptor_turns_away_connections_over_its_limit_and_drains_on_stop()
     let (_out, outgoing) = watch::channel(None);
     let (stop, stop_rx) = watch::channel(false);
     let (reports, mut rx) = reports();
-    let server = tokio::spawn(accept(
+    let server = tokio::spawn(accept_with_clock(
+        Arc::new(TestClock::new()),
         endpoint(&path, acceptor_config(), transport),
         outgoing,
         reports,
@@ -278,7 +282,8 @@ async fn a_panicking_connection_drains_the_others_and_is_returned() {
         );
         tx.try_send(r).unwrap();
     });
-    let server = tokio::spawn(accept(
+    let server = tokio::spawn(accept_with_clock(
+        Arc::new(TestClock::new()),
         endpoint(&path, acceptor_config(), TransportConfig::default()),
         outgoing,
         reports,
@@ -344,7 +349,8 @@ async fn failed_connects_are_reported_with_a_bounded_backoff_until_stopped() {
     let (_out, outgoing) = watch::channel(None);
     let (stop, stop_rx) = watch::channel(false);
     let (reports, mut rx) = reports();
-    let client = tokio::spawn(initiate(
+    let client = tokio::spawn(initiate_with_clock(
+        Arc::new(TestClock::new()),
         endpoint(&path, initiator_config(), TransportConfig::default()),
         outgoing,
         reports,
@@ -611,7 +617,8 @@ async fn an_acceptor_with_a_non_default_interval_declares_a_silent_peer_dead_aft
     let (_out, outgoing) = watch::channel(None);
     let (stop, stop_rx) = watch::channel(false);
     let (reports, mut rx) = reports();
-    let server = tokio::spawn(accept(
+    let server = tokio::spawn(accept_with_clock(
+        Arc::new(TestClock::new()),
         endpoint(&path, session, TransportConfig::default()),
         outgoing,
         reports,

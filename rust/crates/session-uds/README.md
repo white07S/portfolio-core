@@ -78,7 +78,11 @@ The initiator is the same with `Role::Initiator { target, heartbeat }` and `init
 
 Each connection runs one task: it reads frames, turns each into an event for `session::step`,
 reports the decision, then writes the messages the decision produced. Ticks drive deadlines.
-The task is the only place that reads a clock.
+Each task reads its supplied `clock::Clock` and passes timestamps into the session machine.
+`accept` and `initiate` use `clock::RealClock`, anchored once for the transport run. Use
+`accept_with_clock(clock, endpoint, outgoing, reports, stop)` or `initiate_with_clock` to supply
+an `Arc<dyn clock::Clock + Send + Sync>`. The clock must never step backwards; paused-time tests
+supply an implementation driven by Tokio time. Sleeps and I/O deadlines always use Tokio time.
 
 - **Application messages are latest-value.** You hand the transport a `watch` channel. The
   current value is sent after each Logon and again on every change; intermediate values may be
@@ -177,16 +181,18 @@ any other. A peer silent for 2.4 intervals is declared dead.
 - Both ends must run as the same user. Cross-user access is refused, and this suite does not
   exercise it (it would need a second account).
 - Application messages are latest-value, at most once per connection; see above.
-- A SendingTime is the wall clock read once per connection plus monotonic time since. A large
-  clock step can make the peer refuse messages as stale until the next connection.
+- A SendingTime is the wall clock read once per transport run plus monotonic time since, rounded down
+  to milliseconds on the wire. A large wall-clock correction can make a peer refuse messages
+  as stale until the transport is restarted with a new anchor.
 
 ## Panic policy
 
 No `unwrap`, `expect`, `panic!`, indexing or unchecked arithmetic outside tests; the workspace
 lints `unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and `arithmetic_side_effects`
 deny them (`clippy.toml` relaxes the first four in tests only). Two `disallowed-methods` bans go
-with them: the clock is read only in the clock module, and tasks are spawned only into the
-acceptor's owned `JoinSet`, never detached with `tokio::spawn`. The codec does not
+with them: timestamps come only from the `clock` crate, with runtime reads for deadlines, and
+tasks are spawned only into the acceptor's owned `JoinSet`, never detached with `tokio::spawn`.
+The codec does not
 panic on any input. A panic in your report callback or `AppCodec` while serving a connection
 ends that connection's task; the acceptor reports it as `TaskFailed`, drains the others and
 returns `TransportError::Task`. A panic in a report the acceptor or initiator makes itself

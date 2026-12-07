@@ -9,12 +9,14 @@ use std::time::Duration;
 use session::{Body, Delivered, Heartbeat, LogoutReason, Msg, SeqNum, TestReqId};
 use tokio::io::AsyncWriteExt;
 
+use clock::Clock;
 use session::Timestamp;
 
 use super::*;
 use crate::config::TransportConfig;
 use crate::test_support::{
-    CLIENT, HB, Note, Notes, SERVER, acceptor_config, id, initiator_config, phase, reports, shared, until,
+    CLIENT, HB, Note, Notes, SERVER, TestClock, acceptor_config, id, initiator_config, phase, reports,
+    shared, until,
 };
 
 fn conn_id() -> ConnectionId {
@@ -137,18 +139,19 @@ async fn closed_outgoing_channel_does_not_spin_and_eof_is_reported() {
     drop(latest);
     let (_stop, stop) = watch::channel(false);
     let (reports, mut rx) = reports();
+    let now = Timestamp::from_unix_nanos(1_234_567_890_000_000);
     let task = tokio::spawn(async move {
-        let shared = shared(acceptor_config(), reports);
+        let mut shared = shared(acceptor_config(), reports);
+        shared.clock = Arc::new(clock::SimulatedClock::new(now));
         run_connection(&shared, conn_id(), stream, outgoing, stop).await
     });
-    peer.write_all(line(&logon(Clock::new().now())).as_bytes())
-        .await
-        .unwrap();
+    peer.write_all(line(&logon(now)).as_bytes()).await.unwrap();
     phase(&mut rx, |p| p == Phase::Active).await;
     // Consume the reply before close, so the EOF path cannot be confused with write failure.
     let mut peer = BufReader::new(peer);
     let mut reply = String::new();
     peer.read_line(&mut reply).await.unwrap();
+    assert_eq!(codec::decode(&Notes, &reply).unwrap().sent_at, now);
     drop(peer);
     phase(&mut rx, |p| p == Phase::Closed).await;
     assert!(matches!(
@@ -207,7 +210,7 @@ async fn saturated_inbound_requests_do_not_starve_outgoing_updates() {
         let shared = shared(acceptor_config(), reports);
         run_connection(&shared, conn_id(), stream, outgoing, stop).await
     });
-    let first = logon(Clock::new().now());
+    let first = logon(TestClock::new().now());
     peer.write_all(line(&first).as_bytes()).await.unwrap();
     phase(&mut rx, |p| p == Phase::Active).await;
     let mut peer = BufReader::new(peer);
@@ -268,7 +271,7 @@ async fn an_unencodable_application_message_is_reported_and_the_session_goes_on(
         let shared = shared(acceptor_config(), reports);
         run_connection(&shared, conn_id(), stream, outgoing, stop).await
     });
-    peer.write_all(line(&logon(Clock::new().now())).as_bytes())
+    peer.write_all(line(&logon(TestClock::new().now())).as_bytes())
         .await
         .unwrap();
     let not_sent = until(&mut rx, |r| matches!(r, Report::NotSent { .. })).await;
@@ -335,7 +338,7 @@ async fn forced_during(then: Body<Note>, wait_for: fn(&Report<Note>) -> bool) ->
     let task =
         tokio::spawn(async move { run_connection(&shared, conn_id(), stream, outgoing, stop_rx).await });
     let mut peer = BufReader::new(peer);
-    let first = logon(Clock::new().now());
+    let first = logon(TestClock::new().now());
     peer.get_mut().write_all(line(&first).as_bytes()).await.unwrap();
     let mut reply = String::new();
     peer.read_line(&mut reply).await.unwrap();

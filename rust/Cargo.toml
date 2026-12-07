@@ -13,6 +13,7 @@ license = "Apache-2.0"
 # `std` only: the default feature set would pull serde in.
 rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
 thiserror = "2"
+clock = { path = "crates/clock" }
 session = { path = "crates/session" }
 money = { path = "crates/money" }
 orders = { path = "crates/orders" }

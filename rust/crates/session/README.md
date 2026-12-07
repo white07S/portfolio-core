@@ -8,7 +8,7 @@ choose.
 The crate does no I/O and reads no clock. You feed it events, each carrying the current time,
 and it returns the next session and a list of actions: messages to send, events to record, and
 whether to disconnect. A transport for Unix sockets is in the sibling crate `session-uds`; any
-other transport can drive the machine the same way. The only dependency is the standard library.
+other transport can drive the machine the same way. The only dependency is the runtime-free `clock` crate, which owns `Timestamp`.
 
 ## Stability
 
@@ -112,7 +112,7 @@ No `unwrap`, `expect`, `panic!`, indexing or unchecked arithmetic outside tests;
 lints `unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and `arithmetic_side_effects`
 deny them (`clippy.toml` relaxes the first four in tests only). Decision code reads no clock: a
 `disallowed-methods` ban on `SystemTime::now` and `Instant::now` holds everywhere except the
-transport's clock module. `step` does not panic on any input. `unsafe` is forbidden.
+`clock` crate (and runtime deadlines in the transport). `step` does not panic on any input. `unsafe` is forbidden.
 
 ## Tests
 

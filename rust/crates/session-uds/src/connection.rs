@@ -1,5 +1,5 @@
 //! One connection: reads frames, feeds the session machine, reports its decisions, writes.
-//! Time comes from `crate::clock`.
+//! Time is supplied through `clock::Clock`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,14 +11,15 @@ use tokio::net::unix::OwnedReadHalf;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::clock::{Clock, deadline_after, until};
 use crate::codec::{self, AppCodec, MAX_LINE};
 use crate::config::TransportConfig;
 use crate::report::{ConnectionId, IoFailure, Report, Reports, StreamFailure};
+use crate::timer::{deadline_after, until};
 
 /// What every connection of one run shares.
 pub(crate) struct Shared<C: AppCodec> {
     pub(crate) codec: C,
+    pub(crate) clock: Arc<dyn clock::Clock + Send + Sync>,
     pub(crate) session: Arc<Config>,
     pub(crate) transport: TransportConfig,
     pub(crate) reports: Reports<C::Msg>,
@@ -126,7 +127,7 @@ pub(crate) async fn run_connection<C: AppCodec>(
     mut stop: watch::Receiver<bool>,
 ) -> bool {
     let report = |r: Report<C::Msg>| (shared.reports)(r);
-    let clock = Clock::new();
+    let clock = &shared.clock;
     let budget = drain_budget(shared);
     let mut session = Session::new(Arc::clone(&shared.session), clock.now());
     let (read, mut write) = stream.into_split();

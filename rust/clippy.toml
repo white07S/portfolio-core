@@ -9,12 +9,13 @@ disallowed-types = [
     { path = "f64", reason = "amounts are Decimal; a float loses digits" },
     { path = "f32", reason = "amounts are Decimal; a float loses digits" },
 ]
-# Decision code takes `now` as an argument; only the transport's clock module reads a clock.
+# Decision code takes `now` as an argument; only the clock crate reads timestamps.
+# Runtime time is reserved for transport deadlines and paused-time test clocks.
 # A task is spawned only into an owned JoinSet, so its end and its panic reach an owner.
 disallowed-methods = [
-    { path = "std::time::SystemTime::now", reason = "read time through session-uds' clock module" },
-    { path = "std::time::Instant::now", reason = "read time through session-uds' clock module" },
-    { path = "tokio::time::Instant::now", reason = "read time through session-uds' clock module" },
+    { path = "std::time::SystemTime::now", reason = "read timestamps through the clock crate; runtime time is only for transport deadlines" },
+    { path = "std::time::Instant::now", reason = "read timestamps through the clock crate; runtime time is only for transport deadlines" },
+    { path = "tokio::time::Instant::now", reason = "read timestamps through the clock crate; runtime time is only for transport deadlines" },
     { path = "tokio::spawn", reason = "spawn into an owned JoinSet that joins or aborts the task" },
     { path = "tokio::task::spawn", reason = "spawn into an owned JoinSet that joins or aborts the task" },
 ]
