@@ -122,14 +122,14 @@ impl Drop for BoundSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::directory;
+    use crate::test_support::{directory, socket_path};
 
     const PROBE: Duration = Duration::from_secs(2);
 
     #[tokio::test]
     async fn socket_lock_blocks_competitors_and_reclaims_stale_socket() {
         let dir = directory();
-        let path = dir.path().join("session.sock");
+        let path = socket_path(dir.path(), "session.sock");
         let (bound, listener) = BoundSocket::bind(path.clone(), PROBE).await.unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -153,7 +153,7 @@ mod tests {
     #[tokio::test]
     async fn refuses_unsafe_directory_regular_file_and_live_unlocked_socket() {
         let dir = directory();
-        let path = dir.path().join("session.sock");
+        let path = socket_path(dir.path(), "session.sock");
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(
             check_socket_path(&path),
