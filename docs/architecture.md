@@ -202,10 +202,13 @@ Initially there is **one pending turn**. Two state banks are allocated at start-
 and working. Before `step`, the working bank is reset from the committed bank using bounded,
 allocation-free copying, including engine and strategy state. The turn writes only the working
 bank. After commit the banks swap. Read handles cannot escape the call, so no reader sees
-uncommitted state. This costs a state copy; it makes rollback explicit without inventing a
-transaction protocol for every engine. Measure that cost with the whole-turn benchmark before
-replacing it with dirty pages or an undo log. A strategy must support bounded state copying and
-deterministic restoration to run in this kernel.
+uncommitted state. Both banks and the rollback mechanism are private to the kernel. Engines
+change state only through the write handles `node` passes them; they cannot observe which bank
+backs a handle or how a failed turn is rolled back. This costs a state copy without requiring a
+transaction protocol in every engine. After measuring that cost, the kernel can copy only the
+partitions whose write handle was taken, use an undo log or use a page overlay without changing
+any engine. Engine and strategy partitions must support bounded copying and deterministic
+restoration; the kernel alone decides when to use those operations.
 
 An ordinary refusal (for example an order failing risk) is a successful turn with a rejection
 fact. A structural failure, such as exhausting the bus or a state table, discards **all** working
@@ -270,7 +273,7 @@ an arbitrary payload escape hatch. Their initial variants are:
 | Input: timer | `TimerFired { timer_id, generation, scheduled_at }` |
 | Input: operator | halt, cancel, reconciliation request and hold-release request, each with a command id and authenticated principal tag |
 | Input: approval | decision, request id, scope, principal tag and expiry; authentication happens at the port, validity against current state in controls |
-| Input: lifecycle/fault | `Start`, `Stop`, `IngressGap`, delivery check/failure and calendar exhaustion, emitted by the runner's restricted ingress handle |
+| Input: lifecycle/fault | `Start`, `Stop`, `IngressGap` and delivery check/failure, emitted by the runner's restricted ingress handle |
 | Output: order command | place, modify or cancel, with stable command and client order ids and a deadline |
 | Output: fact to publish | data accepted/rejected, order/portfolio change, timer scheduled/cancelled, trading-state/hold change, command disposition and reconciliation result |
 | Output: notice | severity, stable code, scope and correlation ids |
@@ -331,11 +334,13 @@ processing is a fixed kernel phase, not subscriber registration that can change 
 | Portfolio | accounting facts from a successfully booked execution |
 | Every engine | a restricted hold/notice emitter, with its source fixed by construction |
 
-The bus and its unrestricted enqueue operation are private to the node. Each producer gets a
-distinct emitter exposing only its permitted methods. Proof types have private fields in the
-module that performs the check, no public constructor, `Default`, deserializer or unchecked
-conversion. The strategy callback cannot name private engine modules or obtain an emitter for
-another engine. These privacy boundaries need compile-fail tests paired with valid-path tests.
+The bus instance and access to its unrestricted enqueue operation are private to `node`.
+Each engine defines a small output trait exposing only its permitted methods; `node` implements
+it with a distinct emitter over the generic `bus` crate. Engines name neither that bus nor
+`node`'s closed message sets. Proof types have private fields and constructors in the engine
+crate that performs the check, with no public constructor, `Default`, deserializer or unchecked
+conversion. The strategy callback cannot build another engine's proof or obtain its emitter.
+These privacy boundaries need compile-fail tests paired with valid-path tests.
 In particular, an order-output variant contains an execution-owned opaque value, not a publicly
 constructible `orders::Command`. The runtime's orders port accepts a committed dispatch
 capability built only after journal confirmation and the final dispatch guard. Decoded journal
@@ -355,9 +360,12 @@ aborts the turn through its reserved fault path; it never drops the oldest messa
 ### Cache ownership and bounds
 
 The cache is the in-memory state used for decisions, not another database or a second set of
-accounting rules. It exposes borrowed read views. Its owning engine receives the sole mutable
-handle for its partition; the node privately splits those handles for one call at a time.
-There is no public general-purpose `get_mut` or clonable write handle.
+accounting rules. The `cache` crate owns the generic state banks and the split into borrowed
+read views and write handles; each engine crate owns its partition's type. `node` composes those
+partitions and is the only place that hands out write handles, one call at a time. An engine
+receives the sole mutable handle for its partition and only read views of other partitions.
+Engines have no access to the banks, commit, reset or swap operations, no general-purpose
+`get_mut` over the composed state and no clonable write handle.
 
 | Partition | Writer | Contents |
 |---|---|---|
@@ -427,9 +435,16 @@ The `journal` crate owns the storage port and durable record schema. Its operati
 
 - **Append:** expected previous end position plus one or more complete turns and their source
   delivery receipts. Atomically store records, footer, new end position, receipts and delivery
-  obligations. Return success only when durable. An identical retry at the same positions
-  returns the existing result; different contents are a conflict. The expected-end comparison
-  and exclusive stream ownership prevent two writers from committing divergent histories.
+  obligations. Return success only when durable. The outcomes distinguish a newly committed
+  append, an identical retry at the same positions (return the existing commit result), and
+  **already recorded**: an identical source receipt from an earlier turn, even when submitted
+  at a new position. For already recorded, return the original result for acknowledgement;
+  append nothing, install no candidate state and emit nothing again. Check receipt identity
+  before treating that redelivery as a position conflict. Different contents at an occupied
+  position or for an existing receipt are a conflict. The expected-end comparison and exclusive
+  stream ownership prevent two writers from committing divergent histories. A batch containing
+  an already-recorded receipt installs none of its candidates; the caller acknowledges the
+  original result and restages the remaining inputs from committed state.
 - **Read from a position:** return bounded pages in ascending sequence order, with complete
   framing and the committed end position; never expose a partial turn as committed. This also
   resolves an unknown append result. Gaps or conflicting records stop recovery.
@@ -447,6 +462,7 @@ stays open across publication or a venue call. The same port has an in-memory im
 for contract tests; it models commit visibility and unknown outcomes, not physical durability.
 A future local store must sync the complete frame before acknowledging it. Snapshots accelerate
 restore but do not authorise deletion of an input, pending delivery or required audit history.
+The snapshot operation belongs to the first storage port; taking snapshots is optional at first.
 The initial implementation does not compact the journal.
 
 **Reuse of `outbox`.** The journal output is the logical outbox record; it is never independently
@@ -532,9 +548,11 @@ turn. A deployment supplies versioned sessions, holidays, breaks and early close
 local time and daylight-saving ambiguity before loading. Persist the resolved intervals and
 their version in the manifest so replay uses the same calendar. Intervals must be ordered,
 non-overlapping within a session stream and within coverage. Outside coverage is **unknown**,
-not open or closed: controls requests a halt. A boundary timer reports coverage exhaustion even
-when no market data arrives. Calendar replacement initially requires a halted restart and an
-explicit manifest migration.
+not open or closed: controls asks for the halt and applies it through its hold transition.
+The kernel arms a timer at the end of each calendar's coverage. Its `TimerFired` turn is the
+journalled input that reports coverage exhaustion, even when no market data arrives; there is
+no separate runner-generated calendar-exhaustion input. Calendar replacement initially requires
+a halted restart and an explicit manifest migration.
 
 Replay uses the same `step`, bus and bounded state; it feeds only recorded inputs with their
 recorded times. It compares every regenerated output, its order, identity and disposition with
@@ -573,22 +591,48 @@ A panic is a process failure requiring restore, not a recoverable coded rejectio
 
 ### Crates and migration
 
-Keep bus, cache, timers, messages and the engine-chain wiring as modules of a new pure **`node`**
-crate. Their shared privacy boundary keeps proof constructors and write handles unforgeable
-without a cycle of message and engine crates. Engine modules own their proofs and partitions;
-their algorithms are outside this issue. Extracting a module into a crate later requires a real
-consumer or dependency boundary, not a second implementation of its rules.
+The pure kernel and engines have three layers, with dependencies pointing down:
 
-**`journal`** is a separate crate for the versioned schema and storage/delivery ports, shared by
-the runner, replay tools and stores. It may encode/decode outside the turn but performs no I/O.
+1. **Components:** `bus` owns the fixed-capacity cursor queue and frozen subscription sets,
+   generic over its message type. `cache` owns state banks and the split of read and write
+   handles, generic over the state it holds. `timers` owns the heap, generations and calendars,
+   beside `clock`. `journal` owns the versioned durable schema and storage/delivery ports used
+   by the runner, replay tools and stores. None depends on `node` or an engine crate. These
+   separate crates keep composition and trading policy out of reusable kernel mechanisms.
+2. **Engines, added later:** `data-engine`, `strategy-engine`, `risk-engine`, `controls-engine`,
+   `execution-engine` and `portfolio-engine`. Each owns its state partition type and any proof
+   it produces, with a private constructor. An engine is synchronous functions over its
+   partition's write handle, read views, an input and the supplied time. It emits through a
+   small output trait defined in that same engine crate. It names neither `bus` nor the closed
+   message sets in `node`. A downstream engine may depend on the upstream engine's proof type;
+   the upstream engine never depends on its consumer. Existing `orders` and `portfolio` remain
+   the owners of order lifecycle, execution deduplication and accounting rules.
+3. **Composition:** `node` defines the closed message sets from engine-owned types, composes
+   state from their partitions, implements each output trait over the bus, and wires the chain
+   and both barriers. It alone hands out write handles. It also maps engine values to the
+   journal's durable records and back to validated replay inputs outside `step`; the lower
+   `journal` crate does not import `node` to encode its enums or reconstruct proofs.
+
+A proof can be built only inside its owning engine crate after its checks; `node` can wrap and
+route it but cannot forge it. A write handle remains exclusive because an engine receives only
+what `node` passes it, with Rust's borrow rules preventing overlapping writes. Owning a
+partition's type gives an engine no access to the node's stored instance or other partitions.
+Neither guarantee requires public proof constructors or an upward dependency. Until real
+engines exist, small test engines in `node`'s tests exercise these contracts; no placeholder
+production engine crates are needed. Their algorithms remain separate design work.
+
+`journal` may encode/decode outside the turn but performs no I/O. Its durable records contain
+plain data, never engine capabilities; its versioned snapshot blob holds the composed state.
 **`node-runtime`** drives admission, clocks, commits and delivery through ports; it contains no
 trading decisions. **`journal-postgres`** implements the journal with SQL and reuses the existing
 outbox and planned inbox. A user's binary is the composition root that constructs adapters and
 hands them to the runner; strategies receive only the node's restricted context.
 
 The dependency sketch below extends the Base types sketch without changing those contracts.
-Arrows point to dependencies; the rows list direct project dependencies, not every third-party
-library. Bus/cache/timer modules introduce no additional crates.
+Arrows point to dependencies; the rows list project dependencies, not third-party libraries.
+The engine rows show the required kernel and proof/input dependencies; direct imports of other
+base value crates are fixed with each engine's signatures. No engine receives another engine's
+mutable state. Engines and all four component crates remain free of I/O and async runtimes.
 
 ```text
   market-data      -> ids, money, clock
@@ -601,8 +645,22 @@ library. Bus/cache/timer modules introduce no additional crates.
   outbox           -> contracts                      [Postgres / broker]
   inbox            -> contracts                      [planned, #10]
 
-  node             -> clock, ids, money, market-data, instruments, orders, portfolio
-  journal          -> node                           [schema and ports, no I/O]
+  bus              -> (no project dependencies)      [generic messages]
+  cache            -> (no project dependencies)      [generic state]
+  timers           -> clock, ids                    [heap and calendars]
+  journal          -> clock, ids, money, market-data, orders [durable data, no I/O]
+
+  data-engine      -> cache, clock, market-data, instruments [later]
+  strategy-engine  -> cache, clock, market-data, orders      [later]
+  risk-engine      -> cache, clock, strategy-engine, orders  [later]
+  controls-engine  -> cache, clock, risk-engine              [later]
+  execution-engine -> cache, clock, controls-engine, orders [later]
+  portfolio-engine -> cache, clock, portfolio, orders       [later]
+
+  node             -> bus, cache, timers, journal, clock, ids, money,
+                      market-data, instruments, orders, portfolio,
+                      data-engine, strategy-engine, risk-engine,
+                      controls-engine, execution-engine, portfolio-engine [as added]
   node-runtime     -> node, journal, clock            [runner, runtime allowed]
   journal-postgres -> journal, contracts, outbox, inbox [storage adapter]
   application      -> node-runtime, journal-postgres, chosen edge adapters
@@ -611,14 +669,17 @@ library. Bus/cache/timer modules introduce no additional crates.
 The existing `orders -> contracts` edge brings serialization into the graph today. It does not
 permit calling a codec in a turn: allocation tests and API review still apply. The pure node
 must never depend on `node-runtime`, `outbox`, `inbox` or a store. Dependency-policy entries must
-classify every new crate and enforce that direction. This is one durable state owner (with
+classify every new crate and enforce that direction, including no component-to-engine/node
+edge and no engine-to-bus/node edge. This is one durable state owner (with
 transactional delivery to external peers), not a distributed engine or shared mutable cache.
 
 | Existing code | Migration for users building from main |
 |---|---|
-| `clock`, `market-data`, `ids`, `money` | Reuse values and clocks unchanged; add kernel types in `node`, not alternate timestamps or ids |
+| `clock`, `market-data`, `ids`, `money` | Reuse values and clocks unchanged; put timer types in `timers`, durable record positions in `journal`, and closed message sets in `node` |
+| New kernel components | Create independent `bus`, `cache`, `timers` and `journal` crates; `node` composes their mechanisms and owns access to their live instances |
+| Later engine crates | Own their partitions, proofs and output traits; `node` adapts their outputs and supplies exclusive write handles, initially exercised with test engines |
 | `instruments::InstrumentSet` | Reuse immutable definitions; add a startup revision catalogue only when the node needs revision selection |
-| `orders::Order`, `ExecutionLedger`, `NewExecution::apply` | Keep lifecycle and the sole execution deduplication/booking path; complete fixed-size scope and preallocated storage work before using it in a turn |
+| `orders::Order`, `ExecutionLedger`, `NewExecution::apply` | Reuse the existing fixed-size execution scope, preallocated ledger storage and sole deduplication/booking path inside the execution engine's partition; add bounded state-copy support when integrated |
 | `portfolio::Book` | Preserve accounting rules and `FillBook`; replace growing storage with bounded startup storage and add allocation-free state copying/preflight, documenting API changes when implemented |
 | `contracts` | Keep external envelopes at the edge; add versioned journal export events when needed, never pass their strings through the bus |
 | `outbox` | Keep `insert`, `Relay` and existing users; add journal projections in the storage transaction, not a new relay or a second history |
@@ -626,16 +687,20 @@ transactional delivery to external peers), not a distributed engine or shared mu
 
 No released API or storage schema changes in this documentation change. New migrations are
 additive and versioned; any later break in a public interface requires its own migration note.
-The open fixed-size ledger work in [#50](https://github.com/white07S/portfolio-core/pull/50) and
-decision-rule checks in [#48](https://github.com/white07S/portfolio-core/pull/48) should be reused,
-not reimplemented. Neither currently proves a whole node turn is allocation-free.
+The kernel reuses the fixed-size execution scope, preallocated ledger storage and decision-rule
+checks rather than reimplementing them. Those checks must extend to the new crate boundaries;
+they do not yet prove a whole node turn is allocation-free.
 
 ### Open kernel questions
 
 The first implementation choices above stand while these extensions remain unresolved:
 
-- Which measured state sizes justify replacing the two banks with an undo log or page overlay?
-  The first whole-turn benchmark must report state-copy cost separately.
+- Which measured state sizes justify copying only partitions whose write handles were taken,
+  or replacing the two banks with an undo log or page overlay? The first whole-turn benchmark
+  must report state-copy cost separately; engines remain unaware of the rollback mechanism.
+- Could a fast profile record the input durably first and then run the turn against one state?
+  This alternative needs a separate recovery and output-commit contract before adoption; the
+  initial implementation retains atomic complete-turn append and private state banks.
 - What binary encoding and local-disk store, if any, improve the measured bottleneck? The port
   contract is fixed; a custom file format needs a separate crash-recovery design.
 - How should a live node load new instrument definitions, calendars or configuration without
@@ -650,25 +715,37 @@ The first implementation choices above stand while these extensions remain unres
 These are proposed issue scopes, each intended for one pull request; they are not filed issues.
 They name kernel support and contract tests, not the risk/controls/execution algorithms.
 
-| Slice | Depends on | One-PR completion criterion |
-|---|---|---|
-| N1: node message and error vocabulary | base types, fixed-size ledger scope | Closed inputs/outputs, sequence types and fixed-size code mapping; size and overflow tests |
-| N2: bus and producer authority | N1 | Cursor queue, frozen subscription table, restricted emitters and proof ownership skeleton; order/overflow and compile-fail tests |
-| N3: bounded portfolio storage | existing portfolio | Capacity configuration, preflight and reusable state copying; existing accounting tests plus allocation/capacity refusal tests |
-| N4: cache partitions and state banks | N1, N3 | Private write-handle split, complete bounded copy/restore contract; isolation and full-capacity tests with small test engines |
-| N5: timers and calendars | N1 | Heap/generations, UTC interval validation, deterministic scheduler and coverage tests; no calendar provider |
-| N6: pure turn and fault path | N2, N4, N5 | One input through test engines, barriers, rollback and reserved halt outputs; zero-allocation and determinism tests |
-| N7: journal schema and storage contract | N1, N4 | Versioned frame/manifest/snapshot codec, port and in-memory fake; malformed/version/atomic append and identical-retry tests |
-| N8: runner commit/lifecycle | N6, N7 | One pending turn, backpressure, unknown-commit resolution, start halted and bounded shutdown against fake ports |
-| N9: Postgres append/read/snapshot | N7 | Durable transaction, exclusive writer and expected-end check; competing-writer and reopen tests, no publication yet |
-| N10: durable delivery projection | N9, existing outbox | Same-transaction projection, one publisher, stable ids and independent destination progress; publish/mark crash tests |
-| N11: inbox admission bridge | N8, N9, #10 | Receipt and journal append in one transaction, post-commit acknowledgement, poison parking/fault bridge; redelivery/conflict tests |
-| N12: replay and snapshot equivalence | N8 | Recorded-input driver, output/state comparison and the trace above; no live adapters |
-| N13: dispatch boundary | N8, N10, engine permission interfaces | Current-state dispatch check, stale/unknown-command dispositions and id-preserving recovery against a fake orders port |
-| N14: whole-turn checks | N6, N12, existing decision-rule CI | Extend allocation, dependency and instruction-count checks to the node, including failure paths and state-copy cost |
+| Slice | Crate created or changed | Depends on | One-PR completion criterion |
+|---|---|---|---|
+| N1: generic bus | Create `bus` | none | Fixed-capacity cursor queue and frozen subscription sets over a message parameter; breadth-first order, overflow and allocation tests |
+| N2: generic state banks | Create `cache` | none | Bounded copy/restore and borrowed read/write handle split over a state parameter; isolation and full-capacity tests |
+| N3: bounded accounting storage | Change `portfolio` | existing accounting | Capacity/preflight rules and allocation-free copy into reserved storage; preserve accounting tests and test capacity refusal |
+| N4: ledger state copying | Change `orders` | existing fixed-size scope and ledger | Copy/restore into reserved storage without changing deduplication semantics; allocation and horizon tests |
+| N5: timer heap | Create `timers` | `clock` | Bounded heap, generations and suspension; deadline, cancellation, overflow and equal-time order tests |
+| N6: calendars | Change `timers` | N5 | Validated UTC intervals, coverage and boundary lookup; gap/coverage tests, no calendar provider |
+| N7: durable record schema | Create `journal` | base types | Sequence types and versioned turn/manifest/snapshot records and codec; bounds, malformed-field and version tests |
+| N8: storage port contract | Change `journal` | N7 | Append/read/snapshot/progress ports and in-memory fake; atomic visibility, identical retry, already-recorded receipt, conflict and unknown-outcome tests |
+| N9: node vocabulary and composition | Create `node` | N1, N2, N5, N7 | Closed messages, fixed-size errors, state composition and engine output adapters; size tests and test-engine proof/write-handle compile-fail tests |
+| N10: ordinary turn and barriers | Change `node` | N9 | Synchronous chain and both controls barriers through test engines; deterministic order and zero-allocation tests |
+| N11: rollback and fault reserve | Change `node` | N10, N3, N4 | Bounded partitions, private bank reset, reserved hold outputs and timer suspension; full-capacity and failed-fill rollback tests |
+| N12: scheduling and coverage | Change `node` | N6, N11 | Timer selection, burst bound and coverage-end timers; journalled firing and halt tests with no market-data arrivals |
+| N13: record and snapshot conversion | Change `node` | N7, N12 | Convert composed logical state and messages to durable records outside the turn; validate restore data without deserializing proofs |
+| N14: commit runner | Create `node-runtime` | N8, N13 | One pending turn, bounded ingress, post-commit install/release and unknown-commit resolution against fake ports; already-recorded receipts install nothing |
+| N15: replay equivalence | Change `node-runtime` | N14 | Recorded-input driver and output/state comparison from genesis and a mid-trace snapshot; deterministic trace and mismatch tests |
+| N16: lifecycle | Change `node-runtime` | N15 | Restore, start halted and bounded shutdown; backpressure/gap latch, clock recovery and optional snapshot tests |
+| N17: Postgres append/read | Create `journal-postgres` | N8, planned `inbox` receipt API | Durable atomic append/receipt transaction, exclusive writer and expected-end check; retry/redelivery/conflict, competing-writer and reopen tests; delivery disabled |
+| N18: Postgres snapshots | Change `journal-postgres` | N17 | Snapshot operations of the first storage port; atomic publication, invalid-snapshot and failed-write recovery tests |
+| N19: delivery projection | Change `journal-postgres` | N17, existing `outbox` | Same-transaction projection, stable ids and independent progress; publish/mark crash tests with fake destinations |
+| N20: inbox admission bridge | Change `node-runtime`, `journal-postgres` | N16, N17, planned `inbox` | Receipt-to-turn integration, acknowledgement of the original duplicate result, poison parking/fault bridge; redelivery/conflict tests |
+| N21: dispatch boundary | Change `node-runtime` | N16, N19, engine permission interfaces | Current-state dispatch guard, stale/unknown dispositions and id-preserving recovery against a fake orders port |
+| N22: whole-turn checks | Change `node`, `node-runtime` test/benchmark targets | N11, N15, existing decision-rule checks | Extend allocation, dependency and instruction-count checks across kernel crates, including failure paths and separate state-copy cost |
 
-N2 and N6 use minimal test engines until engine implementations exist. Storage implementation
-N9 must not enable external delivery before N10/N13 and the relevant engine gates are in place.
+Small test engines in `node`'s tests stand in for the later engine crates throughout these
+slices. N9 tests their private proofs and restricted output traits without adding production
+engine algorithms. N17/N18 complete the first storage port, including snapshots, whose use
+remains optional. Storage must not enable external delivery before N19's delivery projection,
+N21's dispatch boundary and the relevant production engine gates are in place. Earlier runner
+and storage slices exercise release only against fakes.
 Each slice updates configuration documentation and public migration notes for the API it adds.
 
 ## The data port
@@ -719,7 +796,7 @@ There is no node, bus, cache, journal or engine chain yet.
    ([#21](https://github.com/white07S/portfolio-core/issues/21)), the connector link, a Postgres
    store, notice and approval adapters, and an audit log.
 
-Later, behind the same ports: a ring-buffer bus, a local-disk journal with snapshots, pinned
+Later, behind the same ports: a ring-buffer bus, a local-disk journal, pinned
 threads, a binary wire format, FIX feeds and order entry, and a matching engine with queue
 position and latency.
 
