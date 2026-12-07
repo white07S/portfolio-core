@@ -120,6 +120,9 @@ two ticks of the stop, unless a report callback blocks.
 
 ### Security boundary
 
+Callers choose the socket path; its full length, including a trailing NUL, must fit the
+platform's Unix socket address (108 bytes on Linux, 104 on macOS).
+
 The socket's directory must be a real directory owned by the effective uid with mode 0700; the
 socket is created 0600. Both ends check that the peer process runs as the same uid. Only the
 acceptor checks the directory: the initiator trusts whatever answers at the path, as long as its

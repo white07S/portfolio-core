@@ -18,7 +18,7 @@ use crate::codec;
 use crate::connection::drain_budget;
 use crate::test_support::{
     CLIENT, HB, Note, Notes, SERVER, acceptor_config, directory, id, initiator_config, phase, reports,
-    shared, until,
+    shared, socket_path, until,
 };
 
 impl Incoming for mpsc::Receiver<io::Result<UnixStream>> {
@@ -111,7 +111,7 @@ fn app(r: &Report<Note>) -> Option<Note> {
 #[tokio::test(start_paused = true)]
 async fn both_ends_exchange_messages_log_out_and_reconnect() {
     let dir = directory();
-    let path = dir.path().join("session.sock");
+    let path = socket_path(dir.path(), "session.sock");
     let transport = TransportConfig::default();
 
     let (_to_client, server_out) = watch::channel(Some(Note::Level(1)));
@@ -214,7 +214,7 @@ async fn both_ends_exchange_messages_log_out_and_reconnect() {
 #[tokio::test(start_paused = true)]
 async fn the_acceptor_turns_away_connections_over_its_limit_and_drains_on_stop() {
     let dir = directory();
-    let path = dir.path().join("session.sock");
+    let path = socket_path(dir.path(), "session.sock");
     let transport = TransportConfig::default().with_max_connections(2).unwrap();
     let (_out, outgoing) = watch::channel(None);
     let (stop, stop_rx) = watch::channel(false);
@@ -266,7 +266,7 @@ async fn the_acceptor_turns_away_connections_over_its_limit_and_drains_on_stop()
 #[tokio::test(start_paused = true)]
 async fn a_panicking_connection_drains_the_others_and_is_returned() {
     let dir = directory();
-    let path = dir.path().join("session.sock");
+    let path = socket_path(dir.path(), "session.sock");
     let (_out, outgoing) = watch::channel(None);
     let (_stop, stop) = watch::channel(false);
     let (tx, mut rx) = mpsc::channel(256);
@@ -340,7 +340,7 @@ async fn temporary_accept_errors_back_off_and_a_fatal_one_drains_every_connectio
 #[tokio::test(start_paused = true)]
 async fn failed_connects_are_reported_with_a_bounded_backoff_until_stopped() {
     let dir = directory();
-    let path = dir.path().join("absent.sock");
+    let path = socket_path(dir.path(), "absent.sock");
     let (_out, outgoing) = watch::channel(None);
     let (stop, stop_rx) = watch::channel(false);
     let (reports, mut rx) = reports();
@@ -366,7 +366,7 @@ async fn failed_connects_are_reported_with_a_bounded_backoff_until_stopped() {
 #[tokio::test]
 async fn each_end_refuses_the_other_ends_configuration() {
     let dir = directory();
-    let path = dir.path().join("session.sock");
+    let path = socket_path(dir.path(), "session.sock");
     let (_out, outgoing) = watch::channel(None);
     let (_stop, stop) = watch::channel(false);
     let (reports, _rx) = reports();
@@ -607,7 +607,7 @@ async fn an_acceptor_with_a_non_default_interval_declares_a_silent_peer_dead_aft
     };
     let session = Config::new(id(SERVER), role, session::Timeouts::default()).unwrap();
     let dir = directory();
-    let path = dir.path().join("session.sock");
+    let path = socket_path(dir.path(), "session.sock");
     let (_out, outgoing) = watch::channel(None);
     let (stop, stop_rx) = watch::channel(false);
     let (reports, mut rx) = reports();

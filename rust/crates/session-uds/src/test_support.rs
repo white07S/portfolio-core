@@ -2,6 +2,7 @@
 //! capture.
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,9 +24,24 @@ pub(crate) fn id(raw: &str) -> CompId {
 }
 
 pub(crate) fn directory() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    // TMPDIR may be longer than a Unix socket address can hold.
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     dir
+}
+
+// Leave room for the trailing NUL in macOS's 104-byte sun_path, also fitting Linux's 108.
+const MAX_SOCKET_PATH_BYTES: usize = 103;
+
+pub(crate) fn socket_path(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    let len = path.as_os_str().len();
+    assert!(
+        len <= MAX_SOCKET_PATH_BYTES,
+        "test socket path exceeds the {MAX_SOCKET_PATH_BYTES}-byte limit: {} ({len} bytes)",
+        path.display()
+    );
+    path
 }
 
 pub(crate) fn initiator_config() -> Config {
@@ -162,4 +178,79 @@ pub(crate) async fn phase(rx: &mut mpsc::Receiver<Report<Note>>, want: fn(Phase)
         |r| matches!(r, Report::Session { event: Delivered::StateChanged { to, .. }, .. } if want(*to)),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+    use std::process::Command;
+
+    use super::*;
+
+    #[test]
+    fn socket_directories_are_short_unique_and_removed() {
+        let first = directory();
+        let second = directory();
+        assert_ne!(first.path(), second.path());
+        assert_eq!(first.path().parent(), Some(Path::new("/tmp")));
+        assert_eq!(
+            std::fs::metadata(first.path()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let path = socket_path(first.path(), "session.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let dir_path = first.path().to_owned();
+        drop(listener);
+        drop(first);
+        assert!(!path.exists());
+        assert!(!dir_path.exists());
+        assert!(second.path().exists());
+    }
+
+    #[test]
+    fn sockets_ignore_long_tmpdir() {
+        let parent = directory();
+        let tmpdir = parent.path().join("long".repeat(32));
+        std::fs::create_dir(&tmpdir).unwrap();
+        assert!(tmpdir.as_os_str().len() > 108);
+        // Set the environment only for a child; other tests run concurrently in this process.
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_support::tests::socket_directories_are_short_unique_and_removed",
+            ])
+            .env("TMPDIR", &tmpdir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "socket fixture failed with a long TMPDIR:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn socket_path_accepts_the_portable_byte_limit() {
+        let path = socket_path(Path::new("/tmp"), &"a".repeat(98));
+        assert_eq!(path.as_os_str().len(), MAX_SOCKET_PATH_BYTES);
+    }
+
+    #[test]
+    fn socket_path_reports_overlong_paths_in_bytes() {
+        // Both names cross the byte limit; the second is below it in character count.
+        for name in ["a".repeat(99), "é".repeat(50)] {
+            let path = Path::new("/tmp").join(&name);
+            let panic = std::panic::catch_unwind(|| socket_path(Path::new("/tmp"), &name)).unwrap_err();
+            let message = panic.downcast_ref::<String>().unwrap();
+            assert_eq!(
+                message,
+                &format!(
+                    "test socket path exceeds the 103-byte limit: {} ({} bytes)",
+                    path.display(),
+                    path.as_os_str().len()
+                )
+            );
+        }
+    }
 }
