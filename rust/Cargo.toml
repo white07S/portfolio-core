@@ -16,6 +16,7 @@ thiserror = "2"
 clock = { path = "crates/clock" }
 session = { path = "crates/session" }
 money = { path = "crates/money" }
+instruments = { path = "crates/instruments" }
 ids = { path = "crates/ids" }
 orders = { path = "crates/orders" }
 contracts = { path = "crates/contracts" }

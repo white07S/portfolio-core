@@ -9,7 +9,8 @@ quantity: partial fills, late fills after cancellation and overfills all count i
 
 ```rust
 use contracts::{ClientOrderId, ExecutionId, OrderSide};
-use money::{Currency, InstrumentSpec, PriceSign};
+use instruments::{InstrumentSpec, PriceSign};
+use money::{Currency};
 use orders::Fill;
 use ids::InstrumentId;
 use portfolio::{ApplyOutcome, Balance, Book, Execution, Scope};

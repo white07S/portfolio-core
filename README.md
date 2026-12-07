@@ -7,8 +7,9 @@ adapters and configuration.
 
 The node is being built. What you can use today are its first building blocks:
 
-- `money`: prices, quantities and amounts as exact decimal types, with the venue's tick, lot and
-  minimum-notional rules;
+- `money`: exact fixed-point prices and quantities, decimal cash, and checked arithmetic;
+- `instruments`: venue tick, lot and minimum-notional rules, plus the immutable startup set
+  ([API and examples](rust/crates/instruments/README.md));
 - `clock`: nanosecond UTC timestamps and real or simulated clocks without an async runtime
   ([API and examples](rust/crates/clock/README.md));
 - `session`: a FIX-style session (logon, heartbeats, sequence and sending-time checks, logout)
@@ -32,18 +33,18 @@ programs comes in through constructors, configuration and interfaces.
 
 ## Quick start
 
-The crates are not on crates.io. Depend on them from this repository at a release tag, next to
-`rust_decimal`:
+The crates are not on crates.io. The example uses the unreleased fixed-point and instruments
+APIs. Pin all crates to the same commit containing them: replace `<commit>` with its full hash.
 
 ```toml
 [dependencies]
-money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.1.0" }
-session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.1.0" }
+money = { git = "https://github.com/white07S/portfolio-core", rev = "<commit>" }
+instruments = { git = "https://github.com/white07S/portfolio-core", rev = "<commit>" }
+session = { git = "https://github.com/white07S/portfolio-core", rev = "<commit>" }
 rust_decimal = "1.43"
 ```
 
-The example below uses the unreleased fixed-point API. To run it before the next release,
-replace `tag` above with a pinned `rev` containing that API. For `v0.1.0`, use the
+For the released API, pin `money` and `session` with `tag = "v0.1.0"` and use the
 [README at that tag](https://github.com/white07S/portfolio-core/blob/v0.1.0/README.md);
 the [migration table](CHANGELOG.md#price-and-quantity-migration-from-v010) lists the API changes.
 
@@ -52,7 +53,8 @@ Price an order and start a session:
 ```rust
 use std::sync::Arc;
 
-use money::{Currency, InstrumentSpec, Money, PriceSign, Rounding, notional};
+use instruments::{InstrumentSpec, PriceSign};
+use money::{Currency, Money, Rounding, notional};
 use rust_decimal::Decimal;
 use session::{
     Action, CompId, Config, Event, Heartbeat, Role, Session, Timeouts, Timestamp, step,
@@ -105,7 +107,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-The examples in this README run as doc-tests of the `money` crate.
+The examples in this README run as doc-tests of the `instruments` crate.
 
 ## How it works
 
@@ -121,7 +123,8 @@ None of that chain is released yet. The building blocks fit into a program of yo
 
 ```text
   your program
-  ├── money          values: Price, Quantity, Size, Notional, Money, InstrumentSpec, TickTable
+  ├── money          values: Price, Quantity, Size, Notional, Money
+  ├── instruments    rules: InstrumentSpec, TickTable; InstrumentSet loaded at startup
   ├── clock          time: Timestamp, Clock, RealClock, SimulatedClock
   ├── venue-access   access: ReadOnly by default; check the venue before constructing operations
   └── session        decisions: (session, event with the time) -> (session, actions)
@@ -130,19 +133,24 @@ None of that chain is released yet. The building blocks fit into a program of yo
 ```
 
 **money.** `Price`, `Quantity` and `Size` are fixed-point counts of 10⁻⁹; `Notional` is a
-128-bit count of 10⁻¹⁸. `Money` and cash use `rust_decimal::Decimal`. No float holds an amount (clippy denies `f32` and `f64` in the workspace). A `Currency` is a code
-and a scale chosen by the program; `Money` carries its currency, and adding two currencies is an
-error. An `InstrumentSpec` holds the tick, the lot, the minimum notional, the settlement currency
-and whether prices may be zero or negative; `TickTable` holds a tiered price grid. Arithmetic is
-exact: a result that would need rounding is refused with a `MoneyError`. Rounding happens only
-at `InstrumentSpec::round_price`, `TickTable::round` and `Money::settle`, and each takes a `Rounding`
-mode, so the direction is written where the decision is made. Keep totals unrounded and settle
-once. Construct grid-checked values with `spec.price(decimal)` and `spec.quantity(decimal)`;
-`Price::from_decimal` and `Quantity::from_decimal` check representation only. Prices range from
-−9 223 372 036.854775807 to +9 223 372 036.854775807; quantities are strictly positive and
-`Size` allows zero. Conversion refuses excess precision or range without rounding.
+128-bit count of 10⁻¹⁸. `Money` and cash use `rust_decimal::Decimal`. No float holds an amount
+(clippy denies `f32` and `f64` in the workspace). A `Currency` is a code and a scale chosen by
+the program; `Money` carries its currency, and adding two currencies is an error. Arithmetic
+is exact: a result that would need rounding is refused with a `MoneyError`. Explicit rounding
+uses `round_to_step` or `Money::settle`, each with a `Rounding` mode. Keep totals unrounded and
+settle once. `Price::from_decimal` and `Quantity::from_decimal` check representation only.
+Prices range from −9 223 372 036.854775807 to +9 223 372 036.854775807; quantities are strictly
+positive and `Size` allows zero. Conversion refuses excess precision or range without rounding.
 `notional(price, quantity)` is infallible; call its fallible `to_decimal()` at the cash or
 settlement boundary. All four value types convert to decimal text without trailing zeros.
+
+**instruments.** `InstrumentSpec` holds the tick, lot, minimum notional, settlement currency and
+price-sign rule. Construct grid-checked values with `spec.price(decimal)` and
+`spec.quantity(decimal)`; `TickTable` holds an independent tiered price grid. `spec.round_price`
+and `TickTable::round` require an explicit `Rounding` mode. `Instrument` groups an id and these
+rules; `InstrumentSet` loads them at startup, refuses duplicate ids and returns borrowed entries
+without allocating. `InstrumentError` owns rule failures and wraps numeric errors as
+`Value(MoneyError)`.
 
 **session.** The state machine does no I/O and reads no clock. Every `Event` carries the current
 time, and `step` returns the next session and a list of `Action`s: messages to send, events to
@@ -203,8 +211,10 @@ route-construction examples. The type does not itself enforce the application's 
 The socket path, the `session` configuration and the application's codec go in an `Endpoint`.
 
 **money** has no settings: the program supplies its currencies (`Currency::new(code, scale)`:
-1 to 8 upper-case ASCII letters or digits, scale at most 18), each instrument's
-`InstrumentSpec`, and tiered grids as `TickTable::new` pairs or `TickTable::parse` text
+1 to 8 upper-case ASCII letters or digits, scale at most 18).
+
+**instruments** takes each instrument's rules through `InstrumentSpec`, and tiered grids as
+`TickTable::new` pairs or `TickTable::parse` text
 (`0:0.001;2:0.002;20:0.01`, at most `TickTable::MAX_STEPS` = 64 steps). Tick and lot
 increments and tier edges must fit the price/quantity range with at most nine decimal places
 (trailing zeros do not count).
@@ -212,7 +222,7 @@ increments and tier edges must fit the price/quantity range with at most nine de
 ## Deployment
 
 These are libraries: there is nothing to deploy. A program depends on them at a pinned release,
-by tag as in the quick start or by `rev`, and commits its `Cargo.lock`. The minimum supported
+by release tag or by `rev` as in the quick start, and commits its `Cargo.lock`. The minimum supported
 Rust version is 1.97 (edition 2024); `rust/rust-toolchain.toml` pins the toolchain this
 repository is built and tested with. `session-uds` needs a Unix platform and Tokio.
 

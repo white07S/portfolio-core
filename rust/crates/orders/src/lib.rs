@@ -25,7 +25,8 @@
 //!
 //! ```
 //! use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-//! use money::{Currency, InstrumentSpec, PriceSign};
+//! use instruments::{InstrumentSpec, PriceSign};
+//! use money::{Currency};
 //! use orders::{Applied, Fill, Order, OrderEvent, PlaceOrder, Status};
 //! use rust_decimal::Decimal;
 //!

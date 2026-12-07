@@ -9,7 +9,8 @@
 
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use ids::InstrumentId;
-use money::{Currency, InstrumentSpec, MoneyError, PriceSign};
+use instruments::{InstrumentSpec, PriceSign};
+use money::{Currency, MoneyError};
 use orders::{Fill, Order, OrderEvent, PlaceOrder, Status};
 use portfolio::{
     ApplyError, ApplyOutcome, Balance, Book, Difference, Execution, ForeignPolicy, Reconciliation, Report,

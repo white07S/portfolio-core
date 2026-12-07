@@ -180,8 +180,10 @@ impl Notional {
         self.0.checked_sub(other.0).map(Self).ok_or(MoneyError::Overflow)
     }
 
-    /// Compare the magnitude to a nonnegative floor without converting the full notional.
-    pub(crate) fn abs_below(self, minimum: Decimal) -> bool {
+    /// Whether the magnitude is strictly below `minimum`, without converting the full
+    /// notional to `Decimal`. Zero and negative minima always return false.
+    #[must_use]
+    pub fn abs_below(self, minimum: Decimal) -> bool {
         const SCALE: i128 = 1_000_000_000_000_000_000;
         // Splitting first bounds each part below 96 bits and makes abs safe, even for i128::MIN.
         let whole = Decimal::from_i128_with_scale((self.0 / SCALE).abs(), 0);

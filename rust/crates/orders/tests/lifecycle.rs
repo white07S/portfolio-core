@@ -8,7 +8,8 @@
 //! The order lifecycle through its public API, with invented instruments and ids.
 
 use contracts::{ClientOrderId, CommandId, Event, ExecutionId, OrderSide};
-use money::{Currency, InstrumentSpec, Price, PriceSign, Quantity, Size};
+use instruments::{InstrumentSpec, PriceSign};
+use money::{Currency, Price, Quantity, Size};
 use orders::{
     Applied, CancelOrder, Command, EmptyModify, Fill, InvalidReason, ModifyOrder, Order, OrderEvent,
     PlaceOrder, Status, WireError, replay,
@@ -502,7 +503,7 @@ fn wire_amounts_are_exact_and_written_without_trailing_zeros() {
                     error,
                     WireError::Amount {
                         field,
-                        source: source.clone()
+                        source: instruments::InstrumentError::Value(source.clone())
                     }
                 ),
                 None => assert_eq!(

@@ -6,7 +6,8 @@ use contracts::{
     ClientOrderId, Event, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified,
     OrderModify, OrderPlace, OrderRejected,
 };
-use money::{InstrumentSpec, MoneyError, Price, Quantity};
+use instruments::{InstrumentError, InstrumentSpec};
+use money::{Price, Quantity};
 use rust_decimal::Decimal;
 
 use crate::command::{CancelOrder, Command, EmptyModify, ModifyOrder, PlaceOrder};
@@ -24,7 +25,7 @@ pub enum WireError {
     Amount {
         field: &'static str,
         #[source]
-        source: MoneyError,
+        source: InstrumentError,
     },
     #[error(transparent)]
     EmptyModify(#[from] EmptyModify),

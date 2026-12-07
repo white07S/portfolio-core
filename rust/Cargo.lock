@@ -797,6 +797,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "instruments"
+version = "0.1.0"
+dependencies = [
+ "ids",
+ "money",
+ "rust_decimal",
+ "session",
+ "thiserror",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -890,7 +901,6 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "rust_decimal",
- "session",
  "thiserror",
 ]
 
@@ -950,6 +960,7 @@ name = "orders"
 version = "0.1.0"
 dependencies = [
  "contracts",
+ "instruments",
  "money",
  "rust_decimal",
  "thiserror",
@@ -1065,6 +1076,7 @@ version = "0.1.0"
 dependencies = [
  "contracts",
  "ids",
+ "instruments",
  "money",
  "orders",
  "proptest",

@@ -1,0 +1,21 @@
+[package]
+name = "instruments"
+description = "Venue instrument rules and an immutable instrument set loaded at startup."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+ids.workspace = true
+money.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The repository README also demonstrates a session.
+session.workspace = true
+
+[lints]
+workspace = true
