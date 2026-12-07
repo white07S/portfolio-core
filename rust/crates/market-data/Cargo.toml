@@ -1,0 +1,19 @@
+[package]
+name = "market-data"
+description = "Fixed-size bar, quote and trade events with typed market values."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+clock.workspace = true
+ids.workspace = true
+money.workspace = true
+
+[dev-dependencies]
+rust_decimal.workspace = true
+
+[lints]
+workspace = true

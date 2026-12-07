@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `market-data` (new): fixed-size `Copy` bars, quotes and trades with a common header,
+  nanosecond event and receive times, and compact source tags. Constructors take typed values;
+  cross-field validation belongs to the data port.
 - `ids` (new): fixed-size, `Copy`, opaque identifiers, one type per kind: `ExecutionId` and
   `VenueOrderId` (up to 64 bytes), `ClientOrderId` and `CommandId` (36), `AccountId`,
   `InstrumentId` and `VenueId` (32), visible ASCII only. A text that does not fit is refused with
