@@ -9,7 +9,7 @@ quantity: partial fills, late fills after cancellation and overfills all count i
 
 ```rust
 use contracts::{ClientOrderId, ExecutionId, OrderSide};
-use money::{Currency, InstrumentSpec, Price, PriceSign, Quantity};
+use money::{Currency, InstrumentSpec, PriceSign};
 use orders::Fill;
 use ids::InstrumentId;
 use portfolio::{ApplyOutcome, Balance, Book, Execution, Scope};
@@ -25,8 +25,8 @@ let execution = Execution {
     scope: scope.clone(), instrument: InstrumentId::new("EXAMPLE")?,
     client_order_id: ClientOrderId::new("order-1")?, side: OrderSide::Buy,
     fill: Fill { execution_id: ExecutionId::new("trade-1")?,
-        quantity: Quantity::new(Decimal::from(2), &spec)?,
-        price: Price::new(Decimal::from(100), &spec)? }, currency: usd,
+        quantity: spec.quantity(Decimal::from(2))?,
+        price: spec.price(Decimal::from(100))? }, currency: usd,
 };
 assert_eq!(book.apply(&execution)?, ApplyOutcome::Applied);
 assert_eq!(book.apply(&execution)?, ApplyOutcome::Duplicate);

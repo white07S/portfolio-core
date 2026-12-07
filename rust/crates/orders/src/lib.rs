@@ -25,7 +25,7 @@
 //!
 //! ```
 //! use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-//! use money::{Currency, InstrumentSpec, Price, PriceSign, Quantity};
+//! use money::{Currency, InstrumentSpec, PriceSign};
 //! use orders::{Applied, Fill, Order, OrderEvent, PlaceOrder, Status};
 //! use rust_decimal::Decimal;
 //!
@@ -36,16 +36,16 @@
 //!     CommandId::new("cmd-1")?,
 //!     ClientOrderId::new("ord-1")?,
 //!     OrderSide::Buy,
-//!     Quantity::new(Decimal::new(10, 0), &spec)?,
-//!     Some(Price::new(Decimal::new(2501, 2), &spec)?),
+//!     spec.quantity(Decimal::new(10, 0))?,
+//!     Some(spec.price(Decimal::new(2501, 2))?),
 //!     1_700_000_005_000,
 //! );
 //! let mut order = Order::new(&place);
 //! order.apply(OrderEvent::Acknowledged);
 //! let fill = Fill {
 //!     execution_id: ExecutionId::new("exec-1")?,
-//!     quantity: Quantity::new(Decimal::new(4, 0), &spec)?,
-//!     price: Price::new(Decimal::new(2501, 2), &spec)?,
+//!     quantity: spec.quantity(Decimal::new(4, 0))?,
+//!     price: spec.price(Decimal::new(2501, 2))?,
 //! };
 //! assert_eq!(order.apply(OrderEvent::Filled(fill.clone())), Applied::Changed);
 //! assert_eq!(order.status(), Status::PartiallyFilled);

@@ -83,7 +83,7 @@ impl Book {
             }
             None => Decimal::ZERO,
         };
-        let amount = notional(execution.fill.price, execution.fill.quantity)?;
+        let amount = notional(execution.fill.price, execution.fill.quantity).to_decimal()?;
         let delta = match execution.side {
             OrderSide::Buy => -amount,
             OrderSide::Sell => amount,

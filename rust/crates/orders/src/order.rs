@@ -1,8 +1,7 @@
 //! One order's state and the single function that changes it.
 
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-use money::{Price, Quantity};
-use rust_decimal::Decimal;
+use money::{Price, Quantity, Size};
 
 use crate::command::PlaceOrder;
 
@@ -80,7 +79,7 @@ pub enum Applied {
     Changed,
     /// The order changed and now holds more than it was for: `excess` is the surplus. The
     /// fill is recorded in full; nothing is clamped.
-    Overfilled { excess: Decimal },
+    Overfilled { excess: Size },
     /// Already known (the same execution or command again, a repeated acknowledgement or
     /// cancel, an acknowledgement that arrives after the fills). The order did not change.
     Duplicate,
@@ -114,7 +113,7 @@ pub struct Order {
     quantity: Quantity,
     limit_price: Option<Price>,
     status: Status,
-    filled: Decimal,
+    filled: Size,
     fills: Vec<Fill>,
     unresolved: Vec<CommandId>,
     invalid: Vec<Rejection>,
@@ -129,7 +128,7 @@ impl Order {
             quantity: place.quantity,
             limit_price: place.limit_price,
             status: Status::PendingNew,
-            filled: Decimal::ZERO,
+            filled: Size::ZERO,
             fills: Vec::new(),
             unresolved: Vec::new(),
             invalid: Vec::new(),
@@ -159,7 +158,7 @@ impl Order {
     }
     /// The sum of every applied fill, whatever the status and even above the quantity.
     #[must_use]
-    pub fn filled(&self) -> Decimal {
+    pub fn filled(&self) -> Size {
         self.filled
     }
     /// Applied fills, in the order they were applied.
@@ -169,10 +168,11 @@ impl Order {
     }
     /// The surplus when more has filled than the order was for.
     #[must_use]
-    pub fn overfill(&self) -> Option<Decimal> {
+    pub fn overfill(&self) -> Option<Size> {
         self.filled
-            .checked_sub(self.quantity.value())
-            .filter(|excess| *excess > Decimal::ZERO)
+            .checked_sub(Size::from(self.quantity))
+            .ok()
+            .filter(|excess| *excess > Size::ZERO)
     }
     /// Modify and cancel commands whose outcome is unknown and not yet resolved by a
     /// `CommandConfirmed` or `CommandRefused` event for that command.
@@ -240,8 +240,8 @@ impl Order {
                 }
                 self.filled = self
                     .filled
-                    .checked_add(fill.quantity.value())
-                    .ok_or(InvalidReason::Overflow)?;
+                    .checked_add(Size::from(fill.quantity))
+                    .map_err(|_| InvalidReason::Overflow)?;
                 self.fills.push(fill.clone());
                 if status != Status::Cancelled {
                     self.status = self.status_by_amount();
@@ -298,9 +298,9 @@ impl Order {
     }
 
     fn status_by_amount(&self) -> Status {
-        if self.filled >= self.quantity.value() {
+        if self.filled >= Size::from(self.quantity) {
             Status::Filled
-        } else if self.filled.is_zero() {
+        } else if self.filled == Size::ZERO {
             Status::Working
         } else {
             Status::PartiallyFilled

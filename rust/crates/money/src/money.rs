@@ -1,14 +1,12 @@
-//! Price, quantity and money as distinct types. Scale comes from the instrument or the
-//! currency, never from a global constant. Representation: `rust_decimal::Decimal`, exact:
-//! a result that would need rounding is refused, except at the named rounding sites
-//! (`Price::round_to_tick`, `TickTable::round`, `Money::settle`), which take a [`Rounding`].
+//! Instrument grids, explicit rounding, currencies and decimal settlement.
+//! Prices and quantities use the fixed-point values in the crate root.
 
 use std::cmp::Ordering;
 use std::fmt;
 
 use rust_decimal::Decimal;
 
-use crate::MoneyError;
+use crate::{MoneyError, Price, Quantity, notional};
 
 use crate::arithmetic::{exact_add, exact_mul, exact_sub};
 
@@ -184,6 +182,8 @@ pub struct InstrumentSpec {
 }
 
 impl InstrumentSpec {
+    /// Tick and lot must be positive and fit nine decimal places and the value range.
+    /// The nonnegative notional floor retains Decimal's range and precision.
     pub fn new(
         tick: Decimal,
         lot: Decimal,
@@ -194,14 +194,9 @@ impl InstrumentSpec {
         if tick <= Decimal::ZERO || lot <= Decimal::ZERO || min_notional < Decimal::ZERO {
             return Err(MoneyError::InvalidSpec);
         }
-        // Price x quantity has scale tick + lot; past the maximum no product is exact.
-        let scale = tick
-            .scale()
-            .checked_add(lot.scale())
-            .ok_or(MoneyError::InvalidSpec)?;
-        if scale > Decimal::MAX_SCALE {
-            return Err(MoneyError::InvalidSpec);
-        }
+        // A venue grid must be representable by the values checked against it.
+        let tick = Price::from_decimal(tick)?.to_decimal();
+        let lot = Quantity::from_decimal(lot)?.to_decimal();
         Ok(Self {
             tick,
             lot,
@@ -220,12 +215,39 @@ impl InstrumentSpec {
     /// their spec, so both grids are checked again here, then the notional floor (on the
     /// notional's size, for an instrument that trades below zero).
     pub fn check_order(&self, price: Price, qty: Quantity) -> Result<(), MoneyError> {
-        Price::new(price.0, self)?;
-        Quantity::new(qty.0, self)?;
-        if notional(price, qty)?.abs() < self.min_notional {
+        self.price(price.to_decimal())?;
+        self.quantity(qty.to_decimal())?;
+        if notional(price, qty).abs_below(self.min_notional) {
             return Err(MoneyError::BelowMinNotional);
         }
         Ok(())
+    }
+
+    /// Accepts only a representable price already on the tick grid with the allowed sign.
+    pub fn price(&self, raw: Decimal) -> Result<Price, MoneyError> {
+        let price = Price::from_decimal(raw)?;
+        self.check_sign(raw)?;
+        let rem = raw.checked_rem(self.tick).ok_or(MoneyError::Overflow)?;
+        if !rem.is_zero() {
+            return Err(MoneyError::OffTick);
+        }
+        Ok(price)
+    }
+
+    /// Accepts only a positive, representable quantity already on the lot grid.
+    pub fn quantity(&self, raw: Decimal) -> Result<Quantity, MoneyError> {
+        let quantity = Quantity::from_decimal(raw)?;
+        let rem = raw.checked_rem(self.lot).ok_or(MoneyError::Overflow)?;
+        if !rem.is_zero() {
+            return Err(MoneyError::OffLot);
+        }
+        Ok(quantity)
+    }
+
+    /// Rounds onto the tick grid with the named mode, then checks range and sign.
+    /// A passive buy rounds `Down`, a passive sell `Up`.
+    pub fn round_price(&self, raw: Decimal, mode: Rounding) -> Result<Price, MoneyError> {
+        self.price(round_to_step(raw, self.tick, mode)?)
     }
 
     fn check_sign(&self, price: Decimal) -> Result<(), MoneyError> {
@@ -234,65 +256,6 @@ impl InstrumentSpec {
             PriceSign::Positive | PriceSign::Any => Ok(()),
         }
     }
-}
-
-/// A price on the instrument tick grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Price(Decimal);
-
-impl Price {
-    /// Accepts only a value already on the grid; an off-grid number is a bug or a venue
-    /// surprise and the caller must see it.
-    pub fn new(raw: Decimal, spec: &InstrumentSpec) -> Result<Self, MoneyError> {
-        spec.check_sign(raw)?;
-        let rem = raw.checked_rem(spec.tick).ok_or(MoneyError::Overflow)?;
-        if !rem.is_zero() {
-            return Err(MoneyError::OffTick);
-        }
-        Ok(Self(raw))
-    }
-
-    /// The only way onto the grid. The mode is required: a passive buy rounds `Down`, a
-    /// passive sell `Up`.
-    pub fn round_to_tick(raw: Decimal, spec: &InstrumentSpec, mode: Rounding) -> Result<Self, MoneyError> {
-        let price = round_to_step(raw, spec.tick, mode)?;
-        spec.check_sign(price)?;
-        Ok(Self(price))
-    }
-
-    #[must_use]
-    pub fn value(self) -> Decimal {
-        self.0
-    }
-}
-
-/// A strictly positive amount on the instrument lot grid (for example whole shares).
-/// Direction is not stored here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Quantity(Decimal);
-
-impl Quantity {
-    pub fn new(raw: Decimal, spec: &InstrumentSpec) -> Result<Self, MoneyError> {
-        if raw <= Decimal::ZERO {
-            return Err(MoneyError::NonPositiveQuantity);
-        }
-        let rem = raw.checked_rem(spec.lot).ok_or(MoneyError::Overflow)?;
-        if !rem.is_zero() {
-            return Err(MoneyError::OffLot);
-        }
-        Ok(Self(raw))
-    }
-
-    #[must_use]
-    pub fn value(self) -> Decimal {
-        self.0
-    }
-}
-
-/// Price times quantity, exact or refused. Not `Money` yet: it becomes money only at
-/// [`Money::settle`], with a named rounding mode.
-pub fn notional(price: Price, qty: Quantity) -> Result<Decimal, MoneyError> {
-    exact_mul(price.0, qty.0)
 }
 
 /// An amount at its currency's scale.
@@ -377,28 +340,22 @@ mod tests {
     fn grids_are_enforced_and_rounding_names_its_direction() {
         let spec = spec("0.004", "1", PriceSign::Positive);
         assert_eq!(
-            Price::new(dec("42.0040"), &spec).map(Price::value),
+            spec.price(dec("42.0040")).map(Price::to_decimal),
             Ok(dec("42.0040"))
         );
-        assert_eq!(Price::new(dec("42.0050"), &spec), Err(MoneyError::OffTick));
-        let down = Price::round_to_tick(dec("42.0079"), &spec, Rounding::Down);
-        let up = Price::round_to_tick(dec("42.0041"), &spec, Rounding::Up);
-        assert_eq!(down.map(Price::value), Ok(dec("42.0040")));
-        assert_eq!(up.map(Price::value), Ok(dec("42.0080")));
-        assert_eq!(Price::new(dec("0"), &spec), Err(MoneyError::NonPositivePrice));
+        assert_eq!(spec.price(dec("42.0050")), Err(MoneyError::OffTick));
+        let down = spec.round_price(dec("42.0079"), Rounding::Down);
+        let up = spec.round_price(dec("42.0041"), Rounding::Up);
+        assert_eq!(down.map(Price::to_decimal), Ok(dec("42.0040")));
+        assert_eq!(up.map(Price::to_decimal), Ok(dec("42.0080")));
+        assert_eq!(spec.price(dec("0")), Err(MoneyError::NonPositivePrice));
+        assert_eq!(spec.price(dec("-0.004")), Err(MoneyError::NonPositivePrice));
         assert_eq!(
-            Price::new(dec("-0.004"), &spec),
+            spec.round_price(dec("0.001"), Rounding::Down),
             Err(MoneyError::NonPositivePrice)
         );
-        assert_eq!(
-            Price::round_to_tick(dec("0.001"), &spec, Rounding::Down),
-            Err(MoneyError::NonPositivePrice)
-        );
-        assert_eq!(Quantity::new(dec("1.5"), &spec), Err(MoneyError::OffLot));
-        assert_eq!(
-            Quantity::new(dec("0"), &spec),
-            Err(MoneyError::NonPositiveQuantity)
-        );
+        assert_eq!(spec.quantity(dec("1.5")), Err(MoneyError::OffLot));
+        assert_eq!(spec.quantity(dec("0")), Err(MoneyError::NonPositiveQuantity));
     }
 
     /// Just below a grid point with many digits: a rounded quotient would land on the point
@@ -406,10 +363,10 @@ mod tests {
     #[test]
     fn rounding_down_never_lands_above() {
         let spec = spec("2", "0", PriceSign::Positive);
-        let p = Price::round_to_tick(dec("3.9999999999999999999999999999"), &spec, Rounding::Down);
-        assert_eq!(p.map(Price::value), Ok(dec("2")));
-        let p = Price::round_to_tick(dec("2.0000000000000000000000000001"), &spec, Rounding::Up);
-        assert_eq!(p.map(Price::value), Ok(dec("4")));
+        let p = spec.round_price(dec("3.9999999999999999999999999999"), Rounding::Down);
+        assert_eq!(p.map(Price::to_decimal), Ok(dec("2")));
+        let p = spec.round_price(dec("2.0000000000000000000000000001"), Rounding::Up);
+        assert_eq!(p.map(Price::to_decimal), Ok(dec("4")));
     }
 
     /// At the edges of the decimal range: the tie's parity, an unused neighbour past the
@@ -508,14 +465,15 @@ mod tests {
     #[test]
     fn instruments_that_trade_below_zero() {
         let spec = spec("0.25", "10", PriceSign::Any);
-        let p = Price::new(dec("-3.50"), &spec).expect("negative price on grid");
-        let q = Quantity::new(dec("4"), &spec).expect("lot");
-        assert_eq!(notional(p, q), Ok(dec("-14.00")));
+        let p = spec.price(dec("-3.50")).expect("negative price on grid");
+        let q = spec.quantity(dec("4")).expect("lot");
+        assert_eq!(notional(p, q).to_decimal(), Ok(dec("-14.00")));
         assert_eq!(spec.check_order(p, q), Ok(()), "the floor applies to the size");
-        let small = Price::new(dec("-0.25"), &spec).expect("on grid");
+        let small = spec.price(dec("-0.25")).expect("on grid");
         assert_eq!(spec.check_order(small, q), Err(MoneyError::BelowMinNotional));
         assert_eq!(
-            Price::round_to_tick(dec("-3.6"), &spec, Rounding::Down).map(Price::value),
+            spec.round_price(dec("-3.6"), Rounding::Down)
+                .map(Price::to_decimal),
             Ok(dec("-3.75"))
         );
     }
@@ -592,17 +550,17 @@ mod tests {
     fn check_order_refuses_a_price_from_another_spec() {
         let fine = spec("0.004", "1", PriceSign::Positive);
         let coarse = spec("1", "0", PriceSign::Positive);
-        let price = Price::new(dec("42.008"), &fine).expect("on grid");
-        let qty = Quantity::new(dec("1"), &fine).expect("lot");
+        let price = fine.price(dec("42.008")).expect("on grid");
+        let qty = fine.quantity(dec("1")).expect("lot");
         assert_eq!(coarse.check_order(price, qty), Err(MoneyError::OffTick));
     }
 
     #[test]
     fn notional_floor_is_checked() {
         let spec = spec("0.01", "100", PriceSign::Positive);
-        let price = Price::new(dec("42.13"), &spec).expect("on grid");
-        let one = Quantity::new(dec("1"), &spec).expect("lot");
-        let six = Quantity::new(dec("6"), &spec).expect("lot");
+        let price = spec.price(dec("42.13")).expect("on grid");
+        let one = spec.quantity(dec("1")).expect("lot");
+        let six = spec.quantity(dec("6")).expect("lot");
         assert_eq!(spec.check_order(price, one), Err(MoneyError::BelowMinNotional));
         assert_eq!(spec.check_order(price, six), Ok(()));
     }

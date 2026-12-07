@@ -40,12 +40,17 @@ session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.1.0" }
 rust_decimal = "1.43"
 ```
 
-Then price an order and start a session:
+The example below uses the unreleased fixed-point API. To run it before the next release,
+replace `tag` above with a pinned `rev` containing that API. For `v0.1.0`, use the
+[README at that tag](https://github.com/white07S/portfolio-core/blob/v0.1.0/README.md);
+the [migration table](CHANGELOG.md#price-and-quantity-migration-from-v010) lists the API changes.
+
+Price an order and start a session:
 
 ```rust
 use std::sync::Arc;
 
-use money::{Currency, InstrumentSpec, Money, Price, PriceSign, Quantity, Rounding, notional};
+use money::{Currency, InstrumentSpec, Money, PriceSign, Rounding, notional};
 use rust_decimal::Decimal;
 use session::{
     Action, CompId, Config, Event, Heartbeat, Role, Session, Timeouts, Timestamp, step,
@@ -63,10 +68,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     // 25.0049 is off the grid: a buy limit rounds down, and says so.
-    let price = Price::round_to_tick(Decimal::new(250_049, 4), &spec, Rounding::Down)?;
-    let qty = Quantity::new(Decimal::new(8, 0), &spec)?;
+    let price = spec.round_price(Decimal::new(250_049, 4), Rounding::Down)?;
+    let qty = spec.quantity(Decimal::new(8, 0))?;
     spec.check_order(price, qty)?;
-    let cost = Money::settle(notional(price, qty)?, spec.settlement(), Rounding::HalfEven)?;
+    let cost = Money::settle(notional(price, qty).to_decimal()?, spec.settlement(), Rounding::HalfEven)?;
     assert_eq!(cost.amount(), Decimal::new(200_00, 2));
 
     // A session's first step: the initiator sends its Logon.
@@ -114,7 +119,7 @@ None of that chain is released yet. The building blocks fit into a program of yo
 
 ```text
   your program
-  ├── money          values: Price, Quantity, Money, InstrumentSpec, TickTable
+  ├── money          values: Price, Quantity, Size, Notional, Money, InstrumentSpec, TickTable
   ├── clock          time: Timestamp, Clock, RealClock, SimulatedClock
   ├── venue-access   access: ReadOnly by default; check the venue before constructing operations
   └── session        decisions: (session, event with the time) -> (session, actions)
@@ -122,15 +127,20 @@ None of that chain is released yet. The building blocks fit into a program of yo
         └── session-uds   I/O: socket, codec, deadlines, reconnect; feeds events, performs actions
 ```
 
-**money.** `Price`, `Quantity` and `Money` are distinct types over `rust_decimal::Decimal`; no
-float holds an amount (clippy denies `f32` and `f64` in the workspace). A `Currency` is a code
+**money.** `Price`, `Quantity` and `Size` are fixed-point counts of 10⁻⁹; `Notional` is a
+128-bit count of 10⁻¹⁸. `Money` and cash use `rust_decimal::Decimal`. No float holds an amount (clippy denies `f32` and `f64` in the workspace). A `Currency` is a code
 and a scale chosen by the program; `Money` carries its currency, and adding two currencies is an
 error. An `InstrumentSpec` holds the tick, the lot, the minimum notional, the settlement currency
 and whether prices may be zero or negative; `TickTable` holds a tiered price grid. Arithmetic is
 exact: a result that would need rounding is refused with a `MoneyError`. Rounding happens only
-at `Price::round_to_tick`, `TickTable::round` and `Money::settle`, and each takes a `Rounding`
+at `InstrumentSpec::round_price`, `TickTable::round` and `Money::settle`, and each takes a `Rounding`
 mode, so the direction is written where the decision is made. Keep totals unrounded and settle
-once.
+once. Construct grid-checked values with `spec.price(decimal)` and `spec.quantity(decimal)`;
+`Price::from_decimal` and `Quantity::from_decimal` check representation only. Prices range from
+−9 223 372 036.854775807 to +9 223 372 036.854775807; quantities are strictly positive and
+`Size` allows zero. Conversion refuses excess precision or range without rounding.
+`notional(price, quantity)` is infallible; call its fallible `to_decimal()` at the cash or
+settlement boundary. All four value types convert to decimal text without trailing zeros.
 
 **session.** The state machine does no I/O and reads no clock. Every `Event` carries the current
 time, and `step` returns the next session and a list of `Action`s: messages to send, events to
@@ -193,7 +203,9 @@ The socket path, the `session` configuration and the application's codec go in a
 **money** has no settings: the program supplies its currencies (`Currency::new(code, scale)`:
 1 to 8 upper-case ASCII letters or digits, scale at most 18), each instrument's
 `InstrumentSpec`, and tiered grids as `TickTable::new` pairs or `TickTable::parse` text
-(`0:0.001;2:0.002;20:0.01`, at most `TickTable::MAX_STEPS` = 64 steps).
+(`0:0.001;2:0.002;20:0.01`, at most `TickTable::MAX_STEPS` = 64 steps). Tick and lot
+increments and tier edges must fit the price/quantity range with at most nine decimal places
+(trailing zeros do not count).
 
 ## Deployment
 

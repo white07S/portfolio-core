@@ -54,16 +54,16 @@ impl Position {
             OrderSide::Buy => Decimal::ONE,
             OrderSide::Sell => Decimal::NEGATIVE_ONE,
         };
-        let mut remaining = execution.fill.quantity.value();
+        let mut remaining = execution.fill.quantity.to_decimal();
         next.quantity = exact_add(self.quantity, exact_mul(direction, remaining)?)?;
         if !self.quantity.is_zero() && self.quantity.is_sign_negative() != direction.is_sign_negative() {
             while let Some(lot) = next.lots.front_mut() {
                 let closed = remaining.min(lot.quantity);
                 lot.quantity = exact_sub(lot.quantity, closed)?;
                 remaining = exact_sub(remaining, closed)?;
-                let removed = exact_mul(-direction, exact_mul(lot.price.value(), closed)?)?;
+                let removed = exact_mul(-direction, exact_mul(lot.price.to_decimal(), closed)?)?;
                 next.basis.amount = exact_sub(next.basis.amount, removed)?;
-                let proceeds = exact_mul(-direction, exact_mul(execution.fill.price.value(), closed)?)?;
+                let proceeds = exact_mul(-direction, exact_mul(execution.fill.price.to_decimal(), closed)?)?;
                 next.realized.amount = exact_add(next.realized.amount, exact_sub(proceeds, removed)?)?;
                 if lot.quantity.is_zero() {
                     next.lots.pop_front();
@@ -76,7 +76,10 @@ impl Position {
         if !remaining.is_zero() {
             next.basis.amount = exact_add(
                 next.basis.amount,
-                exact_mul(direction, exact_mul(execution.fill.price.value(), remaining)?)?,
+                exact_mul(
+                    direction,
+                    exact_mul(execution.fill.price.to_decimal(), remaining)?,
+                )?,
             )?;
             next.lots.push_back(Lot {
                 quantity: remaining,

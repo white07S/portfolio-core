@@ -7,6 +7,10 @@ pub enum MoneyError {
     Overflow,
     #[error("result would need rounding; refused")]
     Inexact,
+    #[error("value has more decimal places than the type holds")]
+    TooPrecise,
+    #[error("value is outside the type's range")]
+    OutOfRange,
     #[error("instrument specification is invalid")]
     InvalidSpec,
     #[error("price is not on the tick grid")]

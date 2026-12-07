@@ -8,7 +8,7 @@
 //! The order lifecycle through its public API, with invented instruments and ids.
 
 use contracts::{ClientOrderId, CommandId, Event, ExecutionId, OrderSide};
-use money::{Currency, InstrumentSpec, Price, PriceSign, Quantity};
+use money::{Currency, InstrumentSpec, Price, PriceSign, Quantity, Size};
 use orders::{
     Applied, CancelOrder, Command, EmptyModify, Fill, InvalidReason, ModifyOrder, Order, OrderEvent,
     PlaceOrder, Status, WireError, replay,
@@ -27,11 +27,11 @@ fn spec() -> InstrumentSpec {
 }
 
 fn qty(n: i64) -> Quantity {
-    Quantity::new(Decimal::new(n, 0), &spec()).unwrap()
+    spec().quantity(Decimal::new(n, 0)).unwrap()
 }
 
 fn px(hundredths: i64) -> Price {
-    Price::new(Decimal::new(hundredths, 2), &spec()).unwrap()
+    spec().price(Decimal::new(hundredths, 2)).unwrap()
 }
 
 fn oid() -> ClientOrderId {
@@ -186,7 +186,7 @@ fn a_repeated_execution_changes_nothing() {
     let after_first = order.clone();
     assert_eq!(order.apply(fill("e1", 4)), Applied::Duplicate);
     assert_eq!(order, after_first);
-    assert_eq!(order.filled(), Decimal::new(4, 0));
+    assert_eq!(order.filled().to_decimal(), Decimal::new(4, 0));
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn a_fill_after_a_cancel_applies() {
     let mut order = order_in(Status::Cancelled);
     assert_eq!(order.apply(fill("e1", 4)), Applied::Changed);
     assert_eq!(order.status(), Status::Cancelled);
-    assert_eq!(order.filled(), Decimal::new(4, 0));
+    assert_eq!(order.filled().to_decimal(), Decimal::new(4, 0));
     assert!(order.invalid().is_empty());
 }
 
@@ -222,17 +222,17 @@ fn an_overfill_is_recorded_and_flagged_not_clamped() {
     assert_eq!(
         order.apply(fill("e2", 5)),
         Applied::Overfilled {
-            excess: Decimal::new(3, 0)
+            excess: Size::from(qty(3))
         }
     );
-    assert_eq!(order.filled(), Decimal::new(13, 0));
-    assert_eq!(order.overfill(), Some(Decimal::new(3, 0)));
+    assert_eq!(order.filled().to_decimal(), Decimal::new(13, 0));
+    assert_eq!(order.overfill(), Some(Size::from(qty(3))));
     assert_eq!(order.status(), Status::Filled);
     assert_eq!(order.fills().len(), 2);
 
     // A fill on an order that is already filled is an overfill too.
     assert!(matches!(order.apply(fill("e3", 1)), Applied::Overfilled { .. }));
-    assert_eq!(order.overfill(), Some(Decimal::new(4, 0)));
+    assert_eq!(order.overfill(), Some(Size::from(qty(4))));
 }
 
 #[test]
@@ -301,7 +301,7 @@ fn replay_equals_stepwise_application() {
     assert_eq!(replay(&place(), events.clone()), stepwise);
     assert_eq!(replay(&place(), events), stepwise);
     assert_eq!(stepwise.status(), Status::Cancelled);
-    assert_eq!(stepwise.filled(), Decimal::new(5, 0));
+    assert_eq!(stepwise.filled().to_decimal(), Decimal::new(5, 0));
     assert_eq!(stepwise.invalid().len(), 1);
 }
 
@@ -417,4 +417,102 @@ fn invalid_quantities_and_prices_are_rejected_at_the_boundary() {
         OrderEvent::from_event(&Command::Place(place()).to_event(), &spec()),
         Err(WireError::WrongKind("order.place"))
     ));
+}
+
+#[test]
+fn fill_total_overflow_preserves_the_order_and_keeps_the_event() {
+    let mut order = Order::new(&place());
+    let full = OrderEvent::Filled(Fill {
+        execution_id: ExecutionId::new("full").unwrap(),
+        quantity: Quantity::from_decimal(Decimal::new(i64::MAX, 9)).unwrap(),
+        price: px(100),
+    });
+    assert!(matches!(order.apply(full), Applied::Overfilled { .. }));
+    let before = order.clone();
+    let extra = fill("extra", 1);
+    assert_eq!(
+        order.apply(extra.clone()),
+        Applied::Invalid(InvalidReason::Overflow)
+    );
+    assert_eq!(order.filled(), before.filled());
+    assert_eq!(order.fills(), before.fills());
+    assert_eq!(order.status(), before.status());
+    assert_eq!(order.invalid().last().unwrap().event, extra);
+}
+
+#[test]
+fn wire_amounts_are_exact_and_written_without_trailing_zeros() {
+    let wire = Event::OrderPlace(contracts::OrderPlace {
+        command_id: cid("cmd-p"),
+        client_order_id: oid(),
+        side: OrderSide::Buy,
+        quantity: "2.00000000000000".into(),
+        limit_price: Some("25.00000000000000".into()),
+        deadline_ms: 1_000,
+    });
+    let command = Command::from_event(&wire, &spec()).unwrap();
+    let Event::OrderPlace(canonical) = command.to_event() else {
+        panic!("place")
+    };
+    assert_eq!(canonical.quantity, "2");
+    assert_eq!(canonical.limit_price.as_deref(), Some("25"));
+    let modify =
+        Command::Modify(ModifyOrder::new(cid("cmd-m"), oid(), Some(qty(2)), Some(px(2500)), 1_000).unwrap());
+    let Event::OrderModify(canonical) = modify.to_event() else {
+        panic!("modify")
+    };
+    assert_eq!(canonical.quantity.as_deref(), Some("2"));
+    assert_eq!(canonical.limit_price.as_deref(), Some("25"));
+    let filled = OrderEvent::Filled(Fill {
+        execution_id: ExecutionId::new("e1").unwrap(),
+        quantity: qty(2),
+        price: px(2500),
+    });
+    let Some(Event::OrderFilled(e)) = filled.to_event(&oid()) else {
+        panic!("fill")
+    };
+    assert_eq!(e.quantity, "2");
+    assert_eq!(e.price, "25");
+    let modified = OrderEvent::Modified {
+        quantity: qty(2),
+        limit_price: Some(px(2500)),
+    };
+    let Some(Event::OrderModified(e)) = modified.to_event(&oid()) else {
+        panic!("modified")
+    };
+    assert_eq!(e.quantity, "2");
+    assert_eq!(e.limit_price.as_deref(), Some("25"));
+    for (text, expected) in [
+        ("1.0000000001", Some(money::MoneyError::TooPrecise)),
+        ("9223372036.854775808", Some(money::MoneyError::OutOfRange)),
+        ("1.00000000000000000000000000001", None),
+    ] {
+        for field in ["quantity", "limit_price"] {
+            let Event::OrderPlace(mut record) = wire.clone() else {
+                panic!("place")
+            };
+            if field == "quantity" {
+                record.quantity = text.into();
+            } else {
+                record.limit_price = Some(text.into());
+            }
+            let error = Command::from_event(&Event::OrderPlace(record), &spec()).unwrap_err();
+            match &expected {
+                Some(source) => assert_eq!(
+                    error,
+                    WireError::Amount {
+                        field,
+                        source: source.clone()
+                    }
+                ),
+                None => assert_eq!(
+                    error,
+                    WireError::NotDecimal {
+                        field,
+                        text: text.into()
+                    }
+                ),
+            }
+        }
+    }
 }
