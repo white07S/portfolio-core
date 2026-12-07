@@ -1,0 +1,12 @@
+# Used separately for each pure crate by scripts/check_decision_dependencies.py.
+# An allow-list fails closed for new runtime, database, network and file crates,
+# including indirect dependencies. Test-only dependencies are excluded.
+[bans]
+multiple-versions = "allow"
+allow = [
+    "clock", "contracts", "ids", "instruments", "market-data", "money",
+    "orders", "portfolio", "session", "venue-access",
+    "arrayvec", "autocfg", "num-traits", "rust_decimal",
+    "thiserror", "thiserror-impl", "proc-macro2", "quote", "syn", "unicode-ident",
+    "serde", "serde_core", "serde_derive", "serde_json", "memchr", "itoa", "zmij",
+]

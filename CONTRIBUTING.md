@@ -42,6 +42,78 @@ A separate check, `leaks`, scans the code, the commit messages and the pull requ
 secrets and for text that must not go public. `scripts/leakscan.py` is the part you can run
 locally; see the next section.
 
+## Decision-turn checks
+
+From the repository root, with `just`, `uv`, and the pinned Rust toolchain installed:
+
+```sh
+cargo install cargo-deny --version 0.20.2 --locked
+cargo install gungraun-runner --version 0.20.1 --locked
+# Install Valgrind using your operating system's package manager.
+just decision-dependencies
+just decision-allocations
+just decision-sizes
+just decision-instructions
+just decision-wall-clock
+uv run --no-project python -m unittest discover -s scripts -p 'test_*.py'
+```
+
+Run the workspace clippy command above for the float, clock, lock and sleep lints. Pure code
+must not use standard-library mutexes, reader/writer locks, condition variables or thread
+sleep/park calls. Transport integration tests may share observations across tasks, with a
+local lint exemption that explains why.
+
+`rust/dependency-policy.json` classifies **every** workspace member as pure, adapter or tooling.
+An added or removed member, duplicate classification or unknown policy field fails. The script
+reads Cargo's JSON metadata for coverage; **cargo-deny** resolves and checks each pure crate's
+graph with all features and no target filter. Its `rust/deny.toml` allow-list includes only the
+current pure crates and their reviewed dependencies. New direct or transitive dependencies,
+including an edge into an adapter, fail until reviewed. Normal and build dependencies count;
+dev-dependencies do not. This checks crate boundaries, not standard-library I/O inside functions.
+
+The development-only `decision-checks` package in `rust/benches` shares workloads between the
+allocation tests and benchmarks. `allocation-counter` measures the current thread's total
+allocations, including those freed during the closure. A negative test proves that the helper
+rejects an allocation. The fixed-point and seven ID operations run 1,000 times each. ID and
+market-data size pins reuse the existing tests in their owning crates; the memory layout is
+not a wire format. These tests cover primitives, not a complete turn or replay.
+
+### Updating the instruction baseline
+
+`rust/benches/baseline.rs` commits absolute Callgrind `Ir` ceilings for each workload. The gate
+works on a fresh checkout, without a previous run's cache. Use x86-64 Linux, the pinned Rust
+toolchain and Gungraun versions, the default release profile and generic CPU settings (no
+`target-cpu=native`). CI runs on Ubuntu 24.04 with its packaged Valgrind.
+
+1. Run `just decision-instructions`. Investigate any regression before accepting it.
+2. To measure a deliberately changed workload without the old ceilings, run from `rust/`:
+   `cargo bench -p decision-checks --bench instructions --locked -- --callgrind-limits=ir=1000000000`.
+   This override is for baseline updates only; CI never uses it.
+3. Record the observed instruction counts in `baseline.rs` comments, and set each ceiling to
+   the count plus 5% (rounded up). Commit the baseline with the code/toolchain change and explain
+   the increase in the pull request. Never refresh it automatically in CI.
+4. Run `just decision-instructions` again with no override to verify the committed gate.
+
+`just decision-wall-clock` records elapsed nanoseconds for the same workloads; it has no
+performance threshold. CI keeps the result in its job log. For a release, run it on a quiet
+machine and include the result, tool versions and machine details in the release measurements.
+
+### Proving that the gates reject a violation
+
+These temporary mutations were checked against the unchanged primitive implementations when
+the gates were introduced. Restore each mutation before running the passing checks again;
+never commit a probe or raise a ceiling merely to pass it.
+
+| Gate | Deliberate violation | Observed failure |
+|---|---|---|
+| Workspace coverage | Remove `ids` from the policy | `unclassified=['ids']` |
+| Dependency boundary | Add `tokio` as a normal dependency of `ids` | cargo-deny rejects `contracts → ids → tokio` as not allowed |
+| Locks | Return `std::sync::Mutex<()>` from a public function in `money` | clippy reports a disallowed type |
+| Sleeps | Call `std::thread::sleep(Duration::ZERO)` in `money` | clippy reports a disallowed method |
+| Allocations | Allocate and drop a black-boxed 32-byte vector in the arithmetic workload | 1,000 total allocations, zero retained; the zero-allocation test fails |
+| ID sizes | Add a byte field to each ID wrapper | All seven existing size pins fail (for example 34 instead of 33 bytes) |
+| Instructions | Add 1,000 black-boxed loop iterations to the arithmetic workload | 4,418 instructions exceed the committed ceiling of 436; benchmark exits 3 |
+
 ## Commits
 
 One coherent change per commit, with a message of this form:

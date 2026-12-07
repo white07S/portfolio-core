@@ -8,11 +8,23 @@ arithmetic-side-effects-allowed-unary = ["rust_decimal::Decimal"]
 disallowed-types = [
     { path = "f64", reason = "amounts are Decimal; a float loses digits" },
     { path = "f32", reason = "amounts are Decimal; a float loses digits" },
+    { path = "std::sync::Mutex", reason = "decision code has one owner and must not lock" },
+    { path = "std::sync::RwLock", reason = "decision code has one owner and must not lock" },
+    { path = "std::sync::Condvar", reason = "decision code must not wait" },
 ]
 # Decision code takes `now` as an argument; only the clock crate reads timestamps.
 # Runtime time is reserved for transport deadlines and paused-time test clocks.
 # A task is spawned only into an owned JoinSet, so its end and its panic reach an owner.
 disallowed-methods = [
+    { path = "std::thread::sleep", reason = "decision code must not wait; runtime timers belong in transports" },
+    { path = "std::thread::park", reason = "decision code must not wait" },
+    { path = "std::thread::park_timeout", reason = "decision code must not wait" },
+    { path = "std::sync::Mutex::lock", reason = "decision code must not lock" },
+    { path = "std::sync::Mutex::try_lock", reason = "decision code must not lock" },
+    { path = "std::sync::RwLock::read", reason = "decision code must not lock" },
+    { path = "std::sync::RwLock::write", reason = "decision code must not lock" },
+    { path = "std::sync::RwLock::try_read", reason = "decision code must not lock" },
+    { path = "std::sync::RwLock::try_write", reason = "decision code must not lock" },
     { path = "std::time::SystemTime::now", reason = "read timestamps through the clock crate; runtime time is only for transport deadlines" },
     { path = "std::time::Instant::now", reason = "read timestamps through the clock crate; runtime time is only for transport deadlines" },
     { path = "tokio::time::Instant::now", reason = "read timestamps through the clock crate; runtime time is only for transport deadlines" },

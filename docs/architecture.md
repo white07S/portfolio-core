@@ -101,12 +101,22 @@ venue. They are measured separately from the turn.
 
 | Rule | Check | State |
 |---|---|---|
-| no allocation | a test runs many turns under a counting allocator and requires zero | planned |
-| no I/O, no locks | a dependency policy (engine crates depend on no async runtime, database, network or file crate) and lints for locks and sleeps | planned |
-| bounded message size | a test pins the size of every bus message | planned |
+| no allocation | counting-allocator tests require zero allocations for fixed-point arithmetic and ID construction/comparison | exists for these primitives; whole-turn test awaits the node |
+| no I/O, no locks | every workspace member is classified; cargo-deny allows only reviewed dependencies in pure crates, and clippy bans locks and sleeps | exists |
+| bounded message size | tests pin all seven ID types, fixed-point values and market-data messages | exists for current decision-path types; future bus messages need pins |
 | no floats, one clock | clippy lints that ban `f32`, `f64` and clock reads outside one module | exists |
-| speed | a gate on the CPU instruction count, which is stable on shared runners; wall-clock timings are recorded per release from a quiet machine | planned |
+| speed | Callgrind instruction counts for the same primitive operations are gated against committed limits; wall-clock timings are recorded without a threshold | exists for these primitives; whole-turn benchmark awaits the node |
 | determinism | replaying a journal gives the same outputs | planned |
+
+See [Contributing](../CONTRIBUTING.md#decision-turn-checks) for commands, scope and baseline
+updates. Dependency checks cover normal and build dependencies, including optional and
+target-specific edges; dev-dependencies are excluded. They cannot detect standard-library I/O
+inside a function. The lock/sleep lints cover standard-library APIs; external runtime and lock
+crates fail the dependency allow-list. These checks do not claim that every existing operation
+is allocation-free: for example, startup configuration and the portfolio's unbounded collections
+are outside the primitive workloads. Full-turn allocation and replay checks need the node and
+journal, which do not exist yet. Release wall-clock measurements should be taken on a quiet
+machine and recorded with the toolchain and machine details.
 
 ## Links the compiler enforces
 

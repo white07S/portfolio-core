@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- CI checks decision-path crate dependencies, locks and sleeps, zero-allocation primitive
+  operations, existing size pins, and instruction counts against committed baselines.
+  Contributor recipes document local checks and deliberate baseline updates; wall-clock
+  measurements are informational only.
 - `instruments` (new): venue rules move out of `money`; `Instrument` groups an id, spec and
   tick table, and `InstrumentSet` loads a fixed set at startup, rejects duplicate ids and
   provides allocation-free borrowed lookup. See the migration below.
