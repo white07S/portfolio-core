@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, HashSet};
 use money::Currency;
 use rust_decimal::Decimal;
 
-use crate::{Balance, Book, Execution, InstrumentId, Scope};
+use ids::InstrumentId;
+
+use crate::{Balance, Book, Execution, Scope};
 
 /// One row of an explicit venue position report. Quantity is signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +62,7 @@ impl Snapshot {
         };
         for row in positions {
             record_currency(row.currency)?;
-            if rows.insert(row.instrument.clone(), row).is_some() {
+            if rows.insert(row.instrument, row).is_some() {
                 return Err(SnapshotError::DuplicatePosition);
             }
         }
@@ -191,7 +193,7 @@ impl Book {
             let venue = row.map_or(Decimal::ZERO, |r| r.quantity);
             if position.quantity() != venue {
                 differences.push(Difference::Position {
-                    instrument: instrument.clone(),
+                    instrument: *instrument,
                     book: position.quantity(),
                     venue,
                 });
@@ -200,7 +202,7 @@ impl Book {
                 && position.cost_basis().currency() != row.currency
             {
                 differences.push(Difference::PositionCurrency {
-                    instrument: instrument.clone(),
+                    instrument: *instrument,
                     book: position.cost_basis().currency(),
                     venue: row.currency,
                 });
@@ -209,7 +211,7 @@ impl Book {
         for (instrument, row) in &snapshot.positions {
             if !self.positions.contains_key(instrument) && !row.quantity.is_zero() {
                 differences.push(Difference::Position {
-                    instrument: instrument.clone(),
+                    instrument: *instrument,
                     book: Decimal::ZERO,
                     venue: row.quantity,
                 });

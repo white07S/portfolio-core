@@ -298,3 +298,13 @@ fn unknown_types_bad_data_and_bad_envelopes_are_refused() {
         Err(DecodeError::InvalidField { field: "id", .. })
     ));
 }
+
+#[test]
+fn an_over_long_id_fails_the_decode() {
+    let data = format!(r#"{{"client_order_id":"{}"}}"#, "a".repeat(37));
+    let decoded = Envelope::decode(golden("order.acknowledged", &data).as_bytes());
+    assert!(
+        matches!(decoded, Err(DecodeError::InvalidData { .. })),
+        "{decoded:?}"
+    );
+}

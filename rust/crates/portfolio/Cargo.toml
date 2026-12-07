@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 contracts.workspace = true
+ids.workspace = true
 money.workspace = true
 orders.workspace = true
 rust_decimal.workspace = true

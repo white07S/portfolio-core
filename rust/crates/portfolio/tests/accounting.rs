@@ -8,11 +8,12 @@
 )]
 
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+use ids::InstrumentId;
 use money::{Currency, InstrumentSpec, MoneyError, Price, PriceSign, Quantity};
 use orders::{Fill, Order, OrderEvent, PlaceOrder, Status};
 use portfolio::{
-    ApplyError, ApplyOutcome, Balance, Book, Difference, Execution, ForeignPolicy, InstrumentId,
-    Reconciliation, Report, ReportedPosition, Scope, Snapshot, SnapshotError,
+    ApplyError, ApplyOutcome, Balance, Book, Difference, Execution, ForeignPolicy, Reconciliation, Report,
+    ReportedPosition, Scope, Snapshot, SnapshotError,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -154,7 +155,7 @@ fn late_and_overfilled_orders_still_contribute_every_execution() {
     let first = execution("1", OrderSide::Buy, "2", "100");
     let place = PlaceOrder::new(
         CommandId::new("place-1").unwrap(),
-        first.client_order_id.clone(),
+        first.client_order_id,
         first.side,
         Quantity::new(dec("3"), &spec()).unwrap(),
         None,

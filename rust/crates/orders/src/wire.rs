@@ -64,16 +64,16 @@ impl Command {
     pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<Self, WireError> {
         match event {
             Event::OrderPlace(e) => Ok(Self::Place(PlaceOrder::new(
-                e.command_id.clone(),
-                e.client_order_id.clone(),
+                e.command_id,
+                e.client_order_id,
                 e.side,
                 quantity("quantity", &e.quantity, spec)?,
                 opt_price("limit_price", e.limit_price.as_ref(), spec)?,
                 e.deadline_ms,
             ))),
             Event::OrderModify(e) => Ok(Self::Modify(ModifyOrder::new(
-                e.command_id.clone(),
-                e.client_order_id.clone(),
+                e.command_id,
+                e.client_order_id,
                 e.quantity
                     .as_deref()
                     .map(|t| quantity("quantity", t, spec))
@@ -82,8 +82,8 @@ impl Command {
                 e.deadline_ms,
             )?)),
             Event::OrderCancel(e) => Ok(Self::Cancel(CancelOrder::new(
-                e.command_id.clone(),
-                e.client_order_id.clone(),
+                e.command_id,
+                e.client_order_id,
                 e.deadline_ms,
             ))),
             other => Err(WireError::WrongKind(other.type_name())),
@@ -95,23 +95,23 @@ impl Command {
     pub fn to_event(&self) -> Event {
         match self {
             Self::Place(c) => Event::OrderPlace(OrderPlace {
-                command_id: c.command_id.clone(),
-                client_order_id: c.client_order_id.clone(),
+                command_id: c.command_id,
+                client_order_id: c.client_order_id,
                 side: c.side,
                 quantity: c.quantity.value().to_string(),
                 limit_price: c.limit_price.map(|p| p.value().to_string()),
                 deadline_ms: c.deadline_ms,
             }),
             Self::Modify(c) => Event::OrderModify(OrderModify {
-                command_id: c.command_id.clone(),
-                client_order_id: c.client_order_id.clone(),
+                command_id: c.command_id,
+                client_order_id: c.client_order_id,
                 quantity: c.quantity.map(|q| q.value().to_string()),
                 limit_price: c.limit_price.map(|p| p.value().to_string()),
                 deadline_ms: c.deadline_ms,
             }),
             Self::Cancel(c) => Event::OrderCancel(OrderCancel {
-                command_id: c.command_id.clone(),
-                client_order_id: c.client_order_id.clone(),
+                command_id: c.command_id,
+                client_order_id: c.client_order_id,
                 deadline_ms: c.deadline_ms,
             }),
         }
@@ -128,24 +128,24 @@ impl OrderEvent {
     /// own knowledge of what it sent and have no wire record.
     pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<(ClientOrderId, Self), WireError> {
         match event {
-            Event::OrderAcknowledged(e) => Ok((e.client_order_id.clone(), Self::Acknowledged)),
+            Event::OrderAcknowledged(e) => Ok((e.client_order_id, Self::Acknowledged)),
             Event::OrderRejected(e) => Ok((
-                e.client_order_id.clone(),
+                e.client_order_id,
                 Self::Rejected {
                     reason: e.reason.clone(),
                 },
             )),
             Event::OrderFilled(e) => Ok((
-                e.client_order_id.clone(),
+                e.client_order_id,
                 Self::Filled(Fill {
-                    execution_id: e.execution_id.clone(),
+                    execution_id: e.execution_id,
                     quantity: quantity("quantity", &e.quantity, spec)?,
                     price: price("price", &e.price, spec)?,
                 }),
             )),
-            Event::OrderCancelled(e) => Ok((e.client_order_id.clone(), Self::Cancelled)),
+            Event::OrderCancelled(e) => Ok((e.client_order_id, Self::Cancelled)),
             Event::OrderModified(e) => Ok((
-                e.client_order_id.clone(),
+                e.client_order_id,
                 Self::Modified {
                     quantity: quantity("quantity", &e.quantity, spec)?,
                     limit_price: opt_price("limit_price", e.limit_price.as_ref(), spec)?,
@@ -158,7 +158,7 @@ impl OrderEvent {
     /// The wire record of this event for `order`, or `None` for the two events that have none.
     #[must_use]
     pub fn to_event(&self, order: &ClientOrderId) -> Option<Event> {
-        let client_order_id = order.clone();
+        let client_order_id = *order;
         match self {
             Self::Acknowledged => Some(Event::OrderAcknowledged(OrderAcknowledged { client_order_id })),
             Self::Rejected { reason } => Some(Event::OrderRejected(OrderRejected {
@@ -167,7 +167,7 @@ impl OrderEvent {
             })),
             Self::Filled(f) => Some(Event::OrderFilled(OrderFilled {
                 client_order_id,
-                execution_id: f.execution_id.clone(),
+                execution_id: f.execution_id,
                 quantity: f.quantity.value().to_string(),
                 price: f.price.value().to_string(),
             })),

@@ -45,4 +45,7 @@ pub use events::{
     OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide, SequenceNumbers,
     SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged,
 };
-pub use name::{ClientOrderId, CommandId, EventId, ExecutionId, InvalidName, Source, Subject};
+/// The order ids, from the `ids` crate: [`ClientOrderId::new`] and the others refuse with
+/// [`InvalidId`].
+pub use ids::{ClientOrderId, CommandId, ExecutionId, InvalidId};
+pub use name::{EventId, InvalidName, Source, Subject};

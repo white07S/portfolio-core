@@ -124,7 +124,7 @@ impl Order {
     #[must_use]
     pub fn new(place: &PlaceOrder) -> Self {
         Self {
-            client_order_id: place.client_order_id.clone(),
+            client_order_id: place.client_order_id,
             side: place.side,
             quantity: place.quantity,
             limit_price: place.limit_price,
@@ -277,7 +277,7 @@ impl Order {
                 if self.unresolved.contains(command_id) {
                     return Ok(Applied::Duplicate);
                 }
-                self.unresolved.push(command_id.clone());
+                self.unresolved.push(*command_id);
                 Ok(Applied::Changed)
             }
             OrderEvent::CommandConfirmed { command_id } | OrderEvent::CommandRefused { command_id, .. } => {

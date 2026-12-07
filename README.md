@@ -15,6 +15,7 @@ The node is being built. What you can use today are its first building blocks:
   as a pure state machine;
 - `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
   processes on one machine;
+- `ids`: fixed-size identifiers, one type per kind, that never allocate;
 - `contracts`: the event envelope, its version rule and the first events, including the order
   commands and execution events;
 - `orders`: typed order commands and a deterministic order lifecycle with no I/O;
@@ -212,7 +213,7 @@ changelog says how. The public API is what the generated documentation shows. `r
 | Release | Adds | State |
 |---|---|---|
 | v0.1.0 | `money`, `session`, `session-uds` | released |
-| v0.2.0 | `contracts`, `orders`, `portfolio`, `outbox`, `venue-access`; the [base types](docs/architecture.md#base-types) and the CI checks of the decision turn | in progress |
+| v0.2.0 | `ids`, `contracts`, `orders`, `portfolio`, `outbox`, `venue-access`; the [base types](docs/architecture.md#base-types) and the CI checks of the decision turn | in progress |
 | later | the node: clock, bus, cache, journal | planned |
 | later | the engines: data, strategy, risk, controls, execution, portfolio | planned |
 | later | proof: a simulated venue, replay and backtests, example strategies | planned |

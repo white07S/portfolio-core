@@ -4,7 +4,9 @@ use contracts::{ExecutionId, OrderSide};
 use money::{arithmetic::exact_add, notional};
 use rust_decimal::Decimal;
 
-use crate::{ApplyError, Balance, Execution, InstrumentId, Position, Scope};
+use ids::InstrumentId;
+
+use crate::{ApplyError, Balance, Execution, Position, Scope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyOutcome {
@@ -99,9 +101,9 @@ impl Book {
         } else {
             self.cash.push(cash);
         }
-        self.positions.insert(execution.instrument.clone(), position);
+        self.positions.insert(execution.instrument, position);
         self.executions
-            .insert(execution.fill.execution_id.clone(), execution.clone());
+            .insert(execution.fill.execution_id, execution.clone());
         Ok(ApplyOutcome::Applied)
     }
 }

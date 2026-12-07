@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `ids` (new): fixed-size, `Copy`, opaque identifiers, one type per kind: `ExecutionId` and
+  `VenueOrderId` (up to 64 bytes), `ClientOrderId` and `CommandId` (36), `AccountId`,
+  `InstrumentId` and `VenueId` (32), visible ASCII only. A text that does not fit is refused with
+  `InvalidId`, never truncated. Migration for users of the unreleased crates (v0.1.0 has none of
+  these types): `contracts` re-exports `ClientOrderId`, `CommandId` and `ExecutionId`, which
+  shrink from 256 bytes to the capacities above and become `Copy`; their `new` returns
+  `InvalidId` instead of `InvalidName`, and they no longer convert from or into `String`
+  (use `new` and `as_str`). `portfolio::InstrumentId` moved to `ids::InstrumentId`, with the same
+  change of error and a limit of 32 bytes. The wire form is unchanged; decoding an envelope with
+  an over-long id fails.
 - `clock`: runtime-free nanosecond `Timestamp`, the `Clock` trait, anchored `RealClock` and
   explicitly advanced `SimulatedClock`, which refuses backwards time. `session::Timestamp`
   remains a re-export: `from_unix_millis(i64)` now saturates to the nanosecond range

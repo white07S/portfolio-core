@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::name::{ClientOrderId, CommandId, ExecutionId};
+use ids::{ClientOrderId, CommandId, ExecutionId};
 
 /// The sequence numbers at the moment of a session change: the last number sent and the last
 /// number received on the connection, `0` while none has been. (The `session` crate numbers

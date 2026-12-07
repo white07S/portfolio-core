@@ -11,7 +11,8 @@ quantity: partial fills, late fills after cancellation and overfills all count i
 use contracts::{ClientOrderId, ExecutionId, OrderSide};
 use money::{Currency, InstrumentSpec, Price, PriceSign, Quantity};
 use orders::Fill;
-use portfolio::{ApplyOutcome, Balance, Book, Execution, InstrumentId, Scope};
+use ids::InstrumentId;
+use portfolio::{ApplyOutcome, Balance, Book, Execution, Scope};
 use rust_decimal::Decimal;
 
 let usd = Currency::new("USD", 2)?;

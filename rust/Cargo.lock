@@ -212,6 +212,7 @@ checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 name = "contracts"
 version = "0.1.0"
 dependencies = [
+ "ids",
  "serde",
  "serde_json",
  "session",
@@ -776,6 +777,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ids"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1042,6 +1053,7 @@ name = "portfolio"
 version = "0.1.0"
 dependencies = [
  "contracts",
+ "ids",
  "money",
  "orders",
  "proptest",

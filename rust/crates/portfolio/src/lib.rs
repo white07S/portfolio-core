@@ -11,6 +11,7 @@ pub use reconcile::{
 };
 
 use contracts::{ClientOrderId, InvalidName, OrderSide, Source};
+use ids::InstrumentId;
 use money::{Currency, MoneyError};
 use orders::Fill;
 use rust_decimal::Decimal;
@@ -36,19 +37,6 @@ impl Scope {
     }
     pub fn account(&self) -> &str {
         self.account.as_str()
-    }
-}
-
-/// A canonical instrument name within a venue, validated with `contracts`' name rules.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct InstrumentId(String);
-
-impl InstrumentId {
-    pub fn new(raw: impl Into<String>) -> Result<Self, InvalidName> {
-        Ok(Self(Source::new(raw)?.into()))
-    }
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 }
 
