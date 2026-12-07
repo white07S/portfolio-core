@@ -16,6 +16,8 @@ The node is being built. What you can use today are its first building blocks:
 - `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
   processes on one machine;
 - `ids`: fixed-size identifiers, one type per kind, that never allocate;
+- `market-data`: fixed-size bar, quote and trade events with a common typed header
+  ([API and examples](rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
   commands and execution events;
 - `orders`: typed order commands and a deterministic order lifecycle with no I/O;
