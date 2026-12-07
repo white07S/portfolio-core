@@ -17,6 +17,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 clock.workspace = true
+instruments.workspace = true
 proptest.workspace = true
 
 [lints]

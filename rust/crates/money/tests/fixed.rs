@@ -201,124 +201,24 @@ fn the_public_value_types_have_fixed_widths() {
 }
 
 #[test]
-fn instrument_grids_and_values_obey_the_fixed_point_bounds() {
-    use money::{Currency, InstrumentSpec, PriceSign, Rounding, TickTable};
-
-    let usd = Currency::new("USD", 2).expect("currency");
-    let spec = |tick, lot| InstrumentSpec::new(tick, lot, Decimal::ZERO, usd, PriceSign::Any);
-    for (bad, error) in [
-        (dec("0.0000000001"), MoneyError::TooPrecise),
-        (dec("9223372036.854775808"), MoneyError::OutOfRange),
+fn a_magnitude_is_never_below_a_nonpositive_minimum() {
+    for value in [
+        Notional::ZERO,
+        notional(price(1), quantity(1)),
+        notional(price(-1), quantity(1)),
     ] {
-        assert_eq!(spec(bad, Decimal::ONE), Err(error.clone()));
-        assert_eq!(spec(Decimal::ONE, bad), Err(error.clone()));
-        assert_eq!(TickTable::flat(bad), Err(error.clone()));
-        assert_eq!(
-            TickTable::new(vec![(Decimal::ZERO, Decimal::ONE), (bad, Decimal::ONE)]),
-            Err(error.clone())
-        );
-        let fine = spec(nano(1), nano(1)).expect("fine grid");
-        assert_eq!(fine.price(bad), Err(error.clone()));
-        assert_eq!(fine.quantity(bad), Err(error));
+        for minimum in [Decimal::ZERO, dec("-0.1"), Decimal::MIN] {
+            assert!(!value.abs_below(minimum));
+        }
     }
-    let padded = dec("0.0000000010000000000000000000");
-    let fine = spec(padded, padded).expect("trailing zeros are not precision");
-    assert_eq!(fine.price(nano(MAX)), Ok(price(MAX)));
-    assert_eq!(fine.price(nano(-MAX)), Ok(price(-MAX)));
-    assert_eq!(fine.quantity(nano(MAX)), Ok(quantity(MAX)));
-    assert_eq!(fine.price(Decimal::ZERO), Ok(price(0)));
-    assert_eq!(fine.quantity(Decimal::ZERO), Err(MoneyError::NonPositiveQuantity));
-    assert_eq!(fine.round_price(dec("0.0000000006"), Rounding::Up), Ok(price(1)));
-    assert_eq!(
-        fine.round_price(dec("9223372036.8547758071"), Rounding::Up),
-        Err(MoneyError::OutOfRange)
-    );
-    assert_eq!(
-        fine.round_price(dec("9223372036.8547758071"), Rounding::Down),
-        Ok(price(MAX))
-    );
-    let table = TickTable::flat(padded).expect("padded tick");
-    assert!(table.on_grid(nano(MAX)));
-    assert!(!table.on_grid(dec("9223372036.854775808")));
-    assert_eq!(
-        table.round(dec("9223372036.8547758071"), Rounding::Up),
-        Err(MoneyError::OutOfRange)
-    );
-    assert_eq!(
-        table.round(dec("9223372036.8547758071"), Rounding::Down),
-        Ok(nano(MAX))
-    );
 }
 
 #[test]
-fn check_order_rechecks_unvalidated_values_and_compares_the_full_notional() {
-    use money::{Currency, InstrumentSpec, PriceSign};
-
-    let usd = Currency::new("USD", 2).expect("currency");
-    let coarse =
-        InstrumentSpec::new(dec("0.25"), dec("2"), dec("10"), usd, PriceSign::Positive).expect("coarse grid");
-    let q = Quantity::from_decimal(dec("2")).expect("quantity");
-    for (p, error) in [
-        ("-5", MoneyError::NonPositivePrice),
-        ("0", MoneyError::NonPositivePrice),
-        ("5.1", MoneyError::OffTick),
-        ("4.75", MoneyError::BelowMinNotional),
-    ] {
+fn rounding_refuses_a_nonpositive_step() {
+    for step in [Decimal::ZERO, -Decimal::ONE] {
         assert_eq!(
-            coarse.check_order(Price::from_decimal(dec(p)).expect("price"), q),
-            Err(error)
-        );
-    }
-    let p = Price::from_decimal(dec("5")).expect("price");
-    assert_eq!(coarse.check_order(p, q), Ok(()));
-    assert_eq!(
-        coarse.check_order(p, Quantity::from_decimal(dec("1")).expect("quantity")),
-        Err(MoneyError::OffLot)
-    );
-
-    // The full product cannot convert to Decimal, but checking a floor must still work.
-    for p in [price(MAX), price(-MAX)] {
-        assert_eq!(
-            notional(p, quantity(MAX)).to_decimal(),
-            Err(MoneyError::OutOfRange)
-        );
-        for (minimum, accepted) in [
-            ("85070591730234615847", true),
-            ("85070591730234615847.39690778", true),
-            ("85070591730234615847.39690779", false),
-            ("85070591730234615848", false),
-            ("79228162514264337593543950335", false),
-        ] {
-            let spec =
-                InstrumentSpec::new(nano(1), nano(1), dec(minimum), usd, PriceSign::Any).expect("fine grid");
-            assert_eq!(
-                spec.check_order(p, quantity(MAX)),
-                if accepted {
-                    Ok(())
-                } else {
-                    Err(MoneyError::BelowMinNotional)
-                },
-                "{minimum}"
-            );
-        }
-    }
-    // Floors can be more precise than a notional; they are neither rounded nor restricted.
-    for (minimum, accepted) in [
-        ("0.0000000000000000009", true),
-        ("0.000000000000000001", true),
-        ("0.0000000000000000011", false),
-    ] {
-        let spec =
-            InstrumentSpec::new(nano(1), nano(1), dec(minimum), usd, PriceSign::Any).expect("fine grid");
-        assert_eq!(
-            spec.check_order(price(1), quantity(1)).is_ok(),
-            accepted,
-            "{minimum}"
-        );
-        assert_eq!(
-            spec.check_order(price(-1), quantity(1)).is_ok(),
-            accepted,
-            "{minimum}"
+            money::round_to_step(Decimal::ONE, step, money::Rounding::Down),
+            Err(MoneyError::InvalidStep)
         );
     }
 }

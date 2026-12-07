@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `instruments` (new): venue rules move out of `money`; `Instrument` groups an id, spec and
+  tick table, and `InstrumentSet` loads a fixed set at startup, rejects duplicate ids and
+  provides allocation-free borrowed lookup. See the migration below.
 - `orders`: `ExecutionLedger` is now the one place duplicate executions are detected, with a
   capacity and a retention horizon, and `restore` refills it after a restart. A fill reaches an
   order and a book only through the ledger's `NewExecution::apply`, which changes both and
@@ -59,11 +62,28 @@ no stable API: a minor version may change any public item, and the entry says ho
 | `price.value()`, `qty.value()` | `price.to_decimal()`, `qty.to_decimal()` |
 | `notional(price, qty)` returns a `Decimal` | it returns a `Notional`; call `to_decimal()` before `Money::settle` |
 
-`InstrumentSpec` remains in `money`. `notional` is now infallible, but converting a notional
-that cannot fit `Decimal` returns `OutOfRange`. A tick, lot or price with more than nine decimal
+Import `InstrumentSpec`, `PriceSign` and `TickTable` from `instruments` instead of `money`.
+`notional` is now infallible, but converting a notional that cannot fit `Decimal` returns `OutOfRange`. A tick, lot or price with more than nine decimal
 places, or outside ±9 223 372 036.854775807, was accepted by v0.1.0 and is now refused.
 Quantities must be above zero and fit the same positive bound; `Size` additionally allows zero.
 Rounding remains explicit through `spec.round_price(d, mode)`.
+
+### Instrument rules migration
+
+Add a dependency on `instruments` at the same revision as `money`. Its `InstrumentSpec`,
+`PriceSign` and `TickTable` retain their methods; the value-construction changes from v0.1.0
+are listed above. `money` now contains values and arithmetic only and does not re-export the
+moved types. Instrument identity remains `ids::InstrumentId`.
+
+Rule methods now return `instruments::InstrumentError`. Match `InvalidSpec`, `OffTick`,
+`OffLot`, `NonPositivePrice`, `BelowMinNotional` and `InvalidTickTable` there instead of on
+`MoneyError`; numeric errors are wrapped as `InstrumentError::Value(MoneyError)`. Update
+exhaustive matches on `MoneyError`, which drops those rule variants and gains `InvalidStep`
+for the newly public `money::round_to_step`. `Notional::abs_below` is public so rule checks
+can compare a decimal minimum without narrowing the exact notional.
+
+For users building from `main`, `orders::WireError::Amount::source` is now `InstrumentError`.
+The order wire fields and encodings are unchanged.
 
 ### Other changes
 
@@ -82,7 +102,7 @@ Rounding remains explicit through `spec.round_price(d, mode)`.
   (success, definitive refusal, unknown), and `Order::apply`, the single transition function:
   duplicate executions change nothing, fills after a cancel apply, overfills are recorded and
   flagged, and contradicting events are kept for reconciliation. Conversion to and from the
-  `contracts` records checks amounts against `money`'s `InstrumentSpec`.
+  `contracts` records checks amounts against `instruments::InstrumentSpec`.
 - `venue-access`: validated read-only/read-write connection modes, a read-only default, typed
   parsing and startup mismatch errors, and examples that construct write operations only for
   read-write connections.

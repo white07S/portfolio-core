@@ -4,8 +4,9 @@
 
 use rust_decimal::Decimal;
 
-use crate::money::{Rounding, round_to_step};
-use crate::{MoneyError, Price};
+use money::{Price, Rounding, round_to_step};
+
+use crate::InstrumentError;
 
 /// A tiered tick table: edges strictly increasing from 0, increments positive.
 /// Every edge and increment must fit the fixed-point price range and precision.
@@ -20,11 +21,11 @@ impl TickTable {
     pub const MAX_STEPS: usize = 64;
 
     /// One increment at every price.
-    pub fn flat(tick: Decimal) -> Result<Self, MoneyError> {
+    pub fn flat(tick: Decimal) -> Result<Self, InstrumentError> {
         Self::new(vec![(Decimal::ZERO, tick)])
     }
 
-    pub fn new(mut steps: Vec<(Decimal, Decimal)>) -> Result<Self, MoneyError> {
+    pub fn new(mut steps: Vec<(Decimal, Decimal)>) -> Result<Self, InstrumentError> {
         let ok = !steps.is_empty()
             && steps.len() <= Self::MAX_STEPS
             && steps.first().is_some_and(|(edge, _)| edge.is_zero())
@@ -37,20 +38,24 @@ impl TickTable {
             }
             Ok(Self { steps })
         } else {
-            Err(MoneyError::InvalidTickTable)
+            Err(InstrumentError::InvalidTickTable)
         }
     }
 
     /// Reads `edge:increment` pairs separated by `;` (`0:0.001;2:0.002;20:0.01`). Numbers are
     /// read exactly: one with more digits than a decimal holds is refused, not rounded.
-    pub fn parse(text: &str) -> Result<Self, MoneyError> {
+    pub fn parse(text: &str) -> Result<Self, InstrumentError> {
         let mut steps = Vec::new();
         for pair in text.split(';') {
             if steps.len() == Self::MAX_STEPS {
-                return Err(MoneyError::InvalidTickTable);
+                return Err(InstrumentError::InvalidTickTable);
             }
-            let (edge, inc) = pair.trim().split_once(':').ok_or(MoneyError::InvalidTickTable)?;
-            let exact = |s: &str| Decimal::from_str_exact(s.trim()).map_err(|_| MoneyError::InvalidTickTable);
+            let (edge, inc) = pair
+                .trim()
+                .split_once(':')
+                .ok_or(InstrumentError::InvalidTickTable)?;
+            let exact =
+                |s: &str| Decimal::from_str_exact(s.trim()).map_err(|_| InstrumentError::InvalidTickTable);
             steps.push((exact(edge)?, exact(inc)?));
         }
         Self::new(steps)
@@ -83,14 +88,14 @@ impl TickTable {
     /// Puts `price` on the grid in the named direction: `Down` for a buy limit (never pay more
     /// than asked), `Up` for a sell limit. Rounding at a band edge can land in the next band;
     /// the result is checked against its own band and refused if off it.
-    pub fn round(&self, price: Decimal, mode: Rounding) -> Result<Decimal, MoneyError> {
-        let tick = self.tick_at(price).ok_or(MoneyError::NonPositivePrice)?;
+    pub fn round(&self, price: Decimal, mode: Rounding) -> Result<Decimal, InstrumentError> {
+        let tick = self.tick_at(price).ok_or(InstrumentError::NonPositivePrice)?;
         let out = round_to_step(price, tick, mode)?.normalize();
         Price::from_decimal(out)?;
         if self.on_grid(out) {
             Ok(out)
         } else {
-            Err(MoneyError::OffTick)
+            Err(InstrumentError::OffTick)
         }
     }
 }
@@ -154,7 +159,7 @@ mod tests {
         ] {
             assert_eq!(
                 TickTable::parse(bad),
-                Err(MoneyError::InvalidTickTable),
+                Err(InstrumentError::InvalidTickTable),
                 "{bad:?}"
             );
         }
@@ -166,7 +171,7 @@ mod tests {
         assert!(TickTable::parse(&table(TickTable::MAX_STEPS)).is_ok());
         assert_eq!(
             TickTable::parse(&table(TickTable::MAX_STEPS + 1)),
-            Err(MoneyError::InvalidTickTable)
+            Err(InstrumentError::InvalidTickTable)
         );
     }
 }

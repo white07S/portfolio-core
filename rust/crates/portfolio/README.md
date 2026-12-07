@@ -12,7 +12,8 @@ late fills after cancellation and overfills in full.
 use std::time::Duration;
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-use money::{Currency, InstrumentSpec, PriceSign};
+use instruments::{InstrumentSpec, PriceSign};
+use money::{Currency};
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
 use ids::InstrumentId;
 use portfolio::{Balance, Book};

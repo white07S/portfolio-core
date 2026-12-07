@@ -12,7 +12,8 @@ use std::time::Duration;
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use ids::InstrumentId;
-use money::{Currency, InstrumentSpec, MoneyError, PriceSign};
+use instruments::{InstrumentSpec, PriceSign};
+use money::{Currency, MoneyError};
 use orders::{
     Admission, Execution, ExecutionLedger, Fill, FillRefused, InvalidReason, LedgerError, Order, OrderEvent,
     PlaceOrder, Scope, Status,

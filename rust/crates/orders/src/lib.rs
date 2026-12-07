@@ -40,7 +40,8 @@
 //! use clock::Timestamp;
 //! use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 //! use ids::InstrumentId;
-//! use money::{Currency, InstrumentSpec, PriceSign};
+//! use instruments::{InstrumentSpec, PriceSign};
+//! use money::{Currency};
 //! use orders::{
 //!     Admission, Applied, Booking, Execution, ExecutionLedger, Fill, FillBook, Order, OrderEvent,
 //!     PlaceOrder, Scope, Status,
