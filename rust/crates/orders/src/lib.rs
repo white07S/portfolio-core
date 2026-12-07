@@ -105,8 +105,11 @@
 //! - a fill beyond the quantity is recorded in full, returned as [`Applied::Overfilled`] and
 //!   reported by [`Order::overfill`]; nothing is clamped;
 //! - a fill the order cannot take is refused and changes nothing;
-//! - an event that contradicts the state leaves the order unchanged and is kept in
-//!   [`Order::invalid`] for reconciliation.
+//! - an event that contradicts the state changes only the count in
+//!   [`Order::contradictions`]; record the event for reconciliation;
+//! - an order holds at most [`MAX_UNRESOLVED`] commands with an unknown outcome; one more is
+//!   refused with [`Applied::HoldRequired`];
+//! - an order keeps totals, not its fills, and a [`RejectCode`], not the venue's text.
 //!
 //! # Compatibility
 //!
@@ -119,9 +122,10 @@ mod order;
 mod wire;
 
 pub use command::{CancelOrder, Command, CommandOutcome, EmptyModify, ModifyOrder, PlaceOrder};
+pub use contracts::RejectCode;
 pub use ledger::{
     Admission, Booking, Execution, ExecutionLedger, FillBook, FillRefused, InvalidLedger, LedgerError,
     NewExecution, Scope,
 };
-pub use order::{Applied, Fill, InvalidReason, Order, OrderEvent, Rejection, Status};
+pub use order::{Applied, Fill, InvalidReason, MAX_UNRESOLVED, Order, OrderEvent, Status};
 pub use wire::WireError;

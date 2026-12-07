@@ -16,8 +16,8 @@ use instruments::{InstrumentSpec, PriceSign};
 use money::{Currency, Price, Quantity, Size};
 use orders::{
     Admission, Applied, Booking, CancelOrder, Command, EmptyModify, Execution, ExecutionLedger, Fill,
-    FillBook, FillRefused, InvalidReason, ModifyOrder, Order, OrderEvent, PlaceOrder, Scope, Status,
-    WireError,
+    FillBook, FillRefused, InvalidReason, MAX_UNRESOLVED, ModifyOrder, Order, OrderEvent, PlaceOrder,
+    RejectCode, Scope, Status, WireError,
 };
 use rust_decimal::Decimal;
 
@@ -161,7 +161,9 @@ fn modified(n: i64) -> OrderEvent {
 }
 
 fn rejected() -> OrderEvent {
-    OrderEvent::Rejected { reason: "no".into() }
+    OrderEvent::Rejected {
+        code: RejectCode::Other,
+    }
 }
 
 /// An order brought to `status` by legal events only.
@@ -239,6 +241,7 @@ fn transition_matrix() {
             let applied = order.apply(event.clone());
             let got = match (&applied, order.status()) {
                 (Applied::Duplicate, _) => Dup,
+                (Applied::HoldRequired, _) => panic!("no command here"),
                 (Applied::Invalid(_), _) => Invalid,
                 (Applied::Changed | Applied::Overfilled { .. }, s) => To(s),
             };
@@ -256,7 +259,7 @@ fn transition_matrix() {
 }
 
 #[test]
-fn invalid_events_are_kept_for_reconciliation() {
+fn invalid_events_are_counted() {
     let mut order = order_in(Status::Filled);
     let applied = order.apply(OrderEvent::Cancelled);
     assert_eq!(
@@ -267,8 +270,9 @@ fn invalid_events_are_kept_for_reconciliation() {
         })
     );
     assert_eq!(order.status(), Status::Filled);
-    assert_eq!(order.invalid().len(), 1);
-    assert_eq!(order.invalid()[0].event, OrderEvent::Cancelled);
+    assert_eq!(order.contradictions(), 1);
+    order.apply(OrderEvent::Cancelled);
+    assert_eq!(order.contradictions(), 2);
 }
 
 #[test]
@@ -305,7 +309,7 @@ fn a_fill_after_a_cancel_applies() {
     assert_eq!(order.apply(fill("e1", 4)), Applied::Changed);
     assert_eq!(order.status(), Status::Cancelled);
     assert_eq!(order.filled().to_decimal(), Decimal::new(4, 0));
-    assert!(order.invalid().is_empty());
+    assert_eq!(order.contradictions(), 0);
 }
 
 #[test]
@@ -321,7 +325,11 @@ fn an_overfill_is_recorded_and_flagged_not_clamped() {
     assert_eq!(order.filled().to_decimal(), Decimal::new(13, 0));
     assert_eq!(order.overfill(), Some(Size::from(qty(3))));
     assert_eq!(order.status(), Status::Filled);
-    assert_eq!(order.fills().len(), 2);
+    assert_eq!(order.fill_count(), 2);
+    assert_eq!(
+        order.filled_notional().to_decimal().unwrap(),
+        Decimal::new(32_513, 2)
+    );
 
     // A fill on an order that is already filled is an overfill too.
     assert!(matches!(order.apply(fill("e3", 1)), Applied::Overfilled { .. }));
@@ -344,16 +352,56 @@ fn unknown_and_refused_commands_leave_the_status_alone() {
     };
     assert_eq!(order.apply(unknown.clone()), Applied::Changed);
     assert_eq!(order.apply(unknown), Applied::Duplicate);
-    assert_eq!(order.unresolved(), [cid("cmd-c")]);
+    assert_eq!(order.unresolved().collect::<Vec<_>>(), [cid("cmd-c")]);
     assert_eq!(order.status(), Status::Working);
 
     let refused = OrderEvent::CommandRefused {
         command_id: cid("cmd-c"),
-        reason: "too late".into(),
+        code: RejectCode::TooLate,
     };
     assert_eq!(order.apply(refused), Applied::Changed);
-    assert!(order.unresolved().is_empty());
+    assert_eq!(order.unresolved().next(), None);
     assert_eq!(order.status(), Status::Working);
+}
+
+#[test]
+fn a_fifth_unknown_command_is_refused_and_asks_for_a_hold() {
+    let unknown = |id: &str| OrderEvent::CommandUnknown { command_id: cid(id) };
+    let mut order = order_in(Status::Working);
+    for id in ["c1", "c2", "c3", "c4"] {
+        assert_eq!(order.apply(unknown(id)), Applied::Changed);
+    }
+    let full = order.order.clone();
+    assert_eq!(order.apply(unknown("c5")), Applied::HoldRequired);
+    assert_eq!(order.apply(unknown("c1")), Applied::Duplicate);
+    assert_eq!(order.order, full);
+    assert_eq!(order.unresolved().count(), MAX_UNRESOLVED);
+
+    // Settling one in the middle keeps the others in order and frees a place.
+    order.apply(OrderEvent::CommandConfirmed {
+        command_id: cid("c2"),
+    });
+    assert_eq!(order.apply(unknown("c5")), Applied::Changed);
+    assert_eq!(
+        order.unresolved().collect::<Vec<_>>(),
+        [cid("c1"), cid("c3"), cid("c4"), cid("c5")]
+    );
+}
+
+#[test]
+fn a_rejected_order_keeps_the_code() {
+    let mut order = order_in(Status::PendingNew);
+    assert_eq!(order.reject_code(), None);
+    order.apply(OrderEvent::Rejected {
+        code: RejectCode::MarketClosed,
+    });
+    order.apply(rejected());
+    assert_eq!(order.reject_code(), Some(RejectCode::MarketClosed));
+}
+
+#[test]
+fn an_order_owns_no_heap_memory() {
+    assert!(!std::mem::needs_drop::<Order>());
 }
 
 #[test]
@@ -365,14 +413,17 @@ fn a_confirmation_settles_only_its_own_command() {
     // A cancel or modify confirmation names no command, so it settles none.
     order.apply(modified(5));
     order.apply(OrderEvent::Cancelled);
-    assert_eq!(order.unresolved(), [cid("cmd-m"), cid("cmd-c")]);
+    assert_eq!(
+        order.unresolved().collect::<Vec<_>>(),
+        [cid("cmd-m"), cid("cmd-c")]
+    );
 
     let confirm = OrderEvent::CommandConfirmed {
         command_id: cid("cmd-m"),
     };
     assert_eq!(order.apply(confirm.clone()), Applied::Changed);
     assert_eq!(order.apply(confirm), Applied::Duplicate);
-    assert_eq!(order.unresolved(), [cid("cmd-c")]);
+    assert_eq!(order.unresolved().collect::<Vec<_>>(), [cid("cmd-c")]);
 }
 
 #[test]
@@ -391,7 +442,7 @@ fn the_same_updates_give_the_same_order() {
     assert_eq!(replay(steps).order, first.order);
     assert_eq!(first.status(), Status::Cancelled);
     assert_eq!(first.filled().to_decimal(), Decimal::new(5, 0));
-    assert_eq!(first.invalid().len(), 1);
+    assert_eq!(first.contradictions(), 1);
 }
 
 #[test]
@@ -524,7 +575,8 @@ fn fill_total_overflow_changes_nothing() {
         Applied::Invalid(InvalidReason::Overflow)
     );
     assert_eq!(order.filled(), before.filled());
-    assert_eq!(order.fills(), before.fills());
+    assert_eq!(order.fill_count(), before.fill_count());
+    assert_eq!(order.filled_notional(), before.filled_notional());
     assert_eq!(order.status(), before.status());
     assert_eq!(order.order, before.order);
     assert_eq!(order.ledger.len(), 1);
