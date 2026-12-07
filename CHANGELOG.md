@@ -6,6 +6,14 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `orders`: `Scope` is a fixed-size `Copy` value, and `ExecutionLedger` reserves the memory for
+  its capacity when built, so admitting an execution, applying it and meeting a duplicate
+  allocate nothing in the ledger or the order (a book may, and so do `restore` and a
+  conflict). Migration for users of the unreleased crates: `Scope::new` returns `InvalidId`
+  instead of `InvalidName` and takes at most 32 bytes each for venue and account;
+  `Scope::venue` and `Scope::account` return `VenueId` and `AccountId` (use `as_str` for the
+  text); a capacity whose memory cannot be reserved is refused with
+  `InvalidLedger::CapacityTooLarge`, a new arm for exhaustive matches.
 - `orders`: an `Order` keeps running totals instead of a list of fills, and nothing in it grows
   after construction. At most `MAX_UNRESOLVED` (4) commands with an unknown outcome are held; one
   more gives `Applied::HoldRequired`. Migration for users of the unreleased crates:

@@ -1,39 +1,40 @@
 //! The one place a duplicate execution is detected, with bounded memory.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use clock::Timestamp;
-use contracts::{ClientOrderId, ExecutionId, InvalidName, OrderSide, Source};
-use ids::InstrumentId;
+use contracts::{ClientOrderId, ExecutionId, OrderSide};
+use ids::{AccountId, InstrumentId, InvalidId, VenueId};
 use money::Currency;
 
 use crate::order::{Applied, Fill, InvalidReason, Order};
 
-/// The venue and account in which execution ids are unique. Neither may be empty;
-/// both use the visible ASCII name rules from `contracts`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// The venue and account in which execution ids are unique.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Scope {
-    venue: Source,
-    account: Source,
+    venue: VenueId,
+    account: AccountId,
 }
 
 impl Scope {
-    pub fn new(venue: impl Into<String>, account: impl Into<String>) -> Result<Self, InvalidName> {
+    /// Checks both texts as a [`VenueId`] and an [`AccountId`].
+    pub fn new(venue: impl AsRef<str>, account: impl AsRef<str>) -> Result<Self, InvalidId> {
         Ok(Self {
-            venue: Source::new(venue)?,
-            account: Source::new(account)?,
+            venue: VenueId::new(venue)?,
+            account: AccountId::new(account)?,
         })
     }
 
     #[must_use]
-    pub fn venue(&self) -> &str {
-        self.venue.as_str()
+    pub fn venue(&self) -> VenueId {
+        self.venue
     }
     #[must_use]
-    pub fn account(&self) -> &str {
-        self.account.as_str()
+    pub fn account(&self) -> AccountId {
+        self.account
     }
 }
 
@@ -60,6 +61,8 @@ pub enum InvalidLedger {
     ZeroCapacity,
     #[error("the ledger's retention horizon must be above zero")]
     ZeroHorizon,
+    #[error("the memory for the ledger's capacity cannot be reserved")]
+    CapacityTooLarge,
 }
 
 /// Why the ledger will not let an execution be applied. Nothing may be applied or dropped to
@@ -194,15 +197,45 @@ impl NewExecution<'_> {
 /// old is refused, so a dropped entry cannot be counted again. Choose a horizon at least as
 /// long as the venue can resend an execution. This type reads no clock: `now` is an argument,
 /// and the latest one seen is kept, so time never moves backwards here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The memory for `capacity` entries is reserved when it is built, so admitting, recording and
+/// dropping executions allocate nothing.
+#[derive(Debug)]
 pub struct ExecutionLedger {
     capacity: NonZeroUsize,
     horizon: Duration,
     now: Timestamp,
     entries: HashMap<Key, Execution>,
-    /// The same keys as `entries`, oldest execution first.
-    by_time: BTreeSet<(Timestamp, Key)>,
+    /// The same keys as `entries`, oldest execution on top.
+    by_time: BinaryHeap<Reverse<(Timestamp, Key)>>,
 }
+
+/// A copy has the same room reserved, which a derived clone would not give the heap.
+impl Clone for ExecutionLedger {
+    fn clone(&self) -> Self {
+        let mut by_time = BinaryHeap::with_capacity(self.by_time.capacity());
+        by_time.extend(self.by_time.iter().copied());
+        Self {
+            capacity: self.capacity,
+            horizon: self.horizon,
+            now: self.now,
+            entries: self.entries.clone(),
+            by_time,
+        }
+    }
+}
+
+/// `by_time` only indexes `entries`, so it is not compared.
+impl PartialEq for ExecutionLedger {
+    fn eq(&self, other: &Self) -> bool {
+        self.capacity == other.capacity
+            && self.horizon == other.horizon
+            && self.now == other.now
+            && self.entries == other.entries
+    }
+}
+
+impl Eq for ExecutionLedger {}
 
 impl ExecutionLedger {
     pub fn new(capacity: usize, horizon: Duration) -> Result<Self, InvalidLedger> {
@@ -210,12 +243,26 @@ impl ExecutionLedger {
         if horizon.is_zero() {
             return Err(InvalidLedger::ZeroHorizon);
         }
+        // Twice the capacity: a map never more than half full reclaims the slots of dropped
+        // entries in place instead of moving to a larger table.
+        let slots = capacity
+            .get()
+            .checked_mul(2)
+            .ok_or(InvalidLedger::CapacityTooLarge)?;
+        let mut entries = HashMap::new();
+        entries
+            .try_reserve(slots)
+            .map_err(|_| InvalidLedger::CapacityTooLarge)?;
+        let mut by_time = BinaryHeap::new();
+        by_time
+            .try_reserve_exact(capacity.get())
+            .map_err(|_| InvalidLedger::CapacityTooLarge)?;
         Ok(Self {
             capacity,
             horizon,
             now: Timestamp::from_unix_nanos(i64::MIN),
-            entries: HashMap::new(),
-            by_time: BTreeSet::new(),
+            entries,
+            by_time,
         })
     }
 
@@ -270,7 +317,7 @@ impl ExecutionLedger {
     /// The recorded execution under this key, if it has not been dropped.
     #[must_use]
     pub fn get(&self, scope: &Scope, id: &ExecutionId) -> Option<&Execution> {
-        self.entries.get(&(scope.clone(), *id))
+        self.entries.get(&(*scope, *id))
     }
 
     #[must_use]
@@ -288,11 +335,11 @@ impl ExecutionLedger {
 
     fn advance(&mut self, now: Timestamp) {
         self.now = self.now.max(now);
-        while let Some((executed_at, _)) = self.by_time.first() {
+        while let Some(Reverse((executed_at, _))) = self.by_time.peek() {
             if !self.is_too_old(*executed_at) {
                 break;
             }
-            if let Some((_, key)) = self.by_time.pop_first() {
+            if let Some(Reverse((_, key))) = self.by_time.pop() {
                 self.entries.remove(&key);
             }
         }
@@ -300,8 +347,22 @@ impl ExecutionLedger {
 
     /// The caller has had `execution` admitted, which checked the room.
     fn insert(&mut self, execution: Execution) {
-        let key = (execution.scope.clone(), execution.fill.execution_id);
-        self.by_time.insert((execution.fill.executed_at, key.clone()));
+        let key = (execution.scope, execution.fill.execution_id);
+        self.by_time.push(Reverse((execution.fill.executed_at, key)));
         self.entries.insert(key, execution);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scope_and_the_key_are_fixed_size_copy_values() {
+        const fn copy<T: Copy>() {}
+        copy::<Scope>();
+        copy::<Key>();
+        assert_eq!(size_of::<Scope>(), 66);
+        assert_eq!(size_of::<Key>(), 131);
     }
 }

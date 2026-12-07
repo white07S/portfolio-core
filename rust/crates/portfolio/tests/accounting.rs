@@ -227,7 +227,7 @@ fn identities_are_scoped_by_both_venue_and_account() {
         Scope::new("example-venue", "ACC-0002").unwrap(),
     ] {
         let mut first = book();
-        let mut second = tracked(other.clone(), vec![]);
+        let mut second = tracked(other, vec![]);
         let mut fill = execution("1", OrderSide::Buy, "1", "100");
         first.apply(&fill).unwrap();
         let before = second.clone();
@@ -534,7 +534,7 @@ fn snapshot_rejects_ambiguous_rows_and_wrong_scopes() {
     );
     let wrong = Scope::new("other-venue", "ACC-0001").unwrap();
     assert_eq!(
-        Snapshot::new(wrong.clone(), vec![], vec![], vec![fill]),
+        Snapshot::new(wrong, vec![], vec![], vec![fill]),
         Err(SnapshotError::ScopeMismatch)
     );
     let report = Snapshot::new(wrong, vec![], vec![], vec![]).unwrap();
