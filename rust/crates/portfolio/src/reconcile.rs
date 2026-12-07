@@ -5,7 +5,9 @@ use rust_decimal::Decimal;
 
 use ids::InstrumentId;
 
-use crate::{Balance, Book, Execution, Scope};
+use orders::{Execution, ExecutionLedger, Scope};
+
+use crate::{Balance, Book};
 
 /// One row of an explicit venue position report. Quantity is signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +102,7 @@ pub enum Report<'a> {
     Complete(&'a Snapshot),
 }
 
-/// Exception hook for executions absent from the book's history. Cannot change
+/// Exception hook for executions absent from the ledger. Cannot change
 /// balances, hide differences, or override a conflicting known id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ForeignPolicy {
@@ -167,15 +169,22 @@ impl Reconciliation {
 }
 
 impl Book {
-    /// Compare without mutation. By default every unknown execution is foreign.
-    pub fn reconcile(&self, report: Report<'_>) -> Result<Reconciliation, SnapshotError> {
-        self.reconcile_with(report, |_| ForeignPolicy::Foreign)
+    /// Compare without mutation. Reported executions are looked up in `ledger`; by default
+    /// every one it does not hold is foreign, including one it has dropped as older than its
+    /// retention horizon.
+    pub fn reconcile(
+        &self,
+        ledger: &ExecutionLedger,
+        report: Report<'_>,
+    ) -> Result<Reconciliation, SnapshotError> {
+        self.reconcile_with(ledger, report, |_| ForeignPolicy::Foreign)
     }
 
     /// Policy is called only for otherwise foreign executions. Persist its decisions
     /// with the report if reconciliation must be reproduced during recovery.
     pub fn reconcile_with(
         &self,
+        ledger: &ExecutionLedger,
         report: Report<'_>,
         policy: impl Fn(&Execution) -> ForeignPolicy,
     ) -> Result<Reconciliation, SnapshotError> {
@@ -257,7 +266,7 @@ impl Book {
         let mut excluded = Vec::new();
         let mut pre_adopted = Vec::new();
         for execution in &snapshot.executions {
-            match self.execution(&execution.fill.execution_id) {
+            match ledger.get(&execution.scope, &execution.fill.execution_id) {
                 Some(previous) if previous != execution => {
                     differences.push(Difference::ConflictingExecution {
                         book: Box::new(previous.clone()),

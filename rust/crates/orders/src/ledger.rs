@@ -1,0 +1,257 @@
+//! The one place a duplicate execution is detected, with bounded memory.
+
+use std::collections::{BTreeSet, HashMap};
+use std::num::NonZeroUsize;
+use std::time::Duration;
+
+use clock::Timestamp;
+use contracts::{ClientOrderId, ExecutionId, InvalidName, OrderSide, Source};
+use ids::InstrumentId;
+use money::Currency;
+
+use crate::order::Fill;
+
+/// The venue and account in which execution ids are unique. Neither may be empty;
+/// both use the visible ASCII name rules from `contracts`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Scope {
+    venue: Source,
+    account: Source,
+}
+
+impl Scope {
+    pub fn new(venue: impl Into<String>, account: impl Into<String>) -> Result<Self, InvalidName> {
+        Ok(Self {
+            venue: Source::new(venue)?,
+            account: Source::new(account)?,
+        })
+    }
+
+    #[must_use]
+    pub fn venue(&self) -> &str {
+        self.venue.as_str()
+    }
+    #[must_use]
+    pub fn account(&self) -> &str {
+        self.account.as_str()
+    }
+}
+
+/// A fill with the context its caller supplies. The deduplication key is
+/// `(scope.venue, scope.account, fill.execution_id)`, independent of order and instrument.
+/// If a venue reuses trade ids per day or instrument, the adapter must encode that
+/// additional scope into `ExecutionId` before constructing this record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Execution {
+    pub scope: Scope,
+    pub instrument: InstrumentId,
+    pub client_order_id: ClientOrderId,
+    pub side: OrderSide,
+    pub fill: Fill,
+    pub currency: Currency,
+}
+
+type Key = (Scope, ExecutionId);
+
+/// A capacity or horizon the ledger cannot work with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidLedger {
+    #[error("the ledger's capacity must be above zero")]
+    ZeroCapacity,
+    #[error("the ledger's retention horizon must be above zero")]
+    ZeroHorizon,
+}
+
+/// Why the ledger will not let an execution be applied. Nothing may be applied or dropped to
+/// get around any of these.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LedgerError {
+    /// The key is held with other contents. Reconcile.
+    #[error("execution id was already applied with different contents")]
+    Conflict { held: Box<Execution> },
+    /// Executed longer ago than the horizon, so it may repeat an entry already dropped.
+    /// Reconcile.
+    #[error("execution is older than the retention horizon")]
+    TooOld,
+    /// Every entry is still within the horizon. Halt: new fills cannot be told from repeats.
+    #[error("the execution ledger is full")]
+    Full,
+}
+
+/// What [`ExecutionLedger::admit`] found.
+#[derive(Debug)]
+#[must_use = "a new execution is recorded only by `NewExecution::commit`"]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "boxing would allocate on every new fill"
+)]
+pub enum Admission<'a> {
+    New(NewExecution<'a>),
+    /// Already recorded with the same contents. There is nothing to apply.
+    Duplicate,
+}
+
+/// An execution the ledger has not recorded, and the only form in which a fill reaches an
+/// [`Order`](crate::Order) or a portfolio book.
+///
+/// Apply it, then [`commit`](Self::commit) it. Dropping it records nothing, so a failed
+/// application does not consume the id. It borrows the ledger, so nothing else can be admitted
+/// until it is committed or dropped.
+#[derive(Debug)]
+#[must_use = "dropping a new execution leaves it unrecorded"]
+pub struct NewExecution<'a> {
+    ledger: &'a mut ExecutionLedger,
+    execution: Execution,
+    ordered: bool,
+    booked: bool,
+}
+
+impl NewExecution<'_> {
+    #[must_use]
+    pub fn execution(&self) -> &Execution {
+        &self.execution
+    }
+
+    /// For the portfolio side: runs `book` unless an earlier call for this value succeeded,
+    /// in which case it returns `Ok(None)`. A failed `book` may be tried again.
+    pub fn book_once<T, E>(&mut self, book: impl FnOnce(&Execution) -> Result<T, E>) -> Result<Option<T>, E> {
+        if self.booked {
+            return Ok(None);
+        }
+        let done = book(&self.execution)?;
+        self.booked = true;
+        Ok(Some(done))
+    }
+
+    pub(crate) fn is_ordered(&self) -> bool {
+        self.ordered
+    }
+    pub(crate) fn set_ordered(&mut self) {
+        self.ordered = true;
+    }
+
+    /// Records the id. Call it once the order and the book have both accepted the execution.
+    pub fn commit(self) {
+        self.ledger.record(self.execution);
+    }
+}
+
+/// The record of applied executions for the last `horizon`, at most `capacity` of them.
+///
+/// An entry is dropped only once it was executed longer ago than the horizon, and a fill that
+/// old is refused, so a dropped entry cannot be counted again. Choose a horizon at least as
+/// long as the venue can resend an execution. This type reads no clock: `now` is an argument,
+/// and the latest one seen is kept, so time never moves backwards here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionLedger {
+    capacity: NonZeroUsize,
+    horizon: Duration,
+    now: Timestamp,
+    entries: HashMap<Key, Execution>,
+    /// The same keys as `entries`, oldest execution first.
+    by_time: BTreeSet<(Timestamp, Key)>,
+}
+
+impl ExecutionLedger {
+    pub fn new(capacity: usize, horizon: Duration) -> Result<Self, InvalidLedger> {
+        let capacity = NonZeroUsize::new(capacity).ok_or(InvalidLedger::ZeroCapacity)?;
+        if horizon.is_zero() {
+            return Err(InvalidLedger::ZeroHorizon);
+        }
+        Ok(Self {
+            capacity,
+            horizon,
+            now: Timestamp::from_unix_nanos(i64::MIN),
+            entries: HashMap::new(),
+            by_time: BTreeSet::new(),
+        })
+    }
+
+    /// Refills a new ledger after a restart from executions that were applied before, in
+    /// any order. Those older than the horizon at `now` are left out and repeats are ignored.
+    /// It applies nothing to an order or a book.
+    ///
+    /// Fails with [`LedgerError::Conflict`] if two of them share a key but differ, and with
+    /// [`LedgerError::Full`] if those within the horizon exceed the capacity.
+    pub fn restore(
+        &mut self,
+        now: Timestamp,
+        past: impl IntoIterator<Item = Execution>,
+    ) -> Result<(), LedgerError> {
+        let mut rebuilt = self.clone();
+        rebuilt.advance(now);
+        for execution in past {
+            match rebuilt.admit(execution, now) {
+                Ok(Admission::New(new)) => new.commit(),
+                Ok(Admission::Duplicate) | Err(LedgerError::TooOld) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        *self = rebuilt;
+        Ok(())
+    }
+
+    /// Decides whether `execution` may be applied at `now`.
+    pub fn admit(&mut self, execution: Execution, now: Timestamp) -> Result<Admission<'_>, LedgerError> {
+        self.advance(now);
+        if let Some(held) = self.get(&execution.scope, &execution.fill.execution_id) {
+            return if *held == execution {
+                Ok(Admission::Duplicate)
+            } else {
+                Err(LedgerError::Conflict {
+                    held: Box::new(held.clone()),
+                })
+            };
+        }
+        if self.is_too_old(execution.fill.executed_at) {
+            return Err(LedgerError::TooOld);
+        }
+        if self.entries.len() >= self.capacity.get() {
+            return Err(LedgerError::Full);
+        }
+        Ok(Admission::New(NewExecution {
+            ledger: self,
+            execution,
+            ordered: false,
+            booked: false,
+        }))
+    }
+
+    /// The recorded execution under this key, if it has not been dropped.
+    #[must_use]
+    pub fn get(&self, scope: &Scope, id: &ExecutionId) -> Option<&Execution> {
+        self.entries.get(&(scope.clone(), *id))
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn is_too_old(&self, executed_at: Timestamp) -> bool {
+        self.now.since(executed_at) > self.horizon
+    }
+
+    fn advance(&mut self, now: Timestamp) {
+        self.now = self.now.max(now);
+        while let Some((executed_at, _)) = self.by_time.first() {
+            if !self.is_too_old(*executed_at) {
+                break;
+            }
+            if let Some((_, key)) = self.by_time.pop_first() {
+                self.entries.remove(&key);
+            }
+        }
+    }
+
+    /// Only reachable through a [`NewExecution`], whose admission checked the room.
+    fn record(&mut self, execution: Execution) {
+        let key = (execution.scope.clone(), execution.fill.execution_id);
+        self.by_time.insert((execution.fill.executed_at, key.clone()));
+        self.entries.insert(key, execution);
+    }
+}

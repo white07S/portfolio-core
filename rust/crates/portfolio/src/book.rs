@@ -1,27 +1,29 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use contracts::{ExecutionId, OrderSide};
+use contracts::OrderSide;
 use money::{arithmetic::exact_add, notional};
 use rust_decimal::Decimal;
 
 use ids::InstrumentId;
 
-use crate::{ApplyError, Balance, Execution, Position, Scope};
+use orders::{Execution, NewExecution, Scope};
+
+use crate::{ApplyError, Balance, Position};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyOutcome {
     Applied,
+    /// This `NewExecution` was already applied to a book.
     Duplicate,
 }
 
-/// One venue/account book. All state, including full deduplication records, must
-/// be reconstructed by replay before accepting new events after a restart.
+/// One venue/account book. Its state must be reconstructed by replay before accepting new
+/// events after a restart. It keeps no execution ids: `orders::ExecutionLedger` does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Book {
     pub(crate) scope: Scope,
     pub(crate) positions: BTreeMap<InstrumentId, Position>,
     pub(crate) cash: Vec<Balance>,
-    pub(crate) executions: HashMap<ExecutionId, Execution>,
 }
 
 impl Book {
@@ -41,7 +43,6 @@ impl Book {
             scope,
             positions: BTreeMap::new(),
             cash: opening_cash,
-            executions: HashMap::new(),
         })
     }
 
@@ -54,23 +55,20 @@ impl Book {
     pub fn cash(&self) -> &[Balance] {
         &self.cash
     }
-    pub fn execution(&self, id: &ExecutionId) -> Option<&Execution> {
-        self.executions.get(id)
-    }
 
     /// Apply every actual fill, including partial, late and overfills, regardless
     /// of order status. Order quantity limits belong to `orders`, not accounting.
     /// All arithmetic and currency checks finish before any field changes.
-    pub fn apply(&mut self, execution: &Execution) -> Result<ApplyOutcome, ApplyError> {
+    pub fn apply(&mut self, new: &mut NewExecution<'_>) -> Result<ApplyOutcome, ApplyError> {
+        Ok(match new.book_once(|execution| self.account(execution))? {
+            Some(()) => ApplyOutcome::Applied,
+            None => ApplyOutcome::Duplicate,
+        })
+    }
+
+    fn account(&mut self, execution: &Execution) -> Result<(), ApplyError> {
         if execution.scope != self.scope {
             return Err(ApplyError::ScopeMismatch);
-        }
-        if let Some(previous) = self.execution(&execution.fill.execution_id) {
-            return if previous == execution {
-                Ok(ApplyOutcome::Duplicate)
-            } else {
-                Err(ApplyError::ConflictingExecution)
-            };
         }
         let cash_index = self
             .cash
@@ -102,8 +100,6 @@ impl Book {
             self.cash.push(cash);
         }
         self.positions.insert(execution.instrument, position);
-        self.executions
-            .insert(execution.fill.execution_id, execution.clone());
-        Ok(ApplyOutcome::Applied)
+        Ok(())
     }
 }

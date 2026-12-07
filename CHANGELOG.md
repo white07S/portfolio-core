@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `orders`: `ExecutionLedger` is now the one place duplicate executions are detected, with a
+  capacity and a retention horizon, and `restore` refills it after a restart. A fill reaches an
+  order or a book only as the ledger's `NewExecution`. Migration for users of the unreleased
+  crates: `Scope` and `Execution` moved from `portfolio` to `orders`; `Fill` and the
+  `order.filled` event gain the execution time (`executed_at`, `executed_at_ns`);
+  `OrderEvent::Filled` is gone (read the event with `Fill::from_event`, apply with
+  `order.apply(&mut new)`); `Rejection::event` is a `Refused`; `orders::replay` is removed
+  (apply each update in turn). `Book::apply` takes `&mut NewExecution`, `Book::execution` and
+  `ApplyError::ConflictingExecution` are gone, and `reconcile` / `reconcile_with` take the
+  ledger.
 - `ids` (new): fixed-size, `Copy`, opaque identifiers, one type per kind: `ExecutionId` and
   `VenueOrderId` (up to 64 bytes), `ClientOrderId` and `CommandId` (36), `AccountId`,
   `InstrumentId` and `VenueId` (32), visible ASCII only. A text that does not fit is refused with

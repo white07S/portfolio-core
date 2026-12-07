@@ -1,11 +1,11 @@
 //! Order commands and the order lifecycle, with no I/O. Simulated and broker-backed execution
-//! share it: an adapter turns what a venue says into [`OrderEvent`]s, and [`Order::apply`] is
-//! the one place an order's status changes.
+//! share it: an adapter turns what a venue says into [`OrderEvent`]s and [`Fill`]s, and
+//! [`Order::apply`] is the one place an order's status changes.
 //!
 //! Identities and wire records live in `contracts` ([`contracts::ClientOrderId`],
 //! [`contracts::CommandId`], [`contracts::ExecutionId`], the `order.*` events); amounts are
 //! `money` types. This crate converts at the edge ([`Command::from_event`],
-//! [`OrderEvent::from_event`]) and keeps the rules inside.
+//! [`OrderEvent::from_event`], [`Fill::from_event`]) and keeps the rules inside.
 //!
 //! # Commands
 //!
@@ -21,12 +21,35 @@
 //! failure: record it with [`OrderEvent::CommandUnknown`], then settle it with [`OrderEvent::CommandConfirmed`] or [`OrderEvent::CommandRefused`] from what the venue
 //! reports or from a reconciliation.
 //!
+//! # Fills and duplicates
+//!
+//! An [`ExecutionLedger`] is the one place a repeated execution is detected. Give it each
+//! [`Execution`] first; only for a new one does it return a [`NewExecution`], the sole form in
+//! which a fill reaches an order or a book. Apply it, then [`NewExecution::commit`] it. With
+//! both an order and a book:
+//!
+//! 1. [`Order::check_fill`]; if it refuses, apply to the order anyway to keep the
+//!    contradiction, book nothing and reconcile;
+//! 2. apply to the book, which changes nothing if it fails;
+//! 3. apply to the order;
+//! 4. commit.
+//!
+//! The ledger holds a bounded number of entries for a retention horizon; see
+//! [`ExecutionLedger`]. After a restart, [`ExecutionLedger::restore`] refills it.
+//!
 //! # The lifecycle
 //!
 //! ```
+//! use std::time::Duration;
+//!
+//! use clock::Timestamp;
 //! use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+//! use ids::InstrumentId;
 //! use money::{Currency, InstrumentSpec, PriceSign};
-//! use orders::{Applied, Fill, Order, OrderEvent, PlaceOrder, Status};
+//! use orders::{
+//!     Admission, Applied, Execution, ExecutionLedger, Fill, Order, OrderEvent, PlaceOrder, Scope,
+//!     Status,
+//! };
 //! use rust_decimal::Decimal;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -42,28 +65,41 @@
 //! );
 //! let mut order = Order::new(&place);
 //! order.apply(OrderEvent::Acknowledged);
-//! let fill = Fill {
-//!     execution_id: ExecutionId::new("exec-1")?,
-//!     quantity: spec.quantity(Decimal::new(4, 0))?,
-//!     price: spec.price(Decimal::new(2501, 2))?,
+//!
+//! let mut ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
+//! let now = Timestamp::from_unix_millis(1_700_000_001_000);
+//! let execution = Execution {
+//!     scope: Scope::new("example-venue", "ACC-0001")?,
+//!     instrument: InstrumentId::new("EXAMPLE")?,
+//!     client_order_id: place.client_order_id,
+//!     side: place.side,
+//!     fill: Fill {
+//!         execution_id: ExecutionId::new("exec-1")?,
+//!         quantity: spec.quantity(Decimal::new(4, 0))?,
+//!         price: spec.price(Decimal::new(2501, 2))?,
+//!         executed_at: now,
+//!     },
+//!     currency: usd,
 //! };
-//! assert_eq!(order.apply(OrderEvent::Filled(fill.clone())), Applied::Changed);
+//! let Admission::New(mut new) = ledger.admit(execution.clone(), now)? else {
+//!     return Err("expected a new execution".into());
+//! };
+//! assert_eq!(order.apply(&mut new), Applied::Changed);
+//! new.commit();
 //! assert_eq!(order.status(), Status::PartiallyFilled);
-//! // The same execution again changes nothing.
-//! assert_eq!(order.apply(OrderEvent::Filled(fill)), Applied::Duplicate);
+//! // The same execution again yields nothing to apply.
+//! assert!(matches!(ledger.admit(execution, now)?, Admission::Duplicate));
 //! # Ok(())
 //! # }
 //! ```
 //!
 //! Rules, all in [`Order::apply`]:
 //!
-//! - an execution id applies once; repeating it is a duplicate;
 //! - a fill after a cancel applies and the order stays `Cancelled`;
 //! - a fill beyond the quantity is recorded in full, returned as [`Applied::Overfilled`] and
 //!   reported by [`Order::overfill`]; nothing is clamped;
-//! - an event that contradicts the state leaves the order unchanged and is kept in
-//!   [`Order::invalid`] for reconciliation;
-//! - [`replay`] of the same events in the same order gives an equal order.
+//! - an update that contradicts the state leaves the order unchanged and is kept in
+//!   [`Order::invalid`] for reconciliation.
 //!
 //! # Compatibility
 //!
@@ -71,9 +107,11 @@
 //! [`OrderEvent`] variant is a breaking change of this crate until 1.0 (see the changelog).
 
 mod command;
+mod ledger;
 mod order;
 mod wire;
 
 pub use command::{CancelOrder, Command, CommandOutcome, EmptyModify, ModifyOrder, PlaceOrder};
-pub use order::{Applied, Fill, InvalidReason, Order, OrderEvent, Rejection, Status, replay};
+pub use ledger::{Admission, Execution, ExecutionLedger, InvalidLedger, LedgerError, NewExecution, Scope};
+pub use order::{Applied, Fill, InvalidReason, Order, OrderEvent, Refused, Rejection, Status, Update};
 pub use wire::WireError;

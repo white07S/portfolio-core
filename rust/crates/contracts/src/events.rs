@@ -140,6 +140,8 @@ pub struct OrderFilled {
     pub execution_id: ExecutionId,
     pub quantity: String,
     pub price: String,
+    /// When the venue executed it, nanoseconds since the Unix epoch (UTC).
+    pub executed_at_ns: i64,
 }
 
 /// `order.cancelled`: the order is cancelled; what it filled before stays filled.

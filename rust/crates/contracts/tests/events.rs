@@ -171,10 +171,11 @@ fn cases() -> Vec<(Event, String)> {
                 execution_id: ExecutionId::new("exec-1").unwrap(),
                 quantity: "4".into(),
                 price: "25.01".into(),
+                executed_at_ns: 1_700_000_000_000_000_001,
             }),
             golden(
                 "order.filled",
-                r#"{"client_order_id":"ord-1","execution_id":"exec-1","quantity":"4","price":"25.01"}"#,
+                r#"{"client_order_id":"ord-1","execution_id":"exec-1","quantity":"4","price":"25.01","executed_at_ns":1700000000000000001}"#,
             ),
         ),
         (

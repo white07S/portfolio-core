@@ -7,7 +7,9 @@ use money::{
 };
 use rust_decimal::Decimal;
 
-use crate::{Balance, Execution};
+use orders::Execution;
+
+use crate::Balance;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Lot {

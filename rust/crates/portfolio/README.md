@@ -1,18 +1,21 @@
 # portfolio
 
 Pure, deterministic fill accounting for one venue/account. No clocks, connections or storage.
-`Book::apply` atomically updates positions, cash, FIFO cost basis, realized profit and the
-execution history. It accepts actual fills independently of an order's status or requested
+`Book::apply` atomically updates positions, cash, FIFO cost basis and realized profit. It takes
+a fill only as an `orders::NewExecution`, which only the `orders::ExecutionLedger` builds. It
+accepts actual fills independently of an order's status or requested
 quantity: partial fills, late fills after cancellation and overfills all count in full.
 
 ## Apply and replay
 
 ```rust
+use std::time::Duration;
+use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, OrderSide};
 use money::{Currency, InstrumentSpec, PriceSign};
-use orders::Fill;
+use orders::{Admission, Execution, ExecutionLedger, Fill, Scope};
 use ids::InstrumentId;
-use portfolio::{ApplyOutcome, Balance, Book, Execution, Scope};
+use portfolio::{ApplyOutcome, Balance, Book};
 use rust_decimal::Decimal;
 
 let usd = Currency::new("USD", 2)?;
@@ -26,26 +29,39 @@ let execution = Execution {
     client_order_id: ClientOrderId::new("order-1")?, side: OrderSide::Buy,
     fill: Fill { execution_id: ExecutionId::new("trade-1")?,
         quantity: spec.quantity(Decimal::from(2))?,
-        price: spec.price(Decimal::from(100))? }, currency: usd,
+        price: spec.price(Decimal::from(100))?,
+        executed_at: Timestamp::from_unix_millis(1_000) }, currency: usd,
 };
-assert_eq!(book.apply(&execution)?, ApplyOutcome::Applied);
-assert_eq!(book.apply(&execution)?, ApplyOutcome::Duplicate);
+let now = Timestamp::from_unix_millis(2_000);
+let mut ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
+let Admission::New(mut new) = ledger.admit(execution.clone(), now)? else {
+    return Err("expected a new execution".into());
+};
+assert_eq!(book.apply(&mut new)?, ApplyOutcome::Applied);
+new.commit();
+assert!(matches!(ledger.admit(execution.clone(), now)?, Admission::Duplicate));
 assert_eq!(book.cash()[0].amount(), Decimal::from(800));
+// Replay goes through a ledger too, with the time each fill was first handled.
 let mut replay = Book::new(scope, opening)?;
-replay.apply(&execution)?;
-replay.apply(&execution)?;
+let mut replayed = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
+if let Admission::New(mut new) = replayed.admit(execution, now)? {
+    replay.apply(&mut new)?;
+    new.commit();
+}
 assert_eq!(book, replay);
+assert_eq!(ledger, replayed);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The identity key is **venue + account + execution id**, not order id. The adapter supplies a
-canonical `ExecutionId`: if the venue's ids repeat per day or instrument, encode those fields
-in the id. An identical record is a duplicate; different contents under the same id are a
-`ConflictingExecution` error. A rejected fill leaves every field unchanged and its id reusable.
-Keep the input and error in the caller's unapplied event log and halt/reconcile; this library
-has no durable storage. Persist accepted events atomically with the application's state, and
-replay them in their original acceptance order, with the same opening cash. Never discard ids
-while the venue can redeliver them. Existing positions are adopted by replaying their fills.
+Duplicates are detected by the ledger, not by the book. Its key is **venue + account +
+execution id**, not order id. The adapter supplies a canonical `ExecutionId`: if the venue's ids
+repeat per day or instrument, encode those fields in the id. An identical record is a duplicate;
+different contents under the same key are a conflict. A fill the book refuses leaves every field
+unchanged; drop the `NewExecution` uncommitted, so the id stays free, keep the input and error
+in the caller's unapplied event log and halt/reconcile. This library has no durable storage.
+Persist accepted events atomically with the application's state, and replay them in their
+original acceptance order, with the same opening cash. Existing positions are adopted by
+replaying their fills.
 
 Each instrument nets to one signed quantity. FIFO lots preserve execution prices, and a fill
 crossing zero closes old lots before opening the remainder at the new price. Negative prices
@@ -64,13 +80,16 @@ Use `Report::Missing` until a report arrives and `Report::Incomplete` until **bo
 and cash are complete. Neither is flat or reconciled. Only then construct `Snapshot::new`:
 
 ```rust
-use portfolio::{Book, Scope, Snapshot, Report, Reconciliation, ForeignPolicy};
+use std::time::Duration;
+use orders::{ExecutionLedger, Scope};
+use portfolio::{Book, Snapshot, Report, Reconciliation, ForeignPolicy};
 let scope = Scope::new("example-venue", "ACC-0001")?;
 let book = Book::new(scope.clone(), vec![])?;
-assert_eq!(book.reconcile(Report::Missing)?, Reconciliation::Missing);
+let ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
+assert_eq!(book.reconcile(&ledger, Report::Missing)?, Reconciliation::Missing);
 let snapshot = Snapshot::new(scope, vec![], vec![], vec![])?;
-assert!(book.reconcile(Report::Complete(&snapshot))?.is_reconciled());
-let result = book.reconcile_with(Report::Complete(&snapshot), |_execution| {
+assert!(book.reconcile(&ledger, Report::Complete(&snapshot))?.is_reconciled());
+let result = book.reconcile_with(&ledger, Report::Complete(&snapshot), |_execution| {
     ForeignPolicy::Foreign
 })?;
 assert!(result.is_reconciled());
@@ -86,14 +105,15 @@ Cost basis is maintained locally; reconciliation compares signed positions and c
 venue's potentially different cost convention.
 
 The execution list is the venue's explicit window of executions, not a claim of all historical
-fills: absent historical executions are not differences. Unknown executions are returned as
+fills: absent historical executions are not differences. Executions are looked up in the
+ledger. Unknown ones, including those it has dropped as older than its horizon, are returned as
 `foreign_executions`; changed contents for known ids are typed `Difference::ConflictingExecution`
 values. All differences and foreign executions must block new exposure. A successful comparison
 never mutates or repairs the book.
 
 `reconcile_with` accepts a narrow `Fn(&Execution) -> ForeignPolicy` hook for otherwise foreign
 executions. `Excluded` means outside the application's accounting scope; `PreAdopted` means
-already accounted for outside retained execution history, with durable evidence supplied by
+already accounted for outside what the ledger holds, with durable evidence supplied by
 the caller. Both are returned separately for audit. The hook cannot suppress position/cash
 mismatches, hide conflicting ids, or apply executions. Persist the policy decisions with the
 report for reproducible recovery. There are no deployment-specific exclusions or default
