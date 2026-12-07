@@ -14,8 +14,8 @@ use contracts::{ClientOrderId, CommandId, Event, ExecutionId, OrderSide};
 use ids::InstrumentId;
 use money::{Currency, InstrumentSpec, Price, PriceSign, Quantity, Size};
 use orders::{
-    Accepted, Admission, Applied, BookFill, CancelOrder, Command, EmptyModify, Execution, ExecutionLedger,
-    Fill, FillBook, FillRefused, InvalidReason, ModifyOrder, Order, OrderEvent, PlaceOrder, Scope, Status,
+    Admission, Applied, Booking, CancelOrder, Command, EmptyModify, Execution, ExecutionLedger, Fill,
+    FillBook, FillRefused, InvalidReason, ModifyOrder, Order, OrderEvent, PlaceOrder, Scope, Status,
     WireError,
 };
 use rust_decimal::Decimal;
@@ -99,13 +99,9 @@ struct AnyBook;
 
 impl FillBook for AnyBook {
     type Error = std::convert::Infallible;
-    fn check_fill(&mut self, _: &Execution) -> Result<impl BookFill, Self::Error> {
-        Ok(AnyBook)
+    fn book(&mut self, _: Booking<'_>) -> Result<(), Self::Error> {
+        Ok(())
     }
-}
-
-impl BookFill for AnyBook {
-    fn book(self, _: &Accepted) {}
 }
 
 /// An order with the ledger its fills pass through.

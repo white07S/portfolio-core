@@ -7,7 +7,7 @@ use std::time::Duration;
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, InvalidName, OrderSide, Source};
 use ids::InstrumentId;
-use money::{Currency, Size};
+use money::Currency;
 
 use crate::order::{Applied, Fill, InvalidReason, Order};
 
@@ -91,40 +91,52 @@ pub enum Admission<'a> {
     Duplicate,
 }
 
-/// The portfolio side of a fill. [`NewExecution::apply`] asks it whether it accepts an
-/// execution before anything changes, then has it make the change.
+/// The portfolio side of a fill, called by [`NewExecution::apply`] once the order has accepted.
 pub trait FillBook {
     type Error: std::error::Error;
 
-    /// Works out what booking `execution` would change, or refuses it. Changes nothing: only
-    /// the returned [`BookFill`] does. It borrows the book, so the book cannot move on between
-    /// the check and the change.
-    fn check_fill(&mut self, execution: &Execution) -> Result<impl BookFill, Self::Error>;
+    /// Books the execution `booking` carries, or refuses it. On an error the book must be
+    /// unchanged: the order and the ledger are then left as they were too.
+    fn book(&mut self, booking: Booking<'_>) -> Result<(), Self::Error>;
 }
 
-/// A change a [`FillBook`] has accepted and not yet made.
-pub trait BookFill {
-    /// Makes the change. It cannot fail: every refusal belongs in [`FillBook::check_fill`].
-    fn book(self, accepted: &Accepted);
-}
-
-/// Proof that the order and the book both accepted one execution. Only
-/// [`NewExecution::apply`] builds it; changing an order or a book, and recording the id, need it.
+/// The one execution a [`FillBook`] is to book. Only [`NewExecution::apply`] builds it, and
+/// [`FillBook::book`] takes it by value, so it is used once and for that execution only. A book
+/// that wraps another passes it on.
+///
+/// It cannot be built outside this crate:
+///
+/// ```compile_fail,E0451
+/// fn forge(execution: &orders::Execution) -> orders::Booking<'_> {
+///     orders::Booking { execution }
+/// }
+/// ```
+///
+/// Nor used twice, so it is not `Copy`:
+///
+/// ```compile_fail,E0382
+/// fn twice<B: orders::FillBook>(book: &mut B, booking: orders::Booking<'_>) {
+///     let _ = book.book(booking);
+///     let _ = book.book(booking);
+/// }
+/// ```
+///
+/// Nor cloned:
+///
+/// ```compile_fail,E0308
+/// fn copy<'a>(booking: &orders::Booking<'a>) -> orders::Booking<'a> {
+///     booking.clone()
+/// }
+/// ```
 #[derive(Debug)]
-pub struct Accepted {
-    execution: Execution,
-    /// The order's filled total with this execution.
-    filled: Size,
+pub struct Booking<'a> {
+    execution: &'a Execution,
 }
 
-impl Accepted {
+impl<'a> Booking<'a> {
     #[must_use]
-    pub fn execution(&self) -> &Execution {
-        &self.execution
-    }
-
-    pub(crate) fn filled(&self) -> Size {
-        self.filled
+    pub fn execution(&self) -> &'a Execution {
+        self.execution
     }
 }
 
@@ -155,8 +167,9 @@ impl NewExecution<'_> {
         &self.execution
     }
 
-    /// Applies the execution to `order` and `book` and records its id, all or nothing. Both are
-    /// asked first; if either refuses, neither changes and the id stays new.
+    /// Applies the execution to `order` and `book` and records its id, all or nothing. The
+    /// order is checked first, then the book books it; if either refuses, nothing changes and
+    /// the id stays new.
     ///
     /// Returns what happened to the order: [`Applied::Changed`] or [`Applied::Overfilled`].
     pub fn apply<B: FillBook>(
@@ -165,16 +178,12 @@ impl NewExecution<'_> {
         book: &mut B,
     ) -> Result<Applied, FillRefused<B::Error>> {
         let filled = order.filled_after(&self.execution).map_err(FillRefused::Order)?;
-        // Built here so that the change may borrow the execution. Nothing sees it as proof
-        // until the book has accepted too.
-        let accepted = Accepted {
-            execution: self.execution,
-            filled,
-        };
-        let change = book.check_fill(&accepted.execution).map_err(FillRefused::Book)?;
-        change.book(&accepted);
-        let applied = order.fill(&accepted);
-        self.ledger.record(accepted);
+        book.book(Booking {
+            execution: &self.execution,
+        })
+        .map_err(FillRefused::Book)?;
+        let applied = order.fill(&self.execution.fill, filled);
+        self.ledger.insert(self.execution);
         Ok(applied)
     }
 }
@@ -287,10 +296,6 @@ impl ExecutionLedger {
                 self.entries.remove(&key);
             }
         }
-    }
-
-    fn record(&mut self, accepted: Accepted) {
-        self.insert(accepted.execution);
     }
 
     /// The caller has had `execution` admitted, which checked the room.

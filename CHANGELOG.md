@@ -9,7 +9,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `orders`: `ExecutionLedger` is now the one place duplicate executions are detected, with a
   capacity and a retention horizon, and `restore` refills it after a restart. A fill reaches an
   order and a book only through the ledger's `NewExecution::apply`, which changes both and
-  records the id only if both accept (a book implements `FillBook`). Migration for users of the unreleased
+  records the id only if both accept (a book implements `FillBook::book`, which receives a
+  `Booking`). Migration for users of the unreleased
   crates: `Scope` and `Execution` moved from `portfolio` to `orders`; `Fill` and the
   `order.filled` event gain the execution time (`executed_at`, `executed_at_ns`);
   `OrderEvent::Filled` is gone (read the event with `Fill::from_event`, apply with

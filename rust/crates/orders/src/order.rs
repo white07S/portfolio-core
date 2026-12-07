@@ -5,7 +5,7 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use money::{Price, Quantity, Size};
 
 use crate::command::PlaceOrder;
-use crate::ledger::{Accepted, Execution};
+use crate::ledger::Execution;
 
 /// Where an order is in its life. `Cancelled` and `Filled` are not final in the sense that
 /// matters: a fill that was already on its way still applies after a cancel (see
@@ -219,11 +219,7 @@ impl Order {
         }
     }
 
-    /// Whether this order would accept the execution, changing nothing.
-    pub fn check_fill(&self, execution: &Execution) -> Result<(), InvalidReason> {
-        self.filled_after(execution).map(|_| ())
-    }
-
+    /// The filled total with this execution, or why the order cannot take it. Changes nothing.
     pub(crate) fn filled_after(&self, execution: &Execution) -> Result<Size, InvalidReason> {
         if execution.client_order_id != self.client_order_id || execution.side != self.side {
             return Err(InvalidReason::OtherOrder);
@@ -239,10 +235,10 @@ impl Order {
             .map_err(|_| InvalidReason::Overflow)
     }
 
-    /// `accepted` carries the total [`Self::filled_after`] gave for this order.
-    pub(crate) fn fill(&mut self, accepted: &Accepted) -> Applied {
-        self.filled = accepted.filled();
-        self.fills.push(accepted.execution().fill.clone());
+    /// `filled` is the total [`Self::filled_after`] gave for this fill.
+    pub(crate) fn fill(&mut self, fill: &Fill, filled: Size) -> Applied {
+        self.filled = filled;
+        self.fills.push(fill.clone());
         if self.status != Status::Cancelled {
             self.status = self.status_by_amount();
         }

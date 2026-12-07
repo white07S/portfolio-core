@@ -17,8 +17,8 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use ids::InstrumentId;
 use money::{Currency, Price, Quantity};
 use orders::{
-    Accepted, Admission, Applied, BookFill, Execution, ExecutionLedger, Fill, FillBook, FillRefused,
-    InvalidLedger, InvalidReason, LedgerError, Order, PlaceOrder, Scope,
+    Admission, Applied, Booking, Execution, ExecutionLedger, Fill, FillBook, FillRefused, InvalidLedger,
+    InvalidReason, LedgerError, Order, PlaceOrder, Scope,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -77,14 +77,12 @@ struct Closed;
 
 impl FillBook for Count {
     type Error = Closed;
-    fn check_fill(&mut self, _: &Execution) -> Result<impl BookFill, Closed> {
-        if self.closed { Err(Closed) } else { Ok(self) }
-    }
-}
-
-impl BookFill for &mut Count {
-    fn book(self, _: &Accepted) {
+    fn book(&mut self, _: Booking<'_>) -> Result<(), Closed> {
+        if self.closed {
+            return Err(Closed);
+        }
         self.booked += 1;
+        Ok(())
     }
 }
 
@@ -146,9 +144,8 @@ fn a_refusal_by_either_side_changes_nothing_and_leaves_the_id_new() {
             Err(FillRefused::Order(InvalidReason::OtherOrder))
         );
     }
-    // The order accepts and the book refuses.
+    // The order accepts (as the last step shows) and the book refuses.
     book.closed = true;
-    assert_eq!(live.check_fill(&execution("e1", 0)), Ok(()));
     assert_eq!(
         present(&mut ledger, &mut live, &mut book, execution("e1", 0)),
         Err(FillRefused::Book(Closed))

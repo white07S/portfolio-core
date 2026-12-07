@@ -25,8 +25,8 @@
 //!
 //! An [`ExecutionLedger`] is the one place a repeated execution is detected. Give it each
 //! [`Execution`] first; only for a new one does it return a [`NewExecution`], the sole way a
-//! fill reaches an order or a book. [`NewExecution::apply`] asks the order and the book
-//! (a [`FillBook`]) first, and only if both accept changes both and records the id. A refusal
+//! fill reaches an order or a book. [`NewExecution::apply`] checks the order, has the book
+//! (a [`FillBook`]) book the fill, and only then changes the order and records the id. A refusal
 //! changes nothing and is returned as [`FillRefused`]: keep the execution and reconcile.
 //!
 //! The ledger holds a bounded number of entries for a retention horizon; see
@@ -42,8 +42,8 @@
 //! use ids::InstrumentId;
 //! use money::{Currency, InstrumentSpec, PriceSign};
 //! use orders::{
-//!     Accepted, Admission, Applied, BookFill, Execution, ExecutionLedger, Fill, FillBook, Order,
-//!     OrderEvent, PlaceOrder, Scope, Status,
+//!     Admission, Applied, Booking, Execution, ExecutionLedger, Fill, FillBook, Order, OrderEvent,
+//!     PlaceOrder, Scope, Status,
 //! };
 //! use rust_decimal::Decimal;
 //!
@@ -51,13 +51,9 @@
 //! struct Count(usize);
 //! impl FillBook for Count {
 //!     type Error = std::convert::Infallible;
-//!     fn check_fill(&mut self, _: &Execution) -> Result<impl BookFill, Self::Error> {
-//!         Ok(self)
-//!     }
-//! }
-//! impl BookFill for &mut Count {
-//!     fn book(self, _: &Accepted) {
+//!     fn book(&mut self, _: Booking<'_>) -> Result<(), Self::Error> {
 //!         self.0 += 1;
+//!         Ok(())
 //!     }
 //! }
 //!
@@ -123,8 +119,8 @@ mod wire;
 
 pub use command::{CancelOrder, Command, CommandOutcome, EmptyModify, ModifyOrder, PlaceOrder};
 pub use ledger::{
-    Accepted, Admission, BookFill, Execution, ExecutionLedger, FillBook, FillRefused, InvalidLedger,
-    LedgerError, NewExecution, Scope,
+    Admission, Booking, Execution, ExecutionLedger, FillBook, FillRefused, InvalidLedger, LedgerError,
+    NewExecution, Scope,
 };
 pub use order::{Applied, Fill, InvalidReason, Order, OrderEvent, Rejection, Status};
 pub use wire::WireError;

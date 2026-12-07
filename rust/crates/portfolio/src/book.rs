@@ -6,7 +6,7 @@ use rust_decimal::Decimal;
 
 use ids::InstrumentId;
 
-use orders::{Accepted, BookFill, Execution, FillBook, Scope};
+use orders::{Booking, FillBook, Scope};
 
 use crate::{ApplyError, Balance, Position};
 
@@ -51,22 +51,15 @@ impl Book {
     }
 }
 
-/// One checked fill: the new cash and position, not yet written.
-struct Pending<'a> {
-    book: &'a mut Book,
-    cash_index: Option<usize>,
-    cash: Balance,
-    instrument: InstrumentId,
-    position: Position,
-}
-
 /// Every actual fill counts, including partial, late and overfills. Order quantity limits
 /// belong to `orders`, not accounting.
 impl FillBook for Book {
     type Error = ApplyError;
 
-    /// All arithmetic and currency checks happen here; nothing changes.
-    fn check_fill(&mut self, execution: &Execution) -> Result<impl BookFill, ApplyError> {
+    /// All arithmetic and currency checks come before the first write, so a refusal changes
+    /// nothing.
+    fn book(&mut self, booking: Booking<'_>) -> Result<(), ApplyError> {
+        let execution = booking.execution();
         if execution.scope != self.scope {
             return Err(ApplyError::ScopeMismatch);
         }
@@ -93,23 +86,12 @@ impl FillBook for Book {
             .cloned()
             .unwrap_or_else(|| Position::flat(execution.currency))
             .after(execution)?;
-        Ok(Pending {
-            book: self,
-            cash_index,
-            cash,
-            instrument: execution.instrument,
-            position,
-        })
-    }
-}
-
-impl BookFill for Pending<'_> {
-    fn book(self, _: &Accepted) {
-        if let Some(balance) = self.cash_index.and_then(|i| self.book.cash.get_mut(i)) {
-            *balance = self.cash;
+        if let Some(balance) = cash_index.and_then(|i| self.cash.get_mut(i)) {
+            *balance = cash;
         } else {
-            self.book.cash.push(self.cash);
+            self.cash.push(cash);
         }
-        self.book.positions.insert(self.instrument, self.position);
+        self.positions.insert(execution.instrument, position);
+        Ok(())
     }
 }

@@ -1,9 +1,9 @@
 # portfolio
 
 Pure, deterministic fill accounting for one venue/account. No clocks, connections or storage.
-A fill reaches a `Book` only through `orders::NewExecution::apply`, which asks the order and
-the book first and only if both accept updates the order, the book's positions, cash, FIFO cost
-basis and realized profit, and the `orders::ExecutionLedger`. The book accepts partial fills,
+A fill reaches a `Book` only through `orders::NewExecution::apply`, which updates the order,
+the book's positions, cash, FIFO cost basis and realized profit, and the
+`orders::ExecutionLedger`, or none of them if the order or the book refuses. The book accepts partial fills,
 late fills after cancellation and overfills in full.
 
 ## Apply and replay
