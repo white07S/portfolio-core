@@ -1,0 +1,21 @@
+[package]
+name = "portfolio"
+description = "Deterministic execution accounting and explicit venue reconciliation, without I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+contracts.workspace = true
+money.workspace = true
+orders.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

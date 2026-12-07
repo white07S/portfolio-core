@@ -1,0 +1,101 @@
+# portfolio
+
+Pure, deterministic fill accounting for one venue/account. No clocks, connections or storage.
+`Book::apply` atomically updates positions, cash, FIFO cost basis, realized profit and the
+execution history. It accepts actual fills independently of an order's status or requested
+quantity: partial fills, late fills after cancellation and overfills all count in full.
+
+## Apply and replay
+
+```rust
+use contracts::{ClientOrderId, ExecutionId, OrderSide};
+use money::{Currency, InstrumentSpec, Price, PriceSign, Quantity};
+use orders::Fill;
+use portfolio::{ApplyOutcome, Balance, Book, Execution, InstrumentId, Scope};
+use rust_decimal::Decimal;
+
+let usd = Currency::new("USD", 2)?;
+let spec = InstrumentSpec::new(Decimal::new(1, 2), Decimal::ONE,
+    Decimal::ZERO, usd, PriceSign::Positive)?;
+let scope = Scope::new("example-venue", "ACC-0001")?;
+let opening = vec![Balance::new(Decimal::from(1000), usd)];
+let mut book = Book::new(scope.clone(), opening.clone())?;
+let execution = Execution {
+    scope: scope.clone(), instrument: InstrumentId::new("EXAMPLE")?,
+    client_order_id: ClientOrderId::new("order-1")?, side: OrderSide::Buy,
+    fill: Fill { execution_id: ExecutionId::new("trade-1")?,
+        quantity: Quantity::new(Decimal::from(2), &spec)?,
+        price: Price::new(Decimal::from(100), &spec)? }, currency: usd,
+};
+assert_eq!(book.apply(&execution)?, ApplyOutcome::Applied);
+assert_eq!(book.apply(&execution)?, ApplyOutcome::Duplicate);
+assert_eq!(book.cash()[0].amount(), Decimal::from(800));
+let mut replay = Book::new(scope, opening)?;
+replay.apply(&execution)?;
+replay.apply(&execution)?;
+assert_eq!(book, replay);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The identity key is **venue + account + execution id**, not order id. The adapter supplies a
+canonical `ExecutionId`: if the venue's ids repeat per day or instrument, encode those fields
+in the id. An identical record is a duplicate; different contents under the same id are a
+`ConflictingExecution` error. A rejected fill leaves every field unchanged and its id reusable.
+Keep the input and error in the caller's unapplied event log and halt/reconcile; this library
+has no durable storage. Persist accepted events atomically with the application's state, and
+replay them in their original acceptance order, with the same opening cash. Never discard ids
+while the venue can redeliver them. Existing positions are adopted by replaying their fills.
+
+Each instrument nets to one signed quantity. FIFO lots preserve execution prices, and a fill
+crossing zero closes old lots before opening the remainder at the new price. Negative prices
+are supported when the supplied `money::Price` allows them. Fees, transfers, corporate actions,
+contract multipliers and tax accounting are outside this API; cash is opening cash plus signed
+price-times-quantity for accepted fills. Instruments must already be normalized into these
+units. For each currency, realized profit minus signed open cost basis equals cash minus
+opening cash. All operations use `money`'s exact checked arithmetic. Overflow or implicit
+rounding is refused; **there is no rounding site in this crate**. `Balance` holds unrounded
+currency-aware totals; the caller uses `Money::settle(total, currency, explicit_mode)` at its
+settlement boundary. A currency code must keep the same scale throughout a book.
+
+## Reconcile
+
+Use `Report::Missing` until a report arrives and `Report::Incomplete` until **both** positions
+and cash are complete. Neither is flat or reconciled. Only then construct `Snapshot::new`:
+
+```rust
+use portfolio::{Book, Scope, Snapshot, Report, Reconciliation, ForeignPolicy};
+let scope = Scope::new("example-venue", "ACC-0001")?;
+let book = Book::new(scope.clone(), vec![])?;
+assert_eq!(book.reconcile(Report::Missing)?, Reconciliation::Missing);
+let snapshot = Snapshot::new(scope, vec![], vec![], vec![])?;
+assert!(book.reconcile(Report::Complete(&snapshot))?.is_reconciled());
+let result = book.reconcile_with(Report::Complete(&snapshot), |_execution| {
+    ForeignPolicy::Foreign
+})?;
+assert!(result.is_reconciled());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Snapshot rows use `ReportedPosition` and `Balance`. Duplicate rows/ids, inconsistent currency
+scales and executions from another scope are rejected. An omitted row in a complete snapshot
+means zero; compare both directions to catch untracked venue holdings. A snapshot belongs to
+exactly one scope. The caller must align the snapshot cutoff with the book, and supply actual
+cash balances in the same units; the library cannot establish freshness or completeness itself.
+Cost basis is maintained locally; reconciliation compares signed positions and cash, not a
+venue's potentially different cost convention.
+
+The execution list is the venue's explicit window of executions, not a claim of all historical
+fills: absent historical executions are not differences. Unknown executions are returned as
+`foreign_executions`; changed contents for known ids are typed `Difference::ConflictingExecution`
+values. All differences and foreign executions must block new exposure. A successful comparison
+never mutates or repairs the book.
+
+`reconcile_with` accepts a narrow `Fn(&Execution) -> ForeignPolicy` hook for otherwise foreign
+executions. `Excluded` means outside the application's accounting scope; `PreAdopted` means
+already accounted for outside retained execution history, with durable evidence supplied by
+the caller. Both are returned separately for audit. The hook cannot suppress position/cash
+mismatches, hide conflicting ids, or apply executions. Persist the policy decisions with the
+report for reproducible recovery. There are no deployment-specific exclusions or default
+adoptions. Trading gates, storage transactions and venue adapters belong to the caller.
+
+This crate is new in the unreleased workspace; it is not included in the `v0.1.0` tag.
