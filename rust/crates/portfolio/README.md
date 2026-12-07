@@ -26,7 +26,7 @@ let scope = Scope::new("example-venue", "ACC-0001")?;
 let opening = vec![Balance::new(Decimal::from(1000), usd)];
 let mut book = Book::new(scope.clone(), opening.clone())?;
 let execution = Execution {
-    scope: scope.clone(), instrument: InstrumentId::new("EXAMPLE")?,
+    scope, instrument: InstrumentId::new("EXAMPLE")?,
     client_order_id: ClientOrderId::new("order-1")?, side: OrderSide::Buy,
     fill: Fill { execution_id: ExecutionId::new("trade-1")?,
         quantity: spec.quantity(Decimal::from(2))?,

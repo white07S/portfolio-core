@@ -214,9 +214,50 @@ fn restore_refuses_what_it_cannot_hold() {
         Err(InvalidLedger::ZeroCapacity)
     );
     assert_eq!(
+        ExecutionLedger::new(usize::MAX, Duration::from_secs(1)),
+        Err(InvalidLedger::CapacityTooLarge)
+    );
+    assert_eq!(
         ExecutionLedger::new(1, Duration::ZERO),
         Err(InvalidLedger::ZeroHorizon)
     );
+}
+
+/// An order that has had one fill, so that its own storage is in place.
+fn filled_once() -> Order {
+    let mut order = order();
+    let mut ledger = ledger(1);
+    let Admission::New(new) = ledger.admit(execution("first", 0), at(0)).unwrap() else {
+        panic!("expected a new execution")
+    };
+    new.apply(&mut order, &mut Count::default()).unwrap();
+    order
+}
+
+#[test]
+fn applying_an_execution_and_meeting_a_duplicate_allocate_nothing() {
+    const CAPACITY: i64 = 64;
+    const STEPS: usize = 2_000;
+    let mut live = ledger(usize::try_from(CAPACITY).unwrap());
+    // A restored ledger must keep the room it reserved.
+    live.restore(at(0), [execution("restored", 0)]).unwrap();
+    let mut book = Count::default();
+    // Far more executions than the capacity, so entries are dropped and their room reused.
+    let per_second = CAPACITY / (HORIZON + 1);
+    for (step, now) in (0..STEPS).zip((0i64..).flat_map(|s| (0..per_second).map(move |_| s))) {
+        let new = execution(&format!("e{step}"), now);
+        let again = new.clone();
+        let mut order = filled_once();
+        let allocated = allocation_counter::measure(|| {
+            let Admission::New(new) = live.admit(new, at(now)).unwrap() else {
+                panic!("expected a new execution")
+            };
+            new.apply(&mut order, &mut book).unwrap();
+            assert!(matches!(live.admit(again, at(now)), Ok(Admission::Duplicate)));
+        });
+        assert_eq!(allocated.count_total, 0, "step {step}");
+    }
+    assert_eq!(book.booked, STEPS);
 }
 
 proptest! {
