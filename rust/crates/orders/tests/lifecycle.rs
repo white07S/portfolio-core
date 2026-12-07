@@ -14,8 +14,9 @@ use contracts::{ClientOrderId, CommandId, Event, ExecutionId, OrderSide};
 use ids::InstrumentId;
 use money::{Currency, InstrumentSpec, Price, PriceSign, Quantity, Size};
 use orders::{
-    Admission, Applied, CancelOrder, Command, EmptyModify, Execution, ExecutionLedger, Fill, InvalidReason,
-    ModifyOrder, Order, OrderEvent, PlaceOrder, Refused, Scope, Status, WireError,
+    Accepted, Admission, Applied, BookFill, CancelOrder, Command, EmptyModify, Execution, ExecutionLedger,
+    Fill, FillBook, FillRefused, InvalidReason, ModifyOrder, Order, OrderEvent, PlaceOrder, Scope, Status,
+    WireError,
 };
 use rust_decimal::Decimal;
 
@@ -93,6 +94,20 @@ fn fill(id: &str, n: i64) -> Step {
     Step::Fill(the_fill(id, qty(n)))
 }
 
+/// A book that takes every fill: these tests are about the order.
+struct AnyBook;
+
+impl FillBook for AnyBook {
+    type Error = std::convert::Infallible;
+    fn check_fill(&mut self, _: &Execution) -> Result<impl BookFill, Self::Error> {
+        Ok(AnyBook)
+    }
+}
+
+impl BookFill for AnyBook {
+    fn book(self, _: &Accepted) {}
+}
+
 /// An order with the ledger its fills pass through.
 #[derive(Debug, Clone)]
 struct Tracked {
@@ -122,13 +137,11 @@ impl Tracked {
                 let now = Timestamp::from_unix_nanos(0);
                 match self.ledger.admit(execution(fill), now).unwrap() {
                     Admission::Duplicate => Applied::Duplicate,
-                    Admission::New(mut new) => {
-                        let applied = self.order.apply(&mut new);
-                        if !matches!(applied, Applied::Invalid(_)) {
-                            new.commit();
-                        }
-                        applied
-                    }
+                    Admission::New(new) => match new.apply(&mut self.order, &mut AnyBook) {
+                        Ok(applied) => applied,
+                        Err(FillRefused::Order(reason)) => Applied::Invalid(reason),
+                        Err(FillRefused::Book(never)) => match never {},
+                    },
                 }
             }
         }
@@ -258,7 +271,7 @@ fn invalid_events_are_kept_for_reconciliation() {
     );
     assert_eq!(order.status(), Status::Filled);
     assert_eq!(order.invalid().len(), 1);
-    assert_eq!(order.invalid()[0].event, Refused::Event(OrderEvent::Cancelled));
+    assert_eq!(order.invalid()[0].event, OrderEvent::Cancelled);
 }
 
 #[test]
@@ -502,7 +515,7 @@ fn invalid_quantities_and_prices_are_rejected_at_the_boundary() {
 }
 
 #[test]
-fn fill_total_overflow_preserves_the_order_and_keeps_the_event() {
+fn fill_total_overflow_changes_nothing() {
     let mut order = Tracked::new();
     let max = Quantity::from_decimal(Decimal::new(i64::MAX, 9)).unwrap();
     let full = Step::Fill(the_fill("full", max));
@@ -510,13 +523,13 @@ fn fill_total_overflow_preserves_the_order_and_keeps_the_event() {
     let before = order.clone();
     let extra = the_fill("extra", qty(1));
     assert_eq!(
-        order.apply(Step::Fill(extra.clone())),
+        order.apply(Step::Fill(extra)),
         Applied::Invalid(InvalidReason::Overflow)
     );
     assert_eq!(order.filled(), before.filled());
     assert_eq!(order.fills(), before.fills());
     assert_eq!(order.status(), before.status());
-    assert_eq!(order.invalid().last().unwrap().event, Refused::Fill(extra));
+    assert_eq!(order.order, before.order);
     assert_eq!(order.ledger.len(), 1);
 }
 

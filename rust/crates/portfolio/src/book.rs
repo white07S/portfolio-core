@@ -6,16 +6,9 @@ use rust_decimal::Decimal;
 
 use ids::InstrumentId;
 
-use orders::{Execution, NewExecution, Scope};
+use orders::{Accepted, BookFill, Execution, FillBook, Scope};
 
 use crate::{ApplyError, Balance, Position};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApplyOutcome {
-    Applied,
-    /// This `NewExecution` was already applied to a book.
-    Duplicate,
-}
 
 /// One venue/account book. Its state must be reconstructed by replay before accepting new
 /// events after a restart. It keeps no execution ids: `orders::ExecutionLedger` does.
@@ -28,7 +21,8 @@ pub struct Book {
 
 impl Book {
     /// Start flat with explicit opening cash. An empty list means zero cash.
-    /// To adopt existing positions, replay their executions before live processing.
+    /// To adopt existing positions, replay their executions, with their orders, before live
+    /// processing.
     pub fn new(scope: Scope, opening_cash: Vec<Balance>) -> Result<Self, ApplyError> {
         for (index, balance) in opening_cash.iter().enumerate() {
             if opening_cash
@@ -55,18 +49,24 @@ impl Book {
     pub fn cash(&self) -> &[Balance] {
         &self.cash
     }
+}
 
-    /// Apply every actual fill, including partial, late and overfills, regardless
-    /// of order status. Order quantity limits belong to `orders`, not accounting.
-    /// All arithmetic and currency checks finish before any field changes.
-    pub fn apply(&mut self, new: &mut NewExecution<'_>) -> Result<ApplyOutcome, ApplyError> {
-        Ok(match new.book_once(|execution| self.account(execution))? {
-            Some(()) => ApplyOutcome::Applied,
-            None => ApplyOutcome::Duplicate,
-        })
-    }
+/// One checked fill: the new cash and position, not yet written.
+struct Pending<'a> {
+    book: &'a mut Book,
+    cash_index: Option<usize>,
+    cash: Balance,
+    instrument: InstrumentId,
+    position: Position,
+}
 
-    fn account(&mut self, execution: &Execution) -> Result<(), ApplyError> {
+/// Every actual fill counts, including partial, late and overfills. Order quantity limits
+/// belong to `orders`, not accounting.
+impl FillBook for Book {
+    type Error = ApplyError;
+
+    /// All arithmetic and currency checks happen here; nothing changes.
+    fn check_fill(&mut self, execution: &Execution) -> Result<impl BookFill, ApplyError> {
         if execution.scope != self.scope {
             return Err(ApplyError::ScopeMismatch);
         }
@@ -93,13 +93,23 @@ impl Book {
             .cloned()
             .unwrap_or_else(|| Position::flat(execution.currency))
             .after(execution)?;
-        // No fallible work below this point.
-        if let Some(balance) = cash_index.and_then(|i| self.cash.get_mut(i)) {
-            *balance = cash;
+        Ok(Pending {
+            book: self,
+            cash_index,
+            cash,
+            instrument: execution.instrument,
+            position,
+        })
+    }
+}
+
+impl BookFill for Pending<'_> {
+    fn book(self, _: &Accepted) {
+        if let Some(balance) = self.cash_index.and_then(|i| self.book.cash.get_mut(i)) {
+            *balance = self.cash;
         } else {
-            self.cash.push(cash);
+            self.book.cash.push(self.cash);
         }
-        self.positions.insert(execution.instrument, position);
-        Ok(())
+        self.book.positions.insert(self.instrument, self.position);
     }
 }

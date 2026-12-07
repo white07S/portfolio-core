@@ -14,11 +14,12 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use ids::InstrumentId;
 use money::{Currency, InstrumentSpec, MoneyError, PriceSign};
 use orders::{
-    Admission, Execution, ExecutionLedger, Fill, LedgerError, Order, OrderEvent, PlaceOrder, Scope, Status,
+    Admission, Execution, ExecutionLedger, Fill, FillRefused, InvalidReason, LedgerError, Order, OrderEvent,
+    PlaceOrder, Scope, Status,
 };
 use portfolio::{
-    ApplyError, ApplyOutcome, Balance, Book, Difference, ForeignPolicy, Reconciliation, Report,
-    ReportedPosition, Snapshot, SnapshotError,
+    ApplyError, Balance, Book, Difference, ForeignPolicy, Reconciliation, Report, ReportedPosition, Snapshot,
+    SnapshotError,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -35,6 +36,24 @@ fn scope() -> Scope {
 fn instrument() -> InstrumentId {
     InstrumentId::new("EXAMPLE").unwrap()
 }
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Applied,
+    Duplicate,
+}
+
+/// An order that accepts this execution, whatever else is true of it.
+fn order_for(execution: &Execution) -> Order {
+    Order::new(&PlaceOrder::new(
+        CommandId::new("place-1").unwrap(),
+        execution.client_order_id,
+        execution.side,
+        execution.fill.quantity,
+        None,
+        1000,
+    ))
+}
+
 /// A book with the ledger its fills pass through.
 #[derive(Debug, Clone, PartialEq)]
 struct Tracked {
@@ -60,15 +79,15 @@ fn tracked(scope: Scope, opening: Vec<Balance>) -> Tracked {
 }
 
 impl Tracked {
-    fn apply(&mut self, execution: &Execution) -> Result<ApplyOutcome, ApplyError> {
+    fn apply(&mut self, execution: &Execution) -> Result<Outcome, ApplyError> {
         let now = Timestamp::from_unix_nanos(0);
         match self.ledger.admit(execution.clone(), now).unwrap() {
-            Admission::Duplicate => Ok(ApplyOutcome::Duplicate),
-            Admission::New(mut new) => {
-                let outcome = self.book.apply(&mut new)?;
-                new.commit();
-                Ok(outcome)
-            }
+            Admission::Duplicate => Ok(Outcome::Duplicate),
+            Admission::New(new) => match new.apply(&mut order_for(execution), &mut self.book) {
+                Ok(_) => Ok(Outcome::Applied),
+                Err(FillRefused::Book(error)) => Err(error),
+                Err(FillRefused::Order(reason)) => panic!("the order refused: {reason}"),
+            },
         }
     }
 
@@ -187,7 +206,7 @@ fn duplicates_after_later_fills_and_conflicting_restatements_change_nothing() {
     book.apply(&fill).unwrap();
     book.apply(&execution("2", OrderSide::Sell, "3", "110")).unwrap();
     let before = book.clone();
-    assert_eq!(book.apply(&fill), Ok(ApplyOutcome::Duplicate));
+    assert_eq!(book.apply(&fill), Ok(Outcome::Duplicate));
     assert_eq!(book, before);
     let mut changed = fill.clone();
     changed.instrument = InstrumentId::new("OTHER").unwrap();
@@ -214,22 +233,16 @@ fn identities_are_scoped_by_both_venue_and_account() {
         assert_eq!(second.apply(&fill), Err(ApplyError::ScopeMismatch));
         assert_eq!(second, before);
         fill.scope = other;
-        assert_eq!(second.apply(&fill), Ok(ApplyOutcome::Applied));
+        assert_eq!(second.apply(&fill), Ok(Outcome::Applied));
     }
 }
 
 fn fill_both(order: &mut Order, book: &mut Tracked, execution: &Execution) {
     let now = Timestamp::from_unix_nanos(0);
-    let Admission::New(mut new) = book.ledger.admit(execution.clone(), now).unwrap() else {
+    let Admission::New(new) = book.ledger.admit(execution.clone(), now).unwrap() else {
         panic!("expected a new execution")
     };
-    order.check_fill(new.execution()).unwrap();
-    assert_eq!(book.book.apply(&mut new), Ok(ApplyOutcome::Applied));
-    let booked = book.book.clone();
-    assert_eq!(book.book.apply(&mut new), Ok(ApplyOutcome::Duplicate));
-    assert_eq!(book.book, booked);
-    order.apply(&mut new);
-    new.commit();
+    new.apply(order, &mut book.book).unwrap();
 }
 
 #[test]
@@ -309,7 +322,7 @@ fn failure_after_consuming_candidate_lots_does_not_change_the_book() {
     // The failed execution id was not consumed.
     assert_eq!(
         book.apply(&execution("retry", OrderSide::Sell, "7000000000", "0")),
-        Ok(ApplyOutcome::Applied)
+        Ok(Outcome::Applied)
     );
 }
 
@@ -577,7 +590,7 @@ proptest! {
             net_cash -= signed * p;
             live.apply(&fill).unwrap();
             let before = live.clone();
-            prop_assert_eq!(live.apply(&fill).unwrap(), ApplyOutcome::Duplicate);
+            prop_assert_eq!(live.apply(&fill).unwrap(), Outcome::Duplicate);
             prop_assert_eq!(&live, &before);
             replay.apply(&fill).unwrap();
             replay.apply(&fill).unwrap();
@@ -589,5 +602,67 @@ proptest! {
             if quantity == 0 { prop_assert_eq!(position.cost_basis().amount(), Decimal::ZERO); }
         }
         prop_assert!(crossed_long && crossed_short);
+    }
+    #[test]
+    fn order_and_book_agree_with_a_list_of_the_accepted_fills(
+        // (id, quantity, what is wrong with it)
+        steps in prop::collection::vec((0u8..10, 1i64..5, 0u8..4), 1..80),
+    ) {
+        let base = execution("base", OrderSide::Buy, "1", "10");
+        let mut order = order_for(&base);
+        let mut tracked = book();
+        let mut model: Vec<Execution> = Vec::new();
+        for (id, quantity, wrong) in steps {
+            let mut fill = execution(&id.to_string(), OrderSide::Buy, &quantity.to_string(), "10");
+            match wrong {
+                // Refused by the order.
+                1 => fill.client_order_id = ClientOrderId::new("order-2").unwrap(),
+                // Refused by the book unless it is the first definition of the currency it takes.
+                2 => fill.currency = Currency::new("USD", 3).unwrap(),
+                _ => {}
+            }
+            let held = model.iter().find(|e| e.fill.execution_id == fill.fill.execution_id);
+            let before = (order.clone(), tracked.clone());
+            let now = Timestamp::from_unix_nanos(0);
+            let accepted = match tracked.ledger.admit(fill.clone(), now) {
+                Ok(Admission::Duplicate) => {
+                    prop_assert_eq!(held, Some(&fill));
+                    false
+                }
+                Err(error) => {
+                    let conflict = matches!(error, LedgerError::Conflict { .. });
+                    prop_assert!(conflict);
+                    prop_assert!(held.is_some_and(|e| *e != fill));
+                    false
+                }
+                Ok(Admission::New(new)) => {
+                    prop_assert!(held.is_none());
+                    let result = new.apply(&mut order, &mut tracked.book);
+                    if wrong == 1 {
+                        let other = Err(FillRefused::Order(InvalidReason::OtherOrder));
+                        prop_assert_eq!(&result, &other);
+                    } else if model.first().is_some_and(|e| e.currency != fill.currency) {
+                        let by_book = matches!(result, Err(FillRefused::Book(_)));
+                        prop_assert!(by_book);
+                    } else {
+                        prop_assert!(result.is_ok());
+                    }
+                    result.is_ok()
+                }
+            };
+            if accepted {
+                model.push(fill);
+            } else {
+                prop_assert_eq!(&(order.clone(), tracked.clone()), &before);
+            }
+            let total: Decimal = model.iter().map(|e| e.fill.quantity.to_decimal()).sum();
+            prop_assert_eq!(order.filled().to_decimal(), total);
+            prop_assert_eq!(order.fills().len(), model.len());
+            prop_assert_eq!(tracked.ledger.len(), model.len());
+            let position = tracked.positions().get(&instrument());
+            prop_assert_eq!(position.map_or(Decimal::ZERO, |p| p.quantity()), total);
+            let cash = tracked.cash().first().map_or(Decimal::ZERO, |b| b.amount());
+            prop_assert_eq!(cash, -total * Decimal::TEN);
+        }
     }
 }

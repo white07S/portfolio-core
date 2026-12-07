@@ -4,7 +4,7 @@ mod book;
 mod position;
 mod reconcile;
 
-pub use book::{ApplyOutcome, Book};
+pub use book::Book;
 pub use position::Position;
 pub use reconcile::{
     Difference, ForeignPolicy, Reconciliation, Report, ReportedPosition, Snapshot, SnapshotError,
@@ -44,8 +44,8 @@ impl Balance {
     }
 }
 
-/// A failed application never changes the book. Drop the `NewExecution` uncommitted.
-/// Retain the input and this error in the caller's unapplied event log, and reconcile.
+/// Why a book cannot be opened or refuses a fill. A refusal changes nothing. Retain the input
+/// and this error in the caller's unapplied event log, and reconcile.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApplyError {
     #[error("execution belongs to a different venue/account")]

@@ -17,8 +17,8 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use ids::InstrumentId;
 use money::{Currency, Price, Quantity};
 use orders::{
-    Admission, Applied, Execution, ExecutionLedger, Fill, InvalidLedger, InvalidReason, LedgerError, Order,
-    PlaceOrder, Scope,
+    Accepted, Admission, Applied, BookFill, Execution, ExecutionLedger, Fill, FillBook, FillRefused,
+    InvalidLedger, InvalidReason, LedgerError, Order, PlaceOrder, Scope,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -64,11 +64,35 @@ fn order() -> Order {
     ))
 }
 
+/// A book that counts the fills it took, or refuses them all.
+#[derive(Default)]
+struct Count {
+    booked: usize,
+    closed: bool,
+}
+
+#[derive(Debug, PartialEq, thiserror::Error)]
+#[error("closed")]
+struct Closed;
+
+impl FillBook for Count {
+    type Error = Closed;
+    fn check_fill(&mut self, _: &Execution) -> Result<impl BookFill, Closed> {
+        if self.closed { Err(Closed) } else { Ok(self) }
+    }
+}
+
+impl BookFill for &mut Count {
+    fn book(self, _: &Accepted) {
+        self.booked += 1;
+    }
+}
+
 fn commit(ledger: &mut ExecutionLedger, execution: Execution, now: i64) {
     let Admission::New(new) = ledger.admit(execution, at(now)).unwrap() else {
         panic!("expected a new execution")
     };
-    new.commit();
+    new.apply(&mut order(), &mut Count::default()).unwrap();
 }
 
 #[test]
@@ -98,29 +122,47 @@ fn a_duplicate_yields_nothing_and_other_contents_conflict() {
     assert_eq!(ledger.len(), 3);
 }
 
+fn present(
+    ledger: &mut ExecutionLedger,
+    order: &mut Order,
+    book: &mut Count,
+    execution: Execution,
+) -> Result<Applied, FillRefused<Closed>> {
+    let Admission::New(new) = ledger.admit(execution, at(0)).unwrap() else {
+        panic!("expected a new execution")
+    };
+    new.apply(order, book)
+}
+
 #[test]
-fn an_uncommitted_execution_keeps_its_id_free() {
-    let mut ledger = ledger(1);
-    let mut order = order();
+fn a_refusal_by_either_side_changes_nothing_and_leaves_the_id_new() {
+    let (mut ledger, mut live, mut book) = (ledger(1), order(), Count::default());
     let mut other = execution("e1", 0);
     other.client_order_id = ClientOrderId::new("ord-2").unwrap();
-    let Admission::New(mut new) = ledger.admit(other, at(0)).unwrap() else {
-        panic!("new")
-    };
-    assert_eq!(order.apply(&mut new), Applied::Invalid(InvalidReason::OtherOrder));
-    drop(new);
+    // Presented again, it is refused again, not reported as a duplicate.
+    for _ in 0..2 {
+        assert_eq!(
+            present(&mut ledger, &mut live, &mut book, other.clone()),
+            Err(FillRefused::Order(InvalidReason::OtherOrder))
+        );
+    }
+    // The order accepts and the book refuses.
+    book.closed = true;
+    assert_eq!(live.check_fill(&execution("e1", 0)), Ok(()));
+    assert_eq!(
+        present(&mut ledger, &mut live, &mut book, execution("e1", 0)),
+        Err(FillRefused::Book(Closed))
+    );
+    assert_eq!(live, order());
+    assert_eq!(book.booked, 0);
     assert!(ledger.is_empty());
 
-    let Admission::New(mut new) = ledger.admit(execution("e1", 0), at(0)).unwrap() else {
-        panic!("new")
-    };
-    assert_eq!(order.check_fill(new.execution()), Ok(()));
-    assert_eq!(order.apply(&mut new), Applied::Changed);
-    // One admission counts once, however often it is applied.
-    assert_eq!(order.apply(&mut new), Applied::Duplicate);
-    assert_eq!(order.fills().len(), 1);
-    new.commit();
-    assert_eq!(ledger.len(), 1);
+    book.closed = false;
+    assert_eq!(
+        present(&mut ledger, &mut live, &mut book, execution("e1", 0)),
+        Ok(Applied::Changed)
+    );
+    assert_eq!((live.fills().len(), book.booked, ledger.len()), (1, 1, 1));
 }
 
 #[test]
@@ -197,7 +239,7 @@ proptest! {
             // A repeated id is a redelivery of what was accepted.
             let executed = accepted.get(&id).copied().unwrap_or(now - age);
             if let Ok(Admission::New(new)) = live.admit(execution(&id.to_string(), executed), at(now)) {
-                new.commit();
+                new.apply(&mut order(), &mut Count::default()).unwrap();
                 prop_assert!(!accepted.contains_key(&id), "a redelivery was accepted again");
                 accepted.insert(id, executed);
                 journal.push(execution(&id.to_string(), executed));

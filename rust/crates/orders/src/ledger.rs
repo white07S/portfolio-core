@@ -7,9 +7,9 @@ use std::time::Duration;
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, InvalidName, OrderSide, Source};
 use ids::InstrumentId;
-use money::Currency;
+use money::{Currency, Size};
 
-use crate::order::Fill;
+use crate::order::{Applied, Fill, InvalidReason, Order};
 
 /// The venue and account in which execution ids are unique. Neither may be empty;
 /// both use the visible ASCII name rules from `contracts`.
@@ -80,7 +80,7 @@ pub enum LedgerError {
 
 /// What [`ExecutionLedger::admit`] found.
 #[derive(Debug)]
-#[must_use = "a new execution is recorded only by `NewExecution::commit`"]
+#[must_use = "a new execution is applied only by `NewExecution::apply`"]
 #[expect(
     clippy::large_enum_variant,
     reason = "boxing would allocate on every new fill"
@@ -91,19 +91,62 @@ pub enum Admission<'a> {
     Duplicate,
 }
 
-/// An execution the ledger has not recorded, and the only form in which a fill reaches an
-/// [`Order`](crate::Order) or a portfolio book.
-///
-/// Apply it, then [`commit`](Self::commit) it. Dropping it records nothing, so a failed
-/// application does not consume the id. It borrows the ledger, so nothing else can be admitted
-/// until it is committed or dropped.
+/// The portfolio side of a fill. [`NewExecution::apply`] asks it whether it accepts an
+/// execution before anything changes, then has it make the change.
+pub trait FillBook {
+    type Error: std::error::Error;
+
+    /// Works out what booking `execution` would change, or refuses it. Changes nothing: only
+    /// the returned [`BookFill`] does. It borrows the book, so the book cannot move on between
+    /// the check and the change.
+    fn check_fill(&mut self, execution: &Execution) -> Result<impl BookFill, Self::Error>;
+}
+
+/// A change a [`FillBook`] has accepted and not yet made.
+pub trait BookFill {
+    /// Makes the change. It cannot fail: every refusal belongs in [`FillBook::check_fill`].
+    fn book(self, accepted: &Accepted);
+}
+
+/// Proof that the order and the book both accepted one execution. Only
+/// [`NewExecution::apply`] builds it; changing an order or a book, and recording the id, need it.
 #[derive(Debug)]
-#[must_use = "dropping a new execution leaves it unrecorded"]
+pub struct Accepted {
+    execution: Execution,
+    /// The order's filled total with this execution.
+    filled: Size,
+}
+
+impl Accepted {
+    #[must_use]
+    pub fn execution(&self) -> &Execution {
+        &self.execution
+    }
+
+    pub(crate) fn filled(&self) -> Size {
+        self.filled
+    }
+}
+
+/// Why a new execution was not applied. Nothing changed and the id was not recorded. Keep the
+/// execution and reconcile.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FillRefused<E: std::error::Error> {
+    #[error("the order refused the execution: {0}")]
+    Order(InvalidReason),
+    #[error("the book refused the execution: {0}")]
+    Book(E),
+}
+
+/// An execution the ledger has not recorded, and the only way a fill reaches an [`Order`] or a
+/// [`FillBook`].
+///
+/// It borrows the ledger, so nothing else can be admitted until it is applied or dropped.
+#[derive(Debug)]
+#[must_use = "dropping a new execution applies nothing"]
 pub struct NewExecution<'a> {
     ledger: &'a mut ExecutionLedger,
     execution: Execution,
-    ordered: bool,
-    booked: bool,
 }
 
 impl NewExecution<'_> {
@@ -112,27 +155,27 @@ impl NewExecution<'_> {
         &self.execution
     }
 
-    /// For the portfolio side: runs `book` unless an earlier call for this value succeeded,
-    /// in which case it returns `Ok(None)`. A failed `book` may be tried again.
-    pub fn book_once<T, E>(&mut self, book: impl FnOnce(&Execution) -> Result<T, E>) -> Result<Option<T>, E> {
-        if self.booked {
-            return Ok(None);
-        }
-        let done = book(&self.execution)?;
-        self.booked = true;
-        Ok(Some(done))
-    }
-
-    pub(crate) fn is_ordered(&self) -> bool {
-        self.ordered
-    }
-    pub(crate) fn set_ordered(&mut self) {
-        self.ordered = true;
-    }
-
-    /// Records the id. Call it once the order and the book have both accepted the execution.
-    pub fn commit(self) {
-        self.ledger.record(self.execution);
+    /// Applies the execution to `order` and `book` and records its id, all or nothing. Both are
+    /// asked first; if either refuses, neither changes and the id stays new.
+    ///
+    /// Returns what happened to the order: [`Applied::Changed`] or [`Applied::Overfilled`].
+    pub fn apply<B: FillBook>(
+        self,
+        order: &mut Order,
+        book: &mut B,
+    ) -> Result<Applied, FillRefused<B::Error>> {
+        let filled = order.filled_after(&self.execution).map_err(FillRefused::Order)?;
+        // Built here so that the change may borrow the execution. Nothing sees it as proof
+        // until the book has accepted too.
+        let accepted = Accepted {
+            execution: self.execution,
+            filled,
+        };
+        let change = book.check_fill(&accepted.execution).map_err(FillRefused::Book)?;
+        change.book(&accepted);
+        let applied = order.fill(&accepted);
+        self.ledger.record(accepted);
+        Ok(applied)
     }
 }
 
@@ -168,7 +211,7 @@ impl ExecutionLedger {
     }
 
     /// Refills a new ledger after a restart from executions that were applied before, in
-    /// any order. Those older than the horizon at `now` are left out and repeats are ignored.
+    /// any order. It takes the caller's journal at its word, so give it nothing else. Those older than the horizon at `now` are left out and repeats are ignored.
     /// It applies nothing to an order or a book.
     ///
     /// Fails with [`LedgerError::Conflict`] if two of them share a key but differ, and with
@@ -182,7 +225,7 @@ impl ExecutionLedger {
         rebuilt.advance(now);
         for execution in past {
             match rebuilt.admit(execution, now) {
-                Ok(Admission::New(new)) => new.commit(),
+                Ok(Admission::New(new)) => new.ledger.insert(new.execution),
                 Ok(Admission::Duplicate) | Err(LedgerError::TooOld) => {}
                 Err(error) => return Err(error),
             }
@@ -212,8 +255,6 @@ impl ExecutionLedger {
         Ok(Admission::New(NewExecution {
             ledger: self,
             execution,
-            ordered: false,
-            booked: false,
         }))
     }
 
@@ -248,8 +289,12 @@ impl ExecutionLedger {
         }
     }
 
-    /// Only reachable through a [`NewExecution`], whose admission checked the room.
-    fn record(&mut self, execution: Execution) {
+    fn record(&mut self, accepted: Accepted) {
+        self.insert(accepted.execution);
+    }
+
+    /// The caller has had `execution` admitted, which checked the room.
+    fn insert(&mut self, execution: Execution) {
         let key = (execution.scope.clone(), execution.fill.execution_id);
         self.by_time.insert((execution.fill.executed_at, key.clone()));
         self.entries.insert(key, execution);

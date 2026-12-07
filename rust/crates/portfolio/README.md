@@ -1,21 +1,21 @@
 # portfolio
 
 Pure, deterministic fill accounting for one venue/account. No clocks, connections or storage.
-`Book::apply` atomically updates positions, cash, FIFO cost basis and realized profit. It takes
-a fill only as an `orders::NewExecution`, which only the `orders::ExecutionLedger` builds. It
-accepts actual fills independently of an order's status or requested
-quantity: partial fills, late fills after cancellation and overfills all count in full.
+A fill reaches a `Book` only through `orders::NewExecution::apply`, which asks the order and
+the book first and only if both accept updates the order, the book's positions, cash, FIFO cost
+basis and realized profit, and the `orders::ExecutionLedger`. The book accepts partial fills,
+late fills after cancellation and overfills in full.
 
 ## Apply and replay
 
 ```rust
 use std::time::Duration;
 use clock::Timestamp;
-use contracts::{ClientOrderId, ExecutionId, OrderSide};
+use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use money::{Currency, InstrumentSpec, PriceSign};
-use orders::{Admission, Execution, ExecutionLedger, Fill, Scope};
+use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
 use ids::InstrumentId;
-use portfolio::{ApplyOutcome, Balance, Book};
+use portfolio::{Balance, Book};
 use rust_decimal::Decimal;
 
 let usd = Currency::new("USD", 2)?;
@@ -33,21 +33,24 @@ let execution = Execution {
         executed_at: Timestamp::from_unix_millis(1_000) }, currency: usd,
 };
 let now = Timestamp::from_unix_millis(2_000);
+let place = PlaceOrder::new(CommandId::new("place-1")?, execution.client_order_id,
+    execution.side, execution.fill.quantity, None, 5_000);
+let mut order = Order::new(&place);
 let mut ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
-let Admission::New(mut new) = ledger.admit(execution.clone(), now)? else {
+let Admission::New(new) = ledger.admit(execution.clone(), now)? else {
     return Err("expected a new execution".into());
 };
-assert_eq!(book.apply(&mut new)?, ApplyOutcome::Applied);
-new.commit();
+new.apply(&mut order, &mut book)?;
 assert!(matches!(ledger.admit(execution.clone(), now)?, Admission::Duplicate));
 assert_eq!(book.cash()[0].amount(), Decimal::from(800));
 // Replay goes through a ledger too, with the time each fill was first handled.
 let mut replay = Book::new(scope, opening)?;
 let mut replayed = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
-if let Admission::New(mut new) = replayed.admit(execution, now)? {
-    replay.apply(&mut new)?;
-    new.commit();
+let mut replayed_order = Order::new(&place);
+if let Admission::New(new) = replayed.admit(execution, now)? {
+    new.apply(&mut replayed_order, &mut replay)?;
 }
+assert_eq!(order, replayed_order);
 assert_eq!(book, replay);
 assert_eq!(ledger, replayed);
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -56,12 +59,12 @@ assert_eq!(ledger, replayed);
 Duplicates are detected by the ledger, not by the book. Its key is **venue + account +
 execution id**, not order id. The adapter supplies a canonical `ExecutionId`: if the venue's ids
 repeat per day or instrument, encode those fields in the id. An identical record is a duplicate;
-different contents under the same key are a conflict. A fill the book refuses leaves every field
-unchanged; drop the `NewExecution` uncommitted, so the id stays free, keep the input and error
+different contents under the same key are a conflict. A fill the order or the book refuses
+leaves both unchanged and the id new; keep the input and error
 in the caller's unapplied event log and halt/reconcile. This library has no durable storage.
 Persist accepted events atomically with the application's state, and replay them in their
 original acceptance order, with the same opening cash. Existing positions are adopted by
-replaying their fills.
+replaying their fills, each with its order.
 
 Each instrument nets to one signed quantity. FIFO lots preserve execution prices, and a fill
 crossing zero closes old lots before opening the remainder at the new price. Negative prices

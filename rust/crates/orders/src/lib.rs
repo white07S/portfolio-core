@@ -1,6 +1,6 @@
 //! Order commands and the order lifecycle, with no I/O. Simulated and broker-backed execution
-//! share it: an adapter turns what a venue says into [`OrderEvent`]s and [`Fill`]s, and
-//! [`Order::apply`] is the one place an order's status changes.
+//! share it: an adapter turns what a venue says into [`OrderEvent`]s, applied with
+//! [`Order::apply`], and [`Fill`]s, applied with [`NewExecution::apply`].
 //!
 //! Identities and wire records live in `contracts` ([`contracts::ClientOrderId`],
 //! [`contracts::CommandId`], [`contracts::ExecutionId`], the `order.*` events); amounts are
@@ -24,15 +24,10 @@
 //! # Fills and duplicates
 //!
 //! An [`ExecutionLedger`] is the one place a repeated execution is detected. Give it each
-//! [`Execution`] first; only for a new one does it return a [`NewExecution`], the sole form in
-//! which a fill reaches an order or a book. Apply it, then [`NewExecution::commit`] it. With
-//! both an order and a book:
-//!
-//! 1. [`Order::check_fill`]; if it refuses, apply to the order anyway to keep the
-//!    contradiction, book nothing and reconcile;
-//! 2. apply to the book, which changes nothing if it fails;
-//! 3. apply to the order;
-//! 4. commit.
+//! [`Execution`] first; only for a new one does it return a [`NewExecution`], the sole way a
+//! fill reaches an order or a book. [`NewExecution::apply`] asks the order and the book
+//! (a [`FillBook`]) first, and only if both accept changes both and records the id. A refusal
+//! changes nothing and is returned as [`FillRefused`]: keep the execution and reconcile.
 //!
 //! The ledger holds a bounded number of entries for a retention horizon; see
 //! [`ExecutionLedger`]. After a restart, [`ExecutionLedger::restore`] refills it.
@@ -47,10 +42,24 @@
 //! use ids::InstrumentId;
 //! use money::{Currency, InstrumentSpec, PriceSign};
 //! use orders::{
-//!     Admission, Applied, Execution, ExecutionLedger, Fill, Order, OrderEvent, PlaceOrder, Scope,
-//!     Status,
+//!     Accepted, Admission, Applied, BookFill, Execution, ExecutionLedger, Fill, FillBook, Order,
+//!     OrderEvent, PlaceOrder, Scope, Status,
 //! };
 //! use rust_decimal::Decimal;
+//!
+//! // The book of the `portfolio` crate is a `FillBook`. This one only counts.
+//! struct Count(usize);
+//! impl FillBook for Count {
+//!     type Error = std::convert::Infallible;
+//!     fn check_fill(&mut self, _: &Execution) -> Result<impl BookFill, Self::Error> {
+//!         Ok(self)
+//!     }
+//! }
+//! impl BookFill for &mut Count {
+//!     fn book(self, _: &Accepted) {
+//!         self.0 += 1;
+//!     }
+//! }
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let usd = Currency::new("USD", 2)?;
@@ -81,11 +90,11 @@
 //!     },
 //!     currency: usd,
 //! };
-//! let Admission::New(mut new) = ledger.admit(execution.clone(), now)? else {
+//! let mut book = Count(0);
+//! let Admission::New(new) = ledger.admit(execution.clone(), now)? else {
 //!     return Err("expected a new execution".into());
 //! };
-//! assert_eq!(order.apply(&mut new), Applied::Changed);
-//! new.commit();
+//! assert_eq!(new.apply(&mut order, &mut book)?, Applied::Changed);
 //! assert_eq!(order.status(), Status::PartiallyFilled);
 //! // The same execution again yields nothing to apply.
 //! assert!(matches!(ledger.admit(execution, now)?, Admission::Duplicate));
@@ -93,12 +102,13 @@
 //! # }
 //! ```
 //!
-//! Rules, all in [`Order::apply`]:
+//! Rules:
 //!
 //! - a fill after a cancel applies and the order stays `Cancelled`;
 //! - a fill beyond the quantity is recorded in full, returned as [`Applied::Overfilled`] and
 //!   reported by [`Order::overfill`]; nothing is clamped;
-//! - an update that contradicts the state leaves the order unchanged and is kept in
+//! - a fill the order cannot take is refused and changes nothing;
+//! - an event that contradicts the state leaves the order unchanged and is kept in
 //!   [`Order::invalid`] for reconciliation.
 //!
 //! # Compatibility
@@ -112,6 +122,9 @@ mod order;
 mod wire;
 
 pub use command::{CancelOrder, Command, CommandOutcome, EmptyModify, ModifyOrder, PlaceOrder};
-pub use ledger::{Admission, Execution, ExecutionLedger, InvalidLedger, LedgerError, NewExecution, Scope};
-pub use order::{Applied, Fill, InvalidReason, Order, OrderEvent, Refused, Rejection, Status, Update};
+pub use ledger::{
+    Accepted, Admission, BookFill, Execution, ExecutionLedger, FillBook, FillRefused, InvalidLedger,
+    LedgerError, NewExecution, Scope,
+};
+pub use order::{Applied, Fill, InvalidReason, Order, OrderEvent, Rejection, Status};
 pub use wire::WireError;
