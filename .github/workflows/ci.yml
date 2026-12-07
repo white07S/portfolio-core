@@ -1,6 +1,7 @@
 # What every pull request and every release must pass: formatting, clippy with warnings as
 # errors, the tests (doc-tests included, so the README's example runs), the fuzz target's build
-# and the decoder's never-panics properties with more cases. The toolchain is the one
+# and the decoder's never-panics properties with more cases, dependency boundaries and
+# instruction ceilings. Wall-clock timings are informational. The toolchain is the one
 # rust/rust-toolchain.toml names.
 name: ci
 
@@ -34,6 +35,7 @@ jobs:
       - name: cargo clippy -D warnings
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: cargo test
+        # Includes the allocation checks and the existing size pins in their owning crates.
         run: cargo test --workspace --locked
 
   decision-rules:
@@ -53,14 +55,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y valgrind
+          valgrind --version
           cargo install cargo-deny --version 0.20.2 --locked
           cargo install gungraun-runner --version 0.20.1 --locked
       - name: Dependency policy and coverage tests
         run: |
           python3 -m unittest discover -s ../scripts -p 'test_*.py'
           python3 ../scripts/check_decision_dependencies.py
-      - name: Allocation and existing size pins
-        run: cargo test -p decision-checks -p ids -p market-data -p money --locked
       - name: Instruction-count gate against committed limits
         run: cargo bench -p decision-checks --bench instructions --locked
       - name: Record wall-clock timings (no threshold)

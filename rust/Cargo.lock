@@ -358,6 +358,7 @@ dependencies = [
  "ids",
  "money",
  "rust_decimal",
+ "semver",
 ]
 
 [[package]]

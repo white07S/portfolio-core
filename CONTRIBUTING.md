@@ -47,6 +47,10 @@ locally; see the next section.
 From the repository root, with `just`, `uv`, and the pinned Rust toolchain installed:
 
 ```sh
+# Keep build and install output inside this working copy.
+export CARGO_TARGET_DIR="$PWD/rust/target"
+export CARGO_INSTALL_ROOT="$PWD/rust/target/tools"
+export PATH="$CARGO_INSTALL_ROOT/bin:$PATH"
 cargo install cargo-deny --version 0.20.2 --locked
 cargo install gungraun-runner --version 0.20.1 --locked
 # Install Valgrind using your operating system's package manager.
@@ -58,10 +62,11 @@ just decision-wall-clock
 uv run --no-project python -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-Run the workspace clippy command above for the float, clock, lock and sleep lints. Pure code
-must not use standard-library mutexes, reader/writer locks, condition variables or thread
-sleep/park calls. Transport integration tests may share observations across tasks, with a
-local lint exemption that explains why.
+Run the workspace clippy command above for the workspace-wide float, clock, lock and wait
+lints. The listed APIs include mutexes, reader/writer locks, condition variables, thread
+sleep/park calls, barriers, blocking channel receives and lazy/one-time initialization.
+The list does not cover every blocking standard-library API. Transport integration tests may
+share observations across tasks, with a local lint exemption that explains why.
 
 `rust/dependency-policy.json` classifies **every** workspace member as pure, adapter or tooling.
 An added or removed member, duplicate classification or unknown policy field fails. The script
@@ -80,19 +85,34 @@ not a wire format. These tests cover primitives, not a complete turn or replay.
 
 ### Updating the instruction baseline
 
-`rust/benches/baseline.rs` commits absolute Callgrind `Ir` ceilings for each workload. The gate
-works on a fresh checkout, without a previous run's cache. Use x86-64 Linux, the pinned Rust
-toolchain and Gungraun versions, the default release profile and generic CPU settings (no
-`target-cpu=native`). CI runs on Ubuntu 24.04 with its packaged Valgrind.
+`rust/benches/baseline.rs` commits absolute Callgrind `Ir` ceilings for each workload, the
+Valgrind version, and the hosted runner image and image version used to measure them. The gate
+works on a fresh checkout, without a previous run's cache. Use the pinned Rust toolchain and
+Gungraun versions, the default release profile and generic CPU settings (no `target-cpu=native`).
+CI uses `ubuntu-24.04` and its packaged Valgrind; package versions are not pinned because old
+packages can disappear. The job prints `valgrind --version`.
 
-1. Run `just decision-instructions`. Investigate any regression before accepting it.
-2. To measure a deliberately changed workload without the old ceilings, run from `rust/`:
-   `cargo bench -p decision-checks --bench instructions --locked -- --callgrind-limits=ir=1000000000`.
-   This override is for baseline updates only; CI never uses it.
-3. Record the observed instruction counts in `baseline.rs` comments, and set each ceiling to
-   the count plus 5% (rounded up). Commit the baseline with the code/toolchain change and explain
-   the increase in the pull request. Never refresh it automatically in CI.
-4. Run `just decision-instructions` again with no override to verify the committed gate.
+The benchmark checks the Valgrind **major and minor** version before collecting counts. With
+`CI` set, a mismatch fails and asks for a new baseline; counts from different versions are
+never gated against one another. Locally, a mismatch prints a notice and reports counts without
+ceilings. An unreadable or malformed version fails in either environment. Patch differences
+are accepted. The `rust` job runs allocation tests, version-policy tests and existing size pins
+as part of `cargo test --workspace`; `decision-rules` does not repeat those tests.
+
+1. Measure on the GitHub-hosted `ubuntu-24.04` runner used by `decision-rules`, never from a
+   developer-machine run. Its successful instruction step is sufficient when the existing
+   version and ceilings still fit. The initial hosted measurements are linked in `baseline.rs`.
+2. For a tool-version change or a deliberate workload change that exceeds the old ceilings,
+   temporarily replace the instruction step's command on the PR branch with:
+   `env -u CI cargo bench -p decision-checks --bench instructions --locked -- --callgrind-limits=ir=1000000000`.
+   This is a measurement run only, not a passing gate. Keep the runner and tool installation
+   steps unchanged. Investigate any increase before accepting it.
+3. From that hosted run's log, record the Valgrind version, runner image/version (in **Set up
+   job**), run URL and observed counts in `baseline.rs`. Set each ceiling to the count plus 5%
+   (rounded up). Explain any increase in the PR; never refresh the baseline automatically.
+4. Restore the normal instruction step with no override, commit the baseline with the
+   code/toolchain change, and require a successful hosted gate on the final revision. A green
+   measurement run alone is not validation.
 
 `just decision-wall-clock` records elapsed nanoseconds for the same workloads; it has no
 performance threshold. CI keeps the result in its job log. For a release, run it on a quiet

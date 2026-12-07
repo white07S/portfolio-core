@@ -111,9 +111,11 @@ venue. They are measured separately from the turn.
 See [Contributing](../CONTRIBUTING.md#decision-turn-checks) for commands, scope and baseline
 updates. Dependency checks cover normal and build dependencies, including optional and
 target-specific edges; dev-dependencies are excluded. They cannot detect standard-library I/O
-inside a function. The lock/sleep lints cover standard-library APIs; external runtime and lock
-crates fail the dependency allow-list. These checks do not claim that every existing operation
-is allocation-free: for example, startup configuration and the portfolio's unbounded collections
+inside a function. The lints cover the listed standard-library locks and waits, not every
+blocking API; external runtime and lock crates fail the dependency allow-list. The dependency
+policy and the allocation tests fail closed within their checked graphs and workloads.
+These checks do not claim that every existing operation is allocation-free: for example,
+startup configuration and the portfolio's unbounded collections
 are outside the primitive workloads. Full-turn allocation and replay checks need the node and
 journal, which do not exist yet. Release wall-clock measurements should be taken on a quiet
 machine and recorded with the toolchain and machine details.

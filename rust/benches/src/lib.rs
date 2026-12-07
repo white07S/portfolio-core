@@ -1,5 +1,9 @@
 //! Workloads shared by allocation checks and benchmarks; not a runtime dependency.
 
+#[cfg(test)]
+#[path = "../valgrind.rs"]
+mod valgrind;
+
 use std::hint::black_box;
 
 use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
