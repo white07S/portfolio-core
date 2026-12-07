@@ -1,6 +1,11 @@
 # portfolio-core
 
-Generic building blocks for trading and portfolio software, written in Rust:
+A framework in Rust for building a **trading node**: one process that takes in market data, runs
+your strategy, checks its orders against risk limits and controls, sends them to a venue and keeps
+the books. The same node is meant to run in replay, paper, shadow and live, differing only in
+adapters and configuration.
+
+The node is being built. What you can use today are its first building blocks:
 
 - `money`: prices, quantities and amounts as exact decimal types, with the venue's tick, lot and
   minimum-notional rules;
@@ -13,6 +18,8 @@ Generic building blocks for trading and portfolio software, written in Rust:
 - `orders`: typed order commands and a deterministic order lifecycle with no I/O;
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
+- `outbox`: events written with your state and relayed to a broker afterwards
+  ([API and examples](rust/crates/outbox/README.md));
 - `venue-access`: read-only and read-write connection modes with a startup agreement check.
 
 Nothing here depends on a particular broker, account, host or deployment: what differs between
@@ -91,6 +98,17 @@ cargo test --workspace --locked
 The examples in this README run as doc-tests of the `money` crate.
 
 ## How it works
+
+The design of the node (its engines, ports, trading state, journal and base types) is in
+[`docs/architecture.md`](docs/architecture.md). Events pass through a fixed chain, and only what
+clears both checks reaches the venue:
+
+```text
+data -> strategy -> risk -> controls -> execution -> portfolio
+```
+
+None of that chain is released yet. The crates of v0.1.0 and `venue-access` fit into a program of
+your own like this:
 
 ```text
   your program
@@ -186,6 +204,20 @@ repository is built and tested with. `session-uds` needs a Unix platform and Tok
 Until 1.0 there is no stable API: a minor version may change any public item, and the
 changelog says how. The public API is what the generated documentation shows. `rust_decimal`'s
 `Decimal` appears in public signatures, so its major version is part of this crate's.
+
+## Roadmap
+
+| Release | Adds | State |
+|---|---|---|
+| v0.1.0 | `money`, `session`, `session-uds` | released |
+| v0.2.0 | `contracts`, `orders`, `portfolio`, `outbox`, `venue-access`; the [base types](docs/architecture.md#base-types) and the CI checks of the decision turn | in progress |
+| later | the node: clock, bus, cache, journal | planned |
+| later | the engines: data, strategy, risk, controls, execution, portfolio | planned |
+| later | proof: a simulated venue, replay and backtests, example strategies | planned |
+| later | adapters: IBKR, a connector link, a Postgres store, notices, approvals, an audit log | planned |
+
+The later steps come in this order; their version numbers are not assigned yet. Details are in
+[Order of work](docs/architecture.md#order-of-work).
 
 ## Licence
 
