@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `money`: fixed-point `Price`, `Quantity`, `Size` (64-bit counts of 10^-9) and `Notional`
+  (128-bit count of 10^-18) in `money::fixed`, beside the decimal types, with checked arithmetic
+  and lossless-or-refused `Decimal` conversion. `MoneyError` gains `TooPrecise` and `OutOfRange`:
+  an exhaustive `match` on it needs the two new arms.
 - `portfolio`: atomic execution deduplication scoped by venue/account, exact FIFO positions,
   cash, cost basis and realized profit; deterministic replay and explicit complete-snapshot
   reconciliation with typed differences, foreign executions and auditable exception hooks.

@@ -1,6 +1,6 @@
 [package]
 name = "money"
-description = "Price, Quantity and Money with its currency, and the tick and lot grids. Decimal only; rounding at named sites with an explicit mode."
+description = "Price, Quantity and Money with its currency, and the tick and lot grids. Exact decimal and fixed-point values; rounding at named sites with an explicit mode."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ thiserror.workspace = true
 [dev-dependencies]
 # For the repository README's example, which uses both crates.
 session.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

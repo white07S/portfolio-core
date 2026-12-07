@@ -230,7 +230,8 @@ position and latency.
 ## Base types
 
 These choices are fixed before any of them is implemented, so that the crates cannot each decide
-differently. **None of these changes is in the code yet.** v0.1.0 contains `money`, `session` and
+differently. **Of these changes, only the fixed-point types are in the code yet,** in `money::fixed` beside
+the decimal `Price` and `Quantity`, which nothing has been switched from. v0.1.0 contains `money`, `session` and
 `session-uds` only, so each migration note is about those three; `contracts`, `orders` and
 `portfolio` have no release, and their changes are noted for people who build from `main`.
 

@@ -863,6 +863,7 @@ dependencies = [
 name = "money"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rust_decimal",
  "session",
  "thiserror",
