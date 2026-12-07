@@ -165,12 +165,7 @@ impl OrderEvent {
     pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<(ClientOrderId, Self), WireError> {
         match event {
             Event::OrderAcknowledged(e) => Ok((e.client_order_id, Self::Acknowledged)),
-            Event::OrderRejected(e) => Ok((
-                e.client_order_id,
-                Self::Rejected {
-                    reason: e.reason.clone(),
-                },
-            )),
+            Event::OrderRejected(e) => Ok((e.client_order_id, Self::Rejected { code: e.code })),
             Event::OrderCancelled(e) => Ok((e.client_order_id, Self::Cancelled)),
             Event::OrderModified(e) => Ok((
                 e.client_order_id,
@@ -189,9 +184,9 @@ impl OrderEvent {
         let client_order_id = *order;
         match self {
             Self::Acknowledged => Some(Event::OrderAcknowledged(OrderAcknowledged { client_order_id })),
-            Self::Rejected { reason } => Some(Event::OrderRejected(OrderRejected {
+            Self::Rejected { code } => Some(Event::OrderRejected(OrderRejected {
                 client_order_id,
-                reason: reason.clone(),
+                code: *code,
             })),
             Self::Cancelled => Some(Event::OrderCancelled(OrderCancelled { client_order_id })),
             Self::Modified {

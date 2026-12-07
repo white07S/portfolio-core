@@ -177,12 +177,12 @@ impl NewExecution<'_> {
         order: &mut Order,
         book: &mut B,
     ) -> Result<Applied, FillRefused<B::Error>> {
-        let filled = order.filled_after(&self.execution).map_err(FillRefused::Order)?;
+        let totals = order.totals_after(&self.execution).map_err(FillRefused::Order)?;
         book.book(Booking {
             execution: &self.execution,
         })
         .map_err(FillRefused::Book)?;
-        let applied = order.fill(&self.execution.fill, filled);
+        let applied = order.fill(totals);
         self.ledger.insert(self.execution);
         Ok(applied)
     }

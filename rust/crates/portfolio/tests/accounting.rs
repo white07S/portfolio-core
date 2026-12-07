@@ -658,7 +658,7 @@ proptest! {
             }
             let total: Decimal = model.iter().map(|e| e.fill.quantity.to_decimal()).sum();
             prop_assert_eq!(order.filled().to_decimal(), total);
-            prop_assert_eq!(order.fills().len(), model.len());
+            prop_assert_eq!(order.fill_count(), model.len() as u64);
             prop_assert_eq!(tracked.ledger.len(), model.len());
             let position = tracked.positions().get(&instrument());
             prop_assert_eq!(position.map_or(Decimal::ZERO, |p| p.quantity()), total);

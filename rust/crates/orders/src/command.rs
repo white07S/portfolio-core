@@ -1,6 +1,6 @@
 //! The three commands that act on an order, and what can come back from sending one.
 
-use contracts::{ClientOrderId, CommandId, OrderSide};
+use contracts::{ClientOrderId, CommandId, OrderSide, RejectCode};
 use money::{Price, Quantity};
 
 /// Place a new order. `limit_price` is `None` for a market order.
@@ -148,7 +148,7 @@ pub enum CommandOutcome {
     Success,
     /// The venue definitively said no; sending the same command again changes nothing.
     /// For a place, the order is `Rejected`; for a modify or cancel, the order is as it was.
-    Refused { reason: String },
+    Refused { code: RejectCode },
     /// Nothing is known: a timeout, a lost connection. The command may or may not have taken
     /// effect. Do not treat it as failure and do not send a new command: ask the venue about
     /// the order, or send the same command again under the same command id.

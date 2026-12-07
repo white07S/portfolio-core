@@ -159,7 +159,7 @@ fn a_refusal_by_either_side_changes_nothing_and_leaves_the_id_new() {
         present(&mut ledger, &mut live, &mut book, execution("e1", 0)),
         Ok(Applied::Changed)
     );
-    assert_eq!((live.fills().len(), book.booked, ledger.len()), (1, 1, 1));
+    assert_eq!((live.fill_count(), book.booked, ledger.len()), (1, 1, 1));
 }
 
 #[test]
