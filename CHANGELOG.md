@@ -10,9 +10,42 @@ no stable API: a minor version may change any public item, and the entry says ho
   operations, existing size pins, and instruction counts against committed baselines.
   Contributor recipes document local checks and deliberate baseline updates; wall-clock
   measurements are informational only.
+- `orders`: `Scope` is a fixed-size `Copy` value, and `ExecutionLedger` reserves the memory for
+  its capacity when built, so admitting an execution, applying it and meeting a duplicate
+  allocate nothing in the ledger or the order (a book may, and so do `restore` and a
+  conflict). Migration for users of the unreleased crates: `Scope::new` returns `InvalidId`
+  instead of `InvalidName` and takes at most 32 bytes each for venue and account;
+  `Scope::venue` and `Scope::account` return `VenueId` and `AccountId` (use `as_str` for the
+  text); a capacity whose memory cannot be reserved is refused with
+  `InvalidLedger::CapacityTooLarge`, a new arm for exhaustive matches.
+- `orders`: an `Order` keeps running totals instead of a list of fills, and nothing in it grows
+  after construction. At most `MAX_UNRESOLVED` (4) commands with an unknown outcome are held; one
+  more gives `Applied::HoldRequired`. Migration for users of the unreleased crates:
+  `Order::fills()` is removed (record fills as you apply them; the order offers `filled`,
+  `filled_notional` and `fill_count`); `Order::invalid` and `Rejection` are replaced by the count
+  `Order::contradictions` (record the event when `apply` returns `Applied::Invalid`);
+  `Order::unresolved` returns an iterator, not a slice; exhaustive matches on `Applied` need
+  `HoldRequired`. The venue's text gives way to `RejectCode` (defined in `contracts`):
+  `OrderEvent::Rejected`, `OrderEvent::CommandRefused` and `CommandOutcome::Refused` carry
+  `code` instead of `reason`, `Order::reject_code` keeps it, and the `order.rejected` field
+  `reason` is replaced by `code` (still version 1, never released). Record the venue's text in
+  your adapter.
 - `instruments` (new): venue rules move out of `money`; `Instrument` groups an id, spec and
   tick table, and `InstrumentSet` loads a fixed set at startup, rejects duplicate ids and
   provides allocation-free borrowed lookup. See the migration below.
+- `orders`: `ExecutionLedger` is now the one place duplicate executions are detected, with a
+  capacity and a retention horizon, and `restore` refills it after a restart. A fill reaches an
+  order and a book only through the ledger's `NewExecution::apply`, which changes both and
+  records the id only if both accept (a book implements `FillBook::book`, which receives a
+  `Booking`). Migration for users of the unreleased
+  crates: `Scope` and `Execution` moved from `portfolio` to `orders`; `Fill` and the
+  `order.filled` event gain the execution time (`executed_at`, `executed_at_ns`);
+  `OrderEvent::Filled` is gone (read the event with `Fill::from_event`, apply with
+  `new.apply(&mut order, &mut book)`); a refused fill is returned as `FillRefused` and is not
+  counted as a contradiction by the order; `orders::replay` is removed (apply each update in turn).
+  `Book::apply`, `ApplyOutcome`, `Book::execution` and `ApplyError::ConflictingExecution` are
+  gone, and `reconcile` / `reconcile_with` take the
+  ledger.
 - `market-data` (new): fixed-size `Copy` bars, quotes and trades with a common header,
   nanosecond event and receive times, and compact source tags. Constructors take typed values;
   cross-field validation belongs to the data port.

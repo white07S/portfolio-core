@@ -26,6 +26,7 @@ tokio = "1"
 rustix = "1"
 tempfile = "3"
 proptest = "1"
+allocation-counter = "=0.8.1"
 
 # Declared once, inherited by every member (`[lints] workspace = true`).
 [workspace.lints.rust]

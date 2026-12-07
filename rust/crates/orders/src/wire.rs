@@ -2,6 +2,7 @@
 //! Amounts on the wire are decimal text; here they become `money` types checked against the
 //! instrument.
 
+use clock::Timestamp;
 use contracts::{
     ClientOrderId, Event, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified,
     OrderModify, OrderPlace, OrderRejected,
@@ -119,31 +120,52 @@ impl Command {
     }
 }
 
+impl Fill {
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "every other kind of event, now or later, is simply not this kind"
+    )]
+    /// Reads an `order.filled` event and says which order it is about.
+    pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<(ClientOrderId, Self), WireError> {
+        match event {
+            Event::OrderFilled(e) => Ok((
+                e.client_order_id,
+                Self {
+                    execution_id: e.execution_id,
+                    quantity: quantity("quantity", &e.quantity, spec)?,
+                    price: price("price", &e.price, spec)?,
+                    executed_at: Timestamp::from_unix_nanos(e.executed_at_ns),
+                },
+            )),
+            other => Err(WireError::WrongKind(other.type_name())),
+        }
+    }
+
+    /// The `order.filled` record of this fill for `order`.
+    #[must_use]
+    pub fn to_event(&self, order: &ClientOrderId) -> Event {
+        Event::OrderFilled(OrderFilled {
+            client_order_id: *order,
+            execution_id: self.execution_id,
+            quantity: self.quantity.to_decimal().to_string(),
+            price: self.price.to_decimal().to_string(),
+            executed_at_ns: self.executed_at.unix_nanos(),
+        })
+    }
+}
+
 impl OrderEvent {
     #[allow(
         clippy::wildcard_enum_match_arm,
         reason = "every other kind of event, now or later, is simply not this kind"
     )]
-    /// Reads an execution event and says which order it is about. Only the five `order.*`
-    /// execution events convert; `CommandUnknown`, `CommandConfirmed` and `CommandRefused` come from the caller's
+    /// Reads an execution event and says which order it is about. Only the four `order.*`
+    /// events that are not fills convert (see [`Fill::from_event`]); `CommandUnknown`, `CommandConfirmed` and `CommandRefused` come from the caller's
     /// own knowledge of what it sent and have no wire record.
     pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<(ClientOrderId, Self), WireError> {
         match event {
             Event::OrderAcknowledged(e) => Ok((e.client_order_id, Self::Acknowledged)),
-            Event::OrderRejected(e) => Ok((
-                e.client_order_id,
-                Self::Rejected {
-                    reason: e.reason.clone(),
-                },
-            )),
-            Event::OrderFilled(e) => Ok((
-                e.client_order_id,
-                Self::Filled(Fill {
-                    execution_id: e.execution_id,
-                    quantity: quantity("quantity", &e.quantity, spec)?,
-                    price: price("price", &e.price, spec)?,
-                }),
-            )),
+            Event::OrderRejected(e) => Ok((e.client_order_id, Self::Rejected { code: e.code })),
             Event::OrderCancelled(e) => Ok((e.client_order_id, Self::Cancelled)),
             Event::OrderModified(e) => Ok((
                 e.client_order_id,
@@ -162,15 +184,9 @@ impl OrderEvent {
         let client_order_id = *order;
         match self {
             Self::Acknowledged => Some(Event::OrderAcknowledged(OrderAcknowledged { client_order_id })),
-            Self::Rejected { reason } => Some(Event::OrderRejected(OrderRejected {
+            Self::Rejected { code } => Some(Event::OrderRejected(OrderRejected {
                 client_order_id,
-                reason: reason.clone(),
-            })),
-            Self::Filled(f) => Some(Event::OrderFilled(OrderFilled {
-                client_order_id,
-                execution_id: f.execution_id,
-                quantity: f.quantity.to_decimal().to_string(),
-                price: f.price.to_decimal().to_string(),
+                code: *code,
             })),
             Self::Cancelled => Some(Event::OrderCancelled(OrderCancelled { client_order_id })),
             Self::Modified {

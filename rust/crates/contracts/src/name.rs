@@ -36,7 +36,7 @@ fn check(raw: &str) -> Result<(), InvalidName> {
 macro_rules! name {
     ($(#[$meta:meta])* $name:ident, $extra:expr) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
 

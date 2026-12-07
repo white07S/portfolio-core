@@ -1078,9 +1078,13 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 name = "orders"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
+ "clock",
  "contracts",
+ "ids",
  "instruments",
  "money",
+ "proptest",
  "rust_decimal",
  "thiserror",
 ]
@@ -1199,6 +1203,7 @@ checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 name = "portfolio"
 version = "0.1.0"
 dependencies = [
+ "clock",
  "contracts",
  "ids",
  "instruments",

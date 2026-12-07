@@ -42,8 +42,8 @@ mod name;
 pub use envelope::{DecodeError, Envelope};
 pub use events::{
     Event, GatewayLoginChanged, LoginState, LogoutReason, OrderAcknowledged, OrderCancel, OrderCancelled,
-    OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide, SequenceNumbers,
-    SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged,
+    OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide, RejectCode,
+    SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged,
 };
 /// The order ids, from the `ids` crate: [`ClientOrderId::new`] and the others refuse with
 /// [`InvalidId`].

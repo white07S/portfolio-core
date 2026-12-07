@@ -4,55 +4,14 @@ mod book;
 mod position;
 mod reconcile;
 
-pub use book::{ApplyOutcome, Book};
+pub use book::Book;
 pub use position::Position;
 pub use reconcile::{
     Difference, ForeignPolicy, Reconciliation, Report, ReportedPosition, Snapshot, SnapshotError,
 };
 
-use contracts::{ClientOrderId, InvalidName, OrderSide, Source};
-use ids::InstrumentId;
 use money::{Currency, MoneyError};
-use orders::Fill;
 use rust_decimal::Decimal;
-
-/// The venue and account in which execution ids are unique. Neither may be empty;
-/// both use the visible ASCII name rules from `contracts`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Scope {
-    venue: Source,
-    account: Source,
-}
-
-impl Scope {
-    pub fn new(venue: impl Into<String>, account: impl Into<String>) -> Result<Self, InvalidName> {
-        Ok(Self {
-            venue: Source::new(venue)?,
-            account: Source::new(account)?,
-        })
-    }
-
-    pub fn venue(&self) -> &str {
-        self.venue.as_str()
-    }
-    pub fn account(&self) -> &str {
-        self.account.as_str()
-    }
-}
-
-/// A fill plus the context the order's caller supplies. The deduplication key is
-/// `(scope.venue, scope.account, fill.execution_id)`, independent of order and instrument.
-/// If a venue reuses trade ids per day or instrument, the adapter must encode that
-/// additional scope into `ExecutionId` before constructing this record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Execution {
-    pub scope: Scope,
-    pub instrument: InstrumentId,
-    pub client_order_id: ClientOrderId,
-    pub side: OrderSide,
-    pub fill: Fill,
-    pub currency: Currency,
-}
 
 /// Currency-aware, unrounded accounting balance. Use `Money::settle` only at the
 /// application's settlement boundary; fills are never rounded independently here.
@@ -85,14 +44,12 @@ impl Balance {
     }
 }
 
-/// A failed application never changes the book or consumes the execution id.
-/// Retain the input and this error in the caller's unapplied event log, and reconcile.
+/// Why a book cannot be opened or refuses a fill. A refusal changes nothing. Retain the input
+/// and this error in the caller's unapplied event log, and reconcile.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApplyError {
     #[error("execution belongs to a different venue/account")]
     ScopeMismatch,
-    #[error("execution id was already applied with different contents")]
-    ConflictingExecution,
     #[error(transparent)]
     Arithmetic(#[from] MoneyError),
     #[error("duplicate opening cash currency")]

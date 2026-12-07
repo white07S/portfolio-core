@@ -1,9 +1,14 @@
 //! One order's state and the single function that changes it.
 
-use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-use money::{Price, Quantity, Size};
+use clock::Timestamp;
+use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide, RejectCode};
+use money::{Notional, Price, Quantity, Size, notional};
 
 use crate::command::PlaceOrder;
+use crate::ledger::Execution;
+
+/// The most commands with an unknown outcome one order holds.
+pub const MAX_UNRESOLVED: usize = 4;
 
 /// Where an order is in its life. `Cancelled` and `Filled` are not final in the sense that
 /// matters: a fill that was already on its way still applies after a cancel (see
@@ -25,16 +30,19 @@ pub struct Fill {
     pub execution_id: ExecutionId,
     pub quantity: Quantity,
     pub price: Price,
+    /// When the venue executed it.
+    pub executed_at: Timestamp,
 }
 
-/// A fact reported about an order. The order it concerns is the one it is applied to.
+/// A fact reported about an order, other than a fill. The order it concerns is the one it is
+/// applied to. A fill reaches an order only through
+/// [`NewExecution::apply`](crate::NewExecution::apply).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrderEvent {
     Acknowledged,
     Rejected {
-        reason: String,
+        code: RejectCode,
     },
-    Filled(Fill),
     Cancelled,
     /// The order now has this total quantity and price.
     Modified {
@@ -53,7 +61,7 @@ pub enum OrderEvent {
     /// A modify or cancel was definitively refused; the order is as it was.
     CommandRefused {
         command_id: CommandId,
-        reason: String,
+        code: RejectCode,
     },
 }
 
@@ -62,7 +70,6 @@ impl OrderEvent {
         match self {
             Self::Acknowledged => "acknowledged",
             Self::Rejected { .. } => "rejected",
-            Self::Filled(_) => "filled",
             Self::Cancelled => "cancelled",
             Self::Modified { .. } => "modified",
             Self::CommandUnknown { .. } => "command_unknown",
@@ -80,12 +87,15 @@ pub enum Applied {
     /// The order changed and now holds more than it was for: `excess` is the surplus. The
     /// fill is recorded in full; nothing is clamped.
     Overfilled { excess: Size },
-    /// Already known (the same execution or command again, a repeated acknowledgement or
+    /// Already known (the same command again, a repeated acknowledgement or
     /// cancel, an acknowledgement that arrives after the fills). The order did not change.
     Duplicate,
-    /// Contradicts the order's state. The order did not change; the event is kept in
-    /// [`Order::invalid`] for reconciliation.
+    /// Contradicts the order's state. Only [`Order::contradictions`] changed; record the
+    /// event and reconcile.
     Invalid(InvalidReason),
+    /// A [`OrderEvent::CommandUnknown`] beyond [`MAX_UNRESOLVED`]. It was not taken and the
+    /// order did not change: record it and place a hold on trading.
+    HoldRequired,
 }
 
 /// Why an event cannot apply.
@@ -93,19 +103,24 @@ pub enum Applied {
 pub enum InvalidReason {
     #[error("`{event}` cannot apply to an order that is {status:?}")]
     NotAllowedInStatus { status: Status, event: &'static str },
-    #[error("the filled quantity overflows")]
+    #[error("the filled totals overflow")]
     Overflow,
+    #[error("the execution names another order or side")]
+    OtherOrder,
 }
 
-/// An event that could not apply, with why. Kept so that reconciliation can decide what it
-/// means.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rejection {
-    pub event: OrderEvent,
-    pub reason: InvalidReason,
+/// The running totals of an order's fills.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Totals {
+    filled: Size,
+    notional: Notional,
+    fills: u64,
 }
 
-/// One order. Built from its place command; changed only by [`Order::apply`].
+/// One order. Built from its place command; changed only by [`Order::apply`]
+/// and, for fills, [`NewExecution::apply`](crate::NewExecution::apply). It holds totals and
+/// fixed-size fields only, so nothing in it grows; the fills and events themselves are for the
+/// caller to record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Order {
     client_order_id: ClientOrderId,
@@ -113,10 +128,11 @@ pub struct Order {
     quantity: Quantity,
     limit_price: Option<Price>,
     status: Status,
-    filled: Size,
-    fills: Vec<Fill>,
-    unresolved: Vec<CommandId>,
-    invalid: Vec<Rejection>,
+    totals: Totals,
+    /// Filled from the front, oldest first.
+    unresolved: [Option<CommandId>; MAX_UNRESOLVED],
+    contradictions: u64,
+    reject_code: Option<RejectCode>,
 }
 
 impl Order {
@@ -128,10 +144,10 @@ impl Order {
             quantity: place.quantity,
             limit_price: place.limit_price,
             status: Status::PendingNew,
-            filled: Size::ZERO,
-            fills: Vec::new(),
-            unresolved: Vec::new(),
-            invalid: Vec::new(),
+            totals: Totals::default(),
+            unresolved: [None; MAX_UNRESOLVED],
+            contradictions: 0,
+            reject_code: None,
         }
     }
 
@@ -159,56 +175,107 @@ impl Order {
     /// The sum of every applied fill, whatever the status and even above the quantity.
     #[must_use]
     pub fn filled(&self) -> Size {
-        self.filled
+        self.totals.filled
     }
-    /// Applied fills, in the order they were applied.
+    /// The sum of price times quantity over every applied fill. Divided by [`Self::filled`] it
+    /// is the average price.
     #[must_use]
-    pub fn fills(&self) -> &[Fill] {
-        &self.fills
+    pub fn filled_notional(&self) -> Notional {
+        self.totals.notional
+    }
+    /// How many fills were applied.
+    #[must_use]
+    pub fn fill_count(&self) -> u64 {
+        self.totals.fills
     }
     /// The surplus when more has filled than the order was for.
     #[must_use]
     pub fn overfill(&self) -> Option<Size> {
-        self.filled
+        self.filled()
             .checked_sub(Size::from(self.quantity))
             .ok()
             .filter(|excess| *excess > Size::ZERO)
     }
     /// Modify and cancel commands whose outcome is unknown and not yet resolved by a
-    /// `CommandConfirmed` or `CommandRefused` event for that command.
-    #[must_use]
-    pub fn unresolved(&self) -> &[CommandId] {
-        &self.unresolved
+    /// `CommandConfirmed` or `CommandRefused` event for that command, oldest first. At most
+    /// [`MAX_UNRESOLVED`].
+    pub fn unresolved(&self) -> impl Iterator<Item = CommandId> + '_ {
+        self.unresolved.iter().copied().flatten()
     }
-    /// Events that contradicted the state, oldest first.
+    /// How many events contradicted the state.
     #[must_use]
-    pub fn invalid(&self) -> &[Rejection] {
-        &self.invalid
+    pub fn contradictions(&self) -> u64 {
+        self.contradictions
+    }
+    /// Why the venue rejected the order, once it is `Rejected`.
+    #[must_use]
+    pub fn reject_code(&self) -> Option<RejectCode> {
+        self.reject_code
     }
 
-    /// The only place `status` changes. Deterministic: the result depends on the order and the
-    /// event, so replaying the same events in the same order gives an equal order.
+    /// Applies an event. Fills come through
+    /// [`NewExecution::apply`](crate::NewExecution::apply). Deterministic: the result depends
+    /// on the order and the update.
     ///
-    /// | event \ status      | PendingNew | Working | PartiallyFilled | Filled   | Cancelled | Rejected |
+    /// | update \\ status     | PendingNew | Working | PartiallyFilled | Filled   | Cancelled | Rejected |
     /// |---------------------|------------|---------|-----------------|----------|-----------|----------|
     /// | `Acknowledged`      | Working    | dup     | dup             | dup      | dup       | invalid  |
     /// | `Rejected`          | Rejected   | invalid | invalid         | invalid  | invalid   | dup      |
-    /// | `Filled` (new id)   | by amount  | by amount | by amount     | overfill | stays     | invalid  |
+    /// | a fill              | by amount  | by amount | by amount     | overfill | stays     | refused  |
     /// | `Cancelled`         | Cancelled  | Cancelled | Cancelled     | invalid  | dup       | invalid  |
     /// | `Modified`          | invalid    | by amount | by amount     | invalid  | invalid   | invalid  |
     ///
-    /// "by amount" is `PartiallyFilled` while `filled < quantity`, else `Filled`. A `Filled`
-    /// event with a known execution id is a duplicate in every status. A fill after a cancel
-    /// applies (the order stays `Cancelled`). `CommandUnknown`, `CommandConfirmed` and
-    /// `CommandRefused` keep the list of unresolved commands and never change the status;
-    /// `Modified` and `Cancelled` do not settle any command, since they name none.
+    /// "by amount" is `PartiallyFilled` while `filled < quantity`, else `Filled`. A fill after
+    /// a cancel applies (the order stays `Cancelled`). `CommandUnknown`, `CommandConfirmed`
+    /// and `CommandRefused` keep the unresolved commands and never change the status;
+    /// `Modified` and `Cancelled` do not settle any command, since they name none. An unknown
+    /// command beyond [`MAX_UNRESOLVED`] gives [`Applied::HoldRequired`].
     pub fn apply(&mut self, event: OrderEvent) -> Applied {
         match self.step(&event) {
             Ok(applied) => applied,
             Err(reason) => {
-                self.invalid.push(Rejection { event, reason });
+                self.contradictions = self.contradictions.saturating_add(1);
                 Applied::Invalid(reason)
             }
+        }
+    }
+
+    /// The totals with this execution, or why the order cannot take it. Changes nothing.
+    pub(crate) fn totals_after(&self, execution: &Execution) -> Result<Totals, InvalidReason> {
+        if execution.client_order_id != self.client_order_id || execution.side != self.side {
+            return Err(InvalidReason::OtherOrder);
+        }
+        if self.status == Status::Rejected {
+            return Err(InvalidReason::NotAllowedInStatus {
+                status: self.status,
+                event: "filled",
+            });
+        }
+        let Fill { price, quantity, .. } = execution.fill;
+        Ok(Totals {
+            filled: self
+                .totals
+                .filled
+                .checked_add(Size::from(quantity))
+                .map_err(|_| InvalidReason::Overflow)?,
+            notional: self
+                .totals
+                .notional
+                .checked_add(notional(price, quantity))
+                .map_err(|_| InvalidReason::Overflow)?,
+            fills: self.totals.fills.checked_add(1).ok_or(InvalidReason::Overflow)?,
+        })
+    }
+
+    /// `totals` is what [`Self::totals_after`] gave for this fill.
+    pub(crate) fn fill(&mut self, totals: Totals) -> Applied {
+        self.totals = totals;
+        if self.status != Status::Cancelled {
+            self.status = self.status_by_amount();
+        }
+        match self.overfill() {
+            Some(excess) => Applied::Overfilled { excess },
+            None => Applied::Changed,
         }
     }
 
@@ -226,31 +293,14 @@ impl Order {
                 }
                 Status::Rejected => Err(bad()),
             },
-            OrderEvent::Rejected { .. } => match status {
-                Status::PendingNew => Ok(self.move_to(Status::Rejected)),
+            OrderEvent::Rejected { code } => match status {
+                Status::PendingNew => {
+                    self.reject_code = Some(*code);
+                    Ok(self.move_to(Status::Rejected))
+                }
                 Status::Rejected => Ok(Applied::Duplicate),
                 Status::Working | Status::PartiallyFilled | Status::Filled | Status::Cancelled => Err(bad()),
             },
-            OrderEvent::Filled(fill) => {
-                if self.fills.iter().any(|f| f.execution_id == fill.execution_id) {
-                    return Ok(Applied::Duplicate);
-                }
-                if status == Status::Rejected {
-                    return Err(bad());
-                }
-                self.filled = self
-                    .filled
-                    .checked_add(Size::from(fill.quantity))
-                    .map_err(|_| InvalidReason::Overflow)?;
-                self.fills.push(fill.clone());
-                if status != Status::Cancelled {
-                    self.status = self.status_by_amount();
-                }
-                Ok(match self.overfill() {
-                    Some(excess) => Applied::Overfilled { excess },
-                    None => Applied::Changed,
-                })
-            }
             OrderEvent::Cancelled => match status {
                 Status::PendingNew | Status::Working | Status::PartiallyFilled => {
                     Ok(self.move_to(Status::Cancelled))
@@ -274,20 +324,30 @@ impl Order {
                 Status::PendingNew | Status::Filled | Status::Cancelled | Status::Rejected => Err(bad()),
             },
             OrderEvent::CommandUnknown { command_id } => {
-                if self.unresolved.contains(command_id) {
+                if self.unresolved().any(|held| held == *command_id) {
                     return Ok(Applied::Duplicate);
                 }
-                self.unresolved.push(*command_id);
-                Ok(Applied::Changed)
-            }
-            OrderEvent::CommandConfirmed { command_id } | OrderEvent::CommandRefused { command_id, .. } => {
-                match self.unresolved.iter().position(|c| c == command_id) {
-                    Some(at) => {
-                        self.unresolved.remove(at);
+                match self.unresolved.iter_mut().find(|slot| slot.is_none()) {
+                    Some(slot) => {
+                        *slot = Some(*command_id);
                         Ok(Applied::Changed)
                     }
-                    None => Ok(Applied::Duplicate),
+                    None => Ok(Applied::HoldRequired),
                 }
+            }
+            OrderEvent::CommandConfirmed { command_id } | OrderEvent::CommandRefused { command_id, .. } => {
+                let mut kept = [None; MAX_UNRESOLVED];
+                for (slot, held) in kept
+                    .iter_mut()
+                    .zip(self.unresolved().filter(|held| held != command_id))
+                {
+                    *slot = Some(held);
+                }
+                if kept == self.unresolved {
+                    return Ok(Applied::Duplicate);
+                }
+                self.unresolved = kept;
+                Ok(Applied::Changed)
             }
         }
     }
@@ -298,23 +358,12 @@ impl Order {
     }
 
     fn status_by_amount(&self) -> Status {
-        if self.filled >= Size::from(self.quantity) {
+        if self.filled() >= Size::from(self.quantity) {
             Status::Filled
-        } else if self.filled == Size::ZERO {
+        } else if self.filled() == Size::ZERO {
             Status::Working
         } else {
             Status::PartiallyFilled
         }
     }
-}
-
-/// The order after `events`, applied in order to a new order for `place`. The same input always
-/// gives an equal order, which is how a restart rebuilds state from a log.
-#[must_use]
-pub fn replay(place: &PlaceOrder, events: impl IntoIterator<Item = OrderEvent>) -> Order {
-    let mut order = Order::new(place);
-    for event in events {
-        order.apply(event);
-    }
-    order
 }

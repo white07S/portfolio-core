@@ -10,8 +10,8 @@
 use contracts::{
     ClientOrderId, CommandId, DecodeError, Envelope, Event, EventId, ExecutionId, GatewayLoginChanged,
     LoginState, LogoutReason, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified,
-    OrderModify, OrderPlace, OrderRejected, OrderSide, SequenceNumbers, SessionLogon, SessionLogout,
-    SessionPeerDead, SessionPeerStatusChanged, Source, Subject,
+    OrderModify, OrderPlace, OrderRejected, OrderSide, RejectCode, SequenceNumbers, SessionLogon,
+    SessionLogout, SessionPeerDead, SessionPeerStatusChanged, Source, Subject,
 };
 
 fn cmd(raw: &str) -> CommandId {
@@ -158,11 +158,11 @@ fn cases() -> Vec<(Event, String)> {
         (
             Event::OrderRejected(OrderRejected {
                 client_order_id: order("ord-1"),
-                reason: "unknown instrument".into(),
+                code: RejectCode::UnknownInstrument,
             }),
             golden(
                 "order.rejected",
-                r#"{"client_order_id":"ord-1","reason":"unknown instrument"}"#,
+                r#"{"client_order_id":"ord-1","code":"unknown_instrument"}"#,
             ),
         ),
         (
@@ -171,10 +171,11 @@ fn cases() -> Vec<(Event, String)> {
                 execution_id: ExecutionId::new("exec-1").unwrap(),
                 quantity: "4".into(),
                 price: "25.01".into(),
+                executed_at_ns: 1_700_000_000_000_000_001,
             }),
             golden(
                 "order.filled",
-                r#"{"client_order_id":"ord-1","execution_id":"exec-1","quantity":"4","price":"25.01"}"#,
+                r#"{"client_order_id":"ord-1","execution_id":"exec-1","quantity":"4","price":"25.01","executed_at_ns":1700000000000000001}"#,
             ),
         ),
         (

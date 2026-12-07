@@ -125,12 +125,29 @@ pub struct OrderAcknowledged {
     pub client_order_id: ClientOrderId,
 }
 
+/// Why a venue refused an order or a command, as a fixed set. The adapter maps the venue's answer
+/// onto it, using `Other` when nothing fits, and records the venue's own text in its journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RejectCode {
+    UnknownInstrument,
+    InvalidQuantity,
+    InvalidPrice,
+    InsufficientFunds,
+    MarketClosed,
+    RateLimited,
+    UnknownOrder,
+    /// A modify or cancel arrived after the order could no longer change.
+    TooLate,
+    NotPermitted,
+    Other,
+}
+
 /// `order.rejected`: the venue refused the order for good.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderRejected {
     pub client_order_id: ClientOrderId,
-    /// The venue's own words, passed on as reported.
-    pub reason: String,
+    pub code: RejectCode,
 }
 
 /// `order.filled`: one execution. `quantity` and `price` are this fill's, not running totals.
@@ -140,6 +157,8 @@ pub struct OrderFilled {
     pub execution_id: ExecutionId,
     pub quantity: String,
     pub price: String,
+    /// When the venue executed it, nanoseconds since the Unix epoch (UTC).
+    pub executed_at_ns: i64,
 }
 
 /// `order.cancelled`: the order is cancelled; what it filled before stays filled.

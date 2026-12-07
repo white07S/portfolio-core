@@ -1,32 +1,28 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use contracts::{ExecutionId, OrderSide};
+use contracts::OrderSide;
 use money::{arithmetic::exact_add, notional};
 use rust_decimal::Decimal;
 
 use ids::InstrumentId;
 
-use crate::{ApplyError, Balance, Execution, Position, Scope};
+use orders::{Booking, FillBook, Scope};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApplyOutcome {
-    Applied,
-    Duplicate,
-}
+use crate::{ApplyError, Balance, Position};
 
-/// One venue/account book. All state, including full deduplication records, must
-/// be reconstructed by replay before accepting new events after a restart.
+/// One venue/account book. Its state must be reconstructed by replay before accepting new
+/// events after a restart. It keeps no execution ids: `orders::ExecutionLedger` does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Book {
     pub(crate) scope: Scope,
     pub(crate) positions: BTreeMap<InstrumentId, Position>,
     pub(crate) cash: Vec<Balance>,
-    pub(crate) executions: HashMap<ExecutionId, Execution>,
 }
 
 impl Book {
     /// Start flat with explicit opening cash. An empty list means zero cash.
-    /// To adopt existing positions, replay their executions before live processing.
+    /// To adopt existing positions, replay their executions, with their orders, before live
+    /// processing.
     pub fn new(scope: Scope, opening_cash: Vec<Balance>) -> Result<Self, ApplyError> {
         for (index, balance) in opening_cash.iter().enumerate() {
             if opening_cash
@@ -41,7 +37,6 @@ impl Book {
             scope,
             positions: BTreeMap::new(),
             cash: opening_cash,
-            executions: HashMap::new(),
         })
     }
 
@@ -54,23 +49,19 @@ impl Book {
     pub fn cash(&self) -> &[Balance] {
         &self.cash
     }
-    pub fn execution(&self, id: &ExecutionId) -> Option<&Execution> {
-        self.executions.get(id)
-    }
+}
 
-    /// Apply every actual fill, including partial, late and overfills, regardless
-    /// of order status. Order quantity limits belong to `orders`, not accounting.
-    /// All arithmetic and currency checks finish before any field changes.
-    pub fn apply(&mut self, execution: &Execution) -> Result<ApplyOutcome, ApplyError> {
+/// Every actual fill counts, including partial, late and overfills. Order quantity limits
+/// belong to `orders`, not accounting.
+impl FillBook for Book {
+    type Error = ApplyError;
+
+    /// All arithmetic and currency checks come before the first write, so a refusal changes
+    /// nothing.
+    fn book(&mut self, booking: Booking<'_>) -> Result<(), ApplyError> {
+        let execution = booking.execution();
         if execution.scope != self.scope {
             return Err(ApplyError::ScopeMismatch);
-        }
-        if let Some(previous) = self.execution(&execution.fill.execution_id) {
-            return if previous == execution {
-                Ok(ApplyOutcome::Duplicate)
-            } else {
-                Err(ApplyError::ConflictingExecution)
-            };
         }
         let cash_index = self
             .cash
@@ -95,15 +86,12 @@ impl Book {
             .cloned()
             .unwrap_or_else(|| Position::flat(execution.currency))
             .after(execution)?;
-        // No fallible work below this point.
         if let Some(balance) = cash_index.and_then(|i| self.cash.get_mut(i)) {
             *balance = cash;
         } else {
             self.cash.push(cash);
         }
         self.positions.insert(execution.instrument, position);
-        self.executions
-            .insert(execution.fill.execution_id, execution.clone());
-        Ok(ApplyOutcome::Applied)
+        Ok(())
     }
 }
