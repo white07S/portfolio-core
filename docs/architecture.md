@@ -103,6 +103,7 @@ venue. They are measured separately from the turn.
 |---|---|---|
 | no allocation | a test runs many turns under a counting allocator and requires zero | planned |
 | no I/O, no locks | a dependency policy (engine crates depend on no async runtime, database, network or file crate) and lints for locks and sleeps | planned |
+| bounded message size | a test pins the size of every bus message | planned |
 | no floats, one clock | clippy lints that ban `f32`, `f64` and clock reads outside one module | exists |
 | speed | a gate on the CPU instruction count, which is stable on shared runners; wall-clock timings are recorded per release from a quiet machine | planned |
 | determinism | replaying a journal gives the same outputs | planned |
@@ -123,20 +124,34 @@ neither proof.
 
 ## Risk and Controls
 
-They are separate engines.
+They are separate engines. Risk decides whether one order is acceptable; Controls decides whether
+trading is allowed to go ahead.
 
-**Risk is quantitative:** limits and exposure reservations. A working order counts against its
-limit until it is filled, cancelled or rejected. Risk rejects an order that would breach, reports
-the breach, and marks every passed order as reducing exposure or not.
+**Risk makes every check on a single order**, in one step with the reservation of exposure:
 
-**Controls is a framework of procedures:**
+- the instrument and the order type are allowed;
+- position rules, such as long only or no margin;
+- size, price collar, rate and exposure.
 
-- a **register** lists, for each control, the risk it covers, its type (preventative or
-  detective), its owner, how often it runs, the evidence it leaves and its last test;
-- **preventative** controls run in the turn, before the strategy is asked and again before the
-  send;
-- **detective** controls run off the order path, on bus events and timers;
-- a **finding** places a hold on trading.
+An order that fails any of them reserves nothing. A working order counts against its limit until
+it is filled, cancelled or rejected. Risk reports a breach and marks every passed order as
+reducing exposure or not.
+
+**Controls enforces state and procedure:**
+
+- the [trading state and its holds](#trading-state-and-holds);
+- start-up reconciliation;
+- session and market-data freshness;
+- approvals and the kill switch;
+- the **detective** controls, which run off the order path, on bus events and timers.
+
+Its **preventative** controls run in the turn, before the strategy is asked and again before the
+send. A **finding** places a hold on trading.
+
+**The control register** lists every control and names the engine that enforces it. For each it
+records the risk it covers, its type (preventative or detective), its owner, how often it runs,
+the evidence it leaves and its last test. A pre-trade check enforced by Risk has its entry too,
+with its owner, evidence and last test.
 
 ## Trading state and holds
 
@@ -198,7 +213,7 @@ There is no node, bus, cache, journal or engine chain yet.
 2. **Node:** clock, bus, cache, journal (including the inbox of
    [#10](https://github.com/white07S/portfolio-core/issues/10)) and the node itself.
 3. **Engines:** data, the strategy interface, risk
-   ([#19](https://github.com/white07S/portfolio-core/issues/19), limits and reservations),
+   ([#19](https://github.com/white07S/portfolio-core/issues/19), pre-trade checks and reservations),
    controls, execution ([#20](https://github.com/white07S/portfolio-core/issues/20)), portfolio.
 4. **Proof:** a simulated venue and its contract suite
    ([#22](https://github.com/white07S/portfolio-core/issues/22)), historical replay and a
@@ -215,7 +230,7 @@ position and latency.
 ## Base types
 
 These choices are fixed before any of them is implemented, so that the crates cannot each decide
-differently. **None of this is in the code yet.** v0.1.0 contains `money`, `session` and
+differently. **None of these changes is in the code yet.** v0.1.0 contains `money`, `session` and
 `session-uds` only, so each migration note is about those three; `contracts`, `orders` and
 `portfolio` have no release, and their changes are noted for people who build from `main`.
 
@@ -228,7 +243,14 @@ Where the new and changed crates sit (an arrow points at a dependency):
   contracts   ─▶ ids
   session     ─▶ clock
   session-uds ─▶ session, clock
+  portfolio   ─▶ orders, contracts, ids, money
 ```
+
+`portfolio ─▶ orders` is the edge by which `Book::apply` accepts the `NewExecution` that the
+execution ledger in `orders` builds. A small crate below both could not hold that type: its
+constructor would have to be public for the ledger to call it from `orders`, and then any crate
+could build one and skip the duplicate check. Keeping the type beside the ledger lets the compiler
+enforce the check. The cost is that `portfolio` depends on `orders`, as it already does on `main`.
 
 ### Ids
 
@@ -239,6 +261,12 @@ and never allocates. It holds visible ASCII only, as `contracts` names do today.
 **Why.** Ids are in every message of the turn, so they must be fixed-size values; text keeps them
 readable in logs and equal to what the venue says. Distinct types stop one kind being passed as
 another.
+
+**Ids are opaque.** The representation is private. The public surface is: build from text with
+validation, read as text, equality, ordering, hashing, and the wire form as a string; the types
+are also `Copy`. Nothing outside the `ids` crate may depend on the byte array or its capacity, so
+the representation can later become a compact handle without a change for users. The capacities
+below are what validation accepts.
 
 | Type | Assigned by | Capacity (bytes) | Where the number comes from |
 |---|---|---|---|
@@ -405,8 +433,8 @@ move from `portfolio` to `orders` for it, and a fill gains the venue's execution
 
 - The key is venue, account and execution id. The same key with the same contents is a duplicate;
   with different contents it is a conflict for reconciliation.
-- The ledger returns a value that only it can build for a new execution, and `Order::apply` and
-  `Book::apply` accept a fill only as that value. The id is recorded after both have accepted it,
+- For a new execution the ledger returns a `NewExecution`, which only it can build, and
+  `Order::apply` and `Book::apply` accept a fill only as that value. The id is recorded after both have accepted it,
   so a failed application does not consume it.
 
 **Bounded memory.** The ledger has a capacity and a **retention horizon**, both set at start-up.
@@ -444,4 +472,7 @@ never been released.
   Their capacity, and what happens when it is reached, is undecided.
 - **Clock drift.** A real clock anchored once drifts from the wall clock in a long-running node.
   Whether and how it re-anchors is undecided.
+- **Compact ids on the order path.** Whether instrument, account and client order ids become
+  small integer handles (assigned at start-up, with the text kept in a table and in the journal)
+  is decided when the first benchmark shows what the inline text form costs.
 - **Release numbers** after v0.2.0 are not assigned.
