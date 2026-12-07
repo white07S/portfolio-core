@@ -15,12 +15,12 @@ use tokio::sync::watch;
 use tokio::task::{self, JoinError, JoinSet};
 use tokio::time::{Sleep, sleep, sleep_until, timeout};
 
-use crate::clock::deadline_after;
 use crate::codec::AppCodec;
 use crate::config::TransportConfig;
 use crate::connection::{Shared, drain_budget, run_connection};
 use crate::report::{ConnectFailure, ConnectionId, IoFailure, RefuseReason, Report, Reports};
 use crate::socket::{BoundSocket, check_peer};
+use crate::timer::deadline_after;
 
 /// Everything one end needs: where, who, how, and the application's codec.
 pub struct Endpoint<C: AppCodec> {
@@ -114,12 +114,32 @@ pub async fn accept<C: AppCodec>(
     reports: Reports<C::Msg>,
     stop: watch::Receiver<bool>,
 ) -> Result<(), TransportError> {
+    accept_with_clock(
+        Arc::new(clock::RealClock::new()),
+        endpoint,
+        outgoing,
+        reports,
+        stop,
+    )
+    .await
+}
+
+/// Like [`accept`], with a supplied clock shared by all connections in this run.
+/// The clock must never step backwards. Runtime sleeps and deadlines still use Tokio time.
+pub async fn accept_with_clock<C: AppCodec>(
+    clock: Arc<dyn clock::Clock + Send + Sync>,
+    endpoint: Endpoint<C>,
+    outgoing: watch::Receiver<Option<C::Msg>>,
+    reports: Reports<C::Msg>,
+    stop: watch::Receiver<bool>,
+) -> Result<(), TransportError> {
     if !matches!(endpoint.session.role(), Role::Acceptor { .. }) {
         return Err(TransportError::WrongRole);
     }
     let (_bound, listener) = BoundSocket::bind(endpoint.socket, endpoint.transport.io_timeout()).await?;
     let shared = Arc::new(Shared {
         codec: endpoint.codec,
+        clock,
         session: Arc::new(endpoint.session),
         transport: endpoint.transport,
         reports,
@@ -288,6 +308,25 @@ pub async fn initiate<C: AppCodec>(
     endpoint: Endpoint<C>,
     outgoing: watch::Receiver<Option<C::Msg>>,
     reports: Reports<C::Msg>,
+    stop: watch::Receiver<bool>,
+) -> Result<(), TransportError> {
+    initiate_with_clock(
+        Arc::new(clock::RealClock::new()),
+        endpoint,
+        outgoing,
+        reports,
+        stop,
+    )
+    .await
+}
+
+/// Like [`initiate`], with a supplied clock shared by all connections in this run.
+/// The clock must never step backwards. Runtime sleeps and deadlines still use Tokio time.
+pub async fn initiate_with_clock<C: AppCodec>(
+    clock: Arc<dyn clock::Clock + Send + Sync>,
+    endpoint: Endpoint<C>,
+    outgoing: watch::Receiver<Option<C::Msg>>,
+    reports: Reports<C::Msg>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<(), TransportError> {
     if !matches!(endpoint.session.role(), Role::Initiator { .. }) {
@@ -296,6 +335,7 @@ pub async fn initiate<C: AppCodec>(
     let socket = endpoint.socket;
     let shared = Shared {
         codec: endpoint.codec,
+        clock,
         session: Arc::new(endpoint.session),
         transport: endpoint.transport,
         reports,

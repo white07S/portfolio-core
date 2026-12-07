@@ -137,6 +137,7 @@ pub(crate) fn reports() -> (Reports<Note>, mpsc::Receiver<Report<Note>>) {
 pub(crate) fn shared(config: Config, reports: Reports<Note>) -> Shared<Notes> {
     Shared {
         codec: Notes,
+        clock: Arc::new(TestClock::new()),
         session: Arc::new(config),
         transport: TransportConfig::default(),
         reports,
@@ -180,12 +181,43 @@ pub(crate) async fn phase(rx: &mut mpsc::Receiver<Report<Note>>, want: fn(Phase)
     .await
 }
 
+/// Timestamp source driven by Tokio's paused time, with a fixed, synthetic epoch.
+pub(crate) struct TestClock {
+    start: tokio::time::Instant,
+}
+
+impl TestClock {
+    #[expect(clippy::disallowed_methods, reason = "test clock follows paused runtime time")]
+    pub(crate) fn new() -> Self {
+        Self {
+            start: tokio::time::Instant::now(),
+        }
+    }
+}
+
+impl clock::Clock for TestClock {
+    fn now(&self) -> clock::Timestamp {
+        clock::Timestamp::from_unix_millis(1_000_000).plus(self.start.elapsed())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
     use std::process::Command;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn test_clock_tracks_paused_runtime_time() {
+        use clock::Clock;
+
+        let clock = TestClock::new();
+        let before = clock.now();
+        tokio::time::advance(Duration::from_nanos(1_234_567)).await;
+        assert_eq!(clock.now().since(before), Duration::from_nanos(1_234_567));
+        assert_eq!(clock.now(), clock.now());
+    }
 
     #[test]
     fn socket_directories_are_short_unique_and_removed() {

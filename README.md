@@ -9,6 +9,8 @@ The node is being built. What you can use today are its first building blocks:
 
 - `money`: prices, quantities and amounts as exact decimal types, with the venue's tick, lot and
   minimum-notional rules;
+- `clock`: nanosecond UTC timestamps and real or simulated clocks without an async runtime
+  ([API and examples](rust/crates/clock/README.md));
 - `session`: a FIX-style session (logon, heartbeats, sequence and sending-time checks, logout)
   as a pure state machine;
 - `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
@@ -107,16 +109,16 @@ clears both checks reaches the venue:
 data -> strategy -> risk -> controls -> execution -> portfolio
 ```
 
-None of that chain is released yet. The crates of v0.1.0 and `venue-access` fit into a program of
-your own like this:
+None of that chain is released yet. The building blocks fit into a program of your own like this:
 
 ```text
   your program
   ├── money          values: Price, Quantity, Money, InstrumentSpec, TickTable
+  ├── clock          time: Timestamp, Clock, RealClock, SimulatedClock
   ├── venue-access   access: ReadOnly by default; check the venue before constructing operations
   └── session        decisions: (session, event with the time) -> (session, actions)
         ▲
-        └── session-uds   I/O: socket, codec, clock, reconnect; feeds events, performs actions
+        └── session-uds   I/O: socket, codec, deadlines, reconnect; feeds events, performs actions
 ```
 
 **money.** `Price`, `Quantity` and `Money` are distinct types over `rust_decimal::Decimal`; no
@@ -137,9 +139,9 @@ in microseconds. The protocol and its limits are in the
 [`session` README](rust/crates/session/README.md).
 
 **session-uds.** The transport owns everything with side effects: the socket and its directory
-checks, the peer's uid, the JSON codec, the clock, deadlines, reconnects and shutdown. It turns
-bytes and time into `session` events and performs the actions `step` returns. Another transport
-can drive `session` the same way.
+checks, the peer's uid, the JSON codec, deadlines, reconnects and shutdown. It gets timestamps
+through `clock::Clock` (a `RealClock` by default). It turns bytes and time into `session` events
+and performs the actions `step` returns. Another transport can drive `session` the same way.
 
 ## Configuration
 

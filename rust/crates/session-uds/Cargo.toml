@@ -7,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+clock.workspace = true
 session.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde.workspace = true
