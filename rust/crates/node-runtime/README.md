@@ -17,6 +17,7 @@ logical state. Order dispatch is not built yet.
 | `clock::Clock` | read once for each turn |
 | `Arrivals` | your adapters, as external inputs and reported gaps |
 | `Release` | which destination each output is owed to, and what to do with a committed turn |
+| `Inbound` and `inbox::InboxStore` | only with [`Bridge`](#inbox-admission): your transport, and a store that keeps receipts |
 
 ## Driving it
 
@@ -57,6 +58,39 @@ where
 
 `node` must hold the state at the journal's committed end. A new node and an empty stream do;
 otherwise use `restore`.
+
+## Inbox admission
+
+`Bridge` turns transport deliveries into turns through the
+[inbox](../inbox/README.md) receipt. Call `Bridge::turn(&mut runner)` and
+`Bridge::wait(&mut runner)` in place of the runner's methods in the loop above. The store is the
+runner's journal, so it must also implement `inbox::InboxStore`, as `journal-postgres` does. The
+bridge takes deliveries only while the runner is live, one at a time; the runner's `ingress`
+setting does not add to that.
+
+| A delivery that | The bridge |
+|---|---|
+| is new | holds it for the append, and after the commit acknowledges `Recorded` with the turn, applied or not |
+| was recorded before, with the same bytes | installs nothing and acknowledges `Recorded` with the original turn |
+| reuses an identity with other bytes | lets the runner stop with `Stop::ReceiptConflict`, parks it and does not acknowledge it |
+| cannot be decoded, is a timer or lifecycle input, or reached `max_deliveries` failures | parks it, commits `LifecycleInput::InputFault`, resolves the obligation, acknowledges `Parked` |
+| was parked and resolved before | acknowledges `Parked` |
+
+An `InputFault` turn asks controls for a node-wide halt with `Reason::Fault`
+(`Code::DuplicateConflict` for a conflict, else `Code::InvalidInput`) and gives a critical
+notice. A parked input is resolved only after that turn is committed. One left unresolved, by a
+conflict or a crash, is committed by the next bridge on its first calls; a crash between the
+commit and the resolution commits the fault again.
+
+`Bridge::new(inbound, max_deliveries)` has no default limit. `Inbound::decode` maps the bytes to
+an `Input`; for envelopes, start with `inbox::decode`, which also checks that the envelope names
+the delivery's source. Give each delivery a `ReceiptRef` that no other delivery has used, also
+after a restart.
+
+`BridgeError::Store` and `BridgeError::Acknowledge` change no committed state. After the first,
+back off and call again. After the second, the transport delivers again and the bridge
+acknowledges then. The bridge allocates nothing itself; your ports may, and `unresolved` returns
+owned bytes.
 
 ## Lifecycle
 
@@ -117,7 +151,7 @@ where
 
 ## Order of work
 
-1. `Start`, once. Then a reported gap, then a delivery check or failure given to
+1. `Start`, once. Then a reported gap, then an input fault, delivery check or failure given to
    `Runner::request`. Each has a reserved slot, so a full queue cannot keep them out. Gaps that
    wait together become one.
 2. Otherwise a due timer or the oldest external input, as `Node::select` picks.

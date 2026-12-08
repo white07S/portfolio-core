@@ -32,6 +32,7 @@ use node::*;
 use node_runtime::*;
 use serde::Serialize;
 
+mod bridge;
 mod lifecycle;
 mod replay;
 
@@ -174,6 +175,7 @@ struct Store {
     unreadable: bool,
     /// Simulate a process stopping after the durable write but before the runner sees it.
     pause_after_commit: bool,
+    inbox: bridge::Shelf,
 }
 
 impl Journal for Store {
@@ -351,6 +353,7 @@ fn unstarted() -> (Subject, Wound) {
         delay: 0,
         unreadable: false,
         pause_after_commit: false,
+        inbox: Default::default(),
     };
     let runner = Runner::try_new(
         node(),
@@ -688,6 +691,7 @@ fn the_journal_limits_must_cover_a_turn_of_the_node() {
         delay: 0,
         unreadable: false,
         pause_after_commit: false,
+        inbox: Default::default(),
     };
     let result = Runner::try_new(
         node(),

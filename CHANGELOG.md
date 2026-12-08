@@ -6,6 +6,17 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node-runtime`: `Bridge` admits transport deliveries through the inbox receipt. A duplicate is
+  acknowledged with its original turn, a conflict stops the runner and is parked, and a poison
+  input is parked and committed as a fault that halts the node. `node`: new
+  `LifecycleInput::InputFault`. `inbox`: new `InboxStore`, `Parked` and `decode`.
+  `journal-postgres` implements `InboxStore` and `PoisonHandler`.
+  **Migration:** handle `LifecycleInput::InputFault` in exhaustive matches, and `Reason::Fault`
+  in `apply_hold`. Older binaries cannot read a journal that holds an `InputFault` turn.
+  `inbox::admit` now parks an envelope whose source differs from the delivery's. With the
+  bridge on PostgreSQL, also grant SELECT, INSERT and UPDATE(`alerted_at`) on `inbox_poison`;
+  no schema change.
+
 - Decision-turn checks now cover whole turns: zero allocations for applied and failed turns,
   instruction ceilings for an applied turn, a rolled-back turn and, separately, the state copy,
   and dependency direction rules between pure crates. **Migration:**

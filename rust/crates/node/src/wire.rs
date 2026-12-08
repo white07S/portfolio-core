@@ -566,6 +566,12 @@ enum LifecycleInputDef {
         #[serde(with = "source")]
         source: SourceTag,
     },
+    InputFault {
+        #[serde(with = "source")]
+        source: SourceTag,
+        #[serde(with = "code")]
+        code: Code,
+    },
     DeliveryCheck {
         record: RecordSeq,
     },

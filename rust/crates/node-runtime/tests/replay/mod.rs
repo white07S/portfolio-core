@@ -257,6 +257,7 @@ fn trace(interruption: Option<Interruption>) -> Trace {
             delay: 0,
             unreadable: false,
             pause_after_commit: false,
+            inbox: Default::default(),
         },
         clock.clone(),
         Released(Vec::with_capacity(16)),
@@ -328,6 +329,7 @@ fn trace(interruption: Option<Interruption>) -> Trace {
                 delay: 0,
                 unreadable: false,
                 pause_after_commit: false,
+                inbox: Default::default(),
             },
         );
         store.pause_after_commit = false;

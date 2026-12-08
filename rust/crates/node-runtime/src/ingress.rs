@@ -82,7 +82,9 @@ impl Ingress {
             LifecycleInput::Start | LifecycleInput::Stop | LifecycleInput::IngressGap { .. } => {
                 return Err(RequestError::RunnersOwn);
             }
-            LifecycleInput::DeliveryCheck { .. } | LifecycleInput::DeliveryFailed { .. } => {}
+            LifecycleInput::InputFault { .. }
+            | LifecycleInput::DeliveryCheck { .. }
+            | LifecycleInput::DeliveryFailed { .. } => {}
         }
         if self.lifecycle.is_some() {
             return Err(RequestError::SlotTaken);
@@ -107,6 +109,10 @@ impl Ingress {
             };
             self.queue.push_back(external);
         }
+    }
+
+    pub(crate) fn has_request(&self) -> bool {
+        self.lifecycle.is_some()
     }
 
     pub(crate) fn is_empty(&self) -> bool {

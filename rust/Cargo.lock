@@ -1132,6 +1132,7 @@ dependencies = [
  "clock",
  "contracts",
  "ids",
+ "inbox",
  "journal",
  "money",
  "node",

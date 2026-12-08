@@ -314,7 +314,17 @@ where
             || self.ingress.has_gap()
     }
 
-    /// Put a delivery check or failure in the reserved slot. It goes before timers and external
+    /// Whether a requested lifecycle input has not been selected for a turn yet.
+    pub(crate) fn has_request(&self) -> bool {
+        self.ingress.has_request()
+    }
+
+    /// Whether the next turn may take an external input.
+    pub(crate) fn admits(&self) -> bool {
+        self.phase == Phase::Live && self.stopped.is_none()
+    }
+
+    /// Put an input fault, a delivery check or a delivery failure in the reserved slot. It goes before timers and external
     /// inputs, after a waiting gap.
     pub fn request(&mut self, input: LifecycleInput) -> Result<(), RequestError> {
         self.ingress.request(input)
@@ -323,18 +333,19 @@ where
     /// Wait until something is queued. A due timer does not end this wait: when you wait, also
     /// wait for your next deadline. Dropping the future loses nothing.
     pub async fn wait(&mut self, arrivals: &mut impl Arrivals) {
-        poll_fn(|context| {
-            if self.stopped.is_some() {
-                return Poll::Ready(());
-            }
-            admit(&mut self.ingress, self.phase, arrivals, context);
-            if self.ingress.is_empty() && self.phase == Phase::Live {
-                Poll::Pending
-            } else {
-                Poll::Ready(())
-            }
-        })
-        .await;
+        poll_fn(|context| self.poll_wait(arrivals, context)).await;
+    }
+
+    pub(crate) fn poll_wait(&mut self, arrivals: &mut impl Arrivals, context: &mut Context<'_>) -> Poll<()> {
+        if self.stopped.is_some() {
+            return Poll::Ready(());
+        }
+        admit(&mut self.ingress, self.phase, arrivals, context);
+        if self.ingress.is_empty() && self.phase == Phase::Live {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
     }
 
     /// Run at most one turn.

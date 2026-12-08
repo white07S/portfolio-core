@@ -40,6 +40,7 @@ fn store_of(mut runner: Subject) -> Store {
             delay: 0,
             unreadable: false,
             pause_after_commit: false,
+            inbox: Default::default(),
         },
     )
 }

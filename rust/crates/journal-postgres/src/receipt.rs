@@ -1,3 +1,4 @@
+use contracts::{EventId, Source};
 use inbox::{Delivery, Receipt, ReceiptRef, ReceiptTransaction};
 use journal::{Disposition, RecordSeq, SourceKey, StreamId, TurnId};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,30 @@ pub struct InputReceipt<'a> {
 pub fn source_key(reference: ReceiptRef) -> Result<SourceKey, journal::StoreError> {
     let encoded = format!("{:032x}", u128::from_be_bytes(reference.0));
     SourceKey::new(&encoded).map_err(|_| journal::StoreError::InvalidBatch)
+}
+
+/// An owned [`InputReceipt`] and the source key that names it.
+#[derive(Debug)]
+pub(crate) struct Held {
+    pub key: SourceKey,
+    pub reference: ReceiptRef,
+    pub source: Source,
+    pub delivery_id: EventId,
+    pub payload: Vec<u8>,
+}
+
+impl Held {
+    pub(crate) fn receipt(&self, index: usize) -> InputReceipt<'_> {
+        InputReceipt {
+            index,
+            reference: self.reference,
+            delivery: Delivery {
+                source: &self.source,
+                delivery_id: &self.delivery_id,
+                payload: &self.payload,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

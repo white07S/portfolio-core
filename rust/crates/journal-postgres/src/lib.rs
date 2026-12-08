@@ -2,6 +2,7 @@
 
 mod append;
 mod delivery;
+mod parked;
 mod read;
 mod receipt;
 mod snapshot;
@@ -68,6 +69,8 @@ pub struct PostgresJournal {
     manifest_id: ManifestId,
     manifest: Vec<u8>,
     publication: Option<Publication>,
+    /// The original delivery for appends through the `Journal` port.
+    held: Option<std::sync::Arc<receipt::Held>>,
 }
 
 impl PostgresJournal {
@@ -168,6 +171,7 @@ impl PostgresJournal {
             manifest_id: manifest.manifest_id(),
             manifest: encoded,
             publication,
+            held: None,
         })
     }
 
@@ -211,12 +215,25 @@ impl Journal for PostgresJournal {
         Ok(len)
     }
 
-    /// Receipt-free inputs only. For externally delivered inputs use `append_with_receipts`.
+    /// Records the receipt of the input that carries the key of the delivery given to
+    /// `inbox::InboxStore::hold`. Other inputs with a source key are refused: use
+    /// `append_with_receipts` for those.
     async fn append<I: Serialize + Sync, O: Serialize + Sync>(
         &mut self,
         append: Append<'_, I, O>,
     ) -> Result<Appended, StoreError> {
-        self.append_with_receipts(append, &[]).await.map_err(Into::into)
+        // Shared, not taken, so that a dropped call keeps it for the retry.
+        let held = self.held.clone();
+        let receipt = held.as_deref().and_then(|held| {
+            let index = append
+                .turns
+                .iter()
+                .position(|turn| turn.input().source_key() == Some(held.key))?;
+            Some(held.receipt(index))
+        });
+        self.append_with_receipts(append, receipt.as_slice())
+            .await
+            .map_err(Into::into)
     }
 
     async fn read(

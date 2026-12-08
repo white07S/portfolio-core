@@ -2,9 +2,13 @@
 
 mod admission;
 mod receipt;
+mod store;
 
-pub use admission::{Admission, Poison, PoisonError, PoisonHandler, PoisonReason, admit, park_and_alert};
+pub use admission::{
+    Admission, Poison, PoisonError, PoisonHandler, PoisonReason, admit, decode, park_and_alert,
+};
 pub use receipt::{Delivery, Receipt, ReceiptRef, ReceiptTransaction, Recorded, record};
+pub use store::{InboxStore, Parked};
 
 use std::future::Future;
 

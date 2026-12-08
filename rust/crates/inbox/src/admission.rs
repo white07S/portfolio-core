@@ -69,6 +69,20 @@ pub enum Admission {
     Parked(PoisonReason),
 }
 
+/// Decode a delivery's envelope, or say why it must be parked. An envelope that claims another
+/// source than the one the delivery is bound to is [`PoisonReason::Undecodable`].
+pub fn decode(delivery: Delivery<'_>) -> Result<Envelope, PoisonReason> {
+    match Envelope::decode(delivery.payload) {
+        Ok(envelope) if envelope.source == *delivery.source => Ok(envelope),
+        Ok(_) => Err(PoisonReason::Undecodable),
+        Err(DecodeError::UnsupportedVersion { .. }) => Err(PoisonReason::UnknownVersion),
+        Err(DecodeError::UnknownType(_)) => Err(PoisonReason::UnknownType),
+        Err(
+            DecodeError::Malformed(_) | DecodeError::InvalidField { .. } | DecodeError::InvalidData { .. },
+        ) => Err(PoisonReason::Undecodable),
+    }
+}
+
 /// Decode before admission, or durably park and alert without entering a decision turn.
 ///
 /// `failed_deliveries` counts completed failed attempts, not the current delivery. At
@@ -87,15 +101,9 @@ pub async fn admit<H: PoisonHandler>(
     let reason = if failed_deliveries >= max_deliveries.get() {
         PoisonReason::MaxDeliveries
     } else {
-        match Envelope::decode(delivery.payload) {
+        match decode(delivery) {
             Ok(envelope) => return Ok(Admission::Ready(Box::new(envelope))),
-            Err(DecodeError::UnsupportedVersion { .. }) => PoisonReason::UnknownVersion,
-            Err(DecodeError::UnknownType(_)) => PoisonReason::UnknownType,
-            Err(
-                DecodeError::Malformed(_)
-                | DecodeError::InvalidField { .. }
-                | DecodeError::InvalidData { .. },
-            ) => PoisonReason::Undecodable,
+            Err(reason) => reason,
         }
     };
     park_and_alert(Poison { delivery, reason }, handler).await?;

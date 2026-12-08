@@ -919,3 +919,82 @@ async fn snapshots_are_scoped_to_the_owned_stream() {
         seq(2)
     );
 }
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
+    use inbox::{InboxStore, Parked, PoisonHandler, PoisonReason};
+    let mut env = Env::new("bridge").await;
+    for grant in [
+        "GRANT SELECT, INSERT ON inbox_poison TO journal_test_app",
+        "GRANT UPDATE (alerted_at) ON inbox_poison TO journal_test_app",
+    ] {
+        env.admin.execute(grant).await.unwrap();
+    }
+    let mut store = env.open().await;
+
+    // The port's append records the held delivery, and a retry still has it.
+    let first = Input::new("event-1", 1, b"original");
+    let delivery = first.receipt(0).delivery;
+    assert_eq!(
+        store.hold(first.reference, delivery).unwrap(),
+        source_key(first.reference).unwrap()
+    );
+    let turns = [first.turn(1)];
+    for expected in [
+        Appended::Committed { end: seq(2) },
+        Appended::Retried { end: seq(2) },
+    ] {
+        assert_eq!(append(&mut store, 0, &turns, &[]).await.unwrap(), expected);
+    }
+    // Inputs without a source key need no delivery; one that names another is refused.
+    append(&mut store, 2, &[turn(3, None, "timer", "output")], &[])
+        .await
+        .unwrap();
+    let other = Input::new("event-2", 2, b"other");
+    assert!(matches!(
+        append(&mut store, 4, &[other.turn(5)], &[]).await,
+        Err(StoreError::InvalidBatch)
+    ));
+    store.hold(first.reference, delivery).unwrap();
+    assert!(matches!(
+        append(&mut store, 4, &[first.turn(5)], &[]).await,
+        Ok(Appended::AlreadyRecorded { end, .. }) if end == seq(2)
+    ));
+    let conflicting = Input::new("event-1", 3, b"changed");
+    store
+        .hold(conflicting.reference, conflicting.receipt(0).delivery)
+        .unwrap();
+    assert!(matches!(
+        append(&mut store, 4, &[conflicting.turn(5)], &[]).await,
+        Err(StoreError::ReceiptConflict { index: 0 })
+    ));
+    assert_eq!(env.counts().await, (2, 1, 4));
+
+    let poison = inbox::Poison {
+        delivery: conflicting.receipt(0).delivery,
+        reason: PoisonReason::ConflictingDuplicate,
+    };
+    store.park(poison).await.unwrap();
+    store.park(poison).await.unwrap();
+    store.close().await.unwrap();
+    let mut store = env.open().await;
+    let parked = Parked {
+        source: conflicting.source.clone(),
+        delivery_id: conflicting.id.clone(),
+        payload: conflicting.payload.clone(),
+        reason: PoisonReason::ConflictingDuplicate,
+    };
+    assert_eq!(store.unresolved().await.unwrap(), Some(parked.clone()));
+    assert!(!store.resolved(parked.poison().delivery).await.unwrap());
+    store.alert(parked.poison()).await.unwrap();
+    assert_eq!(store.unresolved().await.unwrap(), None);
+    assert!(store.resolved(parked.poison().delivery).await.unwrap());
+    // The original bytes under the same identity were never parked.
+    assert!(!store.resolved(delivery).await.unwrap());
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_poison")
+        .fetch_one(&mut env.admin)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+}

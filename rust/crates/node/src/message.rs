@@ -151,6 +151,12 @@ pub enum LifecycleInput {
     IngressGap {
         source: SourceTag,
     },
+    /// An input from `source` was parked instead of admitted: it could not be read, or its
+    /// delivery identity was reused. The node asks controls for a node-wide halt.
+    InputFault {
+        source: SourceTag,
+        code: Code,
+    },
     /// A committed command is stale at send time and needs a new disposition.
     DeliveryCheck {
         record: RecordSeq,

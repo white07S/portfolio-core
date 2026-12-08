@@ -9,6 +9,8 @@ license.workspace = true
 
 [dependencies]
 clock.workspace = true
+contracts.workspace = true
+inbox = { path = "../inbox" }
 journal.workspace = true
 node = { path = "../node" }
 serde.workspace = true
@@ -17,7 +19,6 @@ thiserror.workspace = true
 [dev-dependencies]
 allocation-counter.workspace = true
 cache.workspace = true
-contracts.workspace = true
 ids.workspace = true
 money.workspace = true
 orders.workspace = true

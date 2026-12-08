@@ -1,10 +1,12 @@
 #![doc = include_str!("../README.md")]
 
+mod bridge;
 mod ingress;
 mod replay;
 mod restore;
 mod runner;
 
+pub use bridge::{Acknowledgement, Bridge, BridgeError, Inbound};
 pub use ingress::{Arrivals, External, RequestError};
 pub use replay::{Mismatch, Replay, ReplayError, ReplaySetupError};
 pub use restore::{RestoreFailure, RestoreFrom, restore};

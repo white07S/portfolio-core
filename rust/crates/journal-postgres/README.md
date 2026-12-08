@@ -37,6 +37,11 @@ bytes. Missing, extra or mismatched bindings are refused. Never derive receipt r
 an unverified hash; ingress allocates unique references. A new reference on redelivery is allowed:
 the existing external identity still returns the original turn.
 
+A `node-runtime` runner appends through the `Journal` port instead. For it, this type implements
+`inbox::InboxStore`: `hold` keeps one original delivery, and `Journal::append` records its
+receipt with the turn whose input carries the returned source key. It also parks inputs in
+`inbox_poison` (`inbox::PoisonHandler`), where `alert` only marks a row's obligation resolved.
+
 ```rust,no_run
 use inbox::{Delivery, ReceiptRef};
 use journal::{Append, Appended, Turn};
@@ -66,7 +71,7 @@ a receipt originally assigned to another stream is refused with `WrongStream`.
 commit. `AlreadyRecorded` gives the original turn/end, whose frame retains the original disposition
 (including `NotApplied`); discard every candidate in the batch. All candidate receipts roll back
 on redelivery/conflict. `ReceiptConflict` requires reconciliation through the inbox poison path;
-the admission/acknowledgement bridge is outside this crate. On a commit error or cancellation
+the admission/acknowledgement bridge is `node_runtime::Bridge`. On a commit error or cancellation
 while committing, the outcome is unknown: reopen if needed, read and retry to resolve it before
 acknowledging. Pre-commit SQL errors roll back; the inherent method retains their SQL diagnostics,
 while the `Journal` port reports `Unavailable`.
@@ -169,7 +174,8 @@ BYPASSRLS. Grant SELECT on journal tables, INSERT on `journal_stream`/`journal_t
 UPDATE(`committed_end`, `publication`) on `journal_stream`, and USAGE on
 `journal_stream_writer_key_seq`. Grant SELECT/INSERT and UPDATE(`acknowledged`, `suppressed_by`) on
 `journal_obligation`, and, when publishing, INSERT on `outbox` (the relay's role has its own grants).
-Grant SELECT/INSERT on `inbox_receipt` as the inbox migration documents. No UPDATE/DELETE on
+Grant SELECT/INSERT on `inbox_receipt` as the inbox migration documents, and, with the admission
+bridge, SELECT/INSERT and UPDATE(`alerted_at`) on `inbox_poison`. No UPDATE/DELETE on
 turns, manifests, snapshots or receipts. The adapter sets transaction-local RLS markers; these guard
 accidental access and are not authorization. Migrate into a trusted schema and configure the
 connection's search path to it. Do not mix independent consuming services in one inbox key space.

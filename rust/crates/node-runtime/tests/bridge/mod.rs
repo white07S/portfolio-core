@@ -1,0 +1,335 @@
+//! The inbox admission bridge: redelivery, conflict, poison and recovery.
+
+use super::*;
+
+use std::num::NonZeroU32;
+
+use contracts::{EventId, Source};
+use inbox::{Delivery, InboxStore, Parked, Poison, PoisonHandler, PoisonReason, ReceiptRef};
+
+/// The inbox half of the fake store. The in-memory journal compares a receipt's input.
+#[derive(Default)]
+pub(crate) struct Shelf {
+    /// Parked inputs and whether each is resolved.
+    parked: Vec<(Parked, bool)>,
+    fail_park: bool,
+    fail_resolve: bool,
+}
+
+impl Shelf {
+    fn find(&mut self, poison: Poison<'_>) -> Option<&mut (Parked, bool)> {
+        self.parked.iter_mut().find(|(parked, _)| {
+            parked.delivery_id == *poison.delivery.delivery_id
+                && parked.payload == poison.delivery.payload
+                && parked.reason == poison.reason
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Down;
+
+impl PoisonHandler for Store {
+    type Error = Down;
+    async fn park(&mut self, poison: Poison<'_>) -> Result<(), Down> {
+        if std::mem::take(&mut self.inbox.fail_park) {
+            return Err(Down);
+        }
+        if self.inbox.find(poison).is_none() {
+            let parked = Parked {
+                source: poison.delivery.source.clone(),
+                delivery_id: poison.delivery.delivery_id.clone(),
+                payload: poison.delivery.payload.to_vec(),
+                reason: poison.reason,
+            };
+            self.inbox.parked.push((parked, false));
+        }
+        Ok(())
+    }
+    async fn alert(&mut self, poison: Poison<'_>) -> Result<(), Down> {
+        if std::mem::take(&mut self.inbox.fail_resolve) {
+            return Err(Down);
+        }
+        self.inbox.find(poison).ok_or(Down)?.1 = true;
+        Ok(())
+    }
+}
+
+impl InboxStore for Store {
+    type Key = SourceKey;
+    fn hold(&mut self, reference: ReceiptRef, _: Delivery<'_>) -> Result<SourceKey, Down> {
+        let digit = [b'0' + reference.0[0]];
+        SourceKey::new(std::str::from_utf8(&digit).map_err(|_| Down)?).map_err(|_| Down)
+    }
+    async fn resolved(&mut self, delivery: Delivery<'_>) -> Result<bool, Down> {
+        Ok(self.inbox.parked.iter().any(|(parked, resolved)| {
+            *resolved && parked.delivery_id == *delivery.delivery_id && parked.payload == delivery.payload
+        }))
+    }
+    async fn unresolved(&mut self) -> Result<Option<Parked>, Down> {
+        Ok(self
+            .inbox
+            .parked
+            .iter()
+            .find(|(_, resolved)| !resolved)
+            .map(|(parked, _)| parked.clone()))
+    }
+}
+
+struct Message {
+    source: Source,
+    id: EventId,
+    payload: &'static str,
+    reference: u8,
+    failed: u32,
+}
+
+/// The payload is the operator command's id; "?" cannot be read.
+fn message(reference: u8, payload: &'static str) -> Message {
+    Message {
+        source: Source::new("example-feed").unwrap(),
+        id: EventId::new(format!("event-{reference}")).unwrap(),
+        payload,
+        reference,
+        failed: 0,
+    }
+}
+
+#[derive(Default)]
+struct Transport {
+    messages: VecDeque<Message>,
+    acknowledged: Vec<(u8, Acknowledgement)>,
+    fail_acknowledge: bool,
+}
+
+impl Inbound for Transport {
+    type Message = Message;
+    type Error = Down;
+    fn poll_message(&mut self, _: &mut Context<'_>) -> Poll<Message> {
+        self.messages.pop_front().map_or(Poll::Pending, Poll::Ready)
+    }
+    fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
+        Poll::Pending
+    }
+    fn delivery<'a>(&self, message: &'a Message) -> Delivery<'a> {
+        Delivery {
+            source: &message.source,
+            delivery_id: &message.id,
+            payload: message.payload.as_bytes(),
+        }
+    }
+    fn reference(&self, message: &Message) -> ReceiptRef {
+        ReceiptRef([message.reference; 16])
+    }
+    fn failed_deliveries(&self, message: &Message) -> u32 {
+        message.failed
+    }
+    fn source(&self, _: &Source) -> SourceTag {
+        FEED
+    }
+    fn decode(&mut self, delivery: Delivery<'_>) -> Result<Input, PoisonReason> {
+        match std::str::from_utf8(delivery.payload) {
+            Ok("?") | Err(_) => Err(PoisonReason::Undecodable),
+            Ok("start") => Ok(Input::Lifecycle(LifecycleInput::Start)),
+            Ok(id) => Ok(operator(id)),
+        }
+    }
+    async fn acknowledge(&mut self, message: Message, outcome: Acknowledgement) -> Result<(), Down> {
+        if std::mem::take(&mut self.fail_acknowledge) {
+            return Err(Down);
+        }
+        self.acknowledged.push((message.reference, outcome));
+        Ok(())
+    }
+}
+
+fn bridge(messages: impl IntoIterator<Item = Message>) -> Bridge<Transport> {
+    let transport = Transport {
+        messages: messages.into_iter().collect(),
+        acknowledged: Vec::with_capacity(8),
+        fail_acknowledge: false,
+    };
+    Bridge::new(transport, NonZeroU32::new(3).unwrap())
+}
+
+fn step(bridge: &mut Bridge<Transport>, runner: &mut Subject) -> Result<Turned, BridgeError<Down, Down>> {
+    run(bridge.turn(runner))
+}
+
+fn recorded(turn: u64, end: u64) -> Acknowledgement {
+    Acknowledgement::Recorded {
+        turn: journal::TurnId::new(RecordSeq::new(turn).unwrap()).unwrap(),
+        end: RecordSeq::new(end).unwrap(),
+    }
+}
+
+fn fault(code: Code) -> Input {
+    Input::Lifecycle(LifecycleInput::InputFault { source: FEED, code })
+}
+
+fn last_input(runner: &mut Subject) -> Input {
+    history(runner).pop().unwrap().payload().0.clone()
+}
+
+#[test]
+fn a_delivery_is_acknowledged_after_its_turn_and_a_redelivery_with_the_original() {
+    let mut runner = runner();
+    let mut bridge = bridge([message(1, "a"), message(1, "a")]);
+    runner.journal_mut().inner.inject(Fault::Unavailable);
+    assert!(matches!(
+        step(&mut bridge, &mut runner),
+        Err(BridgeError::Run(RunError::NotCommitted(_)))
+    ));
+    assert!(bridge.inbound_mut().acknowledged.is_empty());
+    step(&mut bridge, &mut runner).unwrap();
+    assert!(matches!(
+        step(&mut bridge, &mut runner),
+        Ok(Turned::AlreadyRecorded { .. })
+    ));
+    assert_eq!(
+        bridge.inbound_mut().acknowledged,
+        [(1, recorded(4, 5)), (1, recorded(4, 5))]
+    );
+    assert_eq!(installed(&runner), (2, 5));
+}
+
+#[test]
+fn a_failed_acknowledgement_leaves_the_commit_for_the_redelivery() {
+    let mut runner = runner();
+    let mut bridge = bridge([message(1, "a")]);
+    bridge.inbound_mut().fail_acknowledge = true;
+    assert!(matches!(
+        step(&mut bridge, &mut runner),
+        Err(BridgeError::Acknowledge(Down))
+    ));
+    bridge.inbound_mut().messages.push_back(message(1, "a"));
+    step(&mut bridge, &mut runner).unwrap();
+    assert_eq!(bridge.inbound_mut().acknowledged, [(1, recorded(4, 5))]);
+}
+
+#[test]
+fn nothing_is_taken_before_the_start_is_committed() {
+    let (mut runner, _) = unstarted();
+    let mut bridge = bridge([message(1, "a")]);
+    step(&mut bridge, &mut runner).unwrap();
+    assert_eq!(bridge.inbound_mut().messages.len(), 1);
+    run(bridge.wait(&mut runner));
+    step(&mut bridge, &mut runner).unwrap();
+    assert_eq!(bridge.inbound_mut().acknowledged.len(), 1);
+}
+
+#[test]
+fn a_poison_input_is_parked_committed_as_a_fault_and_acknowledged() {
+    let mut exhausted = message(3, "c");
+    exhausted.failed = 3;
+    for poison in [message(1, "?"), message(2, "start"), exhausted] {
+        let mut runner = runner();
+        let mut bridge = bridge([poison]);
+        step(&mut bridge, &mut runner).unwrap();
+        assert_eq!(last_input(&mut runner), fault(Code::InvalidInput));
+        let turn = history_turns(runner.journal_mut()).pop().unwrap();
+        assert!(turn.outputs().iter().any(|record| matches!(
+            record.payload(),
+            OutputData::HoldRequest(request) if request.reason == Reason::Fault(Code::InvalidInput)
+                && request.restriction == Restriction::Halt
+        )));
+        assert!(runner.journal_mut().inbox.parked[0].1);
+        assert_eq!(bridge.inbound_mut().acknowledged[0].1, Acknowledgement::Parked);
+        assert_eq!(step(&mut bridge, &mut runner).unwrap(), Turned::Idle);
+    }
+}
+
+#[test]
+fn a_poison_input_is_not_acknowledged_until_parked_committed_and_resolved() {
+    let mut runner = runner();
+    let mut bridge = bridge([message(1, "?")]);
+    runner.journal_mut().inbox.fail_park = true;
+    assert!(matches!(
+        step(&mut bridge, &mut runner),
+        Err(BridgeError::Store(Down))
+    ));
+    runner.journal_mut().inner.inject(Fault::Unavailable);
+    assert!(step(&mut bridge, &mut runner).is_err());
+    runner.journal_mut().inbox.fail_resolve = true;
+    assert!(matches!(
+        step(&mut bridge, &mut runner),
+        Err(BridgeError::Store(Down))
+    ));
+    assert!(bridge.inbound_mut().acknowledged.is_empty());
+    step(&mut bridge, &mut runner).unwrap();
+    assert_eq!(bridge.inbound_mut().acknowledged, [(1, Acknowledgement::Parked)]);
+    // One fault, though resolving it failed once.
+    assert_eq!(history(&mut runner).len(), 2);
+}
+
+#[test]
+fn a_conflict_stops_the_runner_and_a_restored_one_commits_its_fault() {
+    let mut runner = runner();
+    let mut first = bridge([message(1, "a"), message(1, "b")]);
+    step(&mut first, &mut runner).unwrap();
+    assert!(matches!(
+        step(&mut first, &mut runner),
+        Err(BridgeError::Run(RunError::Stopped {
+            reason: Stop::ReceiptConflict,
+            ..
+        }))
+    ));
+    assert_eq!(first.inbound_mut().acknowledged.len(), 1);
+    let (parked, resolved) = &runner.journal_mut().inbox.parked[0];
+    assert_eq!(
+        (parked.reason, *resolved),
+        (PoisonReason::ConflictingDuplicate, false)
+    );
+
+    // A new process: the store survives, the transport delivers the conflict again.
+    let mut store = std::mem::replace(
+        runner.journal_mut(),
+        Store {
+            inner: memory(),
+            delay: 0,
+            unreadable: false,
+            pause_after_commit: false,
+            inbox: Shelf::default(),
+        },
+    );
+    let (node, engines) = run(restore(
+        node(),
+        Counting,
+        &mut store,
+        &manifest(),
+        &config(OUTPUTS),
+        RestoreFrom::Genesis,
+    ))
+    .unwrap();
+    let mut runner = Runner::try_new(
+        node,
+        engines,
+        store,
+        Wound(Rc::new(Cell::new(100))),
+        Released(Vec::new()),
+        config(OUTPUTS),
+    )
+    .unwrap();
+    let mut second = bridge([message(1, "b")]);
+    for _ in 0..3 {
+        step(&mut second, &mut runner).unwrap();
+    }
+    assert_eq!(last_input(&mut runner), fault(Code::DuplicateConflict));
+    assert!(runner.journal_mut().inbox.parked[0].1);
+    assert_eq!(second.inbound_mut().acknowledged, [(1, Acknowledgement::Parked)]);
+}
+
+#[test]
+fn admitting_a_delivery_and_its_redelivery_allocates_nothing() {
+    let mut runner = runner();
+    let mut bridge = bridge([message(1, "a"), message(1, "a")]);
+    // The first call finds nothing to recover.
+    let allocated = allocation_counter::measure(|| {
+        run(bridge.wait(&mut runner));
+        step(&mut bridge, &mut runner).unwrap();
+        step(&mut bridge, &mut runner).unwrap();
+        step(&mut bridge, &mut runner).unwrap();
+    });
+    assert_eq!(allocated.count_total, 0);
+    assert_eq!(bridge.inbound_mut().acknowledged.len(), 2);
+}

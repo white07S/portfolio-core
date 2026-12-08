@@ -2,7 +2,9 @@
 
 Receipt deduplication and poison handling outside the decision turn. This crate depends only
 on `contracts`; it opens no transactions, connects to no broker and runs no background tasks.
-The PostgreSQL journal adapter and node admission bridge are separate, future components.
+The PostgreSQL adapter is `journal-postgres` and the node admission bridge is
+`node_runtime::Bridge`. Both meet in the `InboxStore` trait: a store that records receipts with its
+own appends and keeps parked inputs until their obligation is resolved.
 
 ## Receipts in the caller's transaction
 
@@ -101,9 +103,8 @@ permits acknowledgement.
 retained input. The bridge supplies a coded fault input and hold request to the node; do not
 admit the poison bytes as a business event.
 
-`admit` validates the envelope format, not the relationship between transport and envelope
-identities. The ingress bridge binds `Delivery.source` to the authenticated publisher and must
-check that the decoded envelope's `source` agrees before admitting it. `delivery_id` may be a
+`admit` uses `decode`, which refuses an envelope whose `source` is not `Delivery.source`: bind
+that to the authenticated publisher at ingress. `delivery_id` may be a
 broker stream sequence rather than the envelope's id, so their equality is not required.
 
 `max_deliveries: NonZeroU32` is required; there is no universal safe default (example: 3).
