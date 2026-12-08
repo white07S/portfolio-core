@@ -241,7 +241,9 @@ and its other buffers before starting. There is no default capacity.
 **timers** takes a required capacity through `Timers::try_new(capacity)`: the most timers, armed
 or suspended, held at once. Its memory is reserved there. There is no default. A trading
 calendar is data you pass to `Calendar::new`: a version, the coverage, the session intervals in
-UTC and the instrument listings ([rules](rust/crates/timers/README.md#calendars)).
+UTC and the instrument listings ([rules](rust/crates/timers/README.md#calendars)). Expected
+bars, if you need them, are added with `Calendar::with_bars`
+([rules](rust/crates/timers/README.md#expected-bars)).
 
 **journal** takes required `Limits::new(max_outputs, manifest_bytes, snapshot_bytes)`. Output
 capacity may be zero; both byte limits must be positive. Limits cover complete encoded documents;

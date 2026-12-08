@@ -1,6 +1,8 @@
 use clock::Timestamp;
 use ids::{InstrumentId, VenueId};
 
+use crate::bars::{BarIntervals, BarSchedule, BarScheduleId};
+
 /// The caller's name for a session stream, such as a venue's regular or evening trading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionId(u64);
@@ -25,11 +27,11 @@ pub struct Interval {
 }
 
 impl Interval {
-    fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         self.start >= self.end
     }
 
-    fn contains(self, at: Timestamp) -> bool {
+    pub(crate) fn contains(self, at: Timestamp) -> bool {
         self.start <= at && at < self.end
     }
 }
@@ -73,7 +75,8 @@ pub struct Boundary {
     pub status: Status,
 }
 
-/// Why a calendar was refused. `index` counts a session's intervals from zero.
+/// Why a calendar was refused. `index` counts a session's intervals, or a schedule's bars, from
+/// zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CalendarError {
     #[error("the coverage must end after it starts")]
@@ -92,8 +95,18 @@ pub enum CalendarError {
         venue: VenueId,
         instrument: InstrumentId,
     },
-    #[error("a listing names session {}, which is not given", session.get())]
+    /// A listing or a bar schedule names it.
+    #[error("session {} is named but not given", session.get())]
     UnknownSession { session: SessionId },
+    #[error("bar schedule {} is given twice", schedule.get())]
+    DuplicateBarSchedule { schedule: BarScheduleId },
+    #[error("bar {index} of bar schedule {} must close after it opens", schedule.get())]
+    EmptyBar { schedule: BarScheduleId, index: usize },
+    /// The bar overlaps the one before it, or opens earlier.
+    #[error("bar {index} of bar schedule {} opens before the previous one closes", schedule.get())]
+    UnorderedBar { schedule: BarScheduleId, index: usize },
+    #[error("bar {index} of bar schedule {} does not open and close in session time", schedule.get())]
+    BarOutsideSession { schedule: BarScheduleId, index: usize },
 }
 
 /// One session stream of a [`Calendar`]. Lookups take logarithmic time and do not allocate.
@@ -171,6 +184,13 @@ impl Schedule {
         })
     }
 
+    /// Whether the session is open from `span.start` and up to `span.end`. It may close in between.
+    pub(crate) fn is_open_at_ends(&self, span: Interval) -> bool {
+        let closing = self.intervals.partition_point(|i| i.end < span.end);
+        self.status(span.start) == Status::Open
+            && self.intervals.get(closing).is_some_and(|i| i.start < span.end)
+    }
+
     /// The first interval that ends after `at`.
     fn current_or_next(&self, at: Timestamp) -> Option<Interval> {
         let index = self.intervals.partition_point(|i| i.end <= at);
@@ -186,6 +206,7 @@ pub struct Calendar {
     coverage: Interval,
     schedules: Box<[Schedule]>,
     listings: Box<[Listing]>,
+    bar_schedules: Box<[BarSchedule]>,
 }
 
 impl Calendar {
@@ -229,6 +250,7 @@ impl Calendar {
             coverage,
             schedules,
             listings: listings.into_boxed_slice(),
+            bar_schedules: Box::default(),
         };
         for listing in &calendar.listings {
             if calendar.schedule(listing.session).is_none() {
@@ -238,6 +260,30 @@ impl Calendar {
             }
         }
         Ok(calendar)
+    }
+
+    /// Check and take the expected bars, in place of any the calendar has. Each schedule's bars
+    /// must already be in time order, without overlap, and open and close in its session's open
+    /// time; the schedules themselves may be given in any order.
+    pub fn with_bars(mut self, mut bars: Vec<BarIntervals>) -> Result<Self, CalendarError> {
+        bars.sort_by_key(|bars| bars.id);
+        for pair in bars.windows(2) {
+            if let [left, right] = pair
+                && left.id == right.id
+            {
+                return Err(CalendarError::DuplicateBarSchedule { schedule: left.id });
+            }
+        }
+        self.bar_schedules = bars
+            .into_iter()
+            .map(|bars| {
+                let session = self.schedule(bars.session).ok_or(CalendarError::UnknownSession {
+                    session: bars.session,
+                })?;
+                BarSchedule::new(bars, session, self.coverage)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(self)
     }
 
     /// The supplier's version of this data, to record with it.
@@ -268,6 +314,21 @@ impl Calendar {
     pub fn schedule(&self, session: SessionId) -> Option<&Schedule> {
         let index = self.schedules.binary_search_by_key(&session, Schedule::id).ok()?;
         self.schedules.get(index)
+    }
+
+    /// Every expected-bar schedule, ordered by id.
+    #[must_use]
+    pub fn bar_schedules(&self) -> &[BarSchedule] {
+        &self.bar_schedules
+    }
+
+    #[must_use]
+    pub fn bar_schedule(&self, id: BarScheduleId) -> Option<&BarSchedule> {
+        let index = self
+            .bar_schedules
+            .binary_search_by_key(&id, BarSchedule::id)
+            .ok()?;
+        self.bar_schedules.get(index)
     }
 
     /// The session stream of an instrument at a venue; `None` if it is not listed.

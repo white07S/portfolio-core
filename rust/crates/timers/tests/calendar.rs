@@ -2,7 +2,12 @@
 
 use clock::Timestamp;
 use ids::{InstrumentId, VenueId};
-use timers::{Boundary, Calendar, CalendarError, Interval, Listing, SessionId, SessionIntervals, Status};
+use std::time::Duration;
+
+use timers::{
+    BarIntervals, BarScheduleId, Boundary, Calendar, CalendarError, Interval, Listing, SessionId,
+    SessionIntervals, Status,
+};
 
 fn at(nanos: i64) -> Timestamp {
     Timestamp::from_unix_nanos(nanos)
@@ -209,4 +214,139 @@ fn lookup_values_have_fixed_sizes() {
     assert_eq!(size_of::<Interval>(), 16);
     assert_eq!(size_of::<Status>(), 1);
     assert_eq!(size_of::<Boundary>(), 16);
+    assert_eq!(size_of::<BarScheduleId>(), 8);
+    assert_eq!(size_of::<Option<Interval>>(), 24);
+}
+
+fn bars(id: u64, session: u64, intervals: &[(i64, i64)]) -> BarIntervals {
+    BarIntervals {
+        id: BarScheduleId::new(id),
+        session: SessionId::new(session),
+        intervals: intervals.iter().map(|&(s, e)| span(s, e)).collect(),
+    }
+}
+
+/// A day with a break, a holiday from 40 to 60, and a short day.
+fn trading_days() -> Calendar {
+    build(vec![session(1, &[(10, 20), (25, 35), (60, 70)])], vec![]).unwrap()
+}
+
+#[test]
+fn previous_and_next_bars_skip_holidays_and_follow_short_sessions() {
+    let calendar = trading_days()
+        .with_bars(vec![bars(1, 1, &[(10, 35), (60, 70)])])
+        .unwrap();
+    let daily = calendar.bar_schedule(BarScheduleId::new(1)).unwrap();
+    let (first, short) = (Some(span(10, 35)), Some(span(60, 70)));
+    for (time, previous, next) in [
+        (-1, None, None),
+        (0, None, first),
+        (34, None, first),
+        (35, first, short),
+        (50, first, short),
+        (69, first, short),
+        (70, short, None),
+        (99, short, None),
+        (100, None, None),
+    ] {
+        assert_eq!(daily.previous_bar(at(time)), previous, "at {time}");
+        assert_eq!(daily.next_bar(at(time)), next, "after {time}");
+    }
+}
+
+#[test]
+fn a_bar_is_due_from_its_close_plus_grace_within_the_coverage() {
+    let calendar = trading_days()
+        .with_bars(vec![bars(1, 1, &[(10, 20), (25, 35), (60, 70)])])
+        .unwrap();
+    let schedule = calendar.bar_schedule(BarScheduleId::new(1)).unwrap();
+    let (a, b, c) = (Some(span(10, 20)), Some(span(25, 35)), Some(span(60, 70)));
+    let grace = Duration::from_nanos(5);
+    for (now, last, next) in [
+        (-1, None, None),
+        (20, None, a),
+        (24, None, a),
+        (25, a, b),
+        (39, a, b),
+        (40, b, c),
+        // The holiday and the next session's open make nothing due.
+        (74, b, c),
+        (75, c, None),
+        (100, None, None),
+    ] {
+        assert_eq!(schedule.last_due(at(now), grace), last, "at {now}");
+        assert_eq!(schedule.next_due(at(now), grace), next, "at {now}");
+    }
+    assert_eq!(schedule.last_due(at(20), Duration::ZERO), a);
+    // A deadline past the coverage, or past the timestamp range, is never reached inside it.
+    for grace in [Duration::from_nanos(90), Duration::MAX] {
+        assert_eq!(schedule.last_due(at(99), grace), None);
+        assert_eq!(schedule.next_due(at(99), grace), a);
+    }
+}
+
+#[test]
+fn bars_must_be_ordered_and_open_and_close_in_session_time() {
+    let schedule = BarScheduleId::new(1);
+    let refused =
+        |intervals: &[(i64, i64)]| trading_days().with_bars(vec![bars(1, 1, intervals)]).unwrap_err();
+    for empty in [(12, 12), (13, 12)] {
+        assert_eq!(refused(&[empty]), CalendarError::EmptyBar { schedule, index: 0 });
+    }
+    for second in [(14, 18), (10, 15), (1, 5)] {
+        assert_eq!(
+            refused(&[(10, 15), second]),
+            CalendarError::UnorderedBar { schedule, index: 1 }
+        );
+    }
+    for outside in [
+        (9, 15),
+        (20, 30),
+        (15, 21),
+        (15, 25),
+        // On the holiday, and past the short day's close.
+        (45, 50),
+        (65, 75),
+        (-5, 15),
+        (65, 101),
+    ] {
+        assert_eq!(
+            refused(&[outside]),
+            CalendarError::BarOutsideSession { schedule, index: 0 },
+            "{outside:?}"
+        );
+    }
+}
+
+#[test]
+fn bar_schedules_are_unique_name_a_session_and_rebuild_the_calendar() {
+    let given = || vec![bars(2, 1, &[]), bars(1, 1, &[(10, 20), (25, 35)])];
+    let calendar = trading_days().with_bars(given()).unwrap();
+    let rebuilt = calendar
+        .bar_schedules()
+        .iter()
+        .map(|schedule| BarIntervals {
+            id: schedule.id(),
+            session: schedule.session(),
+            intervals: schedule.intervals().to_vec(),
+        })
+        .collect();
+    assert_eq!(trading_days().with_bars(rebuilt), Ok(calendar.clone()));
+    assert_ne!(calendar, trading_days());
+    assert_eq!(calendar.bar_schedule(BarScheduleId::new(3)), None);
+    let empty = calendar.bar_schedule(BarScheduleId::new(2)).unwrap();
+    assert_eq!(empty.next_bar(at(0)), None);
+
+    assert_eq!(
+        trading_days().with_bars(vec![bars(1, 1, &[]), bars(1, 1, &[])]),
+        Err(CalendarError::DuplicateBarSchedule {
+            schedule: BarScheduleId::new(1)
+        })
+    );
+    assert_eq!(
+        trading_days().with_bars(vec![bars(1, 2, &[])]),
+        Err(CalendarError::UnknownSession {
+            session: SessionId::new(2)
+        })
+    );
 }

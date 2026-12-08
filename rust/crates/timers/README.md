@@ -103,3 +103,54 @@ assert_eq!((next.at, next.status), (at(5_000), Status::Open));
   and `listings` return everything it holds, so it can be recorded and rebuilt.
 - **Memory:** building may allocate, and its size follows the data supplied; lookups take
   logarithmic time and do not allocate.
+
+### Expected bars
+
+`Calendar::with_bars` adds the bars you expect, so that a missing one can be told from a holiday.
+A bar schedule has your id, the session stream it belongs to and each bar's open and close time.
+Nothing is derived from a period: give no bars for a holiday, and the shortened ones for an early
+close.
+
+```rust
+use clock::Timestamp;
+use std::time::Duration;
+use timers::{BarIntervals, BarScheduleId, Calendar, Interval, SessionId, SessionIntervals};
+
+let at = Timestamp::from_unix_nanos;
+let span = |start, end| Interval { start: at(start), end: at(end) };
+let session = SessionId::new(1);
+let daily = BarScheduleId::new(1);
+// A full day, a holiday and a short day.
+let days = vec![span(100, 180), span(300, 340)];
+let calendar = Calendar::new(
+    1,
+    span(0, 400),
+    vec![SessionIntervals { id: session, intervals: days.clone() }],
+    vec![],
+)?
+.with_bars(vec![BarIntervals { id: daily, session, intervals: days }])?;
+
+let bars = calendar.bar_schedule(daily).expect("given");
+let grace = Duration::from_nanos(5);
+assert_eq!(bars.previous_bar(at(250)), Some(span(100, 180)));
+assert_eq!(bars.next_bar(at(250)), Some(span(300, 340)));
+// The short day's bar must have arrived five nanoseconds after it closes.
+assert_eq!(bars.last_due(at(344), grace), Some(span(100, 180)));
+assert_eq!(bars.last_due(at(345), grace), Some(span(300, 340)));
+assert_eq!(bars.next_due(at(340), grace), Some(span(300, 340)));
+// Outside the coverage nothing is known.
+assert_eq!(bars.previous_bar(at(400)), None);
+# Ok::<(), timers::CalendarError>(())
+```
+
+- **Bars** of one schedule are given in time order and do not overlap. Each opens and closes in
+  its session's open time; one may span a break, so a daily bar can cover a day with a lunch
+  break. Several schedules may share a session.
+- **Closes:** `previous_bar(at)` is the last bar closing at or before `at`, `next_bar(after)` the
+  first closing later.
+- **Grace** is yours to choose and is passed in. A bar falls due at its close plus the grace,
+  that instant included: `last_due` is the last bar that is due, `next_due` the first that is
+  not yet, whose deadline is `bar.end.plus(grace)`.
+- **Coverage:** every lookup returns `None` at a time outside it. `None` also means that the
+  coverage holds no such bar, so never read it as "no bar is due".
+- `bar_schedules` returns everything given, to record and rebuild with the rest of the calendar.
