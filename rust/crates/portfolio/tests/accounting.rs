@@ -19,8 +19,8 @@ use orders::{
     PlaceOrder, Scope, Status,
 };
 use portfolio::{
-    ApplyError, Balance, Book, Difference, ForeignPolicy, Reconciliation, Report, ReportedPosition, Snapshot,
-    SnapshotError,
+    ApplyError, Balance, Book, Capacity, Difference, ForeignPolicy, Limits, Reconciliation, Report,
+    ReportedPosition, Snapshot, SnapshotError,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -55,6 +55,12 @@ fn order_for(execution: &Execution) -> Order {
     ))
 }
 
+const LIMITS: Limits = Limits {
+    positions: 8,
+    lots_per_position: 128,
+    currencies: 4,
+};
+
 /// A book with the ledger its fills pass through.
 #[derive(Debug, Clone, PartialEq)]
 struct Tracked {
@@ -74,7 +80,7 @@ fn tracked(scope: Scope, opening: Vec<Balance>) -> Tracked {
     // Already at the one time these tests use, so that equality ignores it.
     ledger.restore(Timestamp::from_unix_nanos(0), []).unwrap();
     Tracked {
-        book: Book::new(scope, opening).unwrap(),
+        book: Book::new(scope, LIMITS, opening).unwrap(),
         ledger,
     }
 }
@@ -151,7 +157,7 @@ fn snapshot(positions: Vec<ReportedPosition>, cash: Vec<Balance>, executions: Ve
     Snapshot::new(scope(), positions, cash, executions).unwrap()
 }
 fn assert_state(book: &Tracked, quantity: &str, basis: &str, realized: &str, balance: &str) {
-    let position = book.positions().get(&instrument()).unwrap();
+    let position = book.position(&instrument()).unwrap();
     assert_eq!(position.quantity(), dec(quantity));
     assert_eq!(position.cost_basis().amount(), dec(basis));
     assert_eq!(position.realized_profit().amount(), dec(realized));
@@ -350,15 +356,11 @@ fn cash_combines_instruments_but_their_cost_bases_stay_separate() {
     book.apply(&other).unwrap();
     assert_eq!(book.cash(), &[cash("-170")]);
     assert_eq!(
-        book.positions().get(&instrument()).unwrap().cost_basis().amount(),
+        book.position(&instrument()).unwrap().cost_basis().amount(),
         dec("200")
     );
     assert_eq!(
-        book.positions()
-            .get(&other.instrument)
-            .unwrap()
-            .cost_basis()
-            .amount(),
+        book.position(&other.instrument).unwrap().cost_basis().amount(),
         dec("-30")
     );
     let report = snapshot(
@@ -400,12 +402,13 @@ fn currencies_are_isolated_and_incompatible_changes_are_atomic() {
         &[cash("-100"), Balance::new(dec("100"), other.currency)]
     );
     assert_eq!(
-        Book::new(scope(), vec![cash("1"), cash("2")]),
+        Book::new(scope(), LIMITS, vec![cash("1"), cash("2")]),
         Err(ApplyError::DuplicateCurrency)
     );
     assert_eq!(
         Book::new(
             scope(),
+            LIMITS,
             vec![
                 cash("1"),
                 Balance::new(dec("2"), Currency::new("USD", 3).unwrap())
@@ -569,6 +572,109 @@ fn currency_mismatches_are_not_hidden_by_equal_numbers() {
     );
 }
 
+fn limited(positions: usize, lots_per_position: usize, currencies: usize) -> Tracked {
+    let mut tracked = book();
+    let limits = Limits {
+        positions,
+        lots_per_position,
+        currencies,
+    };
+    tracked.book = Book::new(scope(), limits, vec![]).unwrap();
+    tracked
+}
+
+/// The refused fill leaves the book as it was and its id unrecorded.
+fn assert_full(book: &mut Tracked, fill: &Execution, capacity: Capacity) {
+    let before = book.clone();
+    assert_eq!(book.apply(fill), Err(ApplyError::CapacityReached(capacity)));
+    assert_eq!(*book, before);
+    assert!(book.execution(&fill.fill.execution_id).is_none());
+}
+
+#[test]
+fn a_full_book_refuses_a_new_position_lot_or_currency_and_changes_nothing() {
+    let mut book = limited(1, 2, 1);
+    book.apply(&execution("1", OrderSide::Buy, "1", "100")).unwrap();
+    book.apply(&execution("2", OrderSide::Buy, "1", "110")).unwrap();
+    assert_full(
+        &mut book,
+        &execution("3", OrderSide::Buy, "1", "120"),
+        Capacity::Lots,
+    );
+    let mut other = execution("3", OrderSide::Buy, "1", "120");
+    other.instrument = InstrumentId::new("OTHER").unwrap();
+    assert_full(&mut book, &other, Capacity::Positions);
+    other.currency = Currency::new("EUR", 2).unwrap();
+    assert_full(&mut book, &other, Capacity::Currencies);
+
+    // With every lot taken, a partial close still fits.
+    book.apply(&execution("4", OrderSide::Sell, "0.5", "100"))
+        .unwrap();
+    assert_eq!(book.position(&instrument()).unwrap().open_lots(), 2);
+    // Crossing zero frees the old lots before the new one opens.
+    book.apply(&execution("5", OrderSide::Sell, "3", "100")).unwrap();
+    assert_eq!(book.position(&instrument()).unwrap().open_lots(), 1);
+    // A flat position keeps its place and its realized profit.
+    book.apply(&execution("6", OrderSide::Buy, "1.5", "100")).unwrap();
+    assert_eq!(book.position(&instrument()).unwrap().open_lots(), 0);
+    let mut other = execution("7", OrderSide::Buy, "1", "100");
+    other.instrument = InstrumentId::new("OTHER").unwrap();
+    assert_full(&mut book, &other, Capacity::Positions);
+}
+
+#[test]
+fn limits_are_checked_when_the_book_is_built() {
+    let new = |positions, lots_per_position, currencies, opening| {
+        let limits = Limits {
+            positions,
+            lots_per_position,
+            currencies,
+        };
+        Book::new(scope(), limits, opening)
+    };
+    for (p, l, c) in [(0, 1, 1), (1, 0, 1), (1, 1, 0)] {
+        assert_eq!(new(p, l, c, vec![]), Err(ApplyError::ZeroCapacity));
+    }
+    for (p, l, c) in [(usize::MAX, 2, 1), (1, usize::MAX, 1), (1, 1, usize::MAX)] {
+        assert_eq!(new(p, l, c, vec![]), Err(ApplyError::CapacityTooLarge));
+    }
+    let two = vec![
+        cash("1"),
+        Balance::new(dec("1"), Currency::new("EUR", 2).unwrap()),
+    ];
+    assert_eq!(
+        new(1, 1, 1, two.clone()),
+        Err(ApplyError::CapacityReached(Capacity::Currencies))
+    );
+    assert_eq!(new(1, 1, 2, two.clone()).unwrap().cash(), two);
+}
+
+#[test]
+fn copying_replaces_every_position_lot_and_balance() {
+    let mut source = book();
+    source.apply(&execution("1", OrderSide::Buy, "2", "100")).unwrap();
+    source.apply(&execution("2", OrderSide::Buy, "1", "110")).unwrap();
+    let mut target = book();
+    for (id, name) in [("a", "AAA"), ("b", "ZZZ")] {
+        let mut fill = execution(id, OrderSide::Sell, "1", "5");
+        fill.instrument = InstrumentId::new(name).unwrap();
+        fill.currency = Currency::new("EUR", 2).unwrap();
+        target.apply(&fill).unwrap();
+    }
+    target.book.copy_from(&source.book);
+    assert_eq!(target.book, source.book);
+    assert_eq!(target.positions().len(), 1);
+    // The copied lots close in the same order, and leave the source alone.
+    target
+        .apply(&execution("3", OrderSide::Sell, "2", "120"))
+        .unwrap();
+    assert_eq!(
+        target.position(&instrument()).unwrap().realized_profit(),
+        cash("40")
+    );
+    assert_eq!(source.position(&instrument()).unwrap().open_lots(), 2);
+}
+
 proptest! {
     #[test]
     fn cash_quantity_conservation_and_replay_after_every_event(events in prop::collection::vec((any::<bool>(), 1i64..20, -1000i64..1000), 1..100)) {
@@ -596,7 +702,7 @@ proptest! {
             replay.apply(&fill).unwrap();
             replay.apply(&fill).unwrap();
             prop_assert_eq!(&live, &replay);
-            let position = live.positions().get(&instrument()).unwrap();
+            let position = live.position(&instrument()).unwrap();
             prop_assert_eq!(position.quantity(), Decimal::from(quantity));
             prop_assert_eq!(live.cash()[0].amount(), Decimal::from(10000 + net_cash));
             prop_assert_eq!(position.realized_profit().amount() - position.cost_basis().amount(), Decimal::from(net_cash));
@@ -660,7 +766,7 @@ proptest! {
             prop_assert_eq!(order.filled().to_decimal(), total);
             prop_assert_eq!(order.fill_count(), model.len() as u64);
             prop_assert_eq!(tracked.ledger.len(), model.len());
-            let position = tracked.positions().get(&instrument());
+            let position = tracked.position(&instrument());
             prop_assert_eq!(position.map_or(Decimal::ZERO, |p| p.quantity()), total);
             let cash = tracked.cash().first().map_or(Decimal::ZERO, |b| b.amount());
             prop_assert_eq!(cash, -total * Decimal::TEN);

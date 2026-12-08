@@ -11,8 +11,8 @@ use orders::Execution;
 
 use crate::Balance;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Lot {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Lot {
     quantity: Decimal,
     price: Price,
 }
@@ -28,13 +28,28 @@ pub struct Position {
     lots: VecDeque<Lot>,
 }
 
+/// What one fill does to a position, worked out before anything is written.
+pub(crate) struct Change {
+    quantity: Decimal,
+    basis: Balance,
+    realized: Balance,
+    /// Oldest lots the fill closes in full.
+    closed: usize,
+    /// The new quantity of the oldest remaining lot, if the fill closes only part of it.
+    reduced: Option<Decimal>,
+    opened: Option<Lot>,
+    /// Open lots once the change is made.
+    pub(crate) lots: usize,
+}
+
 impl Position {
-    pub(crate) fn flat(currency: Currency) -> Self {
+    /// A flat position that keeps its lots in `lots`, which must be empty.
+    pub(crate) fn flat(currency: Currency, lots: VecDeque<Lot>) -> Self {
         Self {
             quantity: Decimal::ZERO,
             basis: Balance::new(Decimal::ZERO, currency),
             realized: Balance::new(Decimal::ZERO, currency),
-            lots: VecDeque::new(),
+            lots,
         }
     }
 
@@ -47,47 +62,98 @@ impl Position {
     pub fn realized_profit(&self) -> Balance {
         self.realized
     }
+    /// How many FIFO lots are open, out of [`crate::Limits::lots_per_position`].
+    pub fn open_lots(&self) -> usize {
+        self.lots.len()
+    }
 
-    // Work on a private candidate; the book commits it only after cash also succeeds.
-    pub(crate) fn after(&self, execution: &Execution) -> Result<Self, MoneyError> {
+    /// Replace this position with `source`, keeping its own lot storage.
+    pub(crate) fn copy_from(&mut self, source: &Self) {
+        self.quantity = source.quantity;
+        self.basis = source.basis;
+        self.realized = source.realized;
+        self.lots.clear();
+        self.lots.extend(source.lots.iter().copied());
+    }
+
+    /// The lot storage, emptied.
+    pub(crate) fn into_lots(mut self) -> VecDeque<Lot> {
+        self.lots.clear();
+        self.lots
+    }
+
+    // Reads only: the book commits the change once cash and capacity also pass.
+    pub(crate) fn plan(&self, execution: &Execution) -> Result<Change, MoneyError> {
         self.basis.check_currency(execution.currency)?;
-        let mut next = self.clone();
         let direction = match execution.side {
             OrderSide::Buy => Decimal::ONE,
             OrderSide::Sell => Decimal::NEGATIVE_ONE,
         };
         let mut remaining = execution.fill.quantity.to_decimal();
-        next.quantity = exact_add(self.quantity, exact_mul(direction, remaining)?)?;
+        let quantity = exact_add(self.quantity, exact_mul(direction, remaining)?)?;
+        let mut basis = self.basis;
+        let mut realized = self.realized;
+        let mut full = 0_usize;
+        let mut reduced = None;
         if !self.quantity.is_zero() && self.quantity.is_sign_negative() != direction.is_sign_negative() {
-            while let Some(lot) = next.lots.front_mut() {
+            for lot in &self.lots {
                 let closed = remaining.min(lot.quantity);
-                lot.quantity = exact_sub(lot.quantity, closed)?;
+                let left = exact_sub(lot.quantity, closed)?;
                 remaining = exact_sub(remaining, closed)?;
                 let removed = exact_mul(-direction, exact_mul(lot.price.to_decimal(), closed)?)?;
-                next.basis.amount = exact_sub(next.basis.amount, removed)?;
+                basis.amount = exact_sub(basis.amount, removed)?;
                 let proceeds = exact_mul(-direction, exact_mul(execution.fill.price.to_decimal(), closed)?)?;
-                next.realized.amount = exact_add(next.realized.amount, exact_sub(proceeds, removed)?)?;
-                if lot.quantity.is_zero() {
-                    next.lots.pop_front();
+                realized.amount = exact_add(realized.amount, exact_sub(proceeds, removed)?)?;
+                if left.is_zero() {
+                    full = full.saturating_add(1);
+                } else {
+                    reduced = Some(left);
                 }
                 if remaining.is_zero() {
                     break;
                 }
             }
         }
+        let mut opened = None;
         if !remaining.is_zero() {
-            next.basis.amount = exact_add(
-                next.basis.amount,
+            basis.amount = exact_add(
+                basis.amount,
                 exact_mul(
                     direction,
                     exact_mul(execution.fill.price.to_decimal(), remaining)?,
                 )?,
             )?;
-            next.lots.push_back(Lot {
+            opened = Some(Lot {
                 quantity: remaining,
                 price: execution.fill.price,
             });
         }
-        Ok(next)
+        Ok(Change {
+            quantity,
+            basis,
+            realized,
+            closed: full,
+            reduced,
+            opened,
+            lots: self
+                .lots
+                .len()
+                .saturating_sub(full)
+                .saturating_add(usize::from(opened.is_some())),
+        })
+    }
+
+    /// Make a change planned from this position. The caller has checked that its lots fit.
+    pub(crate) fn commit(&mut self, change: Change) {
+        self.quantity = change.quantity;
+        self.basis = change.basis;
+        self.realized = change.realized;
+        self.lots.drain(..change.closed);
+        if let (Some(left), Some(lot)) = (change.reduced, self.lots.front_mut()) {
+            lot.quantity = left;
+        }
+        if let Some(lot) = change.opened {
+            self.lots.push_back(lot);
+        }
     }
 }
