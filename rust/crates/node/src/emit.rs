@@ -1,0 +1,211 @@
+//! The bus, private to this crate, and one restricted emitter per producing engine.
+
+use bus::{InvalidCapacity, Queue, QueueFull};
+use journal::TurnId;
+
+use crate::{
+    Chain, Code, Correlation, DataFact, Delivery, Engine, Fact, HoldChange, HoldRequest, Input,
+    MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, PortfolioChange, Reason,
+    Restriction, Scope, Severity, TurnError,
+};
+
+/// The messages of one turn, delivered first in, first out.
+///
+/// The composer of a node holds the mailbox and hands each engine its emitter for one call. An
+/// engine sees only its emitter, through an output trait the engine itself declares.
+///
+/// Every emit fails with [`QueueFull`] once the turn has used its capacity; abandon the turn.
+#[derive(Debug)]
+pub struct Mailbox<C: Chain> {
+    queue: Queue<Message<C>>,
+    turn: Option<TurnId>,
+}
+
+impl<C: Chain> Mailbox<C> {
+    /// Reserve room for the most messages one turn may append, its input included. Does not
+    /// compile if a [`Delivery`] of this chain is over the envelope budget.
+    pub fn new(capacity: usize) -> Result<Self, InvalidCapacity> {
+        const {
+            assert!(size_of::<Delivery<C>>() <= MAX_ENVELOPE_BYTES);
+            assert!(align_of::<Delivery<C>>() <= MAX_ENVELOPE_ALIGN);
+        }
+        // Delivery indices are `u32`.
+        if u32::try_from(capacity).is_err() {
+            return Err(InvalidCapacity::TooLarge { capacity });
+        }
+        Ok(Self {
+            queue: Queue::new(capacity)?,
+            turn: None,
+        })
+    }
+
+    /// Drop whatever is left of the last turn and queue this turn's input.
+    pub fn begin(&mut self, turn: TurnId, input: Input) -> Result<(), QueueFull> {
+        self.queue.clear();
+        self.turn = Some(turn);
+        self.queue.push(Message::Input(input))
+    }
+
+    /// The oldest message not yet delivered.
+    pub fn deliver(&mut self) -> Option<Delivery<C>> {
+        let turn = self.turn?;
+        let (index, message) = self.queue.pop()?;
+        let index = u32::try_from(index).ok()?;
+        Some(Delivery { turn, index, message })
+    }
+
+    pub fn data(&mut self) -> DataEmitter<'_, C> {
+        DataEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn strategy(&mut self) -> StrategyEmitter<'_, C> {
+        StrategyEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn risk(&mut self) -> RiskEmitter<'_, C> {
+        RiskEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn controls(&mut self) -> ControlsEmitter<'_, C> {
+        ControlsEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn execution(&mut self) -> ExecutionEmitter<'_, C> {
+        ExecutionEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn portfolio(&mut self) -> PortfolioEmitter<'_, C> {
+        PortfolioEmitter {
+            queue: &mut self.queue,
+        }
+    }
+}
+
+/// Declares an emitter with what every engine may do: ask for a hold and give notice.
+macro_rules! emitter {
+    ($(#[$meta:meta])* $name:ident, $engine:ident) => {
+        $(#[$meta])*
+        pub struct $name<'a, C: Chain> {
+            queue: &'a mut Queue<Message<C>>,
+        }
+
+        impl<C: Chain> $name<'_, C> {
+            pub fn request_hold(
+                &mut self,
+                scope: Scope,
+                reason: Reason,
+                restriction: Restriction,
+            ) -> Result<(), QueueFull> {
+                self.queue.push(Message::HoldRequest(HoldRequest {
+                    source: Engine::$engine,
+                    scope,
+                    reason,
+                    restriction,
+                }))
+            }
+
+            pub fn notice(
+                &mut self,
+                severity: Severity,
+                code: Code,
+                scope: Scope,
+                correlation: Correlation,
+            ) -> Result<(), QueueFull> {
+                self.queue.push(Message::Notice(Notice {
+                    source: Engine::$engine,
+                    severity,
+                    code,
+                    scope,
+                    correlation,
+                }))
+            }
+        }
+    };
+}
+
+emitter!(
+    /// Accepted and rejected data.
+    DataEmitter, Data
+);
+emitter!(
+    /// Order intents. No proof, command or fact can be emitted through this.
+    StrategyEmitter, Strategy
+);
+emitter!(
+    /// Passed orders and risk refusals.
+    RiskEmitter, Risk
+);
+emitter!(
+    /// Cleared orders, hold changes and refusals.
+    ControlsEmitter, Controls
+);
+emitter!(
+    /// Order commands and order changes.
+    ExecutionEmitter, Execution
+);
+emitter!(
+    /// Accounting facts.
+    PortfolioEmitter, Portfolio
+);
+
+impl<C: Chain> DataEmitter<'_, C> {
+    pub fn data(&mut self, fact: DataFact) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Data(fact)))
+    }
+}
+
+impl<C: Chain> StrategyEmitter<'_, C> {
+    pub fn intent(&mut self, intent: C::Intent) -> Result<(), QueueFull> {
+        self.queue.push(Message::Intent(intent))
+    }
+}
+
+impl<C: Chain> RiskEmitter<'_, C> {
+    pub fn passed(&mut self, order: C::Passed) -> Result<(), QueueFull> {
+        self.queue.push(Message::Passed(order))
+    }
+
+    pub fn rejected(&mut self, error: TurnError) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Rejected(error)))
+    }
+}
+
+impl<C: Chain> ControlsEmitter<'_, C> {
+    pub fn cleared(&mut self, order: C::Cleared) -> Result<(), QueueFull> {
+        self.queue.push(Message::Cleared(order))
+    }
+
+    pub fn hold_changed(&mut self, change: HoldChange) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Hold(change)))
+    }
+
+    pub fn rejected(&mut self, error: TurnError) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Rejected(error)))
+    }
+}
+
+impl<C: Chain> ExecutionEmitter<'_, C> {
+    pub fn command(&mut self, command: C::Command) -> Result<(), QueueFull> {
+        self.queue.push(Message::Command(command))
+    }
+
+    pub fn order_changed(&mut self, change: OrderChange) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Order(change)))
+    }
+}
+
+impl<C: Chain> PortfolioEmitter<'_, C> {
+    pub fn booked(&mut self, change: PortfolioChange) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Portfolio(change)))
+    }
+}

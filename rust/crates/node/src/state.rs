@@ -1,0 +1,179 @@
+//! The node's state, composed from partitions, and the only place write handles come from.
+
+use std::error::Error;
+
+use cache::{Read, State, Write};
+use journal::RecordSeq;
+use timers::{CapacityTooLarge, Timers};
+
+use crate::Engine;
+
+/// The partition type each engine owns. Every partition is bounded and copies without
+/// allocating, as [`cache::State`] requires.
+pub trait Partitions: 'static {
+    /// Instruments and current market data.
+    type Data: State<Config: Sized, Error: Error + Send + Sync + 'static>;
+    type Strategy: State<Config: Sized, Error: Error + Send + Sync + 'static>;
+    /// Reservations.
+    type Risk: State<Config: Sized, Error: Error + Send + Sync + 'static>;
+    /// Holds and approvals.
+    type Controls: State<Config: Sized, Error: Error + Send + Sync + 'static>;
+    /// Orders and execution deduplication.
+    type Execution: State<Config: Sized, Error: Error + Send + Sync + 'static>;
+    /// Positions and cash.
+    type Portfolio: State<Config: Sized, Error: Error + Send + Sync + 'static>;
+}
+
+/// The required capacities of every partition. There are no defaults.
+pub struct StateConfig<P: Partitions> {
+    pub timers: usize,
+    pub data: <P::Data as State>::Config,
+    pub strategy: <P::Strategy as State>::Config,
+    pub risk: <P::Risk as State>::Config,
+    pub controls: <P::Controls as State>::Config,
+    pub execution: <P::Execution as State>::Config,
+    pub portfolio: <P::Portfolio as State>::Config,
+}
+
+/// A partition that could not be built at start-up.
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    #[error(transparent)]
+    Timers(#[from] CapacityTooLarge),
+    #[error("cannot build the {engine:?} partition")]
+    Partition {
+        engine: Engine,
+        source: Box<dyn Error + Send + Sync>,
+    },
+}
+
+/// The kernel's own partition.
+#[derive(Debug)]
+pub struct Kernel {
+    pub timers: Timers,
+    /// The last journal position this state includes.
+    pub position: RecordSeq,
+}
+
+/// Read views of every partition.
+pub struct Views<'a, P: Partitions> {
+    pub kernel: Read<'a, Kernel>,
+    pub data: Read<'a, P::Data>,
+    pub strategy: Read<'a, P::Strategy>,
+    pub risk: Read<'a, P::Risk>,
+    pub controls: Read<'a, P::Controls>,
+    pub execution: Read<'a, P::Execution>,
+    pub portfolio: Read<'a, P::Portfolio>,
+}
+
+/// One bank of the node's state, for [`cache::Banks`].
+///
+/// The partitions are private. Each method borrows the whole state and returns the one write
+/// handle of an engine's partition with read views of the others, so no two write handles are
+/// held at once and no engine reaches the state itself.
+pub struct NodeState<P: Partitions> {
+    kernel: Kernel,
+    data: P::Data,
+    strategy: P::Strategy,
+    risk: P::Risk,
+    controls: P::Controls,
+    execution: P::Execution,
+    portfolio: P::Portfolio,
+}
+
+fn partition<S>(engine: Engine, config: &S::Config) -> Result<S, StateError>
+where
+    S: State<Error: Error + Send + Sync + 'static>,
+{
+    S::try_new(config).map_err(|source| StateError::Partition {
+        engine,
+        source: Box::new(source),
+    })
+}
+
+impl<P: Partitions> State for NodeState<P> {
+    type Config = StateConfig<P>;
+    type Error = StateError;
+
+    fn try_new(config: &StateConfig<P>) -> Result<Self, StateError> {
+        Ok(Self {
+            kernel: Kernel {
+                timers: Timers::try_new(config.timers)?,
+                position: RecordSeq::BEFORE_FIRST,
+            },
+            data: partition(Engine::Data, &config.data)?,
+            strategy: partition(Engine::Strategy, &config.strategy)?,
+            risk: partition(Engine::Risk, &config.risk)?,
+            controls: partition(Engine::Controls, &config.controls)?,
+            execution: partition(Engine::Execution, &config.execution)?,
+            portfolio: partition(Engine::Portfolio, &config.portfolio)?,
+        })
+    }
+
+    fn copy_from(&mut self, source: &Self) {
+        self.kernel.timers.copy_from(&source.kernel.timers);
+        self.kernel.position = source.kernel.position;
+        self.data.copy_from(&source.data);
+        self.strategy.copy_from(&source.strategy);
+        self.risk.copy_from(&source.risk);
+        self.controls.copy_from(&source.controls);
+        self.execution.copy_from(&source.execution);
+        self.portfolio.copy_from(&source.portfolio);
+    }
+}
+
+impl<P: Partitions> NodeState<P> {
+    #[must_use]
+    pub fn views(&self) -> Views<'_, P> {
+        Views {
+            kernel: Read::new(&self.kernel),
+            data: Read::new(&self.data),
+            strategy: Read::new(&self.strategy),
+            risk: Read::new(&self.risk),
+            controls: Read::new(&self.controls),
+            execution: Read::new(&self.execution),
+            portfolio: Read::new(&self.portfolio),
+        }
+    }
+
+    /// The kernel's partition, which no engine writes.
+    pub fn kernel(&mut self) -> Write<'_, Kernel> {
+        Write::new(&mut self.kernel)
+    }
+}
+
+/// Declares one engine's split: its write handle and the views of every other partition.
+macro_rules! split {
+    ($method:ident, $own:ident, $views:ident, [$($other:ident: $type:ty),+]) => {
+        /// What this engine reads besides its own partition.
+        pub struct $views<'a, P: Partitions> {
+            pub kernel: Read<'a, Kernel>,
+            $(pub $other: Read<'a, $type>,)+
+        }
+
+        impl<P: Partitions> NodeState<P> {
+            pub fn $method(&mut self) -> (Write<'_, P::$own>, $views<'_, P>) {
+                (
+                    Write::new(&mut self.$method),
+                    $views {
+                        kernel: Read::new(&self.kernel),
+                        $($other: Read::new(&self.$other),)+
+                    },
+                )
+            }
+        }
+    };
+}
+
+split!(data, Data, DataViews, [strategy: P::Strategy, risk: P::Risk, controls: P::Controls,
+    execution: P::Execution, portfolio: P::Portfolio]);
+split!(strategy, Strategy, StrategyViews, [data: P::Data, risk: P::Risk, controls: P::Controls,
+    execution: P::Execution, portfolio: P::Portfolio]);
+split!(risk, Risk, RiskViews, [data: P::Data, strategy: P::Strategy, controls: P::Controls,
+    execution: P::Execution, portfolio: P::Portfolio]);
+split!(controls, Controls, ControlsViews, [data: P::Data, strategy: P::Strategy, risk: P::Risk,
+    execution: P::Execution, portfolio: P::Portfolio]);
+split!(execution, Execution, ExecutionViews, [data: P::Data, strategy: P::Strategy, risk: P::Risk,
+    controls: P::Controls, portfolio: P::Portfolio]);
+split!(portfolio, Portfolio, PortfolioViews, [data: P::Data, strategy: P::Strategy, risk: P::Risk,
+    controls: P::Controls, execution: P::Execution]);

@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node` (new): closed input, output and bus message sets of at most 512 bytes per envelope,
+  fixed-size turn errors with stable code names, node state composed from engine partitions with
+  one write handle at a time, and a restricted emitter per engine. It runs no turn yet. No
+  migration: this is a new crate.
 - `journal`: the storage port (`Journal`, `Snapshots`, `Deliveries`) and `MemoryStore`, a bounded
   in-memory implementation for tests with injectable failed and unknown writes. `RecordSeq` now
   implements `Default` (before the first record). No migration: this only adds to the unreleased

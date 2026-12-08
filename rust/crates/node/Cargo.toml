@@ -1,0 +1,28 @@
+[package]
+name = "node"
+description = "The node's closed message sets, state composition and engine output adapters, with no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+bus = { path = "../bus" }
+cache.workspace = true
+clock.workspace = true
+ids.workspace = true
+journal.workspace = true
+market-data = { path = "../market-data" }
+money.workspace = true
+orders.workspace = true
+portfolio = { path = "../portfolio" }
+rust_decimal.workspace = true
+thiserror.workspace = true
+timers.workspace = true
+
+[dev-dependencies]
+allocation-counter.workspace = true
+
+[lints]
+workspace = true
