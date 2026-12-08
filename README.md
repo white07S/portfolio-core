@@ -37,6 +37,8 @@ The node is being built. What you can use today are its first building blocks:
   retention horizon; journal replay uses the separate, allocating `restore` method;
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
+- `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
+  sequencing and poison parking hooks ([API and examples](rust/crates/inbox/README.md));
 - `outbox`: events written with your state and relayed to a broker afterwards
   ([API and examples](rust/crates/outbox/README.md));
 - `venue-access`: read-only and read-write connection modes with a startup agreement check.
@@ -241,6 +243,10 @@ capacity may be zero; both byte limits must be positive. Limits cover complete e
 each individual record has a fixed 16 KiB ceiling. There are no defaults. The in-memory
 `MemoryStore` also takes a required `Capacity` (turns, bytes, obligations). Durable stores
 implement the crate's [storage port](rust/crates/journal/README.md#storage-port).
+
+**inbox** takes a required nonzero `max_deliveries` limit (for example 3) and a caller-supplied
+completed-failure count. Storage and alerting are supplied through transaction and poison-handler
+ports ([contract](rust/crates/inbox/README.md)); there is no default retry limit.
 
 **node** takes its message and output capacities and its subscriptions through `NodeConfig`, which
 the lateness after which a timer firing is warned about and a timer burst limit (64 unless set).
