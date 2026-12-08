@@ -560,6 +560,20 @@ fn every_kind_of_output_reads_back() {
         reason: Reason::Shutdown,
         restriction: Restriction::ReduceOnly,
     };
+    // The stored names of the local order states are fixed.
+    for (status, name) in [
+        (Status::WaitingForApproval, "waiting_for_approval"),
+        (Status::NeverSent, "never_sent"),
+    ] {
+        let output = OutputData::<u32>::Fact(Fact::Order(OrderChange {
+            client_order_id: order_id(),
+            status,
+            filled: Size::ZERO,
+        }));
+        let text = serde_json::to_string(&output).unwrap();
+        assert!(text.contains(&format!("\"{name}\"")), "{text}");
+        assert_eq!(serde_json::from_str::<OutputData<u32>>(&text).unwrap(), output);
+    }
     let outputs = facts.map(OutputData::<u32>::Fact).into_iter().chain([
         OutputData::Command(7),
         OutputData::Notice(notice),

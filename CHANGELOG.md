@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `orders`: local order states. `Order::awaiting_approval` starts an order as
+  `Status::WaitingForApproval`; `Order::apply_local` takes a `LocalEvent`, which approves it or
+  closes it as `Status::NeverSent`. Neither state takes venue events or fills.
+  **Migration:** handle the two new `Status` variants in exhaustive matches. `node` journals
+  them as `waiting_for_approval` and `never_sent`; existing journals read unchanged, but older
+  binaries cannot read a turn that holds either.
 - `node-runtime`: the dispatch boundary. `Dispatcher` keeps committed order commands,
   `Runner::dispatch` asks a guard and gives an eligible one to your `OrdersPort` as a `Dispatch`,
   which only the runtime makes, and the result returns as an input. A command left by an earlier

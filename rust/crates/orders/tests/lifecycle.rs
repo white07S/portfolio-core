@@ -17,7 +17,7 @@ use instruments::{InstrumentSpec, PriceSign};
 use money::{Currency, Price, Quantity, Size};
 use orders::{
     Admission, Applied, Booking, CancelOrder, Command, EmptyModify, Execution, ExecutionLedger, Fill,
-    FillBook, FillRefused, InvalidReason, MAX_UNRESOLVED, ModifyOrder, Order, OrderEvent,
+    FillBook, FillRefused, InvalidReason, LocalEvent, MAX_UNRESOLVED, ModifyOrder, Order, OrderEvent,
     PhaseChangeUnsupported, PlaceOrder, RejectCode, Scope, Status, WireError,
 };
 use rust_decimal::Decimal;
@@ -92,12 +92,19 @@ fn execution(fill: Fill) -> Execution {
 #[derive(Debug, Clone)]
 enum Step {
     Event(OrderEvent),
+    Local(LocalEvent),
     Fill(Fill),
 }
 
 impl From<OrderEvent> for Step {
     fn from(event: OrderEvent) -> Self {
         Self::Event(event)
+    }
+}
+
+impl From<LocalEvent> for Step {
+    fn from(event: LocalEvent) -> Self {
+        Self::Local(event)
     }
 }
 
@@ -140,6 +147,7 @@ impl Tracked {
     fn apply(&mut self, step: impl Into<Step>) -> Applied {
         match step.into() {
             Step::Event(event) => self.order.apply(event),
+            Step::Local(event) => self.order.apply_local(event),
             Step::Fill(fill) => {
                 let now = Timestamp::from_unix_nanos(0);
                 match self.ledger.admit(execution(fill), now).unwrap() {
@@ -179,6 +187,12 @@ fn rejected() -> OrderEvent {
 /// An order brought to `status` by legal events only.
 fn order_in(status: Status) -> Tracked {
     let events = match status {
+        Status::WaitingForApproval => {
+            let mut order = Tracked::new();
+            order.order = Order::awaiting_approval(&place());
+            return order;
+        }
+        Status::NeverSent => vec![LocalEvent::NeverSent.into()],
         Status::PendingNew => vec![],
         Status::Working => vec![OrderEvent::Acknowledged.into()],
         Status::PartiallyFilled => vec![OrderEvent::Acknowledged.into(), fill("e0", 3)],
@@ -201,17 +215,29 @@ enum Expect {
 #[test]
 fn transition_matrix() {
     use Expect::{Dup, Invalid, To};
-    use Status::{Cancelled, Filled, PartiallyFilled, PendingNew, Rejected, Working};
-    let rows: Vec<(&str, Step, [Expect; 6])> = vec![
+    use Status::{
+        Cancelled, Filled, NeverSent, PartiallyFilled, PendingNew, Rejected, WaitingForApproval, Working,
+    };
+    // Columns as in `statuses` below.
+    let rows: Vec<(&str, Step, [Expect; 8])> = vec![
         (
             "ack",
             OrderEvent::Acknowledged.into(),
-            [To(Working), Dup, Dup, Dup, Dup, Invalid],
+            [To(Working), Dup, Dup, Dup, Dup, Invalid, Invalid, Invalid],
         ),
         (
             "reject",
             rejected().into(),
-            [To(Rejected), Invalid, Invalid, Invalid, Invalid, Dup],
+            [
+                To(Rejected),
+                Invalid,
+                Invalid,
+                Invalid,
+                Invalid,
+                Dup,
+                Invalid,
+                Invalid,
+            ],
         ),
         (
             "fill 2",
@@ -223,12 +249,23 @@ fn transition_matrix() {
                 To(Filled),
                 To(Cancelled),
                 Invalid,
+                Invalid,
+                Invalid,
             ],
         ),
         (
             "cancel",
             OrderEvent::Cancelled.into(),
-            [To(Cancelled), To(Cancelled), To(Cancelled), Invalid, Dup, Invalid],
+            [
+                To(Cancelled),
+                To(Cancelled),
+                To(Cancelled),
+                Invalid,
+                Dup,
+                Invalid,
+                Invalid,
+                Invalid,
+            ],
         ),
         (
             "modify",
@@ -240,10 +277,57 @@ fn transition_matrix() {
                 Invalid,
                 Invalid,
                 Invalid,
+                Invalid,
+                Invalid,
+            ],
+        ),
+        (
+            "unknown command",
+            OrderEvent::CommandUnknown {
+                command_id: cid("cmd-c"),
+            }
+            .into(),
+            [
+                To(PendingNew),
+                To(Working),
+                To(PartiallyFilled),
+                To(Filled),
+                To(Cancelled),
+                To(Rejected),
+                Invalid,
+                Invalid,
+            ],
+        ),
+        (
+            "approve",
+            LocalEvent::Approved.into(),
+            [Dup, Dup, Dup, Dup, Dup, Dup, To(PendingNew), Invalid],
+        ),
+        (
+            "never sent",
+            LocalEvent::NeverSent.into(),
+            [
+                To(NeverSent),
+                Invalid,
+                Invalid,
+                Invalid,
+                Invalid,
+                Invalid,
+                To(NeverSent),
+                Dup,
             ],
         ),
     ];
-    let statuses = [PendingNew, Working, PartiallyFilled, Filled, Cancelled, Rejected];
+    let statuses = [
+        PendingNew,
+        Working,
+        PartiallyFilled,
+        Filled,
+        Cancelled,
+        Rejected,
+        WaitingForApproval,
+        NeverSent,
+    ];
     for (name, event, expected) in rows {
         for (status, expect) in statuses.into_iter().zip(expected) {
             let mut order = order_in(status);
@@ -718,4 +802,60 @@ fn an_order_keeps_its_phase_and_refuses_a_modify_that_moves_it() {
     });
     order.apply(OrderEvent::Cancelled);
     assert_eq!(order.phase(), auction());
+}
+
+#[test]
+fn an_approved_order_goes_on_as_the_same_order() {
+    let mut order = order_in(Status::WaitingForApproval);
+    assert_eq!(order.apply(LocalEvent::Approved), Applied::Changed);
+    assert_eq!(order.order, Order::new(&place()));
+    assert_eq!(order.apply(OrderEvent::Acknowledged), Applied::Changed);
+}
+
+#[test]
+fn an_unknown_command_keeps_a_pending_order_possibly_sent() {
+    let mut order = order_in(Status::PendingNew);
+    order.apply(OrderEvent::CommandUnknown {
+        command_id: cid("cmd-c"),
+    });
+    assert!(matches!(order.apply(LocalEvent::NeverSent), Applied::Invalid(_)));
+    assert_eq!(order.status(), Status::PendingNew);
+}
+
+#[test]
+fn a_local_disposition_leaves_a_working_modification_alone() {
+    for status in [Status::Working, Status::PartiallyFilled] {
+        let mut order = order_in(status);
+        let before = order.order.clone();
+        assert_eq!(order.apply(LocalEvent::Approved), Applied::Duplicate);
+        assert_eq!(order.order, before);
+        assert!(matches!(order.apply(LocalEvent::NeverSent), Applied::Invalid(_)));
+        assert_eq!(
+            (
+                order.status(),
+                order.quantity(),
+                order.limit_price(),
+                order.filled()
+            ),
+            (status, before.quantity(), before.limit_price(), before.filled())
+        );
+        assert_eq!(order.contradictions(), 1);
+    }
+}
+
+#[test]
+fn a_fill_for_an_order_that_was_not_sent_is_refused_and_stays_new() {
+    for status in [Status::WaitingForApproval, Status::NeverSent] {
+        let mut order = order_in(status);
+        let before = order.order.clone();
+        assert_eq!(
+            order.apply(fill("e1", 4)),
+            Applied::Invalid(InvalidReason::NotAllowedInStatus {
+                status,
+                event: "filled"
+            })
+        );
+        assert_eq!(order.order, before);
+        assert!(order.ledger.is_empty());
+    }
 }

@@ -16,6 +16,8 @@ pub const MAX_UNRESOLVED: usize = 4;
 /// [`Order::apply`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
+    /// A new order held until it is approved ([`Order::awaiting_approval`]). Nothing was sent.
+    WaitingForApproval,
     /// Placed, not yet acknowledged.
     PendingNew,
     Working,
@@ -23,6 +25,36 @@ pub enum Status {
     Filled,
     Cancelled,
     Rejected,
+    /// Closed here without ever being sent: the venue cannot know it.
+    NeverSent,
+}
+
+/// What you decide about an order before the venue has it. It is not an [`OrderEvent`], so
+/// nothing a venue reports can claim it:
+///
+/// ```compile_fail,E0308
+/// fn report(order: &mut orders::Order) {
+///     order.apply(orders::LocalEvent::NeverSent);
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalEvent {
+    /// The waiting order was approved: it is now `PendingNew` and may be sent.
+    Approved,
+    /// The order is certainly unsent and never will be: approval denied or expired, a waiting
+    /// order cancelled, or a placement suppressed before it left. Do not use it when the
+    /// placement may have been sent, or for an unsent modify or cancel of a live order, which
+    /// leaves the order as it is.
+    NeverSent,
+}
+
+impl LocalEvent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::NeverSent => "never_sent",
+        }
+    }
 }
 
 /// One execution.
@@ -80,7 +112,7 @@ impl OrderEvent {
     }
 }
 
-/// What [`Order::apply`] did with an event.
+/// What [`Order::apply`] or [`Order::apply_local`] did with an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Applied {
     /// The order changed.
@@ -124,8 +156,8 @@ pub(crate) struct Totals {
     fills: u64,
 }
 
-/// One order. Built from its place command; changed only by [`Order::apply`]
-/// and, for fills, [`NewExecution::apply`](crate::NewExecution::apply). It holds totals and
+/// One order. Built from its place command; changed only by [`Order::apply`],
+/// [`Order::apply_local`] and, for fills, [`NewExecution::apply`](crate::NewExecution::apply). It holds totals and
 /// fixed-size fields only, so nothing in it grows; the fills and events themselves are for the
 /// caller to record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +189,17 @@ impl Order {
             unresolved: [None; MAX_UNRESOLVED],
             contradictions: 0,
             reject_code: None,
+        }
+    }
+
+    /// An order that must be approved before it is sent. Settle it with
+    /// [`Self::apply_local`]. Only a new order can wait: a modify awaiting approval leaves the
+    /// live order's status as it is, so keep that wait with the command.
+    #[must_use]
+    pub fn awaiting_approval(place: &PlaceOrder) -> Self {
+        Self {
+            status: Status::WaitingForApproval,
+            ..Self::new(place)
         }
     }
 
@@ -249,12 +292,35 @@ impl Order {
     /// | `Modified`          | invalid    | by amount | by amount     | invalid  | invalid   | invalid  |
     ///
     /// "by amount" is `PartiallyFilled` while `filled < quantity`, else `Filled`. A fill after
-    /// a cancel applies (the order stays `Cancelled`). `CommandUnknown`, `CommandConfirmed`
+    /// a cancel applies (the order stays `Cancelled`). A `WaitingForApproval` or `NeverSent`
+    /// order was not sent, so every event above is invalid for it, as is `CommandUnknown`, and
+    /// a fill is refused. `CommandUnknown`, `CommandConfirmed`
     /// and `CommandRefused` keep the unresolved commands and never change the status;
     /// `Modified` and `Cancelled` do not settle any command, since they name none. An unknown
     /// command beyond [`MAX_UNRESOLVED`] gives [`Applied::HoldRequired`].
     pub fn apply(&mut self, event: OrderEvent) -> Applied {
-        match self.step(&event) {
+        let result = self.step(&event);
+        self.record(result)
+    }
+
+    /// Applies a decision taken before the venue has the order. Deterministic, like
+    /// [`Self::apply`].
+    ///
+    /// | decision \\ status | WaitingForApproval | PendingNew | NeverSent | sent and answered |
+    /// |-------------------|--------------------|------------|-----------|-------------------|
+    /// | `Approved`        | PendingNew         | dup        | invalid   | dup               |
+    /// | `NeverSent`       | NeverSent          | NeverSent  | dup       | invalid           |
+    ///
+    /// "sent and answered" is `Working`, `PartiallyFilled`, `Filled`, `Cancelled` or
+    /// `Rejected`. `NeverSent` is also invalid for a `PendingNew` order that holds a command
+    /// with an unknown outcome: something may have reached the venue.
+    pub fn apply_local(&mut self, event: LocalEvent) -> Applied {
+        let result = self.local_step(event);
+        self.record(result)
+    }
+
+    fn record(&mut self, result: Result<Applied, InvalidReason>) -> Applied {
+        match result {
             Ok(applied) => applied,
             Err(reason) => {
                 self.contradictions = self.contradictions.saturating_add(1);
@@ -268,7 +334,10 @@ impl Order {
         if execution.client_order_id != self.client_order_id || execution.side != self.side {
             return Err(InvalidReason::OtherOrder);
         }
-        if self.status == Status::Rejected {
+        if matches!(
+            self.status,
+            Status::WaitingForApproval | Status::Rejected | Status::NeverSent
+        ) {
             return Err(InvalidReason::NotAllowedInStatus {
                 status: self.status,
                 event: "filled",
@@ -302,6 +371,39 @@ impl Order {
         }
     }
 
+    fn local_step(&mut self, event: LocalEvent) -> Result<Applied, InvalidReason> {
+        let status = self.status;
+        let bad = || InvalidReason::NotAllowedInStatus {
+            status,
+            event: event.name(),
+        };
+        match event {
+            LocalEvent::Approved => match status {
+                Status::WaitingForApproval => Ok(self.move_to(Status::PendingNew)),
+                Status::PendingNew
+                | Status::Working
+                | Status::PartiallyFilled
+                | Status::Filled
+                | Status::Cancelled
+                | Status::Rejected => Ok(Applied::Duplicate),
+                Status::NeverSent => Err(bad()),
+            },
+            LocalEvent::NeverSent => match status {
+                Status::WaitingForApproval => Ok(self.move_to(Status::NeverSent)),
+                Status::PendingNew if self.unresolved().next().is_none() => {
+                    Ok(self.move_to(Status::NeverSent))
+                }
+                Status::NeverSent => Ok(Applied::Duplicate),
+                Status::PendingNew
+                | Status::Working
+                | Status::PartiallyFilled
+                | Status::Filled
+                | Status::Cancelled
+                | Status::Rejected => Err(bad()),
+            },
+        }
+    }
+
     fn step(&mut self, event: &OrderEvent) -> Result<Applied, InvalidReason> {
         let status = self.status;
         let bad = || InvalidReason::NotAllowedInStatus {
@@ -314,7 +416,7 @@ impl Order {
                 Status::Working | Status::PartiallyFilled | Status::Filled | Status::Cancelled => {
                     Ok(Applied::Duplicate)
                 }
-                Status::Rejected => Err(bad()),
+                Status::WaitingForApproval | Status::Rejected | Status::NeverSent => Err(bad()),
             },
             OrderEvent::Rejected { code } => match status {
                 Status::PendingNew => {
@@ -322,14 +424,21 @@ impl Order {
                     Ok(self.move_to(Status::Rejected))
                 }
                 Status::Rejected => Ok(Applied::Duplicate),
-                Status::Working | Status::PartiallyFilled | Status::Filled | Status::Cancelled => Err(bad()),
+                Status::WaitingForApproval
+                | Status::Working
+                | Status::PartiallyFilled
+                | Status::Filled
+                | Status::Cancelled
+                | Status::NeverSent => Err(bad()),
             },
             OrderEvent::Cancelled => match status {
                 Status::PendingNew | Status::Working | Status::PartiallyFilled => {
                     Ok(self.move_to(Status::Cancelled))
                 }
                 Status::Cancelled => Ok(Applied::Duplicate),
-                Status::Filled | Status::Rejected => Err(bad()),
+                Status::WaitingForApproval | Status::Filled | Status::Rejected | Status::NeverSent => {
+                    Err(bad())
+                }
             },
             OrderEvent::Modified {
                 quantity,
@@ -344,9 +453,17 @@ impl Order {
                     self.status = self.status_by_amount();
                     Ok(Applied::Changed)
                 }
-                Status::PendingNew | Status::Filled | Status::Cancelled | Status::Rejected => Err(bad()),
+                Status::WaitingForApproval
+                | Status::PendingNew
+                | Status::Filled
+                | Status::Cancelled
+                | Status::Rejected
+                | Status::NeverSent => Err(bad()),
             },
             OrderEvent::CommandUnknown { command_id } => {
+                if matches!(status, Status::WaitingForApproval | Status::NeverSent) {
+                    return Err(bad());
+                }
                 if self.unresolved().any(|held| held == *command_id) {
                     return Ok(Applied::Duplicate);
                 }

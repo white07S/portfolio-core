@@ -694,12 +694,14 @@ enum DataFactDef {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Status", rename_all = "snake_case")]
 enum StatusDef {
+    WaitingForApproval,
     PendingNew,
     Working,
     PartiallyFilled,
     Filled,
     Cancelled,
     Rejected,
+    NeverSent,
 }
 
 #[derive(Serialize, Deserialize)]

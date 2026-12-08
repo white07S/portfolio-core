@@ -36,6 +36,15 @@
 //! failure: record it with [`OrderEvent::CommandUnknown`], then settle it with [`OrderEvent::CommandConfirmed`] or [`OrderEvent::CommandRefused`] from what the venue
 //! reports or from a reconciliation.
 //!
+//! # Local states
+//!
+//! Two things happen to an order before the venue has it. One that needs approval starts with
+//! [`Order::awaiting_approval`] as `WaitingForApproval`. [`LocalEvent`]s, applied with
+//! [`Order::apply_local`], then approve it (`PendingNew`) or close it as `NeverSent`, which also
+//! closes a `PendingNew` order whose placement certainly never left. Cancelling a waiting order
+//! is `NeverSent`; cancelling a live one changes nothing until the venue confirms. This crate
+//! does not know what was sent: apply `NeverSent` only when your delivery record proves it.
+//!
 //! # Fills and duplicates
 //!
 //! An [`ExecutionLedger`] is the one place a repeated execution is detected. Give it each
@@ -134,7 +143,8 @@
 //! - a fill after a cancel applies and the order stays `Cancelled`;
 //! - a fill beyond the quantity is recorded in full, returned as [`Applied::Overfilled`] and
 //!   reported by [`Order::overfill`]; nothing is clamped;
-//! - a fill the order cannot take is refused and changes nothing;
+//! - a fill the order cannot take is refused and changes nothing; that includes any fill for a
+//!   `WaitingForApproval` or `NeverSent` order, which contradicts that nothing was sent;
 //! - an event that contradicts the state changes only the count in
 //!   [`Order::contradictions`]; record the event for reconciliation;
 //! - an order holds at most [`MAX_UNRESOLVED`] commands with an unknown outcome; one more is
@@ -159,6 +169,7 @@ pub use ledger::{
     NewExecution, Scope,
 };
 pub use order::{
-    Applied, Fill, InvalidReason, MAX_UNRESOLVED, Order, OrderEvent, PhaseChangeUnsupported, Status,
+    Applied, Fill, InvalidReason, LocalEvent, MAX_UNRESOLVED, Order, OrderEvent, PhaseChangeUnsupported,
+    Status,
 };
 pub use wire::WireError;

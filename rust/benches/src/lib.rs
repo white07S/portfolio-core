@@ -174,6 +174,42 @@ mod tests {
     }
 
     #[test]
+    fn local_order_states_stay_fixed_size_and_restore_without_allocating() {
+        use contracts::{ClientOrderId, CommandId, OrderSide};
+        use ids::{ExecutionPhase, PhaseId, SessionId};
+        use orders::{LocalEvent, Order, PlaceOrder, Status};
+
+        assert_eq!(size_of::<Status>(), 1);
+        assert_eq!(size_of::<LocalEvent>(), 1);
+        assert!(size_of::<Order>() <= 512);
+        let place = PlaceOrder::new(
+            CommandId::new("command-1").unwrap(),
+            ClientOrderId::new("order-1").unwrap(),
+            OrderSide::Buy,
+            Quantity::from_decimal(Decimal::ONE).unwrap(),
+            None,
+            PhaseId {
+                session: SessionId::new(1),
+                occurrence: 1,
+                phase: ExecutionPhase::Continuous,
+            },
+            1_000,
+        );
+        assert_no_allocations(|| {
+            let committed = Order::awaiting_approval(black_box(&place));
+            let mut working = committed.clone();
+            for decision in [LocalEvent::Approved, LocalEvent::NeverSent] {
+                working.apply_local(black_box(decision));
+            }
+            assert_eq!(black_box(&working).status(), Status::NeverSent);
+            // A refused decision allocates nothing either.
+            working.apply_local(LocalEvent::Approved);
+            working.clone_from(&committed);
+            assert_eq!(black_box(&working), &committed);
+        });
+    }
+
+    #[test]
     fn calendar_lookups_do_not_allocate_after_construction() {
         use clock::Timestamp;
         use ids::{InstrumentId, VenueId};

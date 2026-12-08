@@ -35,7 +35,8 @@ The node is being built. What you can use today are its first building blocks:
 - `contracts`: the event envelope, its version rule and the first events, including the order
   commands and execution events;
 - `orders`: typed order commands, each naming its execution phase and session occurrence, and a
-  deterministic order lifecycle with no I/O;
+  deterministic order lifecycle with no I/O, including the local states of an order that waits
+  for approval or was never sent;
   `ExecutionLedger::copy_from` copies or restores retained executions and recorded time into
   reserved storage without allocating. Construct both ledgers with the same capacity and
   retention horizon; journal replay uses the separate, allocating `restore` method;
