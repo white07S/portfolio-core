@@ -16,6 +16,17 @@ no stable API: a minor version may change any public item, and the entry says ho
   `inbox::admit` now parks an envelope whose source differs from the delivery's. With the
   bridge on PostgreSQL, also grant SELECT, INSERT and UPDATE(`alerted_at`) on `inbox_poison`;
   no schema change.
+- `orders`: the execution ledger hashes with a fixed seed, so one build does the same work for
+  the same executions on every run, and `copy_from` copies the table without hashing any key.
+  Execution ids can now be chosen to collide; a lookup then compares at most the ledger's
+  capacity in keys. A new instruction ceiling bounds the cost of a full ledger of 32 colliding
+  ids. The three whole-turn instruction ceilings are now the measured count plus 5%. No migration: behaviour and API are unchanged.
+- `timers`: expected-bar calendars. `Calendar::with_bars` takes bar schedules tied to a session
+  stream and checks them; `BarSchedule` gives the previous and next expected bar and, for a grace
+  you pass in, the last bar that is due and the next to fall due. New types `BarIntervals`,
+  `BarScheduleId` and `BarSchedule`. **Migration:** `CalendarError` has four new variants
+  (`DuplicateBarSchedule`, `EmptyBar`, `UnorderedBar`, `BarOutsideSession`), and the message of
+  `UnknownSession` changed. `Calendar::new` is unchanged.
 
 - Decision-turn checks now cover whole turns: zero allocations for applied and failed turns,
   instruction ceilings for an applied turn, a rolled-back turn and, separately, the state copy,

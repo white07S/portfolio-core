@@ -96,10 +96,9 @@ the applied turn, the rolled-back turn and, separately, one copy of the same sta
 63 ledger entries and lots and 64 armed timers. A turn copies the state once, a failed turn twice.
 The counts are for these test engines and sizes, not for your engines.
 
-The execution ledger's hash map is seeded randomly, so the three turn counts differ between runs
-of one binary, by up to about 10% above their mean in 40 local runs. Their ceilings are therefore
-the measured count plus 25%. Until [#99](https://github.com/white07S/portfolio-core/issues/99)
-removes the random seed, these three counts do not catch a regression smaller than a quarter.
+`rust/benches/collisions.rs` counts the execution ledger's worst case: 32 entries whose ids all
+collide, one lookup that finds, one that does not, and a recording that drops an aged entry. Its
+ids are the ones the ledger's unit test uses.
 
 `turn.rs` is compiled into the benchmarks and tests, not into the `decision-checks` library.
 Generic functions are compiled in the crate that calls them, so a new caller in the library can
@@ -132,7 +131,7 @@ as part of `cargo test --workspace`; `decision-rules` does not repeat those test
    steps unchanged. Investigate any increase before accepting it.
 3. From that hosted run's log, record the Valgrind version, runner image/version (in **Set up
    job**), run URL and observed counts in `baseline.rs`. Set each ceiling to the count plus 5%
-   (rounded up), or plus 25% for the three turn workloads. Explain any increase in the PR; never
+   (rounded up). Explain any increase in the PR; never
    refresh the baseline automatically.
 4. Restore the normal instruction step with no override, commit the baseline with the
    code/toolchain change, and require a successful hosted gate on the final revision. A green

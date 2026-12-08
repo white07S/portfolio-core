@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, DefaultHasher};
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -53,6 +54,10 @@ pub struct Execution {
 }
 
 type Key = (Scope, ExecutionId);
+
+/// [`DefaultHasher::new`] keys SipHash with zeros in every process, so one build does the same
+/// work for the same executions on every run. Rust may change the algorithm between releases.
+type FixedSeed = BuildHasherDefault<DefaultHasher>;
 
 /// A capacity or horizon the ledger cannot work with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -203,12 +208,20 @@ impl NewExecution<'_> {
 /// dropping executions allocate nothing, except reporting a conflict. [`Self::copy_from`]
 /// restores a state bank without allocating; [`Self::restore`] rebuilds from journal records
 /// outside a decision turn and allocates temporary storage.
+///
+/// The hash seed is fixed, so whoever chooses execution ids can choose ones that collide. The
+/// ledger never holds more than `capacity` entries, and an entry leaves once it is older than
+/// the horizon. A lookup or a recording therefore compares at most `capacity` keys however the
+/// ids were chosen, and [`Self::copy_from`] hashes and compares none. What that costs is bounded
+/// by an instruction ceiling in this repository (`rust/benches/collisions.rs`): a full ledger of
+/// 32 colliding ids, one lookup that finds, one that does not, and a recording that drops an aged
+/// entry. Choose a capacity whose worst case you can afford.
 #[derive(Debug)]
 pub struct ExecutionLedger {
     capacity: NonZeroUsize,
     horizon: Duration,
     now: Timestamp,
-    entries: HashMap<Key, Execution>,
+    entries: HashMap<Key, Execution, FixedSeed>,
     /// The same keys as `entries`, oldest execution on top.
     by_time: BinaryHeap<Reverse<(Timestamp, Key)>>,
 }
@@ -252,7 +265,7 @@ impl ExecutionLedger {
             .get()
             .checked_mul(2)
             .ok_or(InvalidLedger::CapacityTooLarge)?;
-        let mut entries = HashMap::new();
+        let mut entries = HashMap::default();
         entries
             .try_reserve(slots)
             .map_err(|_| InvalidLedger::CapacityTooLarge)?;
@@ -283,11 +296,10 @@ impl ExecutionLedger {
     pub fn copy_from(&mut self, source: &Self) {
         assert_eq!(self.capacity, source.capacity, "ledger capacities differ");
         assert_eq!(self.horizon, source.horizon, "ledger retention horizons differ");
-        self.entries.clear();
-        self.by_time.clear();
-        for execution in source.entries.values() {
-            self.insert(execution.clone());
-        }
+        // Equal capacities give equal table sizes, so both reuse their storage. The map is
+        // copied slot by slot: inserting again would cost the square of colliding keys.
+        self.entries.clone_from(&source.entries);
+        self.by_time.clone_from(&source.by_time);
         self.now = source.now;
     }
 
@@ -381,7 +393,14 @@ impl ExecutionLedger {
 }
 
 #[cfg(test)]
+#[path = "../tests/collisions/mod.rs"]
+mod collisions;
+
+#[cfg(test)]
 mod tests {
+    use std::hash::BuildHasher;
+
+    use super::collisions::{CAPACITY, colliding_ids, execution};
     use super::*;
 
     #[test]
@@ -391,5 +410,55 @@ mod tests {
         copy::<Key>();
         assert_eq!(size_of::<Scope>(), 66);
         assert_eq!(size_of::<Key>(), 131);
+    }
+
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_unix_millis(seconds.saturating_mul(1_000))
+    }
+
+    fn record(ledger: &mut ExecutionLedger, execution: Execution, now: Timestamp) {
+        let Ok(Admission::New(new)) = ledger.admit(execution, now) else {
+            panic!("a new execution");
+        };
+        new.ledger.insert(new.execution);
+    }
+
+    #[test]
+    fn a_full_ledger_of_colliding_ids_behaves_as_any_other() {
+        let new = || ExecutionLedger::new(CAPACITY, Duration::from_secs(10)).unwrap();
+        let (mut ledger, mut copy) = (new(), new());
+        let ids = colliding_ids(2 * CAPACITY + 1);
+        let table = ledger.entries.capacity();
+        // Fill, age everything out and fill again, so dropped slots are reused too.
+        for (round, ids) in ids.chunks_exact(CAPACITY).enumerate() {
+            let now = at(i64::try_from(round).unwrap().saturating_mul(20));
+            for id in ids {
+                record(&mut ledger, execution(*id, now), now);
+            }
+            assert_eq!(ledger.len(), CAPACITY);
+            let extra = execution(*ids.last().unwrap(), now);
+            assert!(matches!(ledger.admit(extra, now), Ok(Admission::Duplicate)));
+            let one_more = execution(ExecutionId::new("one-more").unwrap(), now);
+            assert!(matches!(ledger.admit(one_more, now), Err(LedgerError::Full)));
+
+            copy.copy_from(&ledger);
+            assert_eq!(copy, ledger);
+            assert!(ids.iter().all(|id| {
+                let held = execution(*id, now);
+                copy.get(&held.scope, id) == Some(&held)
+            }));
+        }
+        assert_eq!(ledger.entries.capacity(), table, "the table never grew");
+    }
+
+    /// `colliding_ids` hashes with this seed, so this also keeps its ids colliding.
+    #[test]
+    fn every_ledger_hashes_a_key_the_same_way() {
+        let ledger = ExecutionLedger::new(1, Duration::from_secs(1)).unwrap();
+        let key = (super::collisions::scope(), ExecutionId::new("exec-1").unwrap());
+        assert_eq!(
+            ledger.entries.hasher().hash_one(key),
+            BuildHasherDefault::<DefaultHasher>::default().hash_one(key)
+        );
     }
 }

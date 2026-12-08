@@ -4,11 +4,14 @@ use gungraun::{
 
 #[path = "../baseline.rs"]
 mod baseline;
+#[path = "../collisions.rs"]
+mod collisions;
 #[path = "../turn.rs"]
 mod turn;
 #[path = "../valgrind.rs"]
 mod valgrind;
 
+use collisions::FullLedger;
 use turn::Turns;
 
 fn gate_counts() -> Result<bool, String> {
@@ -89,8 +92,16 @@ fn state_copy(mut turns: Turns) -> Turns {
     turns
 }
 
+#[library_benchmark]
+#[bench::colliding(args = (), setup = FullLedger::colliding, config = limit(baseline::COLLIDING_LEDGER))]
+fn full_ledger(mut full: FullLedger) -> FullLedger {
+    full.lookups_and_recording();
+    full
+}
+
 library_benchmark_group!(
     name = operations;
-    benchmarks = fixed_arithmetic, id_construction, id_comparison, turn_applied, turn_failed, state_copy
+    benchmarks = fixed_arithmetic, id_construction, id_comparison, turn_applied, turn_failed, state_copy,
+        full_ledger
 );
 main!(library_benchmark_groups = operations);

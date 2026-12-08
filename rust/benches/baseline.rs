@@ -11,9 +11,14 @@ pub(crate) const ID_COMPARISON: u64 = 9936; // measured: 9462
 // With the turn workloads in the same benchmark binary, the three counts above are unchanged:
 // https://github.com/white07S/portfolio-core/actions/runs/48099951601 (id_comparison: 9462,
 // the same as without them: https://github.com/white07S/portfolio-core/actions/runs/48095730451).
-// Whole turns, measured on the same runner image and Valgrind:
-// https://github.com/white07S/portfolio-core/actions/runs/48097076169
-// The ledger's randomly seeded hash map moves these counts between runs: plus 25%, rounded up.
-pub(crate) const TURN_APPLIED: u64 = 249_390; // measured: 199_512
-pub(crate) const TURN_FAILED: u64 = 490_298; // measured: 392_238
-pub(crate) const STATE_COPY: u64 = 240_782; // measured: 192_625
+// Whole turns, measured on the same runner image and Valgrind, equal in three runs:
+// https://github.com/white07S/portfolio-core/actions/runs/48110480406
+pub(crate) const TURN_APPLIED: u64 = 27_265; // measured: 25_966
+pub(crate) const TURN_FAILED: u64 = 43_727; // measured: 41_644
+pub(crate) const STATE_COPY: u64 = 17_042; // measured: 16_230
+// A full ledger of 32 colliding ids: two lookups and a recording. The same on a ledger of 32
+// ordinary ids counts 12_055, so the worst case costs about ten times as much. Both were measured
+// in https://github.com/white07S/portfolio-core/actions/runs/48124836214; the colliding count
+// below is from the binary without the ordinary case:
+// https://github.com/white07S/portfolio-core/actions/runs/48125879926
+pub(crate) const COLLIDING_LEDGER: u64 = 132_561; // measured: 126_248
