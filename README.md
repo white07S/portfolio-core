@@ -41,7 +41,7 @@ The node is being built. What you can use today are its first building blocks:
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
 - `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
-  bounded reads ([API and migrations](rust/crates/journal-postgres/README.md));
+  bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));
 - `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
   sequencing and poison parking hooks ([API and examples](rust/crates/inbox/README.md));
 - `outbox`: events written with your state and relayed to a broker afterwards
@@ -250,7 +250,7 @@ each individual record has a fixed 16 KiB ceiling. There are no defaults. The in
 implement the crate's [storage port](rust/crates/journal/README.md#storage-port).
 
 **journal-postgres** takes an owned PostgreSQL session, a journal codec and the immutable
-manifest. Apply the inbox and journal migrations before opening; configure database connection
+manifest. Apply the inbox, journal and snapshot migrations before opening; configure database connection
 options in your application. Delivery obligations are disabled in this slice
 ([usage and runtime grants](rust/crates/journal-postgres/README.md)).
 

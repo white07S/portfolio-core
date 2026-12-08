@@ -1,15 +1,19 @@
 # journal-postgres
 
-PostgreSQL implementation of `journal::Journal`: durable manifest creation, atomic append with
-inbox receipts, identical retry detection, redelivery results, and bounded reads of whole turns.
-Snapshots and delivery projection are separate implementation slices. Nonempty delivery
+PostgreSQL implementation of `journal::Journal` and `journal::Snapshots`: durable manifests,
+atomic append with inbox receipts, identical retry detection, redelivery results, and bounded
+reads of whole turns.
+Snapshot publication is atomic and retains earlier snapshots for recovery. Nonempty delivery
 obligations are rejected; this crate neither publishes nor inserts outbox rows.
 
 ## Open and append
 
 Apply `inbox::MIGRATION` and then `journal_postgres::MIGRATION`, each atomically through your
-migration runner. These are additive tables; there is no existing journal data to migrate.
-The adapter checks database schema version 1 at open and refuses any other version.
+migration runner, followed by `journal_postgres::SNAPSHOT_MIGRATION`. Existing installations
+apply only the new snapshot migration. It adds `journal_snapshot` without rewriting existing
+turns, manifests or receipts and advances the database schema to version 2. Stop the previous
+adapter before migrating: version-1 binaries refuse the upgraded schema, and this adapter
+refuses version 1. Grant the runtime role SELECT and INSERT on `journal_snapshot`.
 
 Supply an owned `sqlx::PgConnection`, a `journal::Codec` with validated limits, and the immutable
 manifest to `PostgresJournal::open`. The connection must remain on one PostgreSQL session
@@ -72,20 +76,59 @@ frame capacity. They validate journal framing, stream/manifest and contiguous se
 gaps, corrupt framing and unknown versions stop recovery. The caller decodes the domain payload
 with its strict DTO schema. Historical rows and receipts must never be edited or pruned.
 
+## Snapshots
+
+`Snapshots::store_snapshot` publishes a complete `Snapshot<S>` at a committed turn end in the
+same stream and immutable manifest. The bounded document contains the format/state versions,
+identities, position and state together; one synchronous transaction inserts it. It shares the
+journal's exclusive writer and stream row lock. An identical retry of the latest publication is
+accepted; an older position or different document at the same position is `SnapshotConflict`.
+Pre-commit failures leave earlier snapshots usable. A commit error or cancellation during commit
+has an unknown outcome: reopen as needed and retry the identical snapshot or read to resolve it.
+
+`Snapshots::latest_snapshot` copies the newest valid document into the caller's buffer and
+returns its position and length. It validates the versioned envelope, stream/manifest identities,
+size and committed boundary. Invalid documents are skipped in descending position order, one
+bounded document at a time; all-invalid or absent snapshots return `None` for replay from genesis.
+A small caller buffer returns `BufferTooSmall` without falling back to an older snapshot.
+Database errors are errors, never treated as missing snapshots.
+
+The adapter cannot validate a caller's domain-specific state schema. Before installing state,
+use `Codec::decode_snapshot::<YourState>` and your domain restore validation. If that rejects
+the state, replay from the immutable manifest; never install partially decoded state.
+
+```rust,no_run
+use journal::{Codec, Snapshot, Snapshots, StoreError};
+use journal_postgres::PostgresJournal;
+
+async fn restore_counter(store: &mut PostgresJournal, codec: Codec)
+    -> Result<Option<Snapshot<u64>>, StoreError>
+{
+    let mut bytes = vec![0; codec.limits().snapshot_bytes()];
+    let Some(stored) = store.latest_snapshot(&mut bytes).await? else { return Ok(None); };
+    Ok(Some(codec.decode_snapshot(&bytes[..stored.len])?))
+}
+```
+
+All published snapshots and journal history are retained. Snapshots authorize no deletion of
+turns, receipts, pending delivery or audit history. There is no compaction or retention setting.
+The existing `Limits::snapshot_bytes` is the required maximum document size; no new limits or
+connection settings are introduced.
+
 ## Database roles
 
 Use separate migration and runtime roles. The runtime must be a non-owner, non-superuser without
-BYPASSRLS. Grant SELECT on journal tables, INSERT on `journal_stream`/`journal_turn`,
+BYPASSRLS. Grant SELECT on journal tables, INSERT on `journal_stream`/`journal_turn`/`journal_snapshot`,
 UPDATE(`committed_end`) on `journal_stream`, and USAGE on `journal_stream_writer_key_seq`.
 Grant SELECT/INSERT on `inbox_receipt` as the inbox migration documents. No UPDATE/DELETE on
-turns, manifests or receipts. The adapter sets transaction-local RLS markers; these guard
+turns, manifests, snapshots or receipts. The adapter sets transaction-local RLS markers; these guard
 accidental access and are not authorization. Migrate into a trusted schema and configure the
 connection's search path to it. Do not mix independent consuming services in one inbox key space.
 
 ## Tests
 
-The shared journal append/read contract runs against memory and this adapter. Database tests are
-ignored by default, like the outbox integration tests. Point at a disposable PostgreSQL database
+The shared journal append/read/snapshot contracts run against memory and this adapter. Database
+tests are ignored by default, like the outbox integration tests. Point at a disposable PostgreSQL database
 using a role that can create schemas and test roles, then run:
 
 ```sh
@@ -93,6 +136,8 @@ JOURNAL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres \
   cargo test -p journal-postgres --locked -- --ignored --test-threads=1
 ```
 
-Tests create isolated schemas, apply both migrations, and exercise a restricted runtime role.
+Tests create isolated schemas, apply the migrations, and exercise a restricted runtime role.
 They cover reopen, competing writers, receipt retry/redelivery/conflict, rollback, cancellation
-after receipt insertion, and lost-result recovery. They do not prove physical power-loss durability or storage hardware behavior.
+after receipt insertion, lost-result recovery, snapshot atomicity, invalid-snapshot fallback,
+failed snapshot writes and upgrade from schema version 1. They do not prove physical power-loss durability or storage
+hardware behavior.

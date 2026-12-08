@@ -3,6 +3,7 @@
 mod append;
 mod read;
 mod receipt;
+mod snapshot;
 
 pub use receipt::{InputReceipt, source_key};
 
@@ -15,6 +16,9 @@ use sqlx::{Connection, PgConnection, Row};
 /// Apply atomically after `inbox::MIGRATION`, using your migration runner.
 pub const MIGRATION: &str = include_str!("../migrations/0001_journal.sql");
 
+/// Apply once, atomically after [`MIGRATION`], before opening this adapter.
+pub const SNAPSHOT_MIGRATION: &str = include_str!("../migrations/0002_snapshots.sql");
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -25,7 +29,7 @@ pub enum Error {
     WriterBusy,
     #[error("PostgreSQL requires fsync and full_page_writes enabled")]
     UnsafeDurability,
-    #[error("unsupported journal database schema; expected version 1")]
+    #[error("unsupported journal database schema; expected version 2")]
     SchemaVersion,
     #[error("stored journal framing or metadata is inconsistent")]
     Corrupt,
@@ -70,7 +74,7 @@ impl PostgresJournal {
         let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM journal_schema")
             .fetch_all(&mut connection)
             .await?;
-        if versions != [1] {
+        if versions != [2] {
             return Err(Error::SchemaVersion);
         }
         let durable: bool = sqlx::query_scalar(

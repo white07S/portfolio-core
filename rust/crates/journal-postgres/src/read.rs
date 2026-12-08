@@ -19,16 +19,7 @@ impl PostgresJournal {
                     .await?;
             let committed_end = position(end)?;
             if after != RecordSeq::BEFORE_FIRST {
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM journal_turn WHERE stream_id = $1 AND end_seq = $2)",
-                )
-                .bind(self.stream.bytes().as_slice())
-                .bind(sql_position(after)?)
-                .fetch_one(&mut *tx)
-                .await?;
-                if !exists || after > committed_end {
-                    return Err(StoreError::NotATurnEnd.into());
-                }
+                require_turn_end(&mut tx, self.stream, after, committed_end).await?;
             }
             let mut cursor = after;
             let mut used = 0_usize;
@@ -91,4 +82,24 @@ impl PostgresJournal {
         tx.rollback().await?;
         result
     }
+}
+
+// Shared by page reads and snapshot publication: positions name complete committed turns.
+pub(crate) async fn require_turn_end(
+    connection: &mut sqlx::PgConnection,
+    stream: journal::StreamId,
+    at: RecordSeq,
+    committed_end: RecordSeq,
+) -> Result<(), Error> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM journal_turn WHERE stream_id = $1 AND end_seq = $2)",
+    )
+    .bind(stream.bytes().as_slice())
+    .bind(sql_position(at)?)
+    .fetch_one(connection)
+    .await?;
+    if !exists || at > committed_end {
+        return Err(StoreError::NotATurnEnd.into());
+    }
+    Ok(())
 }

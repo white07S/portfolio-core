@@ -110,8 +110,9 @@ the expected end and compare, or repeat the identical call. Every other error wr
 
 **Read** fills the caller's buffers with the canonical documents of whole committed turns after
 a turn end, and reports the committed end. Decode each with `Codec::decode_turn`.
-**Snapshots** are published atomically at a committed turn end; an older one, or another at the
-same position, is refused and a failure keeps the previous one.
+**Snapshots** are published atomically at a committed turn end; an older one, or a different document at the
+same position, is refused. An identical latest retry succeeds; a failure keeps the previous one.
+Decode returned bytes with the typed snapshot codec and validate domain state before use.
 **Deliveries** keeps progress per destination. Settling is repeatable; a suppression names a
 committed turn later than the record. The store cannot tell what that turn decided.
 
@@ -125,10 +126,10 @@ and ordered obligations before any receipt checks. Store implementations must pr
 precedence: an earlier conflicting receipt must not hide a later framing gap.
 
 The `test-support` feature is disabled by default and is for tests of store implementations
-only. Enable it as a dev-dependency to use `test_support::append_and_read` and
-`test_support::framing_before_receipts`. Both suites run against `MemoryStore` and
-`journal-postgres`; the latter callback lets adapters attach original transport receipts.
-The remaining memory, snapshot and delivery checks are in `tests/contract/mod.rs`.
+only. Enable it as a dev-dependency to use `test_support::append_and_read`,
+`test_support::snapshots` and `test_support::framing_before_receipts`. These suites run against
+`MemoryStore` and `journal-postgres`; the latter callback lets adapters attach original transport receipts.
+The remaining memory and delivery checks are in `tests/contract/mod.rs`.
 
 ## Codec contract and limits
 

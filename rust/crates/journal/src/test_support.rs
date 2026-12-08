@@ -1,5 +1,5 @@
-//! Shared append/read contract and fixtures for journal implementations. Requires an empty
-//! store for `manifest()`. Delivery and snapshot contracts remain separate.
+//! Shared append/read/snapshot contracts and fixtures for journal implementations. Requires an empty
+//! store for `manifest()`. Delivery contracts remain separate.
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -201,4 +201,36 @@ where
         ),
         "with valid framing, the same receipt conflict must be reported"
     );
+}
+
+/// Snapshot publication, retry and conflict contract for an empty store.
+pub async fn snapshots(mut store: impl Journal + Snapshots) {
+    let mut out = vec![0; 4096];
+    assert_eq!(store.latest_snapshot(&mut out).await.unwrap(), None);
+    let turns = [turn(1, None, "a", "b"), turn(3, None, "c", "d")];
+    append(&mut store, 0, &turns, &[]).await.unwrap();
+    let snapshot = |at, state: u32| Snapshot::new(STREAM, MANIFEST, seq(at), state).unwrap();
+
+    for at in [1, 3, 6] {
+        assert!(matches!(
+            store.store_snapshot(&snapshot(at, 0)).await,
+            Err(StoreError::NotATurnEnd)
+        ));
+    }
+    let other = Snapshot::new(StreamId::new([9; 16]), MANIFEST, seq(2), 0).unwrap();
+    assert!(matches!(
+        store.store_snapshot(&other).await,
+        Err(StoreError::WrongStream)
+    ));
+    store.store_snapshot(&snapshot(4, 40)).await.unwrap();
+    store.store_snapshot(&snapshot(4, 40)).await.unwrap();
+    for refused in [snapshot(4, 41), snapshot(2, 20)] {
+        assert!(matches!(
+            store.store_snapshot(&refused).await,
+            Err(StoreError::SnapshotConflict)
+        ));
+    }
+    let latest = store.latest_snapshot(&mut out).await.unwrap().unwrap();
+    let decoded: Snapshot<u32> = codec().decode_snapshot(&out[..latest.len]).unwrap();
+    assert_eq!((latest.at, decoded), (seq(4), snapshot(4, 40)));
 }

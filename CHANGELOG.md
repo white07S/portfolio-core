@@ -13,6 +13,13 @@ no stable API: a minor version may change any public item, and the entry says ho
   no existing API or format changes; replay state comparison requires logical `PartialEq`
   on partition snapshot data. Automatic lifecycle recovery remains separate.
 
+- `journal-postgres`: atomic durable snapshot publication through `journal::Snapshots`, identical
+  retries, and recovery from invalid snapshots using retained earlier publications. Snapshots
+  never prune journal history. **Migration:** stop the old adapter, apply the new
+  `journal_postgres::SNAPSHOT_MIGRATION` after the original migration and grant SELECT/INSERT
+  on `journal_snapshot`. This advances the schema to version 2 without rewriting existing data;
+  the old adapter refuses version 2 and the new adapter refuses unmigrated databases.
+- `journal`: shared `test_support::snapshots` contract used by memory and PostgreSQL stores.
 - `node-runtime` (new): the commit runner. `Runner` runs one pending turn at a time from a bounded
   ingress queue with reserved gap and lifecycle slots, installs state and releases outputs only
   after the journal commit, resolves a lost commit reply by reading the journal, and installs
