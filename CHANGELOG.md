@@ -10,6 +10,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   snapshots, with checked journal positions, strict decoding and bounded buffer encoding.
   Typed durable payloads reuse existing base values; the crate performs no I/O. No migration:
   this is the first journal format; unknown versions require an explicit future migration.
+- `orders`: `ExecutionLedger::copy_from` copies or restores all retained executions and the
+  recorded time into another ledger's reserved storage without allocating, including at full
+  capacity. Both ledgers must have the same capacity and retention horizon; a mismatch panics
+  before changing state. No migration: this is an additive API; journal `restore` is unchanged.
 - `portfolio`: a `Book` has fixed limits on positions, open lots per position and cash
   currencies, reserves their memory when built, refuses a fill that does not fit
   (`ApplyError::CapacityReached`) without changing anything, and copies into another book with

@@ -196,10 +196,13 @@ impl NewExecution<'_> {
 /// An entry is dropped only once it was executed longer ago than the horizon, and a fill that
 /// old is refused, so a dropped entry cannot be counted again. Choose a horizon at least as
 /// long as the venue can resend an execution. This type reads no clock: `now` is an argument,
-/// and the latest one seen is kept, so time never moves backwards here.
+/// and the latest one seen is kept, so admission never moves time backwards. A state-bank
+/// reset with [`Self::copy_from`] also restores the recorded time.
 ///
 /// The memory for `capacity` entries is reserved when it is built, so admitting, recording and
-/// dropping executions allocate nothing.
+/// dropping executions allocate nothing, except reporting a conflict. [`Self::copy_from`]
+/// restores a state bank without allocating; [`Self::restore`] rebuilds from journal records
+/// outside a decision turn and allocates temporary storage.
 #[derive(Debug)]
 pub struct ExecutionLedger {
     capacity: NonZeroUsize,
@@ -266,9 +269,33 @@ impl ExecutionLedger {
         })
     }
 
+    /// Replace all decision state with `source`, reusing this ledger's reserved storage.
+    ///
+    /// Both ledgers must have the same configured capacity and retention horizon. Copies all
+    /// retained executions and the latest observed time, including moving time backwards when
+    /// rolling back a failed turn. Does not read a clock, expire entries, apply fills, allocate
+    /// or deallocate. Work is bounded by the configured capacity.
+    ///
+    /// # Panics
+    ///
+    /// Panics before changing anything if the capacity or horizon differs. A changed
+    /// configuration requires an explicit migration, not a state-bank reset.
+    pub fn copy_from(&mut self, source: &Self) {
+        assert_eq!(self.capacity, source.capacity, "ledger capacities differ");
+        assert_eq!(self.horizon, source.horizon, "ledger retention horizons differ");
+        self.entries.clear();
+        self.by_time.clear();
+        for execution in source.entries.values() {
+            self.insert(execution.clone());
+        }
+        self.now = source.now;
+    }
+
     /// Refills a new ledger after a restart from executions that were applied before, in
     /// any order. It takes the caller's journal at its word, so give it nothing else. Those older than the horizon at `now` are left out and repeats are ignored.
     /// It applies nothing to an order or a book.
+    /// Allocates a temporary ledger so a failure leaves this one unchanged. For allocation-free
+    /// restoration from another state bank, use [`Self::copy_from`].
     ///
     /// Fails with [`LedgerError::Conflict`] if two of them share a key but differ, and with
     /// [`LedgerError::Full`] if those within the horizon exceed the capacity.
