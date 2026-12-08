@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `timers` (new): a bounded min-heap of one-shot timers ordered by deadline, id and generation,
+  with deadline checks, cancellation, suspension of a failed firing and allocation-free copying
+  between state banks. It reads no clock: the caller passes the time. No migration: this is a
+  new crate.
 - `cache` (new): generic committed/working state banks, bounded copy/restore contracts and
   borrowed partition read/write handles. Banks isolate pending changes until an explicit commit
   and restore all working state on reset. No migration: this is a new crate.

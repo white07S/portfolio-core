@@ -77,6 +77,7 @@ pub fn id_comparison() -> Result<(), ids::InvalidId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     /// Counts total allocations, including allocations freed before the closure returns.
     fn assert_no_allocations(work: impl FnOnce()) {
@@ -110,6 +111,49 @@ mod tests {
     #[should_panic(expected = "decision operation allocated")]
     fn allocation_guard_detects_even_a_freed_allocation() {
         assert_no_allocations(|| drop(black_box(vec![black_box(1_u8); 32])));
+    }
+
+    #[test]
+    fn timers_do_not_allocate_after_construction_at_full_capacity() {
+        use clock::Timestamp;
+        use timers::{TimerError, TimerId, Timers};
+
+        const CAPACITY: u64 = 32;
+        let at = Timestamp::from_unix_nanos;
+        let mut committed = Timers::try_new(32).unwrap();
+        let mut working = Timers::try_new(32).unwrap();
+        assert_no_allocations(|| {
+            for round in 0..100_i64 {
+                let now = at(round * 10);
+                let due = at(round * 10 + 1);
+                working.copy_from(&committed);
+                for id in 0..CAPACITY {
+                    working.schedule(TimerId::new(id), due, now).unwrap();
+                }
+                assert_eq!(
+                    working.schedule(TimerId::new(CAPACITY), due, now),
+                    Err(TimerError::CapacityReached)
+                );
+                // Replacing, cancelling and suspending work while every slot is taken.
+                working
+                    .schedule_after(TimerId::new(0), Duration::from_nanos(1), now)
+                    .unwrap();
+                working.cancel(TimerId::new(1)).unwrap();
+                working.schedule(TimerId::new(1), due, now).unwrap();
+                let failed = working.next_due(due).unwrap();
+                working.suspend(failed).unwrap();
+                working.rearm(failed.timer_id, due, now).unwrap();
+                working.suspend(working.next_due(due).unwrap()).unwrap();
+                committed.copy_from(&working);
+                while let Some(fired) = committed.next_due(due) {
+                    committed.consume(fired, due).unwrap();
+                }
+                assert_eq!(black_box(committed.len()), 1);
+                let left = committed.iter().next().unwrap().timer.timer_id;
+                committed.rearm(left, due, now).unwrap();
+                committed.cancel(left).unwrap();
+            }
+        });
     }
 
     #[test]
