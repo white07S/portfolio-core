@@ -19,7 +19,7 @@ mod wiring;
 use cache::{Read, Write};
 use clock::Timestamp;
 use engines::{controls, execution, risk, strategy};
-use journal::{RecordSeq, TurnId};
+use journal::{Disposition, RecordSeq, TurnId};
 use market_data::SourceTag;
 use node::{
     Code, CommandResult, ControlsEmitter, ControlsViews, DataEmitter, DataFact, DataViews, Engine, Engines,
@@ -256,6 +256,10 @@ impl Engines<Test> for Scripted {
         Ok(())
     }
 
+    fn fault_hold(&mut self, _: &ReceivedInput, _: HoldRequest, _: Write<'_, engines::Counter>) {
+        self.trace.push("fault_hold");
+    }
+
     fn permit(
         &mut self,
         _: &ReceivedInput,
@@ -341,7 +345,7 @@ fn labels(outputs: &[node::OutputEnvelope<execution::Command>]) -> Vec<(&'static
 fn run(script: Script) -> (Vec<&'static str>, Vec<(&'static str, u32)>) {
     let mut node = node(32, 16);
     let mut engines = Scripted::new(script);
-    let outputs = labels(node.step(&received(), &mut engines).unwrap().outputs());
+    let outputs = labels(node.step(&received(), &mut engines).outputs());
     (engines.trace, outputs)
 }
 
@@ -482,9 +486,9 @@ fn data_count(node: &Node<Test>) -> u32 {
 fn only_a_committed_candidate_changes_the_state() {
     let mut node = node(32, 16);
     let mut engines = Scripted::new(Script::default());
-    let _ = node.step(&received(), &mut engines).unwrap();
+    let _ = node.step(&received(), &mut engines);
     assert_eq!(data_count(&node), 0);
-    node.step(&received(), &mut engines).unwrap().commit();
+    node.step(&received(), &mut engines).commit();
     assert_eq!(data_count(&node), 1);
 }
 
@@ -502,8 +506,12 @@ fn exhausted_capacity_abandons_the_turn() {
     for (messages, outputs, script) in [(4, 16, orders), (8, 16, flood), (32, 2, orders)] {
         let mut node = node(messages, outputs);
         let mut engines = Scripted::new(script);
-        let error = node.step(&received(), &mut engines).err().unwrap();
-        assert_eq!(error.code, Code::CapacityReached);
+        let candidate = node.step(&received(), &mut engines);
+        assert_eq!(candidate.disposition(), Disposition::NotApplied);
+        assert_eq!(candidate.fault().unwrap().code, Code::CapacityReached);
+        let labels = labels(candidate.outputs());
+        assert_eq!(labels, [("notice", 0), ("hold", 0), ("fact", 0)]);
+        candidate.commit();
         assert_eq!(data_count(&node), 0);
     }
 }
@@ -522,7 +530,7 @@ fn a_turn_allocates_nothing_after_construction() {
         for _ in 0..100 {
             engines.trace.clear();
             engines.held = false;
-            node.step(&received, &mut engines).unwrap().commit();
+            node.step(&received, &mut engines).commit();
         }
     });
     assert_eq!(allocated.count_total, 0);

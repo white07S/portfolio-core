@@ -50,6 +50,9 @@ pub enum Engine {
     Controls,
     Execution,
     Portfolio,
+    /// Not an engine: the node itself, as the source of its fault notice and fault hold. It
+    /// cannot subscribe.
+    Kernel,
 }
 
 /// An authenticated principal, mapped to a tag at the port.

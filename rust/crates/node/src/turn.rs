@@ -1,4 +1,5 @@
-//! The ordinary turn: one input, its synchronous consequences and the two controls barriers.
+//! One turn: an input, its synchronous consequences and the two controls barriers, or the
+//! reserved fault path when that fails.
 
 #![expect(
     clippy::result_large_err,
@@ -8,15 +9,19 @@
 use bus::{InvalidCapacity, QueueFull};
 use cache::{Banks, Read, Write};
 use ids::CommandId;
+use journal::Disposition;
 
 use crate::subscriptions::Frozen;
 use crate::{
     Chain, Code, CommandResult, ControlsEmitter, ControlsViews, Correlation, DataEmitter, DataFact,
-    DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, Mailbox, Message,
-    NodeState, Output, OutputEnvelope, Partitions, PortfolioEmitter, PortfolioViews, ReceivedInput,
-    RiskEmitter, RiskViews, Scope, StateConfig, StateError, StrategyEmitter, StrategyViews, Subscriptions,
-    Tag, TurnError, ValidatorsEmitter, Views,
+    DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, HoldChange, HoldRequest, Input, Mailbox,
+    Message, NodeState, Notice, Output, OutputEnvelope, Partitions, PortfolioEmitter, PortfolioViews, Reason,
+    ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope, Severity, StateConfig, StateError,
+    StrategyEmitter, StrategyViews, Subscriptions, Tag, TradingState, TurnError, ValidatorsEmitter, Views,
 };
+
+/// The outputs reserved for a failed turn: the fault, the hold request and the hold change.
+const FAULT_OUTPUTS: usize = 3;
 
 /// What a subscriber is given.
 #[derive(Debug, Clone, Copy)]
@@ -40,7 +45,8 @@ pub enum Verdict {
 /// time, the engine's one write handle, read views of the other partitions and its emitter.
 ///
 /// The methods named after an engine receive the events it subscribed to and do nothing unless
-/// implemented. An error abandons the turn; an ordinary refusal is a fact, not an error.
+/// implemented. An error discards the turn's changes and outputs and takes the fault path (see
+/// [`Node::step`]); an ordinary refusal is a fact, not an error.
 pub trait Engines<N: Chain + Partitions> {
     fn validators(
         &mut self,
@@ -169,6 +175,14 @@ pub trait Engines<N: Chain + Partitions> {
         out: ControlsEmitter<'_, N>,
     ) -> Result<(), TurnError>;
 
+    /// The fault path: place the node's own halt, `request`, after a failed turn.
+    ///
+    /// `state` holds the committed state, without any change of the failed turn. Reserve one
+    /// place in it that nothing else uses and nothing evicts: a later fault updates the same
+    /// hold, and only reconciliation releases it. This cannot fail and has no emitter; the node
+    /// states the request and the change itself. It must not allocate or read other state.
+    fn fault_hold(&mut self, received: &ReceivedInput, request: HoldRequest, state: Write<'_, N::Controls>);
+
     /// Second barrier: whether a staged command, other than a cancel, may leave.
     ///
     /// Controls' state is read-only here, so one answer cannot silently change another. Record a
@@ -189,7 +203,8 @@ pub trait Engines<N: Chain + Partitions> {
 pub struct NodeConfig<N: Partitions> {
     /// The most messages one turn may append, its input included.
     pub messages: usize,
-    /// The most outputs one turn may produce.
+    /// The most outputs one turn may produce. A failed turn's three outputs are reserved apart
+    /// from this, so any value of at least 1 leaves room for them.
     pub outputs: usize,
     pub subscriptions: Subscriptions,
     pub state: StateConfig<N>,
@@ -225,10 +240,11 @@ struct Turn<N: Chain> {
     unjudged: bool,
 }
 
-/// A turn that ran to its end and is not installed yet. Drop it to discard it.
+/// A turn that is not installed yet, applied or faulted. Drop it to discard it.
 #[must_use = "a candidate that is not committed is discarded"]
 pub struct Candidate<'a, N: Chain + Partitions> {
     node: &'a mut Node<N>,
+    fault: Option<TurnError>,
 }
 
 impl<N: Chain + Partitions> Candidate<'_, N> {
@@ -236,6 +252,22 @@ impl<N: Chain + Partitions> Candidate<'_, N> {
     #[must_use]
     pub fn outputs(&self) -> &[OutputEnvelope<N::Command>] {
         &self.node.turn.outputs
+    }
+
+    /// What to record in the turn's footer. A turn that is `NotApplied` keeps its input for
+    /// reconciliation: none of the input's business effects are in the state or the outputs.
+    #[must_use]
+    pub fn disposition(&self) -> Disposition {
+        match self.fault {
+            None => Disposition::Applied,
+            Some(_) => Disposition::NotApplied,
+        }
+    }
+
+    /// Why the turn was not applied.
+    #[must_use]
+    pub fn fault(&self) -> Option<TurnError> {
+        self.fault
     }
 
     /// Install the turn's state. Call this only after its record is durably committed.
@@ -253,7 +285,9 @@ impl<N: Chain + Partitions> Node<N> {
             return Err(refused);
         }
         let mut outputs = Vec::new();
-        outputs.try_reserve_exact(capacity).map_err(|_| refused)?;
+        outputs
+            .try_reserve_exact(capacity.max(FAULT_OUTPUTS))
+            .map_err(|_| refused)?;
         let mut staged = Vec::new();
         staged
             .try_reserve_exact(config.messages)
@@ -281,17 +315,24 @@ impl<N: Chain + Partitions> Node<N> {
 
     /// Run one admitted input to completion against a copy of the committed state.
     ///
-    /// On an error the turn has no outputs and cannot be committed.
-    pub fn step(
-        &mut self,
-        received: &ReceivedInput,
-        engines: &mut impl Engines<N>,
-    ) -> Result<Candidate<'_, N>, TurnError> {
+    /// An engine's error, or a full queue or output list, discards every change and output of
+    /// the turn. The candidate is then [`Disposition::NotApplied`]: on the committed state, a
+    /// timer input's firing is suspended and [`Engines::fault_hold`] places the node's halt.
+    /// Its outputs are a critical notice with the error's code, scope and ids, the request for
+    /// the halt and the hold change. Record and commit it like any other turn.
+    pub fn step(&mut self, received: &ReceivedInput, engines: &mut impl Engines<N>) -> Candidate<'_, N> {
         self.banks.reset();
         let turn = &mut self.turn;
-        self.banks
-            .with_working(|state| turn.run(received, state, engines))?;
-        Ok(Candidate { node: self })
+        let fault = self
+            .banks
+            .with_working(|state| turn.run(received, state, engines))
+            .err();
+        if let Some(error) = fault {
+            self.banks.reset();
+            self.banks
+                .with_working(|state| turn.fault(received, error, state, engines));
+        }
+        Candidate { node: self, fault }
     }
 }
 
@@ -339,6 +380,51 @@ impl<N: Chain + Partitions> Turn<N> {
         // Put the reserved storage back before looking at the result.
         self.staged = staged;
         released
+    }
+
+    /// Replace the failed turn's outputs with the reserved ones, without the ordinary queue.
+    fn fault(
+        &mut self,
+        received: &ReceivedInput,
+        error: TurnError,
+        state: &mut NodeState<N>,
+        engines: &mut impl Engines<N>,
+    ) {
+        self.staged.clear();
+        self.outputs.clear();
+        if let Input::Timer(fired) = received.input {
+            // Otherwise the overdue timer would be selected and fail again. A refusal means no
+            // armed timer matches this firing, so there is nothing that could be selected.
+            let _ = state.kernel().get_mut().timers.suspend(fired);
+        }
+        let request = HoldRequest {
+            source: Engine::Kernel,
+            scope: Scope::Node,
+            reason: Reason::Fault(error.code),
+            restriction: Restriction::Halt,
+        };
+        engines.fault_hold(received, request, state.controls().0);
+        let notice = Notice {
+            source: Engine::Kernel,
+            severity: Severity::Critical,
+            code: error.code,
+            scope: error.scope,
+            correlation: error.correlation,
+        };
+        let change = HoldChange {
+            hold: request,
+            placed: true,
+            state: TradingState::Halted,
+        };
+        let reserved: [_; FAULT_OUTPUTS] = [
+            Output::Notice(notice),
+            Output::HoldRequest(request),
+            Output::Fact(Fact::Hold(change)),
+        ];
+        for (index, output) in (0..).zip(reserved) {
+            self.outputs
+                .push(OutputEnvelope::new(received.turn, index, output));
+        }
     }
 
     /// Deliver until the queue is empty, breadth first.
@@ -397,6 +483,8 @@ impl<N: Chain + Partitions> Turn<N> {
             // Whatever a subscriber does may change what the final check reads.
             self.unjudged = true;
             match engine {
+                // The node subscribes to nothing.
+                Engine::Kernel => {}
                 Engine::Validators => {
                     let out = self.mailbox.validators();
                     engines.validators(received, event, state.views(), out)?;
@@ -510,5 +598,161 @@ impl<N: Chain + Partitions> Turn<N> {
         self.outputs
             .push(OutputEnvelope::new(received.turn, index, output));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test fails by panicking")]
+mod tests {
+    //! Timer suspension. Only the node writes its timers, so this test arms them from inside.
+
+    use std::convert::Infallible;
+
+    use clock::Timestamp;
+    use journal::{RecordSeq, TurnId};
+    use market_data::SourceTag;
+    use timers::{TimerFired, TimerId};
+
+    use super::*;
+
+    struct Empty;
+    impl cache::State for Empty {
+        type Config = ();
+        type Error = Infallible;
+        fn try_new((): &()) -> Result<Self, Infallible> {
+            Ok(Self)
+        }
+        fn copy_from(&mut self, _: &Self) {}
+    }
+
+    struct Plain;
+    impl Chain for Plain {
+        type Intent = ();
+        type Passed = ();
+        type Cleared = ();
+        type Command = ();
+        fn is_cancel((): &()) -> bool {
+            false
+        }
+    }
+    impl Partitions for Plain {
+        type Data = Empty;
+        type Strategy = Empty;
+        type Risk = Empty;
+        type Controls = Empty;
+        type Execution = Empty;
+        type Portfolio = Empty;
+    }
+
+    struct Failing;
+    #[rustfmt::skip]
+    impl Engines<Plain> for Failing {
+        fn data(&mut self, _: &ReceivedInput, _: Event<'_>, _: Write<'_, Empty>, _: DataViews<'_, Plain>,
+            _: DataEmitter<'_, Plain>) -> Result<(), TurnError> {
+            Err(failure(Code::InvariantViolation))
+        }
+        fn check(&mut self, _: &ReceivedInput, (): (), _: Write<'_, Empty>, _: RiskViews<'_, Plain>,
+            _: RiskEmitter<'_, Plain>) -> Result<(), TurnError> {
+            Ok(())
+        }
+        fn clear(&mut self, _: &ReceivedInput, (): (), _: Write<'_, Empty>, _: ControlsViews<'_, Plain>,
+            _: ControlsEmitter<'_, Plain>) -> Result<(), TurnError> {
+            Ok(())
+        }
+        fn place(&mut self, _: &ReceivedInput, (): (), _: Write<'_, Empty>, _: ExecutionViews<'_, Plain>,
+            _: ExecutionEmitter<'_, Plain>) -> Result<(), TurnError> {
+            Ok(())
+        }
+        fn apply_hold(&mut self, _: &ReceivedInput, _: HoldRequest, _: Write<'_, Empty>,
+            _: ControlsViews<'_, Plain>, _: ControlsEmitter<'_, Plain>) -> Result<(), TurnError> {
+            Ok(())
+        }
+        fn preventative(&mut self, _: &ReceivedInput, _: Write<'_, Empty>, _: ControlsViews<'_, Plain>,
+            _: ControlsEmitter<'_, Plain>) -> Result<(), TurnError> {
+            Ok(())
+        }
+        fn fault_hold(&mut self, _: &ReceivedInput, _: HoldRequest, _: Write<'_, Empty>) {}
+        fn permit(&mut self, _: &ReceivedInput, (): &(), _: Read<'_, Empty>, _: ControlsViews<'_, Plain>,
+            _: ControlsEmitter<'_, Plain>) -> Result<Verdict, TurnError> {
+            Ok(Verdict::Permit)
+        }
+    }
+
+    fn at(nanos: i64) -> Timestamp {
+        Timestamp::from_unix_nanos(nanos)
+    }
+
+    /// A node whose timer table is full, with the two firings.
+    fn armed() -> (Node<Plain>, TimerFired, TimerFired) {
+        let mut subscriptions = Subscriptions::new();
+        subscriptions.subscribe(Tag::TimerInput, Engine::Data).unwrap();
+        let mut node = Node::<Plain>::try_new(NodeConfig {
+            messages: 1,
+            outputs: 1,
+            subscriptions,
+            state: StateConfig {
+                timers: 2,
+                data: (),
+                strategy: (),
+                risk: (),
+                controls: (),
+                execution: (),
+                portfolio: (),
+            },
+        })
+        .unwrap();
+        node.banks.reset();
+        let (first, second) = node.banks.with_working(|state| {
+            let mut kernel = state.kernel();
+            let timers = &mut kernel.get_mut().timers;
+            let first = timers.schedule(TimerId::new(1), at(1), at(0)).unwrap();
+            let second = timers.schedule(TimerId::new(2), at(2), at(0)).unwrap();
+            (first, second)
+        });
+        node.banks.commit();
+        (node, first, second)
+    }
+
+    fn firing(fired: TimerFired) -> ReceivedInput {
+        ReceivedInput {
+            turn: TurnId::new(RecordSeq::FIRST).unwrap(),
+            now: at(5),
+            source: SourceTag::new(1),
+            source_key: None,
+            input: Input::Timer(fired),
+        }
+    }
+
+    fn next_due(node: &Node<Plain>) -> Option<TimerFired> {
+        node.read(|state| state.get().views().kernel.get().timers.next_due(at(5)))
+    }
+
+    #[test]
+    fn a_failed_timer_turn_suspends_that_firing_once_committed() {
+        let (mut node, first, second) = armed();
+        let received = firing(first);
+        let _ = node.step(&received, &mut Failing);
+        assert_eq!(next_due(&node), Some(first));
+
+        let allocated = allocation_counter::measure(|| node.step(&received, &mut Failing).commit());
+        assert_eq!(allocated.count_total, 0);
+        assert_eq!(next_due(&node), Some(second));
+        node.read(|state| {
+            let views = state.get().views();
+            let timers = &views.kernel.get().timers;
+            assert_eq!(timers.len(), 2);
+            assert!(timers.iter().any(|entry| entry.suspended && entry.timer == first));
+        });
+    }
+
+    #[test]
+    fn a_failed_turn_for_a_stale_firing_leaves_the_timers_alone() {
+        let (mut node, first, _) = armed();
+        let stale = TimerFired {
+            scheduled_at: at(3),
+            ..first
+        };
+        node.step(&firing(stale), &mut Failing).commit();
+        assert_eq!(next_due(&node), Some(first));
     }
 }

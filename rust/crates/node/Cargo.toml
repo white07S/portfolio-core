@@ -23,6 +23,8 @@ timers.workspace = true
 
 [dev-dependencies]
 allocation-counter.workspace = true
+contracts.workspace = true
+instruments.workspace = true
 
 [lints]
 workspace = true

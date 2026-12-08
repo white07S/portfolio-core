@@ -2,8 +2,8 @@
 
 The composition layer of a trading node: its closed message sets, fixed-size turn errors, the
 state built from the engines' partitions, the emitters the engines write to and the turn that
-runs them. It does no I/O. The fault path after a failed turn, timers, direct fill booking from
-execution to portfolio and the durable form of these values are not built yet; see
+runs them, with the fault path of a failed turn. It does no I/O. Timer scheduling, direct fill
+booking from execution to portfolio and the durable form of these values are not built yet; see
 [the design](../../../docs/architecture.md#node).
 
 ## What you supply
@@ -86,7 +86,7 @@ banks.commit();
 Implement `Engines` over your engines and give `Node::try_new` the capacities and the
 subscriptions. `Node::step` runs one `ReceivedInput` on a copy of the committed state and returns
 a `Candidate` with the outputs. Record them durably, then call `commit`; dropping the candidate
-discards the turn. An error (an engine's, or a full queue or output list) leaves no candidate.
+discards the turn.
 
 - Delivery is breadth first. Subscribers of an input or fact are called as validators, data,
   strategy, risk, controls, execution, portfolio, whatever the order of `subscribe`.
@@ -101,6 +101,21 @@ discards the turn. An error (an engine's, or a full queue or output list) leaves
   or any later delivery to a subscriber, has them all judged again. A refusal publishes a
   `Fact::Command`. A command for which `Chain::is_cancel` is true is not judged.
 - Outputs are facts, notices and hold requests in delivery order, then the released commands.
+
+## A failed turn
+
+An engine's error, or a full queue or output list, discards every change and output of the turn.
+The candidate's `disposition` is then `NotApplied` and `fault` says why. Keep the input for
+reconciliation; record and commit the candidate like any other. On the committed state:
+
+- the firing of a timer input is suspended, so it is not selected again;
+- `Engines::fault_hold` places a node-wide halt in controls' state. Give it one reserved place
+  there: a later fault updates the same hold, and only reconciliation releases it. It cannot
+  fail, and it does not use the bus.
+
+The candidate has exactly three outputs, from `Engine::Kernel`: a critical `Notice` with the
+error's code, scope and ids, the `HoldRequest` and the `Fact::Hold` change. Their room does not
+depend on the `outputs` setting. No subscriber is called with them.
 
 ## Messages
 
