@@ -177,12 +177,18 @@ pub trait Journal {
 
 /// Snapshots of a stream. They accelerate restore and authorise no deletion.
 pub trait Snapshots {
-    /// Publish atomically at a committed turn end. A failure keeps the previous snapshot.
+    /// Publish atomically at a committed turn end. An identical latest retry succeeds;
+    /// older positions and different contents at the latest position conflict.
+    /// A failed write keeps the previous snapshot; a commit with an unknown outcome must be resolved.
     fn store_snapshot<S: Serialize + Sync>(
         &mut self,
         snapshot: &Snapshot<S>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
+    /// Copy the latest valid snapshot envelope into `out`, or return `None` for genesis replay.
+    /// Durable stores may skip damaged snapshots in favor of retained earlier publications.
+    /// The caller must decode and validate its domain state before installing it.
+    /// Insufficient output capacity is an error, not permission to choose an older snapshot.
     fn latest_snapshot(
         &mut self,
         out: &mut [u8],

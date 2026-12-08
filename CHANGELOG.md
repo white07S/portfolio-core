@@ -6,6 +6,14 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `journal-postgres`: atomic durable snapshot publication through `journal::Snapshots`, identical
+  retries, and recovery from invalid snapshots using retained earlier publications. Snapshots
+  never prune journal history. **Migration:** stop the old adapter, apply the new
+  `journal_postgres::SNAPSHOT_MIGRATION` after the original migration and grant SELECT/INSERT
+  on `journal_snapshot`. This advances the schema to version 2 without rewriting existing data;
+  the old adapter refuses version 2 and the new adapter refuses unmigrated databases.
+- `journal`: shared `test_support::snapshots` contract used by memory and PostgreSQL stores.
+
 - `journal-postgres`: durable immutable manifests, exclusive stream writers, atomic turn/inbox
   receipt appends, retries/redelivery/conflicts and bounded validated reads. Delivery is disabled.
   Apply `inbox::MIGRATION` then `journal_postgres::MIGRATION` atomically through your migration

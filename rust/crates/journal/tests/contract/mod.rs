@@ -65,7 +65,7 @@ pub(crate) fn run<S: Journal + Snapshots + Deliveries>(fresh: impl Fn() -> S) {
         async |append| store.append(append).await,
     ));
     retries_redeliveries_and_conflicts_are_told_apart(fresh());
-    snapshots_are_published_at_turn_ends(fresh());
+    block_on(journal::test_support::snapshots(fresh()));
     progress_is_kept_per_destination(fresh());
 }
 
@@ -142,37 +142,6 @@ fn retries_redeliveries_and_conflicts_are_told_apart(mut store: impl Journal) {
         ));
     }
     assert_eq!(read(&mut store, 0).1, seq(4));
-}
-
-fn snapshots_are_published_at_turn_ends(mut store: impl Journal + Snapshots) {
-    let mut out = vec![0; 4096];
-    assert_eq!(block_on(store.latest_snapshot(&mut out)).unwrap(), None);
-    let turns = [turn(1, None, "a", "b"), turn(3, None, "c", "d")];
-    append(&mut store, 0, &turns, &[]).unwrap();
-    let snapshot = |at, state: u32| Snapshot::new(STREAM, MANIFEST, seq(at), state).unwrap();
-
-    for at in [1, 3, 6] {
-        assert!(matches!(
-            block_on(store.store_snapshot(&snapshot(at, 0))),
-            Err(StoreError::NotATurnEnd)
-        ));
-    }
-    let other = Snapshot::new(StreamId::new([9; 16]), MANIFEST, seq(2), 0).unwrap();
-    assert!(matches!(
-        block_on(store.store_snapshot(&other)),
-        Err(StoreError::WrongStream)
-    ));
-    block_on(store.store_snapshot(&snapshot(4, 40))).unwrap();
-    block_on(store.store_snapshot(&snapshot(4, 40))).unwrap();
-    for refused in [snapshot(4, 41), snapshot(2, 20)] {
-        assert!(matches!(
-            block_on(store.store_snapshot(&refused)),
-            Err(StoreError::SnapshotConflict)
-        ));
-    }
-    let latest = block_on(store.latest_snapshot(&mut out)).unwrap().unwrap();
-    let decoded: Snapshot<u32> = codec().decode_snapshot(&out[..latest.len]).unwrap();
-    assert_eq!((latest.at, decoded), (seq(4), snapshot(4, 40)));
 }
 
 fn progress_is_kept_per_destination(mut store: impl Journal + Deliveries) {

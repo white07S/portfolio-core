@@ -22,6 +22,24 @@ struct Env {
 
 impl Env {
     async fn new(name: &str) -> Self {
+        let mut env = Self::without_snapshots(name).await;
+        env.migrate_snapshots().await;
+        env
+    }
+
+    async fn migrate_snapshots(&mut self) {
+        let mut tx = self.admin.begin().await.unwrap();
+        tx.execute(sqlx::raw_sql(journal_postgres::SNAPSHOT_MIGRATION))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        self.admin
+            .execute("GRANT SELECT, INSERT ON journal_snapshot TO journal_test_app")
+            .await
+            .unwrap();
+    }
+
+    async fn without_snapshots(name: &str) -> Self {
         let options: PgConnectOptions = std::env::var("JOURNAL_TEST_DATABASE_URL")
             .expect("JOURNAL_TEST_DATABASE_URL")
             .parse()
@@ -423,7 +441,7 @@ async fn exclusive_writer_manifest_and_dead_session() {
         Err(Error::Store(StoreError::WrongStream))
     ));
     env.admin
-        .execute("UPDATE journal_schema SET version = 2")
+        .execute("UPDATE journal_schema SET version = 3")
         .await
         .unwrap();
     assert!(matches!(
@@ -587,15 +605,7 @@ async fn cancellation_after_receipt_insert_rolls_back_before_reuse() {
         tokio::select! {
             result = &mut pending => panic!("append should be blocked before inserting the turn: {result:?}"),
             () = async {
-                // Observe a database lock, not a sleep or a guessed delay. The receipt insert
-                // precedes the blocked journal insert on this session.
-                for _ in 0..1000 {
-                    let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)")
-                        .bind(pid).fetch_one(&mut monitor).await.unwrap();
-                    if waiting { return; }
-                    tokio::task::yield_now().await;
-                }
-                panic!("append never reached the journal insert");
+                wait_for_lock(&mut monitor, pid).await;
             } => {}
         }
         // Dropping the append queues SQLx's rollback on the still-owned session.
@@ -605,4 +615,296 @@ async fn cancellation_after_receipt_insert_rolls_back_before_reuse() {
     assert_eq!(env.counts().await, (0, 0, 0));
     received(&mut store, 0, &turns, &receipts).await.unwrap();
     assert_eq!(env.counts().await, (1, 1, 2));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn shared_snapshot_contract() {
+    let env = Env::new("snapshot_contract").await;
+    test_support::snapshots(env.open().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn snapshot_reopen_bounds_and_failed_writes_preserve_previous() {
+    let mut env = Env::new("snapshot_writes").await;
+    let mut store = env.open().await;
+    let turns = [turn(1, None, "a", "b"), turn(3, None, "c", "d")];
+    append(&mut store, 0, &turns, &[]).await.unwrap();
+    let first = Snapshot::new(STREAM, MANIFEST, seq(2), 20_u32).unwrap();
+    let second = Snapshot::new(STREAM, MANIFEST, seq(4), 40_u32).unwrap();
+    // The write must override the session's asynchronous commit default.
+    env.admin.execute(sqlx::raw_sql("CREATE FUNCTION check_snapshot_sync() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_setting('synchronous_commit') <> 'on' THEN RAISE EXCEPTION 'async write'; END IF; RETURN NEW; END $$; CREATE TRIGGER check_snapshot_sync BEFORE INSERT ON journal_snapshot FOR EACH ROW EXECUTE FUNCTION check_snapshot_sync();")).await.unwrap();
+    store.store_snapshot(&first).await.unwrap();
+    store.close().await.unwrap();
+    let mut store = env.open().await;
+    let mut out = vec![0; 4096];
+    let saved = store.latest_snapshot(&mut out).await.unwrap().unwrap();
+    assert_eq!(codec().decode_snapshot::<u32>(&out[..saved.len]).unwrap(), first);
+    assert!(matches!(
+        store.latest_snapshot(&mut out[..saved.len - 1]).await,
+        Err(StoreError::BufferTooSmall { required }) if required == saved.len
+    ));
+    let wrong = Snapshot::new(STREAM, ManifestId::new([9; 16]), seq(4), 40).unwrap();
+    assert!(matches!(
+        store.store_snapshot(&wrong).await,
+        Err(StoreError::WrongStream)
+    ));
+    let huge = Snapshot::new(STREAM, MANIFEST, seq(4), "x".repeat(4096)).unwrap();
+    assert!(matches!(
+        store.store_snapshot(&huge).await,
+        Err(StoreError::Codec(_))
+    ));
+    env.admin
+        .execute("ALTER TABLE journal_snapshot ADD CONSTRAINT inject_failure CHECK (at_seq < 4)")
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.store_snapshot(&second).await,
+        Err(StoreError::Unavailable)
+    ));
+    assert_eq!(store.latest_snapshot(&mut out).await.unwrap().unwrap(), saved);
+    env.admin
+        .execute("ALTER TABLE journal_snapshot DROP CONSTRAINT inject_failure")
+        .await
+        .unwrap();
+    env.admin.execute(sqlx::raw_sql("CREATE FUNCTION fail_snapshot_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected commit failure'; END $$; CREATE CONSTRAINT TRIGGER fail_snapshot_commit AFTER INSERT ON journal_snapshot DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_snapshot_commit();")).await.unwrap();
+    assert!(matches!(
+        store.store_snapshot(&second).await,
+        Err(StoreError::UnknownOutcome)
+    ));
+    store.close().await.unwrap();
+    let mut store = env.open().await;
+    assert_eq!(store.latest_snapshot(&mut out).await.unwrap().unwrap(), saved);
+    env.admin
+        .execute("DROP TRIGGER fail_snapshot_commit ON journal_snapshot")
+        .await
+        .unwrap();
+    store.store_snapshot(&second).await.unwrap();
+    // A lost successful result is resolved by reopening and retrying the same document.
+    store.close().await.unwrap();
+    let mut store = env.open().await;
+    store.store_snapshot(&second).await.unwrap();
+    let saved = store.latest_snapshot(&mut out).await.unwrap().unwrap();
+    assert_eq!(codec().decode_snapshot::<u32>(&out[..saved.len]).unwrap(), second);
+    assert_eq!(read(&mut store, 0).await, (turns.to_vec(), seq(4)));
+    assert_eq!(read(&mut store, 2).await, (turns[1..].to_vec(), seq(4)));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM journal_snapshot")
+        .fetch_one(&mut env.admin)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    let mut app = env.connection().await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM journal_snapshot")
+        .fetch_one(&mut app)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    for query in [
+        "UPDATE journal_snapshot SET document = ''::bytea",
+        "DELETE FROM journal_snapshot",
+    ] {
+        assert!(app.execute(query).await.is_err());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn invalid_snapshots_fall_back_without_changing_history() {
+    let mut env = Env::new("snapshot_invalid").await;
+    let mut store = env.open().await;
+    let turns = [turn(1, None, "a", "b"), turn(3, None, "c", "d")];
+    append(&mut store, 0, &turns, &[]).await.unwrap();
+    let first = Snapshot::new(STREAM, MANIFEST, seq(2), 20_u32).unwrap();
+    let second = Snapshot::new(STREAM, MANIFEST, seq(4), 40_u32).unwrap();
+    store.store_snapshot(&first).await.unwrap();
+    store.store_snapshot(&second).await.unwrap();
+    let original = serde_json::to_value(&second).unwrap();
+    let mut damaged = vec![b"{".to_vec(), vec![b'x'; 4097]];
+    for (field, value) in [
+        ("format_version", serde_json::json!(2)),
+        ("state_version", serde_json::json!(2)),
+        ("kind", serde_json::json!("turn")),
+        ("stream_id", serde_json::json!(vec![9; 16])),
+        ("manifest_id", serde_json::json!(vec![9; 16])),
+        ("at", serde_json::json!(2)),
+        ("at", serde_json::json!(0)),
+        ("extra", serde_json::json!(true)),
+    ] {
+        let mut document = original.clone();
+        document[field] = value;
+        damaged.push(serde_json::to_vec(&document).unwrap());
+    }
+    let mut missing = original;
+    missing.as_object_mut().unwrap().remove("state");
+    damaged.push(serde_json::to_vec(&missing).unwrap());
+    for document in damaged {
+        sqlx::query("UPDATE journal_snapshot SET document = $1 WHERE at_seq = 4")
+            .bind(document)
+            .execute(&mut env.admin)
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+        store = env.open().await;
+        let mut out = vec![0; 4096];
+        let saved = store.latest_snapshot(&mut out).await.unwrap().unwrap();
+        assert_eq!(saved.at, seq(2));
+        assert_eq!(codec().decode_snapshot::<u32>(&out[..saved.len]).unwrap(), first);
+        assert_eq!(
+            read(&mut store, saved.at.get()).await,
+            (turns[1..].to_vec(), seq(4))
+        );
+    }
+    env.admin
+        .execute("UPDATE journal_snapshot SET document = ''::bytea")
+        .await
+        .unwrap();
+    assert_eq!(store.latest_snapshot(&mut [0; 4096]).await.unwrap(), None);
+    assert_eq!(read(&mut store, 0).await, (turns.to_vec(), seq(4)));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn snapshot_migration_preserves_existing_journal() {
+    let mut env = Env::without_snapshots("snapshot_migration").await;
+    assert!(matches!(
+        PostgresJournal::open(env.connection().await, codec(), &manifest()).await,
+        Err(Error::SchemaVersion)
+    ));
+    let original = turn(1, None, "a", "b");
+    sqlx::query("INSERT INTO journal_stream (stream_id, manifest, committed_end) VALUES ($1, $2, 2)")
+        .bind(STREAM.bytes().as_slice())
+        .bind(serde_json::to_vec(&manifest()).unwrap())
+        .execute(&mut env.admin)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO journal_turn (stream_id, first_seq, end_seq, document) VALUES ($1, 1, 2, $2)")
+        .bind(STREAM.bytes().as_slice())
+        .bind(serde_json::to_vec(&original).unwrap())
+        .execute(&mut env.admin)
+        .await
+        .unwrap();
+    env.migrate_snapshots().await;
+    let mut store = env.open().await;
+    assert_eq!(read(&mut store, 0).await, (vec![original], seq(2)));
+    assert_eq!(store.latest_snapshot(&mut [0; 4096]).await.unwrap(), None);
+    store
+        .store_snapshot(&Snapshot::new(STREAM, MANIFEST, seq(2), ()).unwrap())
+        .await
+        .unwrap();
+}
+
+// Observe a database lock instead of sleeping or guessing when a statement has reached it.
+#[allow(
+    clippy::panic,
+    reason = "test synchronization fails if the expected SQL lock is not observed"
+)]
+async fn wait_for_lock(monitor: &mut PgConnection, pid: i32) {
+    for _ in 0..1000 {
+        let waiting: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)")
+                .bind(pid)
+                .fetch_one(&mut *monitor)
+                .await
+                .unwrap();
+        if waiting {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("statement never reached the expected lock");
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn snapshot_is_invisible_until_commit_and_cancellation_rolls_back() {
+    let mut env = Env::new("snapshot_atomic").await;
+    let mut connection = env.connection().await;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    let mut store = PostgresJournal::open(connection, codec(), &manifest())
+        .await
+        .unwrap();
+    append(
+        &mut store,
+        0,
+        &[turn(1, None, "a", "b"), turn(3, None, "c", "d")],
+        &[],
+    )
+    .await
+    .unwrap();
+    let first = Snapshot::new(STREAM, MANIFEST, seq(2), 20_u32).unwrap();
+    let second = Snapshot::new(STREAM, MANIFEST, seq(4), 40_u32).unwrap();
+    store.store_snapshot(&first).await.unwrap();
+    env.admin.execute(sqlx::raw_sql("CREATE FUNCTION pause_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(850018); RETURN NEW; END $$; CREATE TRIGGER pause_snapshot AFTER INSERT ON journal_snapshot FOR EACH ROW EXECUTE FUNCTION pause_snapshot();")).await.unwrap();
+    let mut monitor = PgConnection::connect_with(&env.options).await.unwrap();
+    let mut blocker = PgConnection::connect_with(&env.options).await.unwrap();
+    for cancel in [true, false] {
+        let mut lock = blocker.begin().await.unwrap();
+        lock.execute("SELECT pg_advisory_xact_lock(850018)")
+            .await
+            .unwrap();
+        {
+            let pending = store.store_snapshot(&second);
+            tokio::pin!(pending);
+            tokio::select! {
+                result = &mut pending => panic!("snapshot should wait after insert: {result:?}"),
+                () = wait_for_lock(&mut monitor, pid) => {}
+            }
+            let visible: Vec<Vec<u8>> =
+                sqlx::query_scalar("SELECT document FROM journal_snapshot ORDER BY at_seq")
+                    .fetch_all(&mut env.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(visible, vec![serde_json::to_vec(&first).unwrap()]);
+            lock.rollback().await.unwrap();
+            if !cancel {
+                pending.await.unwrap();
+            }
+        }
+        let mut out = vec![0; 4096];
+        let saved = store.latest_snapshot(&mut out).await.unwrap().unwrap();
+        assert_eq!(
+            codec().decode_snapshot::<u32>(&out[..saved.len]).unwrap(),
+            if cancel { first.clone() } else { second.clone() }
+        );
+    }
+    store.close().await.unwrap();
+    let mut reopened = env.open().await;
+    assert_eq!(
+        reopened
+            .latest_snapshot(&mut [0; 4096])
+            .await
+            .unwrap()
+            .unwrap()
+            .at,
+        seq(4)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn snapshots_are_scoped_to_the_owned_stream() {
+    let env = Env::new("snapshot_streams").await;
+    let mut store = env.open().await;
+    append(&mut store, 0, &[turn(1, None, "a", "b")], &[])
+        .await
+        .unwrap();
+    let snapshot = Snapshot::new(STREAM, MANIFEST, seq(2), 20_u32).unwrap();
+    store.store_snapshot(&snapshot).await.unwrap();
+    let other_manifest = Manifest::new(StreamId::new([8; 16]), MANIFEST, manifest().data().clone());
+    let mut other = PostgresJournal::open(env.connection().await, codec(), &other_manifest)
+        .await
+        .unwrap();
+    assert_eq!(other.latest_snapshot(&mut [0; 4096]).await.unwrap(), None);
+    assert!(matches!(
+        other.store_snapshot(&snapshot).await,
+        Err(StoreError::WrongStream)
+    ));
+    assert_eq!(
+        store.latest_snapshot(&mut [0; 4096]).await.unwrap().unwrap().at,
+        seq(2)
+    );
 }
