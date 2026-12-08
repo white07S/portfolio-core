@@ -57,6 +57,15 @@ pub(crate) struct ResultRef {
     pub disposition: Disposition,
 }
 
+/// A stored result, refused if it is not one this version writes.
+pub(crate) fn result_ref(bytes: &[u8]) -> Result<ResultRef, Error> {
+    let result: ResultRef = serde_json::from_slice(bytes).map_err(|_| Error::Corrupt)?;
+    if result.version != 1 || result.end < result.turn.seq() {
+        return Err(Error::Corrupt);
+    }
+    Ok(result)
+}
+
 pub(crate) struct Receipts<'a>(pub &'a mut PgConnection);
 
 impl ReceiptTransaction<ResultRef> for Receipts<'_> {
@@ -92,11 +101,7 @@ impl ReceiptTransaction<ResultRef> for Receipts<'_> {
         .bind(delivery.delivery_id.as_str())
         .fetch_one(&mut *self.0)
         .await?;
-        let bytes: Vec<u8> = row.try_get("result")?;
-        let result: ResultRef = serde_json::from_slice(&bytes).map_err(|_| Error::Corrupt)?;
-        if result.version != 1 || result.end < result.turn.seq() {
-            return Err(Error::Corrupt);
-        }
+        let result = result_ref(&row.try_get::<Vec<u8>, _>("result")?)?;
         let reference: Vec<u8> = row.try_get("reference")?;
         Ok(Some(Receipt {
             reference: ReceiptRef(reference.try_into().map_err(|_| Error::Corrupt)?),

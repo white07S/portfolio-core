@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use contracts::{EventId, Source};
-use inbox::{Delivery, InboxStore, Parked, Poison, PoisonHandler, PoisonReason, ReceiptRef};
-use journal::SourceKey;
+use inbox::{Delivery, InboxStore, Lookup, Parked, Poison, PoisonHandler, PoisonReason, ReceiptRef};
+use journal::{RecordSeq, SourceKey, StoreError, TurnId};
 use sqlx::{Connection, Row};
 
-use crate::receipt::Held;
+use crate::receipt::{Held, result_ref};
 use crate::{Error, PostgresJournal, configure, source_key};
 
 /// The stored names of the reasons, as the inbox migration lists them.
@@ -78,6 +78,7 @@ impl PoisonHandler for PostgresJournal {
 
 impl InboxStore for PostgresJournal {
     type Key = SourceKey;
+    type Original = (TurnId, RecordSeq);
 
     fn hold(&mut self, reference: ReceiptRef, delivery: Delivery<'_>) -> Result<SourceKey, Error> {
         let key = source_key(reference)?;
@@ -91,18 +92,29 @@ impl InboxStore for PostgresJournal {
         Ok(key)
     }
 
-    async fn received(&mut self, delivery: Delivery<'_>) -> Result<bool, Error> {
+    /// A receipt of these bytes from another stream is [`StoreError::WrongStream`], as for an
+    /// append.
+    async fn lookup(&mut self, delivery: Delivery<'_>) -> Result<Lookup<Self::Original>, Error> {
         let mut tx = self.connection.begin().await?;
         configure(&mut tx).await?;
-        let received = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM inbox_receipt WHERE source = $1 AND delivery_id = $2)",
-        )
-        .bind(delivery.source.as_str())
-        .bind(delivery.delivery_id.as_str())
-        .fetch_one(&mut *tx)
-        .await?;
+        let row =
+            sqlx::query("SELECT payload, result FROM inbox_receipt WHERE source = $1 AND delivery_id = $2")
+                .bind(delivery.source.as_str())
+                .bind(delivery.delivery_id.as_str())
+                .fetch_optional(&mut *tx)
+                .await?;
         tx.rollback().await?;
-        Ok(received)
+        let Some(row) = row else {
+            return Ok(Lookup::New);
+        };
+        if row.try_get::<Vec<u8>, _>("payload")? != delivery.payload {
+            return Ok(Lookup::Conflict);
+        }
+        let result = result_ref(&row.try_get::<Vec<u8>, _>("result")?)?;
+        if result.stream != self.stream {
+            return Err(StoreError::WrongStream.into());
+        }
+        Ok(Lookup::Duplicate((result.turn, result.end)))
     }
 
     async fn resolved(&mut self, delivery: Delivery<'_>) -> Result<bool, Error> {

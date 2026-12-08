@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::task::{Context, Poll};
 
 use clock::Clock;
-use inbox::{Delivery, InboxStore, Parked, PoisonReason, ReceiptRef};
+use inbox::{Delivery, InboxStore, Lookup, Parked, PoisonReason, ReceiptRef};
 use journal::{Journal, RecordSeq, SourceKey, TurnId};
 use node::{Code, Durable, Engines, Input, LifecycleInput, SourceTag};
 
@@ -237,7 +237,7 @@ impl<I: Inbound> Bridge<I> {
     where
         N: Durable<CommandData: Sync>,
         E: Engines<N>,
-        J: Journal + InboxStore<Key = SourceKey>,
+        J: Journal + InboxStore<Key = SourceKey, Original = (TurnId, RecordSeq)>,
         C: Clock,
         R: Release<N::CommandData>,
     {
@@ -303,7 +303,7 @@ impl<I: Inbound> Bridge<I> {
     where
         N: Durable<CommandData: Sync>,
         E: Engines<N>,
-        J: Journal + InboxStore<Key = SourceKey>,
+        J: Journal + InboxStore<Key = SourceKey, Original = (TurnId, RecordSeq)>,
         C: Clock,
         R: Release<N::CommandData>,
     {
@@ -324,15 +324,29 @@ impl<I: Inbound> Bridge<I> {
         };
         let delivery = self.inbound.delivery(message);
         let store = runner.journal_mut();
+        // The receipt answers first: a recorded identity is a redelivery or a conflict, whatever
+        // its failed attempts and whether or not its bytes decode.
+        let lookup = store.lookup(delivery).await.map_err(BridgeError::Store)?;
+        if let Lookup::Duplicate((turn, end)) = lookup {
+            if let Some(message) = self.next.take() {
+                self.acknowledge(message, Acknowledgement::Recorded { turn, end })
+                    .await?;
+            }
+            return Ok(());
+        }
+        // A delivery whose fault is committed is finished, a reconciled conflict included.
         if store.resolved(delivery).await.map_err(BridgeError::Store)? {
             if let Some(message) = self.next.take() {
                 self.acknowledge(message, Acknowledgement::Parked).await?;
             }
             return Ok(());
         }
-        let exhausted = self.inbound.failed_deliveries(message) >= self.max_deliveries.get()
-            && !store.received(delivery).await.map_err(BridgeError::Store)?;
-        let decoded = if exhausted {
+        if lookup == Lookup::Conflict {
+            runner.stop_on_receipt_conflict();
+            self.current = self.next.take().map(|message| (message, State::Conflict));
+            return Ok(());
+        }
+        let decoded = if self.inbound.failed_deliveries(message) >= self.max_deliveries.get() {
             Err(PoisonReason::MaxDeliveries)
         } else {
             self.inbound.decode(delivery)

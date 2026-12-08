@@ -923,7 +923,7 @@ async fn snapshots_are_scoped_to_the_owned_stream() {
 #[tokio::test]
 #[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
 async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
-    use inbox::{InboxStore, Parked, PoisonHandler, PoisonReason};
+    use inbox::{InboxStore, Lookup, Parked, PoisonHandler, PoisonReason};
     let mut env = Env::new("bridge").await;
     for grant in [
         "GRANT SELECT, INSERT ON inbox_poison TO journal_test_app",
@@ -934,11 +934,12 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
     let mut store = env.open().await;
 
     // The port's append records the held delivery, and a retry still has it.
-    assert!(
-        !store
-            .received(Input::new("event-1", 1, b"original").receipt(0).delivery)
+    assert_eq!(
+        store
+            .lookup(Input::new("event-1", 1, b"original").receipt(0).delivery)
             .await
-            .unwrap()
+            .unwrap(),
+        Lookup::New
     );
     let first = Input::new("event-1", 1, b"original");
     let delivery = first.receipt(0).delivery;
@@ -976,10 +977,19 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
         Err(StoreError::ReceiptConflict { index: 0 })
     ));
     assert_eq!(env.counts().await, (2, 1, 4));
-    // A receipt is found by identity, whatever the bytes.
-    assert!(store.received(delivery).await.unwrap());
-    assert!(store.received(conflicting.receipt(0).delivery).await.unwrap());
-    assert!(!store.received(other.receipt(0).delivery).await.unwrap());
+    // A receipt is found by identity and compared by bytes.
+    assert!(matches!(
+        store.lookup(delivery).await.unwrap(),
+        Lookup::Duplicate((_, end)) if end == seq(2)
+    ));
+    assert_eq!(
+        store.lookup(conflicting.receipt(0).delivery).await.unwrap(),
+        Lookup::Conflict
+    );
+    assert_eq!(
+        store.lookup(other.receipt(0).delivery).await.unwrap(),
+        Lookup::New
+    );
 
     let poison = inbox::Poison {
         delivery: conflicting.receipt(0).delivery,

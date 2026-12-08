@@ -5,15 +5,15 @@ use super::*;
 use std::num::NonZeroU32;
 
 use contracts::{EventId, Source};
-use inbox::{Delivery, InboxStore, Parked, Poison, PoisonHandler, PoisonReason, ReceiptRef};
+use inbox::{Delivery, InboxStore, Lookup, Parked, Poison, PoisonHandler, PoisonReason, ReceiptRef};
 
 /// The inbox half of the fake store. The in-memory journal compares a receipt's input.
 #[derive(Default)]
 pub(crate) struct Shelf {
     /// Parked inputs and whether each is resolved.
     parked: Vec<(Parked, bool)>,
-    /// The identities held for an append, with their keys.
-    held: Vec<(EventId, SourceKey)>,
+    /// The identities and bytes held for an append, with their keys.
+    held: Vec<(EventId, SourceKey, Vec<u8>)>,
     fail_park: bool,
     fail_resolve: bool,
 }
@@ -59,17 +59,28 @@ impl PoisonHandler for Store {
 
 impl InboxStore for Store {
     type Key = SourceKey;
+    type Original = (journal::TurnId, RecordSeq);
     fn hold(&mut self, reference: ReceiptRef, delivery: Delivery<'_>) -> Result<SourceKey, Down> {
         let digit = [b'0' + reference.0[0]];
         let key = SourceKey::new(std::str::from_utf8(&digit).map_err(|_| Down)?).map_err(|_| Down)?;
-        self.inbox.held.push((delivery.delivery_id.clone(), key));
+        self.inbox
+            .held
+            .push((delivery.delivery_id.clone(), key, delivery.payload.to_vec()));
         Ok(key)
     }
-    async fn received(&mut self, delivery: Delivery<'_>) -> Result<bool, Down> {
+    async fn lookup(&mut self, delivery: Delivery<'_>) -> Result<Lookup<Self::Original>, Down> {
         let turns = history_turns(self);
-        Ok(self.inbox.held.iter().any(|(id, key)| {
-            id == delivery.delivery_id && turns.iter().any(|turn| turn.input().source_key() == Some(*key))
-        }))
+        let recorded = self.inbox.held.iter().find_map(|(id, key, payload)| {
+            let turn = turns
+                .iter()
+                .find(|turn| id == delivery.delivery_id && turn.input().source_key() == Some(*key))?;
+            Some((payload, (turn.input().turn_id(), turn.footer().end)))
+        });
+        Ok(match recorded {
+            None => Lookup::New,
+            Some((payload, original)) if payload == delivery.payload => Lookup::Duplicate(original),
+            Some(_) => Lookup::Conflict,
+        })
     }
     async fn resolved(&mut self, delivery: Delivery<'_>) -> Result<bool, Down> {
         Ok(self.inbox.parked.iter().any(|(parked, resolved)| {
@@ -194,10 +205,7 @@ fn a_delivery_is_acknowledged_after_its_turn_and_a_redelivery_with_the_original(
     ));
     assert!(bridge.inbound_mut().acknowledged.is_empty());
     step(&mut bridge, &mut runner).unwrap();
-    assert!(matches!(
-        step(&mut bridge, &mut runner),
-        Ok(Turned::AlreadyRecorded { .. })
-    ));
+    assert_eq!(step(&mut bridge, &mut runner).unwrap(), Turned::Idle);
     assert_eq!(
         bridge.inbound_mut().acknowledged,
         [(1, recorded(4, 5)), (1, recorded(4, 5))]
@@ -215,7 +223,7 @@ fn a_failed_acknowledgement_leaves_the_commit_for_the_redelivery() {
         Err(BridgeError::Acknowledge(Down))
     ));
     bridge.inbound_mut().messages.push_back(message(1, "a"));
-    step(&mut bridge, &mut runner).unwrap();
+    assert_eq!(step(&mut bridge, &mut runner).unwrap(), Turned::Idle);
     assert_eq!(bridge.inbound_mut().acknowledged, [(1, recorded(4, 5))]);
 }
 
@@ -332,35 +340,65 @@ fn a_conflict_stops_the_runner_and_a_restored_one_commits_its_fault() {
     assert_eq!(second.inbound_mut().acknowledged, [(1, Acknowledgement::Parked)]);
 }
 
+/// Below the retry limit of three, and at it.
+const ATTEMPTS: [u32; 2] = [0, 3];
+
+fn attempted(reference: u8, payload: &'static str, failed: u32) -> Message {
+    Message {
+        failed,
+        ..message(reference, payload)
+    }
+}
+
 #[test]
-fn the_retry_limit_yields_to_a_recorded_receipt() {
-    let exhausted = |payload| {
-        let mut message = message(1, payload);
-        message.failed = 3;
-        message
-    };
-    let mut runner = runner();
-    let mut bridge = bridge([message(1, "a"), exhausted("a"), exhausted("b")]);
-    step(&mut bridge, &mut runner).unwrap();
-    assert!(matches!(
-        step(&mut bridge, &mut runner),
-        Ok(Turned::AlreadyRecorded { .. })
-    ));
-    assert_eq!(
-        bridge.inbound_mut().acknowledged,
-        [(1, recorded(4, 5)), (1, recorded(4, 5))]
-    );
-    assert!(runner.journal_mut().inbox.parked.is_empty());
-    assert!(matches!(
-        step(&mut bridge, &mut runner),
-        Err(BridgeError::Run(RunError::Stopped {
-            reason: Stop::ReceiptConflict,
-            ..
-        }))
-    ));
-    assert_eq!(
-        runner.journal_mut().inbox.parked[0].0.reason,
-        PoisonReason::ConflictingDuplicate
-    );
-    assert_eq!(bridge.inbound_mut().acknowledged.len(), 2);
+fn a_recorded_identity_with_the_same_bytes_is_acknowledged_with_the_original() {
+    for failed in ATTEMPTS {
+        let mut runner = runner();
+        let mut bridge = bridge([message(1, "a"), attempted(1, "a", failed)]);
+        step(&mut bridge, &mut runner).unwrap();
+        assert_eq!(step(&mut bridge, &mut runner).unwrap(), Turned::Idle);
+        assert_eq!(
+            bridge.inbound_mut().acknowledged,
+            [(1, recorded(4, 5)), (1, recorded(4, 5))]
+        );
+        assert!(runner.journal_mut().inbox.parked.is_empty());
+    }
+}
+
+#[test]
+fn a_recorded_identity_with_other_bytes_stops_the_runner_whether_or_not_they_decode() {
+    for (payload, failed) in ["b", "?"].into_iter().flat_map(|p| ATTEMPTS.map(|f| (p, f))) {
+        let mut runner = runner();
+        let mut bridge = bridge([message(1, "a"), attempted(1, payload, failed)]);
+        step(&mut bridge, &mut runner).unwrap();
+        assert!(matches!(
+            step(&mut bridge, &mut runner),
+            Err(BridgeError::Run(RunError::Stopped {
+                reason: Stop::ReceiptConflict,
+                ..
+            }))
+        ));
+        let (parked, resolved) = &runner.journal_mut().inbox.parked[0];
+        assert_eq!(
+            (parked.reason, parked.payload.as_slice(), *resolved),
+            (PoisonReason::ConflictingDuplicate, payload.as_bytes(), false)
+        );
+        assert_eq!(bridge.inbound_mut().acknowledged, [(1, recorded(4, 5))]);
+        assert_eq!(history(&mut runner).len(), 2);
+    }
+}
+
+#[test]
+fn undecodable_bytes_with_no_receipt_are_poison() {
+    for (failed, reason) in ATTEMPTS
+        .into_iter()
+        .zip([PoisonReason::Undecodable, PoisonReason::MaxDeliveries])
+    {
+        let mut runner = runner();
+        let mut bridge = bridge([attempted(1, "?", failed)]);
+        step(&mut bridge, &mut runner).unwrap();
+        assert_eq!(runner.journal_mut().inbox.parked[0].0.reason, reason);
+        assert_eq!(last_input(&mut runner), fault(Code::InvalidInput));
+        assert_eq!(bridge.inbound_mut().acknowledged, [(1, Acknowledgement::Parked)]);
+    }
 }

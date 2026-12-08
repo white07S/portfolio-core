@@ -68,13 +68,16 @@ runner's journal, so it must also implement `inbox::InboxStore`, as `journal-pos
 bridge takes deliveries only while the runner is live, one at a time; the runner's `ingress`
 setting does not add to that.
 
+For each delivery the bridge first looks up the receipt under its identity. The first row that
+matches decides:
+
 | A delivery that | The bridge |
 |---|---|
+| has a receipt with the same bytes | runs no turn for it and acknowledges `Recorded` with the original turn |
+| was parked with these bytes and its fault is committed | acknowledges `Parked` |
+| has a receipt with other bytes, decodable or not | stops the runner with `Stop::ReceiptConflict`, parks it and does not acknowledge it |
+| has no receipt and reached `max_deliveries` failures, cannot be decoded, or is a timer or lifecycle input | parks it, commits `LifecycleInput::InputFault`, resolves the obligation, acknowledges `Parked` |
 | is new | holds it for the append, and after the commit acknowledges `Recorded` with the turn, applied or not |
-| was recorded before, with the same bytes | installs nothing and acknowledges `Recorded` with the original turn |
-| reuses an identity with other bytes | lets the runner stop with `Stop::ReceiptConflict`, parks it and does not acknowledge it |
-| cannot be decoded, is a timer or lifecycle input, or reached `max_deliveries` failures with no receipt under its identity | parks it, commits `LifecycleInput::InputFault`, resolves the obligation, acknowledges `Parked` |
-| was parked and resolved before | acknowledges `Parked` |
 
 An `InputFault` turn asks controls for a node-wide halt with `Reason::Fault`
 (`Code::DuplicateConflict` for a conflict, else `Code::InvalidInput`) and gives a critical

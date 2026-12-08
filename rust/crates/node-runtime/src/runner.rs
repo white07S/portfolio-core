@@ -324,6 +324,11 @@ where
         self.phase == Phase::Live && self.stopped.is_none()
     }
 
+    /// Stop because a delivery holds other bytes than its receipt.
+    pub(crate) fn stop_on_receipt_conflict(&mut self) {
+        self.stopped = Some(Stop::ReceiptConflict);
+    }
+
     /// Put an input fault, a delivery check or a delivery failure in the reserved slot. It goes before timers and external
     /// inputs, after a waiting gap.
     pub fn request(&mut self, input: LifecycleInput) -> Result<(), RequestError> {

@@ -9,7 +9,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `node-runtime`: `Bridge` admits transport deliveries through the inbox receipt. A duplicate is
   acknowledged with its original turn, a conflict stops the runner and is parked, and a poison
   input is parked and committed as a fault that halts the node. `node`: new
-  `LifecycleInput::InputFault`. `inbox`: new `InboxStore`, `Parked` and `decode`.
+  `LifecycleInput::InputFault`. `inbox`: new `InboxStore`, `Lookup`, `Parked` and `decode`.
   `journal-postgres` implements `InboxStore` and `PoisonHandler`.
   **Migration:** handle `LifecycleInput::InputFault` in exhaustive matches, and `Reason::Fault`
   in `apply_hold`. Older binaries cannot read a journal that holds an `InputFault` turn.
