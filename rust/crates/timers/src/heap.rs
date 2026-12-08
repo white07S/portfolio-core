@@ -106,6 +106,17 @@ pub struct CapacityTooLarge {
     pub capacity: usize,
 }
 
+/// Why saved timers were refused. A refusal changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RestoreError {
+    #[error("more timers than there is room for")]
+    CapacityReached,
+    #[error("a timer id or generation is given twice")]
+    Duplicate,
+    #[error("a generation is zero or later than the last one given out")]
+    Generation,
+}
+
 /// A bounded min-heap of one-shot timers; see the crate documentation for its rules.
 #[derive(Debug)]
 pub struct Timers {
@@ -134,6 +145,45 @@ impl Timers {
         self.heap.clear();
         self.heap.extend(source.heap.iter().copied());
         self.last_generation = source.last_generation;
+    }
+
+    /// The most timers held at once.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// The generation of the latest arming, zero before the first. Save it with [`Self::iter`].
+    #[must_use]
+    pub fn last_generation(&self) -> u64 {
+        self.last_generation
+    }
+
+    /// Replace this state with saved timers and the saved [`Self::last_generation`], keeping the
+    /// capacity. Does not allocate.
+    pub fn restore(
+        &mut self,
+        entries: impl Iterator<Item = Entry> + Clone,
+        last_generation: u64,
+    ) -> Result<(), RestoreError> {
+        for (index, entry) in entries.clone().enumerate() {
+            let timer = entry.timer;
+            if index >= self.capacity {
+                return Err(RestoreError::CapacityReached);
+            }
+            if timer.generation.0 == 0 || timer.generation.0 > last_generation {
+                return Err(RestoreError::Generation);
+            }
+            if entries.clone().take(index).any(|earlier| {
+                earlier.timer.timer_id == timer.timer_id || earlier.timer.generation == timer.generation
+            }) {
+                return Err(RestoreError::Duplicate);
+            }
+        }
+        self.heap.clear();
+        self.heap.extend(entries.map(Reverse));
+        self.last_generation = last_generation;
+        Ok(())
     }
 
     /// Arm `id` to fire at `deadline`, replacing its deadline if it is already armed.
