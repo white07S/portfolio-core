@@ -6,7 +6,7 @@ use cache::{Read, State, Write};
 use journal::RecordSeq;
 use timers::{CapacityTooLarge, Timers};
 
-use crate::Engine;
+use crate::{Engine, HoldRequest};
 
 /// The partition type each engine owns. Every partition is bounded and copies without
 /// allocating, as [`cache::State`] requires.
@@ -53,6 +53,9 @@ pub struct Kernel {
     pub timers: Timers,
     /// The last journal position this state includes.
     pub position: RecordSeq,
+    /// The halt of the last failed turn. Only the node sets it, and while it is set the node
+    /// releases no command except a cancel. It has one place, which a later fault overwrites.
+    pub fault_hold: Option<HoldRequest>,
 }
 
 /// Read views of every partition.
@@ -100,6 +103,7 @@ impl<P: Partitions> State for NodeState<P> {
             kernel: Kernel {
                 timers: Timers::try_new(config.timers)?,
                 position: RecordSeq::BEFORE_FIRST,
+                fault_hold: None,
             },
             data: partition(Engine::Data, &config.data)?,
             strategy: partition(Engine::Strategy, &config.strategy)?,
@@ -113,6 +117,7 @@ impl<P: Partitions> State for NodeState<P> {
     fn copy_from(&mut self, source: &Self) {
         self.kernel.timers.copy_from(&source.kernel.timers);
         self.kernel.position = source.kernel.position;
+        self.kernel.fault_hold = source.kernel.fault_hold;
         self.data.copy_from(&source.data);
         self.strategy.copy_from(&source.strategy);
         self.risk.copy_from(&source.risk);

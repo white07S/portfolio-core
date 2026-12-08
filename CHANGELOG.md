@@ -8,9 +8,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - `node`: a failed turn rolls back completely and still yields a `Candidate`, marked
   `NotApplied`, with three reserved outputs (fault notice, hold request, hold change); a failed
-  timer turn suspends that firing. Migration for users of the unreleased crate: `Node::step`
+  timer turn suspends that firing. The node keeps the halt in `Kernel::fault_hold` and releases
+  only cancels while it is set; nothing releases the hold yet. Migration for users of the unreleased crate: `Node::step`
   returns a `Candidate` instead of a `Result` (read `disposition` and `fault`); implement
-  `Engines::fault_hold`; `Engine` has a new `Kernel` variant.
+  `Chain::command_id`; `Verdict::Refuse` no longer takes a `command_id`; `Engine` has a new
+  `Kernel` variant.
 - `node`: `Node` runs one turn through your `Engines`: fixed subscriber order, a controls barrier
   before the strategy and another before commands are released, and a `Candidate` to commit or
   drop. `ValidatorsEmitter` is new. Migration: `Chain` now requires `is_cancel`.

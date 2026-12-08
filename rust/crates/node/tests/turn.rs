@@ -256,10 +256,6 @@ impl Engines<Test> for Scripted {
         Ok(())
     }
 
-    fn fault_hold(&mut self, _: &ReceivedInput, _: HoldRequest, _: Write<'_, engines::Counter>) {
-        self.trace.push("fault_hold");
-    }
-
     fn permit(
         &mut self,
         _: &ReceivedInput,
@@ -275,7 +271,6 @@ impl Engines<Test> for Scripted {
         }
         Ok(if held || self.script.refuse == Some(command.quantity()) {
             Verdict::Refuse {
-                command_id: ids::CommandId::new("command-1").unwrap(),
                 code: Code::StaleData,
             }
         } else {

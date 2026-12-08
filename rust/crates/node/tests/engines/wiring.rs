@@ -13,6 +13,10 @@ impl Chain for Test {
     type Cleared = controls::Cleared;
     type Command = execution::Command;
 
+    fn command_id(_: &execution::Command) -> ids::CommandId {
+        ids::CommandId::new("command-1").unwrap()
+    }
+
     fn is_cancel(command: &execution::Command) -> bool {
         command.quantity() == 0
     }

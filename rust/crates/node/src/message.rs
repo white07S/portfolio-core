@@ -38,6 +38,9 @@ pub trait Chain: 'static {
     /// Whether a command cancels. A cancel adds no exposure, so the final controls check is not
     /// asked about it.
     fn is_cancel(command: &Self::Command) -> bool;
+
+    /// The id under which a refused command's disposition is published.
+    fn command_id(command: &Self::Command) -> CommandId;
 }
 
 /// The engines, in the order a message is delivered to them.

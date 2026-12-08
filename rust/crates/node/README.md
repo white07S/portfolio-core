@@ -10,7 +10,7 @@ booking from execution to portfolio and the durable form of these values are not
 
 | Trait | You name |
 |---|---|
-| `Chain` | the engine-owned intent, passed order, cleared order and order command |
+| `Chain` | the engine-owned intent, passed order, cleared order and order command, and how to tell a command's id and whether it cancels |
 | `Partitions` | each engine's state type, a `cache::State` |
 
 Give a proof private fields and no public constructor, so that only the engine that checks an
@@ -43,6 +43,10 @@ impl Chain for Example {
     type Command = ();
     fn is_cancel((): &()) -> bool {
         false
+    }
+    fn command_id((): &()) -> ids::CommandId {
+        // A real command carries its own id.
+        ids::CommandId::new("command-1").unwrap()
     }
 }
 impl Partitions for Example {
@@ -109,9 +113,13 @@ The candidate's `disposition` is then `NotApplied` and `fault` says why. Keep th
 reconciliation; record and commit the candidate like any other. On the committed state:
 
 - the firing of a timer input is suspended, so it is not selected again;
-- `Engines::fault_hold` places a node-wide halt in controls' state. Give it one reserved place
-  there: a later fault updates the same hold, and only reconciliation releases it. It cannot
-  fail, and it does not use the bus.
+- the node stores its own node-wide halt in `Kernel::fault_hold`. It has one place there, which
+  a later fault overwrites, and storing it cannot fail. Every engine can read it; controls should
+  count it in the trading state it reports.
+
+While that hold is set, a command other than a cancel is not released and `permit` is not asked:
+the node publishes a refused `Fact::Command` with the fault's code. Nothing releases the hold
+yet, because release needs reconciliation, which is not built.
 
 The candidate has exactly three outputs, from `Engine::Kernel`: a critical `Notice` with the
 error's code, scope and ids, the `HoldRequest` and the `Fact::Hold` change. Their room does not

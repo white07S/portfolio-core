@@ -18,7 +18,6 @@
 
 mod engines;
 
-use std::convert::Infallible;
 use std::time::Duration;
 
 use cache::{Read, State, Write};
@@ -31,10 +30,10 @@ use journal::{Disposition, RecordSeq, TurnId};
 use market_data::SourceTag;
 use money::Currency;
 use node::{
-    Chain, Code, ControlsEmitter, ControlsViews, Correlation, DataEmitter, DataViews, Engine, Engines, Event,
-    ExecutionEmitter, ExecutionViews, Fact, HoldChange, HoldRequest, Input, Node, NodeConfig, Notice, Output,
-    Partitions, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope, Severity, StateConfig,
-    SubscriptionError, Subscriptions, Tag, TradingState, TurnError, VenueFact, Verdict,
+    Chain, Code, CommandResult, ControlsEmitter, ControlsViews, Correlation, DataEmitter, DataViews, Engine,
+    Engines, Event, ExecutionEmitter, ExecutionViews, Fact, HoldChange, HoldRequest, Input, Node, NodeConfig,
+    Notice, Output, Partitions, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope, Severity,
+    StateConfig, SubscriptionError, Subscriptions, Tag, TradingState, TurnError, VenueFact, Verdict,
 };
 use orders::{Admission, Execution, ExecutionLedger, Fill, FillRefused, Order, PlaceOrder};
 use portfolio::{ApplyError, Book, Limits};
@@ -84,37 +83,21 @@ impl State for Fills {
     }
 }
 
-/// The one slot the fault hold has, and how often it was placed.
-#[derive(Default)]
-struct Holds {
-    kernel: Option<HoldRequest>,
-    faults: u32,
-}
-
-impl State for Holds {
-    type Config = ();
-    type Error = Infallible;
-
-    fn try_new((): &()) -> Result<Self, Infallible> {
-        Ok(Self::default())
-    }
-
-    fn copy_from(&mut self, source: &Self) {
-        self.kernel = source.kernel;
-        self.faults = source.faults;
-    }
-}
-
 struct Test;
 
 impl Chain for Test {
     type Intent = ();
     type Passed = ();
     type Cleared = ();
-    type Command = ();
+    /// Whether the command cancels.
+    type Command = bool;
 
-    fn is_cancel((): &()) -> bool {
-        false
+    fn is_cancel(cancel: &bool) -> bool {
+        *cancel
+    }
+
+    fn command_id(_: &bool) -> CommandId {
+        CommandId::new("command-1").unwrap()
     }
 }
 
@@ -122,7 +105,7 @@ impl Partitions for Test {
     type Data = Counter;
     type Strategy = Counter;
     type Risk = Counter;
-    type Controls = Holds;
+    type Controls = Counter;
     type Execution = Fills;
     type Portfolio = Counter;
 }
@@ -174,6 +157,8 @@ fn error(code: Code, execution: &Execution) -> TurnError {
 struct Booker {
     /// Fail after the fill is booked.
     fail_after_booking: bool,
+    /// Also cancel after booking.
+    cancel: bool,
 }
 
 impl Engines<Test> for Booker {
@@ -215,7 +200,10 @@ impl Engines<Test> for Booker {
             };
             error(code, execution)
         })?;
-        out.command(()).unwrap();
+        out.command(false).unwrap();
+        if self.cancel {
+            out.command(true).unwrap();
+        }
         if self.fail_after_booking {
             return Err(error(Code::ArithmeticOverflow, execution));
         }
@@ -237,7 +225,7 @@ impl Engines<Test> for Booker {
         &mut self,
         _: &ReceivedInput,
         (): (),
-        _: Write<'_, Holds>,
+        _: Write<'_, Counter>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
@@ -259,7 +247,7 @@ impl Engines<Test> for Booker {
         &mut self,
         _: &ReceivedInput,
         _: HoldRequest,
-        _: Write<'_, Holds>,
+        _: Write<'_, Counter>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
@@ -269,24 +257,18 @@ impl Engines<Test> for Booker {
     fn preventative(
         &mut self,
         _: &ReceivedInput,
-        _: Write<'_, Holds>,
+        _: Write<'_, Counter>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
         Ok(())
     }
 
-    fn fault_hold(&mut self, _: &ReceivedInput, request: HoldRequest, mut state: Write<'_, Holds>) {
-        let holds = state.get_mut();
-        holds.kernel = Some(request);
-        holds.faults += 1;
-    }
-
     fn permit(
         &mut self,
         _: &ReceivedInput,
-        (): &(),
-        _: Read<'_, Holds>,
+        _: &bool,
+        _: Read<'_, Counter>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<Verdict, TurnError> {
@@ -327,8 +309,8 @@ fn received(execution: Execution) -> ReceivedInput {
 }
 
 /// What the committed state holds: data calls, ledger entries, filled quantity, positions,
-/// faults.
-fn committed(node: &Node<Test>) -> (u32, usize, Decimal, usize, u32) {
+/// and whether the node is held.
+fn committed(node: &Node<Test>) -> (u32, usize, Decimal, usize, bool) {
     node.read(|state| {
         let views = state.get().views();
         let fills = views.execution.get();
@@ -337,13 +319,13 @@ fn committed(node: &Node<Test>) -> (u32, usize, Decimal, usize, u32) {
             fills.ledger.len(),
             fills.order.filled().to_decimal(),
             fills.book.positions().len(),
-            views.controls.get().faults,
+            views.kernel.get().fault_hold.is_some(),
         )
     })
 }
 
 /// The three reserved outputs of a turn that failed with `code` on `execution`.
-fn assert_faulted(outputs: &[node::OutputEnvelope<()>], code: Code, execution: &Execution) {
+fn assert_faulted(outputs: &[node::OutputEnvelope<bool>], code: Code, execution: &Execution) {
     let cause = error(code, execution);
     let hold = HoldRequest {
         source: Engine::Kernel,
@@ -382,7 +364,7 @@ fn a_fill_the_book_cannot_take_rolls_the_whole_turn_back() {
     node.step(&received(execution("exec-1", "FIRST")), &mut Booker::default())
         .commit();
     let before = committed(&node);
-    assert_eq!(before, (1, 1, Decimal::ONE, 1, 0));
+    assert_eq!(before, (1, 1, Decimal::ONE, 1, false));
 
     // The book has no room for a second position.
     let second = execution("exec-2", "SECOND");
@@ -391,7 +373,7 @@ fn a_fill_the_book_cannot_take_rolls_the_whole_turn_back() {
     assert_eq!(candidate.fault(), Some(error(Code::CapacityReached, &second)));
     assert_faulted(candidate.outputs(), Code::CapacityReached, &second);
     candidate.commit();
-    assert_eq!(committed(&node), (1, 1, Decimal::ONE, 1, 1));
+    assert_eq!(committed(&node), (1, 1, Decimal::ONE, 1, true));
 }
 
 #[test]
@@ -400,19 +382,40 @@ fn a_failure_after_booking_undoes_the_ledger_the_order_and_the_book() {
     let first = execution("exec-1", "FIRST");
     let mut failing = Booker {
         fail_after_booking: true,
+        ..Booker::default()
     };
     let candidate = node.step(&received(first.clone()), &mut failing);
     // The staged command is gone with the other ordinary outputs.
     assert_faulted(candidate.outputs(), Code::ArithmeticOverflow, &first);
     candidate.commit();
-    assert_eq!(committed(&node), (0, 0, Decimal::ZERO, 0, 1));
+    assert_eq!(committed(&node), (0, 0, Decimal::ZERO, 0, true));
 
     // The id was not recorded, so a later turn books it.
-    let candidate = node.step(&received(first), &mut Booker::default());
+    let mut cancelling = Booker {
+        cancel: true,
+        ..Booker::default()
+    };
+    let candidate = node.step(&received(first), &mut cancelling);
     assert_eq!(candidate.disposition(), Disposition::Applied);
     assert_eq!(candidate.fault(), None);
+    // Controls would permit both commands, but the node holds all but the cancel.
+    let outputs: Vec<_> = candidate
+        .outputs()
+        .iter()
+        .map(node::OutputEnvelope::output)
+        .collect();
+    assert!(matches!(
+        outputs[..],
+        [
+            Output::Fact(Fact::Command {
+                result: CommandResult::Refused(Code::ArithmeticOverflow),
+                ..
+            }),
+            Output::Command(true),
+        ]
+    ));
     candidate.commit();
-    assert_eq!(committed(&node), (1, 1, Decimal::ONE, 1, 1));
+    assert_eq!(committed(&node), (1, 1, Decimal::ONE, 1, true));
 }
 
 #[test]
@@ -434,9 +437,9 @@ fn a_full_ledger_faults_again_into_the_same_hold_without_allocating() {
         Code::CapacityReached,
         &second,
     );
-    assert_eq!(committed(&node), (1, 1, Decimal::ONE, 1, 100));
+    assert_eq!(committed(&node), (1, 1, Decimal::ONE, 1, true));
     node.read(|state| {
-        let hold = state.get().views().controls.get().kernel.unwrap();
+        let hold = state.get().views().kernel.get().fault_hold.unwrap();
         assert_eq!(hold.reason, Reason::Fault(Code::CapacityReached));
     });
 }
@@ -446,9 +449,10 @@ fn a_dropped_faulted_turn_leaves_no_hold() {
     let mut node = node(1, 8);
     let mut failing = Booker {
         fail_after_booking: true,
+        ..Booker::default()
     };
     let _ = node.step(&received(execution("exec-1", "FIRST")), &mut failing);
-    assert_eq!(committed(&node), (0, 0, Decimal::ZERO, 0, 0));
+    assert_eq!(committed(&node), (0, 0, Decimal::ZERO, 0, false));
 }
 
 #[test]

@@ -8,7 +8,6 @@
 
 use bus::{InvalidCapacity, QueueFull};
 use cache::{Banks, Read, Write};
-use ids::CommandId;
 use journal::Disposition;
 
 use crate::subscriptions::Frozen;
@@ -36,7 +35,6 @@ pub enum Verdict {
     Permit,
     /// Drop the command and publish this disposition.
     Refuse {
-        command_id: CommandId,
         code: Code,
     },
 }
@@ -175,15 +173,9 @@ pub trait Engines<N: Chain + Partitions> {
         out: ControlsEmitter<'_, N>,
     ) -> Result<(), TurnError>;
 
-    /// The fault path: place the node's own halt, `request`, after a failed turn.
-    ///
-    /// `state` holds the committed state, without any change of the failed turn. Reserve one
-    /// place in it that nothing else uses and nothing evicts: a later fault updates the same
-    /// hold, and only reconciliation releases it. This cannot fail and has no emitter; the node
-    /// states the request and the change itself. It must not allocate or read other state.
-    fn fault_hold(&mut self, received: &ReceivedInput, request: HoldRequest, state: Write<'_, N::Controls>);
-
-    /// Second barrier: whether a staged command, other than a cancel, may leave.
+    /// Second barrier: whether a staged command, other than a cancel, may leave. It is not asked
+    /// while the node's fault hold ([`crate::Kernel::fault_hold`]) is set: the node refuses the
+    /// command itself.
     ///
     /// Controls' state is read-only here, so one answer cannot silently change another. Record a
     /// finding with `out.request_hold`: it is applied and every command is judged again. A
@@ -317,8 +309,9 @@ impl<N: Chain + Partitions> Node<N> {
     ///
     /// An engine's error, or a full queue or output list, discards every change and output of
     /// the turn. The candidate is then [`Disposition::NotApplied`]: on the committed state, a
-    /// timer input's firing is suspended and [`Engines::fault_hold`] places the node's halt.
-    /// Its outputs are a critical notice with the error's code, scope and ids, the request for
+    /// timer input's firing is suspended and the node's halt is stored in
+    /// [`crate::Kernel::fault_hold`]. From then on a command other than a cancel is refused with
+    /// the fault's code; nothing releases the hold yet. No engine is called. Its outputs are a critical notice with the error's code, scope and ids, the request for
     /// the halt and the hold change. Record and commit it like any other turn.
     pub fn step(&mut self, received: &ReceivedInput, engines: &mut impl Engines<N>) -> Candidate<'_, N> {
         self.banks.reset();
@@ -330,7 +323,7 @@ impl<N: Chain + Partitions> Node<N> {
         if let Some(error) = fault {
             self.banks.reset();
             self.banks
-                .with_working(|state| turn.fault(received, error, state, engines));
+                .with_working(|state| turn.fault(received, error, state));
         }
         Candidate { node: self, fault }
     }
@@ -383,13 +376,7 @@ impl<N: Chain + Partitions> Turn<N> {
     }
 
     /// Replace the failed turn's outputs with the reserved ones, without the ordinary queue.
-    fn fault(
-        &mut self,
-        received: &ReceivedInput,
-        error: TurnError,
-        state: &mut NodeState<N>,
-        engines: &mut impl Engines<N>,
-    ) {
+    fn fault(&mut self, received: &ReceivedInput, error: TurnError, state: &mut NodeState<N>) {
         self.staged.clear();
         self.outputs.clear();
         if let Input::Timer(fired) = received.input {
@@ -403,7 +390,7 @@ impl<N: Chain + Partitions> Turn<N> {
             reason: Reason::Fault(error.code),
             restriction: Restriction::Halt,
         };
-        engines.fault_hold(received, request, state.controls().0);
+        state.kernel().get_mut().fault_hold = Some(request);
         let notice = Notice {
             source: Engine::Kernel,
             severity: Severity::Critical,
@@ -566,13 +553,25 @@ impl<N: Chain + Partitions> Turn<N> {
         state: &mut NodeState<N>,
         engines: &mut impl Engines<N>,
     ) -> Result<(), TurnError> {
+        let fault_code = match state.views().kernel.get().fault_hold {
+            Some(HoldRequest {
+                reason: Reason::Fault(code),
+                ..
+            }) => Some(code),
+            _ => None,
+        };
         for slot in &mut self.staged {
             let Some(command) = slot.as_ref().filter(|command| !N::is_cancel(command)) else {
                 continue;
             };
-            let (own, views) = state.controls();
-            let verdict = engines.permit(received, command, own.read(), views, self.mailbox.controls())?;
-            if let Verdict::Refuse { command_id, code } = verdict {
+            let verdict = if let Some(code) = fault_code {
+                Verdict::Refuse { code }
+            } else {
+                let (own, views) = state.controls();
+                engines.permit(received, command, own.read(), views, self.mailbox.controls())?
+            };
+            if let Verdict::Refuse { code } = verdict {
+                let command_id = N::command_id(command);
                 *slot = None;
                 let result = CommandResult::Refused(code);
                 self.mailbox
@@ -634,6 +633,9 @@ mod tests {
         fn is_cancel((): &()) -> bool {
             false
         }
+        fn command_id((): &()) -> ids::CommandId {
+            ids::CommandId::new("command-1").unwrap()
+        }
     }
     impl Partitions for Plain {
         type Data = Empty;
@@ -671,7 +673,6 @@ mod tests {
             _: ControlsEmitter<'_, Plain>) -> Result<(), TurnError> {
             Ok(())
         }
-        fn fault_hold(&mut self, _: &ReceivedInput, _: HoldRequest, _: Write<'_, Empty>) {}
         fn permit(&mut self, _: &ReceivedInput, (): &(), _: Read<'_, Empty>, _: ControlsViews<'_, Plain>,
             _: ControlsEmitter<'_, Plain>) -> Result<Verdict, TurnError> {
             Ok(Verdict::Permit)
@@ -739,6 +740,7 @@ mod tests {
         assert_eq!(next_due(&node), Some(second));
         node.read(|state| {
             let views = state.get().views();
+            assert!(views.kernel.get().fault_hold.is_some());
             let timers = &views.kernel.get().timers;
             assert_eq!(timers.len(), 2);
             assert!(timers.iter().any(|entry| entry.suspended && entry.timer == first));

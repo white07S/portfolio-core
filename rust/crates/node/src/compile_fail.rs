@@ -190,6 +190,7 @@
 //!     type Cleared = ();
 //!     type Command = ();
 //!     fn is_cancel((): &()) -> bool { false }
+//!     fn command_id((): &()) -> ids::CommandId { unimplemented!() }
 //! }
 //! fn main() { Mailbox::<Small>::new(1).unwrap(); }
 //! ```
@@ -209,6 +210,7 @@
 //!     type Cleared = ();
 //!     type Command = ();
 //!     fn is_cancel((): &()) -> bool { false }
+//!     fn command_id((): &()) -> ids::CommandId { unimplemented!() }
 //! }
 //! fn main() { let _ = Mailbox::<Big>::new(1); }
 //! ```
