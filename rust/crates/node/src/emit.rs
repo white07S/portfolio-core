@@ -1,0 +1,300 @@
+//! The bus, private to this crate, and one restricted emitter per producing engine.
+
+use bus::{InvalidCapacity, Queue, QueueFull};
+use clock::Timestamp;
+use journal::TurnId;
+
+use crate::{
+    Chain, Code, Correlation, DataFact, Delivery, Engine, Fact, HoldChange, HoldRequest, Input,
+    MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, PortfolioChange, Reason,
+    Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, strategy_timer,
+};
+
+/// Where emitters write.
+#[derive(Debug)]
+struct Outbound<C: Chain> {
+    messages: Queue<Message<C>>,
+    /// The hold requests controls has not applied yet. Each is also in `messages`, so this
+    /// queue of the same capacity never fills first.
+    holds: Queue<HoldRequest>,
+    /// Set by a refused append, so that a caller that ignores the refusal cannot lose it.
+    overflowed: bool,
+}
+
+impl<C: Chain> Outbound<C> {
+    fn push(&mut self, message: Message<C>) -> Result<(), QueueFull> {
+        let pushed = self.messages.push(message);
+        self.overflowed |= pushed.is_err();
+        pushed
+    }
+
+    fn push_hold(&mut self, request: HoldRequest) -> Result<(), QueueFull> {
+        self.push(Message::HoldRequest(request))?;
+        self.holds.push(request)
+    }
+}
+
+/// The messages of one turn, delivered first in, first out.
+///
+/// The composer of a node holds the mailbox and hands each engine its emitter for one call. An
+/// engine sees only its emitter, through an output trait the engine itself declares.
+///
+/// Every emit fails with [`QueueFull`] once the turn has used its capacity; abandon the turn.
+#[derive(Debug)]
+pub struct Mailbox<C: Chain> {
+    queue: Outbound<C>,
+    turn: Option<TurnId>,
+}
+
+impl<C: Chain> Mailbox<C> {
+    /// Reserve room for the most messages one turn may append, its input included. Does not
+    /// compile if a [`Delivery`] of this chain is over the envelope budget.
+    pub fn new(capacity: usize) -> Result<Self, InvalidCapacity> {
+        const {
+            assert!(size_of::<Delivery<C>>() <= MAX_ENVELOPE_BYTES);
+            assert!(align_of::<Delivery<C>>() <= MAX_ENVELOPE_ALIGN);
+        }
+        // Delivery indices are `u32`.
+        if u32::try_from(capacity).is_err() {
+            return Err(InvalidCapacity::TooLarge { capacity });
+        }
+        Ok(Self {
+            queue: Outbound {
+                messages: Queue::new(capacity)?,
+                holds: Queue::new(capacity)?,
+                overflowed: false,
+            },
+            turn: None,
+        })
+    }
+
+    /// Drop whatever is left of the last turn and queue this turn's input.
+    pub fn begin(&mut self, turn: TurnId, input: Input) -> Result<(), QueueFull> {
+        self.queue.messages.clear();
+        self.queue.holds.clear();
+        self.queue.overflowed = false;
+        self.turn = Some(turn);
+        self.queue.push(Message::Input(input))
+    }
+
+    /// The oldest message not yet delivered.
+    pub fn deliver(&mut self) -> Option<Delivery<C>> {
+        let turn = self.turn?;
+        let (index, message) = self.queue.messages.pop()?;
+        let index = u32::try_from(index).ok()?;
+        Some(Delivery { turn, index, message })
+    }
+
+    pub fn validators(&mut self) -> ValidatorsEmitter<'_, C> {
+        ValidatorsEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn data(&mut self) -> DataEmitter<'_, C> {
+        DataEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn strategy(&mut self) -> StrategyEmitter<'_, C> {
+        StrategyEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn risk(&mut self) -> RiskEmitter<'_, C> {
+        RiskEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn controls(&mut self) -> ControlsEmitter<'_, C> {
+        ControlsEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn execution(&mut self) -> ExecutionEmitter<'_, C> {
+        ExecutionEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    pub fn portfolio(&mut self) -> PortfolioEmitter<'_, C> {
+        PortfolioEmitter {
+            queue: &mut self.queue,
+        }
+    }
+
+    /// The oldest hold request controls has not applied.
+    pub(crate) fn take_hold(&mut self) -> Option<HoldRequest> {
+        self.queue.holds.pop().map(|(_, request)| request)
+    }
+
+    /// Whether any append of this turn was refused.
+    pub(crate) fn overflowed(&self) -> bool {
+        self.queue.overflowed
+    }
+
+    /// Append a fact the kernel itself states.
+    pub(crate) fn kernel_fact(&mut self, fact: Fact) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(fact))
+    }
+
+    /// Append a notice the kernel itself gives.
+    pub(crate) fn kernel_notice(&mut self, notice: Notice) -> Result<(), QueueFull> {
+        self.queue.push(Message::Notice(notice))
+    }
+
+    /// Ask controls for a hold in the kernel's name.
+    pub(crate) fn kernel_hold(&mut self, request: HoldRequest) -> Result<(), QueueFull> {
+        self.queue.push_hold(request)
+    }
+}
+
+/// Declares an emitter's timer methods, over the ids that engine owns.
+macro_rules! timer_methods {
+    ($emitter:ident, $id:ident) => {
+        impl<C: Chain> $emitter<'_, C> {
+            /// Arm the engine's timer `local` to fire at `deadline`, replacing an earlier deadline.
+            pub fn schedule_timer(&mut self, local: u32, deadline: Timestamp) -> Result<(), QueueFull> {
+                let id = $id(local);
+                self.queue
+                    .push(Message::Timer(TimerRequest::Schedule { id, deadline }))
+            }
+
+            /// Cancel the engine's timer `local`, if it is armed.
+            pub fn cancel_timer(&mut self, local: u32) -> Result<(), QueueFull> {
+                let id = $id(local);
+                self.queue.push(Message::Timer(TimerRequest::Cancel { id }))
+            }
+        }
+    };
+}
+
+timer_methods!(StrategyEmitter, strategy_timer);
+timer_methods!(ControlsEmitter, controls_timer);
+
+/// Declares an emitter with what every engine may do: ask for a hold and give notice.
+macro_rules! emitter {
+    ($(#[$meta:meta])* $name:ident, $engine:ident) => {
+        $(#[$meta])*
+        pub struct $name<'a, C: Chain> {
+            queue: &'a mut Outbound<C>,
+        }
+
+        impl<C: Chain> $name<'_, C> {
+            pub fn request_hold(
+                &mut self,
+                scope: Scope,
+                reason: Reason,
+                restriction: Restriction,
+            ) -> Result<(), QueueFull> {
+                self.queue.push_hold(HoldRequest {
+                    source: Engine::$engine,
+                    scope,
+                    reason,
+                    restriction,
+                })
+            }
+
+            pub fn notice(
+                &mut self,
+                severity: Severity,
+                code: Code,
+                scope: Scope,
+                correlation: Correlation,
+            ) -> Result<(), QueueFull> {
+                self.queue.push(Message::Notice(Notice {
+                    source: Engine::$engine,
+                    severity,
+                    code,
+                    scope,
+                    correlation,
+                }))
+            }
+        }
+    };
+}
+
+emitter!(
+    /// Hold requests and notices only.
+    ValidatorsEmitter, Validators
+);
+emitter!(
+    /// Accepted and rejected data.
+    DataEmitter, Data
+);
+emitter!(
+    /// Order intents and its own timers. No proof, command or fact can be emitted through this.
+    StrategyEmitter, Strategy
+);
+emitter!(
+    /// Passed orders and risk refusals.
+    RiskEmitter, Risk
+);
+emitter!(
+    /// Cleared orders, hold changes, refusals and its own timers.
+    ControlsEmitter, Controls
+);
+emitter!(
+    /// Order commands and order changes.
+    ExecutionEmitter, Execution
+);
+emitter!(
+    /// Accounting facts.
+    PortfolioEmitter, Portfolio
+);
+
+impl<C: Chain> DataEmitter<'_, C> {
+    pub fn data(&mut self, fact: DataFact) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Data(fact)))
+    }
+}
+
+impl<C: Chain> StrategyEmitter<'_, C> {
+    pub fn intent(&mut self, intent: C::Intent) -> Result<(), QueueFull> {
+        self.queue.push(Message::Intent(intent))
+    }
+}
+
+impl<C: Chain> RiskEmitter<'_, C> {
+    pub fn passed(&mut self, order: C::Passed) -> Result<(), QueueFull> {
+        self.queue.push(Message::Passed(order))
+    }
+
+    pub fn rejected(&mut self, error: TurnError) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Rejected(error)))
+    }
+}
+
+impl<C: Chain> ControlsEmitter<'_, C> {
+    pub fn cleared(&mut self, order: C::Cleared) -> Result<(), QueueFull> {
+        self.queue.push(Message::Cleared(order))
+    }
+
+    pub fn hold_changed(&mut self, change: HoldChange) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Hold(change)))
+    }
+
+    pub fn rejected(&mut self, error: TurnError) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Rejected(error)))
+    }
+}
+
+impl<C: Chain> ExecutionEmitter<'_, C> {
+    pub fn command(&mut self, command: C::Command) -> Result<(), QueueFull> {
+        self.queue.push(Message::Command(command))
+    }
+
+    pub fn order_changed(&mut self, change: OrderChange) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Order(change)))
+    }
+}
+
+impl<C: Chain> PortfolioEmitter<'_, C> {
+    pub fn booked(&mut self, change: PortfolioChange) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Portfolio(change)))
+    }
+}

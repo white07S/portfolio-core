@@ -371,9 +371,11 @@ dependencies = [
  "contracts",
  "gungraun",
  "ids",
+ "instruments",
  "journal",
  "market-data",
  "money",
+ "node",
  "orders",
  "portfolio",
  "rust_decimal",
@@ -915,6 +917,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "inbox"
+version = "0.1.0"
+dependencies = [
+ "contracts",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -947,12 +956,30 @@ version = "0.1.0"
 dependencies = [
  "clock",
  "ids",
+ "journal",
  "market-data",
  "proptest",
  "rust_decimal",
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "journal-postgres"
+version = "0.1.0"
+dependencies = [
+ "clock",
+ "contracts",
+ "inbox",
+ "journal",
+ "market-data",
+ "outbox",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -1071,6 +1098,48 @@ dependencies = [
  "log",
  "rand 0.8.8",
  "signatory",
+]
+
+[[package]]
+name = "node"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "bus",
+ "cache",
+ "clock",
+ "contracts",
+ "ids",
+ "instruments",
+ "journal",
+ "market-data",
+ "money",
+ "orders",
+ "portfolio",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "timers",
+]
+
+[[package]]
+name = "node-runtime"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "cache",
+ "clock",
+ "contracts",
+ "ids",
+ "journal",
+ "money",
+ "node",
+ "orders",
+ "rust_decimal",
+ "serde",
+ "thiserror",
+ "timers",
 ]
 
 [[package]]

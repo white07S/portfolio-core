@@ -24,6 +24,8 @@ bus = { path = "../crates/bus" }
 contracts.workspace = true
 orders.workspace = true
 portfolio = { path = "../crates/portfolio" }
+instruments.workspace = true
+node = { path = "../crates/node" }
 gungraun = "=0.20.1"
 semver = "=1.0.28"
 

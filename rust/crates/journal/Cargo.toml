@@ -7,6 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 clock.workspace = true
 ids.workspace = true
@@ -17,6 +20,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+journal = { path = ".", features = ["test-support"] }
 proptest.workspace = true
 
 [lints]

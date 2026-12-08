@@ -4,6 +4,10 @@
 #[path = "../valgrind.rs"]
 mod valgrind;
 
+#[cfg(test)]
+#[path = "../turn.rs"]
+mod turn;
+
 use std::hint::black_box;
 
 use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
@@ -550,5 +554,29 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn whole_turns_do_not_allocate_after_construction() {
+        let mut turns = turn::Turns::new();
+        assert_no_allocations(|| {
+            for _ in 0..100 {
+                black_box(turns.applied());
+                black_box(turns.failed());
+                turns.copy_state();
+            }
+        });
+    }
+
+    #[test]
+    fn failed_turns_do_not_allocate_after_construction() {
+        for mut failure in turn::Failure::all() {
+            assert_no_allocations(|| {
+                for _ in 0..100 {
+                    failure.step();
+                }
+            });
+            failure.check();
+        }
     }
 }

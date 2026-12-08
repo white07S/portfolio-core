@@ -242,6 +242,11 @@ impl<I, O> Turn<I, O> {
     pub fn footer(&self) -> Footer {
         self.0.footer
     }
+    /// Take the output list back, to reuse its storage for a later turn.
+    #[must_use]
+    pub fn into_outputs(self) -> Vec<Record<O>> {
+        self.0.outputs
+    }
 
     /// No allocations. Checks framing; message wire bounds are checked by the codec.
     pub fn validate(&self) -> Result<(), Invalid> {

@@ -183,15 +183,8 @@ impl MemoryStore {
         &mut self,
         append: &Append<'_, I, O>,
     ) -> Result<RecordSeq, StoreError> {
-        let mut end = append.expected_end;
+        let end = append.validate(self.stream_id, self.manifest_id)?;
         for (index, turn) in append.turns.iter().enumerate() {
-            if turn.input().stream_id() != self.stream_id || turn.manifest_id() != self.manifest_id {
-                return Err(StoreError::WrongStream);
-            }
-            if end.next().ok() != Some(turn.input().seq()) {
-                return Err(StoreError::InvalidBatch);
-            }
-            end = turn.footer().end;
             let Some(wanted) = receipt(turn) else {
                 continue;
             };
@@ -210,17 +203,6 @@ impl MemoryStore {
                     StoreError::ReceiptConflict { index }
                 });
             }
-        }
-        if append.turns.is_empty() {
-            return Err(StoreError::InvalidBatch);
-        }
-        let ascending = append.obligations.is_sorted_by(|left, right| left < right);
-        let inside = append
-            .obligations
-            .iter()
-            .all(|owed| owed.seq > append.expected_end && owed.seq <= end);
-        if !ascending || !inside {
-            return Err(StoreError::InvalidObligations);
         }
         Ok(end)
     }

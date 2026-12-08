@@ -6,6 +6,103 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Decision-turn checks now cover whole turns: zero allocations for applied and failed turns,
+  instruction ceilings for an applied turn, a rolled-back turn and, separately, the state copy,
+  and dependency direction rules between pure crates. **Migration:**
+  `rust/dependency-policy.json` needs a `dependents` object, which may be empty.
+
+- `node-runtime`: lifecycle. `restore` rebuilds a node from its journal, from the latest
+  snapshot or genesis. A `Runner` always commits `Start` first, admits nothing while the clock
+  is behind the last turn, reports `sending_blocked` while a gap or a turn is unresolved, stores
+  optional snapshots and shuts down within a deadline. It takes no external input before `Start`
+  is committed, nothing once shutdown began, and stops if `Start` or `Stop` is not applied.
+  `node`: `Start` and `Stop` turns ask controls for a node-wide halt, and the kernel state keeps
+  the time of the last turn.
+  **Migration:** handle `Turned::ShutDown`, `RunError::ClockBehind` and
+  `Stop::LifecycleNotApplied`. `Runner::request` takes
+  only delivery checks and failures and returns `RequestError` instead of `SlotTaken`.
+  `Replay::try_new` no longer takes `last_now`. `Kernel` and `KernelData` have a `last_now`
+  field, so snapshots stored before are refused: restore with `RestoreFrom::Genesis`. Journals
+  that hold a `Start` or `Stop` turn recorded before now differ on replay. `Runner` users need
+  `apply_hold` to handle the `Startup` and `Shutdown` reasons.
+
+- `node-runtime`: `Replay` reproduces recorded inputs through the same node step from genesis
+  or a restored snapshot, checks complete ordered outputs and dispositions, and compares final
+  logical state. It refuses incompatible manifests, gaps and backwards time, stops at the
+  first mismatch, and never writes journal records or releases external outputs. Migration:
+  no existing API or format changes; replay state comparison requires logical `PartialEq`
+  on partition snapshot data. Automatic lifecycle recovery remains separate.
+
+- `journal-postgres`: delivery obligations are now stored with their turns. The destination given
+  to `PostgresJournal::open_publishing` is projected through `outbox::insert` in the append's
+  transaction, under the stable id `event_id(stream, seq)`; every other destination is read and
+  settled through `journal::Deliveries`. New public `Error` variants `PublicationChanged` and
+  `Outbox`. **Migration:** stop the old adapter and apply `journal_postgres::DELIVERY_MIGRATION`
+  after the snapshot migration (schema version 3), plus `outbox::MIGRATION` if you publish. Grant
+  the runtime role SELECT, INSERT and UPDATE(`acknowledged`, `suppressed_by`) on
+  `journal_obligation`, UPDATE(`publication`) on `journal_stream` and INSERT on `outbox`. The
+  first open of each stream fixes its published destination, or none.
+- `journal`: shared `test_support::deliveries` contract and `test_support::pending` helper.
+- `journal-postgres`: atomic durable snapshot publication through `journal::Snapshots`, identical
+  retries, and recovery from invalid snapshots using retained earlier publications. Snapshots
+  never prune journal history. **Migration:** stop the old adapter, apply the new
+  `journal_postgres::SNAPSHOT_MIGRATION` after the original migration and grant SELECT/INSERT
+  on `journal_snapshot`. This advances the schema to version 2 without rewriting existing data;
+  the old adapter refuses version 2 and the new adapter refuses unmigrated databases.
+- `journal`: shared `test_support::snapshots` contract used by memory and PostgreSQL stores.
+- `node-runtime` (new): the commit runner. `Runner` runs one pending turn at a time from a bounded
+  ingress queue with reserved gap and lifecycle slots, installs state and releases outputs only
+  after the journal commit, resolves a lost commit reply by reading the journal, and installs
+  nothing for an already recorded delivery. Automatic start-up, shutdown and order dispatch are not
+  built yet. `node` now re-exports `SourceTag` and makes `Node::output_room` public. No
+  migration: this only adds.
+
+- `journal-postgres`: durable immutable manifests, exclusive stream writers, atomic turn/inbox
+  receipt appends, retries/redelivery/conflicts and bounded validated reads. Delivery is disabled.
+  Apply `inbox::MIGRATION` then `journal_postgres::MIGRATION` atomically through your migration
+  runner before use; these add tables and do not rewrite existing data. The adapter needs a
+  dedicated PostgreSQL session and restricted runtime grants, documented in its README.
+- `journal`: shared `Append::validate` framing checks and a `test-support` append/read contract.
+  **Breaking:** the public `StoreError` enum adds `Corrupt` for inconsistent stored metadata;
+  exhaustive matches must handle this variant. Batch framing is checked before receipt conflicts.
+- `node`: durable records and snapshots, made outside the turn. `Recorder` turns a candidate into
+  a journal turn, `decode_turn` and `received_input` give the input to replay, and
+  `Node::snapshot` and `Node::restore` save and load the composed state; restore applies all of a
+  snapshot or nothing, and no record turns back into a command or proof. `timers` gains
+  `Timers::capacity`, `last_generation` and `restore`; `journal` gains `Turn::into_outputs`.
+  Migration for users of the unreleased crates: the committed `Kernel::position` now advances to
+  the last record of each committed turn; to use records, implement `Persist` for your partitions
+  and `Durable` for your chain.
+- `inbox`: caller-transaction receipt API with fixed references, exact duplicate comparison and
+  original-result recovery; commit-before-acknowledge sequencing; poison parking/alert hooks
+  for rejected inputs and conflicting duplicates; a PostgreSQL migration template with
+  row-level security. Depends only on `contracts`;
+  database and node bridge implementations remain separate.
+
+- `node`: timers and calendar coverage. `Node::select` picks the next due timer or queued input,
+  with a burst limit (64 unless set); the strategy and controls emitters schedule and cancel their
+  own timers; a timer turn consumes its timer; and the end of a calendar's coverage fires a timer
+  whose turn asks controls for a node-wide halt, with no market data needed. Late firings give a
+  `TimerLate` notice. Migration for users of the unreleased crate: `NodeConfig` takes
+  `timer_burst_limit` and `timer_late_after`; `StateConfig` takes `calendars` (`[].into()` for
+  none) and its `timers` capacity includes one per calendar; `Message` has a new `Timer` variant
+  and `Code` a new `TimerLate`; a timer input that names no armed, due timer now fails the turn;
+  a strategy receives only strategy timer firings.
+- `node`: a failed turn rolls back completely and still yields a `Candidate`, marked
+  `NotApplied`, with three reserved outputs (fault notice, hold request, hold change); a failed
+  timer turn suspends that firing. Controls' partition holds the node-wide
+  halt, and while it does only cancels are released; nothing releases it yet. Migration for users
+  of the unreleased crate: your controls partition implements `ControlsState`; `Node::step`
+  returns a `Candidate` instead of a `Result` (read `disposition` and `fault`); implement
+  `Chain::command_id`; `Verdict::Refuse` no longer takes a `command_id`; `Engine` has a new
+  `Kernel` variant.
+- `node`: `Node` runs one turn through your `Engines`: fixed subscriber order, a controls barrier
+  before the strategy and another before commands are released, and a `Candidate` to commit or
+  drop. `ValidatorsEmitter` is new. Migration: `Chain` now requires `is_cancel`.
+- `node` (new): closed input, output and bus message sets of at most 512 bytes per envelope,
+  fixed-size turn errors with stable code names, node state composed from engine partitions with
+  one write handle at a time, and a restricted emitter per engine. No
+  migration: this is a new crate.
 - `journal`: the storage port (`Journal`, `Snapshots`, `Deliveries`) and `MemoryStore`, a bounded
   in-memory implementation for tests with injectable failed and unknown writes. `RecordSeq` now
   implements `Default` (before the first record). No migration: this only adds to the unreleased

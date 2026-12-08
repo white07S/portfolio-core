@@ -13,6 +13,11 @@ The node is being built. What you can use today are its first building blocks:
   time you pass in, and validated trading calendars that you supply ([API and examples](rust/crates/timers/README.md));
 - `journal`: versioned durable records, turn framing, manifests and snapshots with a bounded
   JSON codec, the storage port and an in-memory store ([API and examples](rust/crates/journal/README.md));
+- `node`: the node's closed message sets, fixed-size errors, composed state and restricted
+  engine emitters, and the turn with both controls barriers ([API and examples](rust/crates/node/README.md));
+- `node-runtime`: the commit runner: bounded ingress, one pending turn, and state installed and
+  outputs released only after the journal commit; recorded-input replay with output and state
+  equivalence checks ([API and examples](rust/crates/node-runtime/README.md));
 - `money`: exact fixed-point prices and quantities, decimal cash, and checked arithmetic;
 - `instruments`: venue tick, lot and minimum-notional rules, plus the immutable startup set
   ([API and examples](rust/crates/instruments/README.md));
@@ -35,6 +40,10 @@ The node is being built. What you can use today are its first building blocks:
   retention horizon; journal replay uses the separate, allocating `restore` method;
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
+- `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
+  delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));
+- `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
+  sequencing and poison parking hooks ([API and examples](rust/crates/inbox/README.md));
 - `outbox`: events written with your state and relayed to a broker afterwards
   ([API and examples](rust/crates/outbox/README.md));
 - `venue-access`: read-only and read-write connection modes with a startup agreement check.
@@ -239,6 +248,30 @@ capacity may be zero; both byte limits must be positive. Limits cover complete e
 each individual record has a fixed 16 KiB ceiling. There are no defaults. The in-memory
 `MemoryStore` also takes a required `Capacity` (turns, bytes, obligations). Durable stores
 implement the crate's [storage port](rust/crates/journal/README.md#storage-port).
+
+**journal-postgres** takes an owned PostgreSQL session, a journal codec and the immutable
+manifest. Apply the inbox, journal, snapshot and delivery migrations before opening; configure database
+connection options in your application. To publish records, also apply the outbox migration and
+open with a `Publication` (destination, event source and record-to-event function; no default)
+([usage and runtime grants](rust/crates/journal-postgres/README.md)).
+
+**inbox** takes a required nonzero `max_deliveries` limit (for example 3) and a caller-supplied
+completed-failure count. Storage and alerting are supplied through transaction and poison-handler
+ports ([contract](rust/crates/inbox/README.md)); there is no default retry limit.
+
+**node** takes its message and output capacities and its subscriptions through `NodeConfig`, which
+the lateness after which a timer firing is warned about and a timer burst limit (64 unless set).
+It also holds a `StateConfig` with the timer capacity, your trading calendars and each engine
+partition's configuration. All but the burst limit are required
+([details](rust/crates/node/README.md#configuration)).
+
+**node-runtime** takes the journal stream and manifest, its source tag, the journal's limits and the
+ingress capacity, with no defaults ([details](rust/crates/node-runtime/README.md#configuration)).
+`restore` takes the manifest and whether to start from the latest snapshot; shutdown takes your
+deadline ([lifecycle](rust/crates/node-runtime/README.md#lifecycle)).
+Its replay driver takes the original manifest and implementation manifest and the output source
+tag; it uses the node's existing capacities and no live clock or
+delivery ports ([replay](rust/crates/node-runtime/README.md#replay)).
 
 **portfolio** takes required `Limits` through `Book::new`: positions, open lots per position and
 cash currencies, each at least 1. Their memory is reserved there. There is no default

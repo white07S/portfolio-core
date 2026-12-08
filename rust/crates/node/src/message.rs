@@ -1,0 +1,404 @@
+//! The closed input, output and bus message sets. Every value is fixed-size, with no pointers.
+
+use std::fmt::Debug;
+
+use clock::Timestamp;
+use ids::{ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
+use journal::{RecordSeq, SourceKey, TurnId};
+use market_data::{Bar, Quote, SourceTag, Trade};
+use money::Size;
+use orders::{CommandOutcome, Execution, OrderEvent, Status};
+use portfolio::{Balance, ReportedPosition};
+use rust_decimal::Decimal;
+use timers::{TimerFired, TimerId};
+
+use crate::{Code, Correlation, Scope, TurnError};
+
+/// The most bytes one input, output or bus envelope takes in memory.
+pub const MAX_ENVELOPE_BYTES: usize = 512;
+/// The largest alignment of an envelope.
+pub const MAX_ENVELOPE_ALIGN: usize = 16;
+
+/// The values the engines own and the node only carries.
+///
+/// Each type belongs to the crate that performs the check behind it. Give a proof private fields
+/// and no public constructor, `Default` or deserializer: the node can then route it but cannot
+/// build one. The values must be fixed-size, without heap data. Their size is checked at compile
+/// time when a [`crate::Mailbox`] or [`OutputEnvelope`] is built; the absence of pointers is not.
+pub trait Chain: 'static {
+    /// What a strategy asks for.
+    type Intent: Debug + 'static;
+    /// An intent that passed risk. Move-only, so it is used once.
+    type Passed: Debug + 'static;
+    /// A passed order that controls cleared. Move-only.
+    type Cleared: Debug + 'static;
+    /// The execution engine's opaque order command: place, modify or cancel.
+    type Command: Debug + 'static;
+
+    /// Whether a command cancels. A cancel adds no exposure, so the final controls check is not
+    /// asked about it.
+    fn is_cancel(command: &Self::Command) -> bool;
+
+    /// The id under which a refused command's disposition is published.
+    fn command_id(command: &Self::Command) -> CommandId;
+}
+
+/// The engines, in the order a message is delivered to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Engine {
+    Validators,
+    Data,
+    Strategy,
+    Risk,
+    Controls,
+    Execution,
+    Portfolio,
+    /// Not an engine: the node itself, as the source of its fault notice and fault hold. It
+    /// cannot subscribe.
+    Kernel,
+}
+
+/// An authenticated principal, mapped to a tag at the port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PrincipalTag(pub u16);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarketData {
+    Bar(Bar),
+    Quote(Quote),
+    Trade(Trade),
+    /// Selects a definition loaded at start-up.
+    InstrumentRevision {
+        instrument: InstrumentId,
+        revision: u32,
+    },
+}
+
+/// One row of a venue's report. A report is a sequence of rows and an end marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReconciliationRow {
+    Position(ReportedPosition),
+    Cash(Balance),
+    Order {
+        client_order_id: ClientOrderId,
+        venue_order_id: VenueOrderId,
+        filled: Size,
+    },
+    Execution(Execution),
+}
+
+/// What a venue, or the link to it, reports. Ids and coded reasons, never venue text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VenueFact {
+    /// An acknowledgement, rejection, cancellation or change of one order.
+    Order {
+        scope: orders::Scope,
+        client_order_id: ClientOrderId,
+        event: OrderEvent,
+    },
+    Execution(Execution),
+    ReconciliationRow {
+        request_id: CommandId,
+        scope: orders::Scope,
+        row: ReconciliationRow,
+    },
+    ReconciliationEnd {
+        request_id: CommandId,
+        scope: orders::Scope,
+        rows: u64,
+    },
+    SessionStatus {
+        venue: VenueId,
+        connected: bool,
+    },
+    CommandDelivery {
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+        outcome: CommandOutcome,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorCommand {
+    Halt { scope: Scope },
+    Cancel { client_order_id: ClientOrderId },
+    Reconcile { scope: orders::Scope },
+    ReleaseHold { source: Engine, scope: Scope },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OperatorInput {
+    pub command_id: CommandId,
+    pub principal: PrincipalTag,
+    pub command: OperatorCommand,
+}
+
+/// A decision authenticated at the port. Controls judges its validity against current state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Approval {
+    pub request_id: CommandId,
+    pub approved: bool,
+    pub scope: Scope,
+    pub principal: PrincipalTag,
+    pub expires_at: Timestamp,
+}
+
+/// Lifecycle and fault inputs, which only the runner emits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleInput {
+    Start,
+    Stop,
+    IngressGap {
+        source: SourceTag,
+    },
+    /// A committed command is stale at send time and needs a new disposition.
+    DeliveryCheck {
+        record: RecordSeq,
+    },
+    DeliveryFailed {
+        record: RecordSeq,
+        code: Code,
+    },
+}
+
+/// Everything a turn can consume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "boxing would allocate; the envelope budget bounds every variant"
+)]
+pub enum Input {
+    Market(MarketData),
+    Venue(VenueFact),
+    Timer(TimerFired),
+    Operator(OperatorInput),
+    Approval(Approval),
+    Lifecycle(LifecycleInput),
+}
+
+/// An admitted input with its place in the journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedInput {
+    pub turn: TurnId,
+    /// The turn's processing time, distinct from the source's event time.
+    pub now: Timestamp,
+    pub source: SourceTag,
+    pub source_key: Option<SourceKey>,
+    pub input: Input,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Info,
+    Warning,
+    Critical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Notice {
+    /// Fixed by the emitter that produced the notice.
+    pub source: Engine,
+    pub severity: Severity,
+    pub code: Code,
+    pub scope: Scope,
+    pub correlation: Correlation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restriction {
+    ReduceOnly,
+    Halt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Fault(Code),
+    Startup,
+    Operator,
+    Shutdown,
+}
+
+/// A request that controls turns, or does not turn, into a hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoldRequest {
+    /// Fixed by the emitter that produced the request.
+    pub source: Engine,
+    pub scope: Scope,
+    pub reason: Reason,
+    pub restriction: Restriction,
+}
+
+impl HoldRequest {
+    /// The node-wide halt of a turn that failed with `code`.
+    #[must_use]
+    pub fn fault(code: Code) -> Self {
+        Self {
+            source: Engine::Kernel,
+            scope: Scope::Node,
+            reason: Reason::Fault(code),
+            restriction: Restriction::Halt,
+        }
+    }
+}
+
+/// Ordered from the least to the most strict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TradingState {
+    Active,
+    ReduceOnly,
+    Halted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoldChange {
+    pub hold: HoldRequest,
+    /// Whether the hold was placed or released.
+    pub placed: bool,
+    /// The trading state after the change.
+    pub state: TradingState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataFact {
+    Accepted(MarketData),
+    Rejected(TurnError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderChange {
+    pub client_order_id: ClientOrderId,
+    pub status: Status,
+    pub filled: Size,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortfolioChange {
+    pub scope: orders::Scope,
+    pub instrument: InstrumentId,
+    pub execution_id: ExecutionId,
+    /// The signed position after booking.
+    pub quantity: Decimal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandResult {
+    Released,
+    Refused(Code),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconciliationResult {
+    Agreed,
+    Differs,
+    Incomplete,
+}
+
+/// A fact to publish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fact {
+    Data(DataFact),
+    /// An ordinary refusal, such as an order that fails a risk check.
+    Rejected(TurnError),
+    Order(OrderChange),
+    Portfolio(PortfolioChange),
+    TimerScheduled(TimerFired),
+    TimerCancelled(TimerFired),
+    Hold(HoldChange),
+    Command {
+        command_id: CommandId,
+        result: CommandResult,
+    },
+    Reconciliation {
+        request_id: CommandId,
+        result: ReconciliationResult,
+    },
+}
+
+/// Everything a turn can produce. `C` is the execution engine's [`Chain::Command`].
+#[derive(Debug)]
+pub enum Output<C> {
+    Command(C),
+    Fact(Fact),
+    Notice(Notice),
+    HoldRequest(HoldRequest),
+}
+
+/// An output with its cause and its place among the turn's outputs.
+#[derive(Debug)]
+pub struct OutputEnvelope<C> {
+    turn: TurnId,
+    index: u32,
+    output: Output<C>,
+}
+
+impl<C> OutputEnvelope<C> {
+    /// Does not compile if the envelope is over the budget.
+    #[must_use]
+    pub fn new(turn: TurnId, index: u32, output: Output<C>) -> Self {
+        const {
+            assert!(size_of::<Self>() <= MAX_ENVELOPE_BYTES);
+            assert!(align_of::<Self>() <= MAX_ENVELOPE_ALIGN);
+        }
+        Self { turn, index, output }
+    }
+
+    #[must_use]
+    pub fn turn(&self) -> TurnId {
+        self.turn
+    }
+
+    #[must_use]
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    #[must_use]
+    pub fn output(&self) -> &Output<C> {
+        &self.output
+    }
+
+    /// The journal position: after the input and the outputs before this one.
+    pub fn seq(&self) -> Result<RecordSeq, journal::Invalid> {
+        self.turn.seq().checked_add(u64::from(self.index))?.next()
+    }
+}
+
+/// A change an engine asks of the node's timers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerRequest {
+    /// Arm the timer, or move it if it is armed.
+    Schedule {
+        id: TimerId,
+        deadline: Timestamp,
+    },
+    Cancel {
+        id: TimerId,
+    },
+}
+
+/// What the bus carries within a turn.
+#[derive(Debug)]
+pub enum Message<C: Chain> {
+    Input(Input),
+    Intent(C::Intent),
+    Passed(C::Passed),
+    Cleared(C::Cleared),
+    Command(C::Command),
+    Fact(Fact),
+    Notice(Notice),
+    HoldRequest(HoldRequest),
+    Timer(TimerRequest),
+}
+
+/// A bus message with its sequencing. Deliveries use no journal positions.
+#[derive(Debug)]
+pub struct Delivery<C: Chain> {
+    pub turn: TurnId,
+    pub index: u32,
+    pub message: Message<C>,
+}
+
+const _: () = {
+    assert!(size_of::<ReceivedInput>() <= MAX_ENVELOPE_BYTES);
+    assert!(align_of::<ReceivedInput>() <= MAX_ENVELOPE_ALIGN);
+};

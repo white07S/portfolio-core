@@ -28,6 +28,40 @@ pub struct Append<'a, I, O> {
     pub obligations: &'a [Obligation],
 }
 
+impl<I, O> Append<'_, I, O> {
+    /// Validate stream identity, contiguous complete turns and ordered delivery obligations.
+    /// Receipt identity/payload checks belong to the store, before its expected-end comparison.
+    pub fn validate(
+        &self,
+        stream: crate::StreamId,
+        manifest: crate::ManifestId,
+    ) -> Result<RecordSeq, StoreError> {
+        let mut end = self.expected_end;
+        if self.turns.is_empty() {
+            return Err(StoreError::InvalidBatch);
+        }
+        for turn in self.turns {
+            if turn.input().stream_id() != stream || turn.manifest_id() != manifest {
+                return Err(StoreError::WrongStream);
+            }
+            turn.validate().map_err(|_| StoreError::InvalidBatch)?;
+            if end.next().ok() != Some(turn.input().seq()) {
+                return Err(StoreError::InvalidBatch);
+            }
+            end = turn.footer().end;
+        }
+        if !self.obligations.is_sorted_by(|left, right| left < right)
+            || !self
+                .obligations
+                .iter()
+                .all(|owed| owed.seq > self.expected_end && owed.seq <= end)
+        {
+            return Err(StoreError::InvalidObligations);
+        }
+        Ok(end)
+    }
+}
+
 /// What a successful append call found or did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Appended {
@@ -82,6 +116,8 @@ pub struct StoredSnapshot {
 /// write happened.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error("stored journal framing or metadata is inconsistent")]
+    Corrupt,
     #[error("the store is unavailable; nothing was written")]
     Unavailable,
     #[error("the reply was lost; the write may or may not be durable")]
@@ -141,12 +177,18 @@ pub trait Journal {
 
 /// Snapshots of a stream. They accelerate restore and authorise no deletion.
 pub trait Snapshots {
-    /// Publish atomically at a committed turn end. A failure keeps the previous snapshot.
+    /// Publish atomically at a committed turn end. An identical latest retry succeeds;
+    /// older positions and different contents at the latest position conflict.
+    /// A failed write keeps the previous snapshot; a commit with an unknown outcome must be resolved.
     fn store_snapshot<S: Serialize + Sync>(
         &mut self,
         snapshot: &Snapshot<S>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
+    /// Copy the latest valid snapshot envelope into `out`, or return `None` for genesis replay.
+    /// Durable stores may skip damaged snapshots in favor of retained earlier publications.
+    /// The caller must decode and validate its domain state before installing it.
+    /// Insufficient output capacity is an error, not permission to choose an older snapshot.
     fn latest_snapshot(
         &mut self,
         out: &mut [u8],

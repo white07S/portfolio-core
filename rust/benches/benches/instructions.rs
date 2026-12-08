@@ -4,8 +4,12 @@ use gungraun::{
 
 #[path = "../baseline.rs"]
 mod baseline;
+#[path = "../turn.rs"]
+mod turn;
 #[path = "../valgrind.rs"]
 mod valgrind;
+
+use turn::Turns;
 
 fn gate_counts() -> Result<bool, String> {
     let output = std::process::Command::new("valgrind")
@@ -63,5 +67,30 @@ fn id_comparison() -> Result<(), ids::InvalidId> {
     decision_checks::id_comparison()
 }
 
-library_benchmark_group!(name = operations; benchmarks = fixed_arithmetic, id_construction, id_comparison);
+// The arguments are built, and the returned values dropped, outside the counted function.
+#[library_benchmark]
+#[bench::full(args = (Turns::new()), config = limit(baseline::TURN_APPLIED))]
+fn turn_applied(mut turns: Turns) -> Turns {
+    turns.applied();
+    turns
+}
+
+#[library_benchmark]
+#[bench::full(args = (Turns::new()), config = limit(baseline::TURN_FAILED))]
+fn turn_failed(mut turns: Turns) -> Turns {
+    turns.failed();
+    turns
+}
+
+#[library_benchmark]
+#[bench::full(args = (Turns::new()), config = limit(baseline::STATE_COPY))]
+fn state_copy(mut turns: Turns) -> Turns {
+    turns.copy_state();
+    turns
+}
+
+library_benchmark_group!(
+    name = operations;
+    benchmarks = fixed_arithmetic, id_construction, id_comparison, turn_applied, turn_failed, state_copy
+);
 main!(library_benchmark_groups = operations);
