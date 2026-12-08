@@ -53,7 +53,7 @@ too. Select due timers from the committed one, so that a timer takes effect only
 that scheduled it commits.
 
 This crate stores nothing. To save timers, take `iter` and `last_generation`; `restore` loads them
-into a heap with room for them, without allocating, and refuses a repeated id or generation, or a
+into a heap with room for them, in O(n log n) time without allocating, and refuses a repeated id or generation, or a
 generation that is zero or later than the last one given out.
 
 ## Calendars

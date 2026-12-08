@@ -123,6 +123,8 @@ pub struct Timers {
     heap: BinaryHeap<Reverse<Entry>>,
     capacity: usize,
     last_generation: u64,
+    /// Room for [`Self::restore`] to sort ids and generations in.
+    scratch: Vec<u64>,
 }
 
 impl Timers {
@@ -131,10 +133,15 @@ impl Timers {
         let mut heap = BinaryHeap::new();
         heap.try_reserve_exact(capacity)
             .map_err(|_| CapacityTooLarge { capacity })?;
+        let mut scratch = Vec::new();
+        scratch
+            .try_reserve_exact(capacity)
+            .map_err(|_| CapacityTooLarge { capacity })?;
         Ok(Self {
             heap,
             capacity,
             last_generation: 0,
+            scratch,
         })
     }
 
@@ -160,29 +167,43 @@ impl Timers {
     }
 
     /// Replace this state with saved timers and the saved [`Self::last_generation`], keeping the
-    /// capacity. Does not allocate.
+    /// capacity. Takes O(n log n) time for n timers and does not allocate.
     pub fn restore(
         &mut self,
         entries: impl Iterator<Item = Entry> + Clone,
         last_generation: u64,
     ) -> Result<(), RestoreError> {
-        for (index, entry) in entries.clone().enumerate() {
-            let timer = entry.timer;
-            if index >= self.capacity {
+        self.scratch.clear();
+        for entry in entries.clone() {
+            let generation = entry.timer.generation.0;
+            if self.scratch.len() >= self.capacity {
                 return Err(RestoreError::CapacityReached);
             }
-            if timer.generation.0 == 0 || timer.generation.0 > last_generation {
+            if generation == 0 || generation > last_generation {
                 return Err(RestoreError::Generation);
             }
-            if entries.clone().take(index).any(|earlier| {
-                earlier.timer.timer_id == timer.timer_id || earlier.timer.generation == timer.generation
-            }) {
-                return Err(RestoreError::Duplicate);
-            }
+            self.scratch.push(generation);
         }
+        self.check_scratch_distinct()?;
+        self.scratch.clear();
+        self.scratch
+            .extend(entries.clone().map(|entry| entry.timer.timer_id.0));
+        self.check_scratch_distinct()?;
         self.heap.clear();
         self.heap.extend(entries.map(Reverse));
         self.last_generation = last_generation;
+        Ok(())
+    }
+
+    fn check_scratch_distinct(&mut self) -> Result<(), RestoreError> {
+        self.scratch.sort_unstable();
+        if self
+            .scratch
+            .windows(2)
+            .any(|pair| matches!(pair, [a, b] if a == b))
+        {
+            return Err(RestoreError::Duplicate);
+        }
         Ok(())
     }
 
@@ -275,7 +296,7 @@ impl Timers {
     }
 
     /// Every timer held, in no particular order.
-    pub fn iter(&self) -> impl Iterator<Item = Entry> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = Entry> + Clone + '_ {
         self.heap.iter().map(|Reverse(entry)| *entry)
     }
 

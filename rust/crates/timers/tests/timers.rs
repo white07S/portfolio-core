@@ -1,7 +1,8 @@
+use std::cell::Cell;
 use std::time::Duration;
 
 use clock::Timestamp;
-use timers::{CapacityTooLarge, Entry, Generation, TimerError, TimerFired, TimerId, Timers};
+use timers::{CapacityTooLarge, Entry, Generation, RestoreError, TimerError, TimerFired, TimerId, Timers};
 
 fn at(nanos: i64) -> Timestamp {
     Timestamp::from_unix_nanos(nanos)
@@ -210,4 +211,72 @@ fn firing_layout_is_within_the_message_budget() {
     assert_eq!(size_of::<TimerId>(), 8);
     assert_eq!(size_of::<Generation>(), 8);
     assert_eq!(size_of::<TimerError>(), 1);
+}
+
+fn saved(timer_id: u64, generation: u64) -> Entry {
+    Entry {
+        timer: TimerFired {
+            timer_id: id(timer_id),
+            generation: Generation::new(generation),
+            scheduled_at: at(10),
+        },
+        suspended: false,
+    }
+}
+
+#[test]
+fn restore_gives_the_saved_heap_and_arming_continues_its_generations() {
+    let mut source = Timers::try_new(3).unwrap();
+    let first = source.schedule(id(1), at(10), at(0)).unwrap();
+    source.schedule(id(2), at(20), at(0)).unwrap();
+    source.schedule(id(3), at(30), at(0)).unwrap();
+    source.cancel(id(3)).unwrap();
+    source.suspend(first).unwrap();
+
+    let mut restored = Timers::try_new(3).unwrap();
+    restored.schedule(id(9), at(1), at(0)).unwrap();
+    restored.restore(source.iter(), source.last_generation()).unwrap();
+    assert_eq!(entries(&restored), entries(&source));
+    assert_eq!(restored.last_generation(), 3);
+    assert_eq!(restored.next_deadline(), Some(at(20)));
+    let next = restored.schedule(id(4), at(40), at(0)).unwrap();
+    assert_eq!(next.generation, Generation::new(4));
+}
+
+#[test]
+fn a_refused_restore_changes_nothing() {
+    let mut timers = Timers::try_new(2).unwrap();
+    timers.schedule(id(7), at(10), at(0)).unwrap();
+    let before = entries(&timers);
+    let cases: [(&[Entry], RestoreError); 5] = [
+        (
+            &[saved(1, 1), saved(2, 2), saved(3, 3)],
+            RestoreError::CapacityReached,
+        ),
+        (&[saved(1, 1), saved(1, 2)], RestoreError::Duplicate),
+        (&[saved(1, 2), saved(2, 2)], RestoreError::Duplicate),
+        (&[saved(1, 0)], RestoreError::Generation),
+        (&[saved(1, 6)], RestoreError::Generation),
+    ];
+    for (given, refusal) in cases {
+        assert_eq!(timers.restore(given.iter().copied(), 5), Err(refusal));
+        assert_eq!(entries(&timers), before);
+        assert_eq!(timers.last_generation(), 1);
+    }
+}
+
+#[test]
+fn restore_reads_a_large_heap_a_fixed_number_of_times() {
+    const COUNT: u64 = 100_000;
+    let capacity = usize::try_from(COUNT).unwrap();
+    let mut timers = Timers::try_new(capacity).unwrap();
+    // Comparing every pair would read about COUNT * COUNT / 2 entries.
+    let reads = Cell::new(0_u64);
+    let given = (0..COUNT).map(|index| {
+        reads.set(reads.get() + 1);
+        saved(COUNT - index, index + 1)
+    });
+    timers.restore(given, COUNT).unwrap();
+    assert_eq!(timers.len(), capacity);
+    assert!(reads.get() <= 3 * COUNT);
 }
