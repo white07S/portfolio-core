@@ -24,6 +24,7 @@ use wiring::Test;
 fn config() -> StateConfig<Test> {
     StateConfig {
         timers: 4,
+        calendars: [].into(),
         data: (),
         strategy: (),
         risk: (),
@@ -60,7 +61,7 @@ fn run(banks: &mut Banks<NodeState<Test>>, mailbox: &mut Mailbox<Test>) -> u32 {
                 engines::execution::place(order, state.execution().0, &mut mailbox.execution()).unwrap();
             }
             Message::Command(value) => command = value.quantity(),
-            Message::Fact(_) | Message::Notice(_) | Message::HoldRequest(_) => {}
+            Message::Fact(_) | Message::Notice(_) | Message::HoldRequest(_) | Message::Timer(_) => {}
         });
     }
     command

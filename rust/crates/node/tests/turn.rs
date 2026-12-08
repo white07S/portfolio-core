@@ -292,9 +292,12 @@ fn node(messages: usize, outputs: usize) -> Node<Test> {
     Node::try_new(NodeConfig {
         messages,
         outputs,
+        timer_burst_limit: None,
+        timer_late_after: std::time::Duration::from_secs(1),
         subscriptions,
         state: StateConfig {
             timers: 1,
+            calendars: [].into(),
             data: (),
             strategy: (),
             risk: (),

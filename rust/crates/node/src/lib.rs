@@ -3,6 +3,7 @@
 mod code;
 mod emit;
 mod message;
+mod schedule;
 mod state;
 mod subscriptions;
 mod turn;
@@ -20,8 +21,9 @@ pub use message::{
     Approval, Chain, CommandResult, DataFact, Delivery, Engine, Fact, HoldChange, HoldRequest, Input,
     LifecycleInput, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, MarketData, Message, Notice, OperatorCommand,
     OperatorInput, OrderChange, Output, OutputEnvelope, PortfolioChange, PrincipalTag, Reason, ReceivedInput,
-    ReconciliationResult, ReconciliationRow, Restriction, Severity, TradingState, VenueFact,
+    ReconciliationResult, ReconciliationRow, Restriction, Severity, TimerRequest, TradingState, VenueFact,
 };
+pub use schedule::{DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, strategy_timer};
 pub use state::{
     ControlsState, ControlsViews, DataViews, ExecutionViews, Kernel, NodeState, Partitions, PortfolioViews,
     RiskViews, StateConfig, StateError, StrategyViews, Views,

@@ -12,6 +12,15 @@ no stable API: a minor version may change any public item, and the entry says ho
   row-level security. Depends only on `contracts`;
   database and node bridge implementations remain separate.
 
+- `node`: timers and calendar coverage. `Node::select` picks the next due timer or queued input,
+  with a burst limit (64 unless set); the strategy and controls emitters schedule and cancel their
+  own timers; a timer turn consumes its timer; and the end of a calendar's coverage fires a timer
+  whose turn asks controls for a node-wide halt, with no market data needed. Late firings give a
+  `TimerLate` notice. Migration for users of the unreleased crate: `NodeConfig` takes
+  `timer_burst_limit` and `timer_late_after`; `StateConfig` takes `calendars` (`[].into()` for
+  none) and its `timers` capacity includes one per calendar; `Message` has a new `Timer` variant
+  and `Code` a new `TimerLate`; a timer input that names no armed, due timer now fails the turn;
+  a strategy receives only strategy timer firings.
 - `node`: a failed turn rolls back completely and still yields a `Candidate`, marked
   `NotApplied`, with three reserved outputs (fault notice, hold request, hold change); a failed
   timer turn suspends that firing. Controls' partition holds the node-wide

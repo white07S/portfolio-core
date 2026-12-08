@@ -6,17 +6,23 @@
     reason = "boxing would allocate; a turn error is fixed-size"
 )]
 
+use std::num::NonZeroU32;
+use std::time::Duration;
+
 use bus::{InvalidCapacity, QueueFull};
 use cache::{Banks, Read, Write};
+use clock::Timestamp;
 use journal::Disposition;
+use timers::{TimerError, TimerFired};
 
+use crate::schedule::{count_turn, is_coverage_end, is_strategy_timer, select};
 use crate::subscriptions::Frozen;
 use crate::{
     Chain, Code, CommandResult, ControlsEmitter, ControlsState, ControlsViews, Correlation, DataEmitter,
     DataFact, DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, Mailbox,
-    Message, NodeState, Notice, Output, OutputEnvelope, Partitions, PortfolioEmitter, PortfolioViews,
-    ReceivedInput, RiskEmitter, RiskViews, Scope, Severity, StateConfig, StateError, StrategyEmitter,
-    StrategyViews, Subscriptions, Tag, TurnError, ValidatorsEmitter, Views,
+    Message, NodeState, Notice, Output, OutputEnvelope, Partitions, PortfolioEmitter, PortfolioViews, Reason,
+    ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope, Selection, Severity, StateConfig, StateError,
+    StrategyEmitter, StrategyViews, Subscriptions, Tag, TimerRequest, TurnError, ValidatorsEmitter, Views,
 };
 
 /// The outputs reserved for a failed turn: the fault, the hold request and the hold change.
@@ -191,13 +197,18 @@ pub trait Engines<N: Chain + Partitions> {
     ) -> Result<Verdict, TurnError>;
 }
 
-/// The required start-up settings of a node. There are no defaults.
+/// The start-up settings of a node. Only `timer_burst_limit` has a default.
 pub struct NodeConfig<N: Partitions> {
     /// The most messages one turn may append, its input included.
     pub messages: usize,
     /// The most outputs one turn may produce. A failed turn's three outputs are reserved apart
     /// from this, so any value of at least 1 leaves room for them.
     pub outputs: usize,
+    /// The most consecutive timer turns ahead of a queued external input; `None` is
+    /// [`crate::DEFAULT_TIMER_BURST_LIMIT`].
+    pub timer_burst_limit: Option<NonZeroU32>,
+    /// A firing later than this after its deadline gives a [`Code::TimerLate`] notice.
+    pub timer_late_after: Duration,
     pub subscriptions: Subscriptions,
     pub state: StateConfig<N>,
 }
@@ -217,6 +228,7 @@ pub enum NodeError {
 pub struct Node<N: Chain + Partitions> {
     banks: Banks<NodeState<N>>,
     turn: Turn<N>,
+    timer_burst_limit: NonZeroU32,
 }
 
 struct Turn<N: Chain> {
@@ -226,6 +238,7 @@ struct Turn<N: Chain> {
     staged: Vec<Option<N::Command>>,
     outputs: Vec<OutputEnvelope<N::Command>>,
     output_capacity: usize,
+    timer_late_after: Duration,
     /// Whether controls has made its preventative check in this turn.
     checked: bool,
     /// Whether the staged commands have to be judged again.
@@ -294,9 +307,13 @@ impl<N: Chain + Partitions> Node<N> {
                 staged,
                 outputs,
                 output_capacity: capacity,
+                timer_late_after: config.timer_late_after,
                 checked: false,
                 unjudged: false,
             },
+            timer_burst_limit: config
+                .timer_burst_limit
+                .unwrap_or(crate::DEFAULT_TIMER_BURST_LIMIT),
         })
     }
 
@@ -305,7 +322,24 @@ impl<N: Chain + Partitions> Node<N> {
         self.banks.read(read)
     }
 
+    /// What the next turn consumes at `now`, from the committed state. Sample `now` once, use it
+    /// as that turn's [`ReceivedInput::now`], and say whether an external input is queued. Your
+    /// reserved lifecycle and fault work goes first.
+    ///
+    /// A due timer comes before a queued input, in `(deadline, timer_id, generation)` order, until
+    /// the burst limit is reached. It stays selected until its turn is committed. During replay,
+    /// do not select: feed the recorded inputs.
+    #[must_use]
+    pub fn select(&self, now: Timestamp, external_queued: bool) -> Selection {
+        let limit = self.timer_burst_limit;
+        self.read(|state| select(state.get().views().kernel.get(), now, external_queued, limit))
+    }
+
     /// Run one admitted input to completion against a copy of the committed state.
+    ///
+    /// A timer input consumes its timer. A firing that does not name an armed, due timer fails the
+    /// turn with [`Code::InvariantViolation`]. At the end of a calendar's coverage the node asks
+    /// controls for a node-wide halt with [`Code::CalendarUnavailable`].
     ///
     /// An engine's error, or a full queue or output list, discards every change and output of
     /// the turn. The candidate is then [`Disposition::NotApplied`]: on the committed state, a
@@ -355,6 +389,10 @@ impl<N: Chain + Partitions> Turn<N> {
         self.mailbox
             .begin(received.turn, received.input.clone())
             .map_err(full)?;
+        count_turn(state.kernel().get_mut(), &received.input);
+        if let Input::Timer(fired) = received.input {
+            self.fire(received.now, fired, state)?;
+        }
         loop {
             self.drain(received, state, engines)?;
             if self.apply_holds(received, state, engines)? {
@@ -379,7 +417,10 @@ impl<N: Chain + Partitions> Turn<N> {
     fn fault(&mut self, received: &ReceivedInput, error: TurnError, state: &mut NodeState<N>) {
         self.staged.clear();
         self.outputs.clear();
-        if let Input::Timer(fired) = received.input {
+        count_turn(state.kernel().get_mut(), &received.input);
+        if let Input::Timer(fired) = received.input
+            && fired.scheduled_at <= received.now
+        {
             // Otherwise the overdue timer would be selected and fail again. A refusal means no
             // armed timer matches this firing, so there is nothing that could be selected.
             let _ = state.kernel().get_mut().timers.suspend(fired);
@@ -404,6 +445,68 @@ impl<N: Chain + Partitions> Turn<N> {
         for (index, output) in (0..).zip(reserved) {
             self.outputs
                 .push(OutputEnvelope::new(received.turn, index, output));
+        }
+    }
+
+    /// Consume the firing and add what the node itself has to say about it.
+    fn fire(&mut self, now: Timestamp, fired: TimerFired, state: &mut NodeState<N>) -> Result<(), TurnError> {
+        let mut kernel = state.kernel();
+        let kernel = kernel.get_mut();
+        kernel
+            .timers
+            .consume(fired, now)
+            .map_err(|_| failure(Code::InvariantViolation))?;
+        let lateness = i128::from(now.unix_nanos()).saturating_sub(fired.scheduled_at.unix_nanos().into());
+        if u128::try_from(lateness).is_ok_and(|late| late > self.timer_late_after.as_nanos()) {
+            let notice = Notice {
+                source: Engine::Kernel,
+                severity: Severity::Warning,
+                code: Code::TimerLate,
+                scope: Scope::Node,
+                correlation: Correlation::default(),
+            };
+            self.mailbox.kernel_notice(notice).map_err(full)?;
+        }
+        if is_coverage_end(fired.timer_id, &kernel.calendars) {
+            let request = HoldRequest {
+                source: Engine::Kernel,
+                scope: Scope::Node,
+                reason: Reason::Fault(Code::CalendarUnavailable),
+                restriction: Restriction::Halt,
+            };
+            self.mailbox.kernel_hold(request).map_err(full)?;
+        }
+        Ok(())
+    }
+
+    /// Apply an engine's request to the timers and publish what changed.
+    fn timer(
+        &mut self,
+        now: Timestamp,
+        request: TimerRequest,
+        state: &mut NodeState<N>,
+    ) -> Result<(), TurnError> {
+        let mut kernel = state.kernel();
+        let timers = &mut kernel.get_mut().timers;
+        let changed = match request {
+            TimerRequest::Schedule { id, deadline } => timers
+                .schedule(id, deadline, now)
+                .map(|armed| Some(Fact::TimerScheduled(armed))),
+            TimerRequest::Cancel { id } => timers
+                .cancel(id)
+                .map(|cancelled| cancelled.map(Fact::TimerCancelled)),
+        };
+        let fact = match changed {
+            Ok(fact) => fact,
+            Err(TimerError::CapacityReached | TimerError::GenerationExhausted) => {
+                return Err(failure(Code::CapacityReached));
+            }
+            // A past deadline or a suspended timer is an ordinary refusal.
+            Err(_) => Some(Fact::Rejected(failure(Code::InvalidInput))),
+        };
+        match fact {
+            Some(fact) => self.mailbox.kernel_fact(fact).map_err(full),
+            None => Ok(()),
         }
     }
 
@@ -445,6 +548,7 @@ impl<N: Chain + Partitions> Turn<N> {
                 }
                 Message::Notice(notice) => self.output(received, Output::Notice(notice))?,
                 Message::HoldRequest(request) => self.output(received, Output::HoldRequest(request))?,
+                Message::Timer(request) => self.timer(received.now, request, state)?,
             }
             self.refuse_overflow()?;
         }
@@ -474,8 +578,12 @@ impl<N: Chain + Partitions> Turn<N> {
                     engines.data(received, event, own, views, self.mailbox.data())?;
                 }
                 Engine::Strategy => {
-                    if matches!(event, Event::Fact(Fact::Data(DataFact::Rejected(_)))) {
-                        continue;
+                    match event {
+                        Event::Fact(Fact::Data(DataFact::Rejected(_))) => continue,
+                        Event::Input(Input::Timer(fired)) if !is_strategy_timer(fired.timer_id) => {
+                            continue;
+                        }
+                        Event::Input(_) | Event::Fact(_) => {}
                     }
                     self.barrier(received, state, engines)?;
                     let (own, views) = state.strategy();
@@ -703,9 +811,12 @@ mod tests {
         let mut node = Node::<Plain>::try_new(NodeConfig {
             messages: 1,
             outputs: 1,
+            timer_burst_limit: None,
+            timer_late_after: Duration::from_secs(1),
             subscriptions,
             state: StateConfig {
                 timers: 2,
+                calendars: [].into(),
                 data: (),
                 strategy: (),
                 risk: (),

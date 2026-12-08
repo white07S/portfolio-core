@@ -2,8 +2,9 @@
 
 The composition layer of a trading node: its closed message sets, fixed-size turn errors, the
 state built from the engines' partitions, the emitters the engines write to and the turn that
-runs them, with the fault path of a failed turn. It does no I/O. Timer scheduling, direct fill
-booking from execution to portfolio and the durable form of these values are not built yet; see
+runs them, with the fault path of a failed turn, and the timers: which turn comes next and what
+happens at the end of a calendar's coverage. It does no I/O. Direct fill booking from execution to
+portfolio and the durable form of these values are not built yet; see
 [the design](../../../docs/architecture.md#node).
 
 ## What you supply
@@ -93,6 +94,7 @@ impl Partitions for Example {
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let config = StateConfig::<Example> {
     timers: 16,
+    calendars: [].into(),
     data: (),
     strategy: (),
     risk: (),
@@ -128,8 +130,9 @@ discards the turn.
   strategy, risk, controls, execution, portfolio, whatever the order of `subscribe`.
 - An intent goes to `check`, a passed order to `clear` and a cleared order to `place`. These need
   no subscription.
-- A strategy can subscribe only to `DataFact`, `PortfolioFact` and `TimerInput`, and is not given
-  refused data. Which strategy owns a timer is not checked yet.
+- A strategy can subscribe only to `DataFact`, `PortfolioFact` and `TimerInput`. It is not given
+  refused data, or the firing of a timer that is not a strategy timer. Which strategy of several
+  owns a timer is not checked.
 - Before each strategy call, controls applies the pending hold requests (`apply_hold`); before
   the first one of a turn it also runs `preventative`.
 - Commands wait until the queue is empty and every hold request is applied. Controls then
@@ -137,6 +140,34 @@ discards the turn.
   or any later delivery to a subscriber, has them all judged again. A refusal publishes a
   `Fact::Command`. A command for which `Chain::is_cancel` is true is not judged.
 - Outputs are facts, notices and hold requests in delivery order, then the released commands.
+
+## Timers and calendars
+
+`Node::select(now, external_queued)` says what the next turn consumes: `Selection::Timer` (admit
+the firing as `Input::Timer`, with that `now`), `Selection::External` (your oldest queued input)
+or `Selection::Idle`. A due timer comes first, in `(deadline, timer_id, generation)` order, but at
+most `timer_burst_limit` consecutive timer turns go ahead of a queued external input. The count is
+`Kernel::timer_burst`; market, venue, operator and approval inputs reset it, lifecycle inputs
+leave it alone. Reserved lifecycle and fault work is yours to run before asking. To sleep until
+there is something to do, read `Kernel::timers.next_deadline()` from the committed state.
+
+The strategy and controls emitters have `schedule_timer(local, deadline)` and
+`cancel_timer(local)`. Each engine has its own ids (`strategy_timer(local)`,
+`controls_timer(local)`), so one cannot move another's. The node applies a request when it is
+delivered and publishes `Fact::TimerScheduled` or `Fact::TimerCancelled`; the timer can be
+selected once that turn is committed. Timers are one-shot. A deadline that is not later than the
+turn's `now`, or a request for a suspended timer, gives `Fact::Rejected` with `InvalidInput`; a
+full timer table fails the turn.
+
+A timer turn consumes its timer. A firing that does not name an armed, due timer fails the turn
+with `InvariantViolation`. One later than `timer_late_after` also gives a `TimerLate` warning.
+
+`StateConfig::calendars` are your `timers::Calendar`s; engines read them from the `kernel` view.
+The node arms `coverage_timer(index)` at the end of each one's coverage, so size `timers` to
+include them. When it fires, with or without market data, the node asks controls for a node-wide
+halt with reason `Fault(CalendarUnavailable)`; `apply_hold` receives it before any strategy call
+and before commands are released. A coverage that ended before the node started is due at once.
+Replacing a calendar needs a restart and a new manifest.
 
 ## A failed turn
 
@@ -174,8 +205,9 @@ is the stable name under which a code is persisted.
 
 ## Configuration
 
-`NodeConfig` takes `messages`, the most messages one turn may append, its input included, and
+`NodeConfig` takes `timer_late_after`, how late a firing may be without a warning;
+`timer_burst_limit` (`None` is 64); `messages`, the most messages one turn may append, its input included, and
 `outputs`, the most outputs of one turn (each at least 1, at most `u32::MAX`), the
 `subscriptions` and a `StateConfig` with the timer capacity and every partition's own
-configuration. All are required. Nothing allocates after construction. `Mailbox::new` takes the
+configuration, and the calendars, which may be empty. All but the burst limit are required. Nothing allocates after construction. `Mailbox::new` takes the
 same message capacity if you drive a mailbox yourself.

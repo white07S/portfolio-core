@@ -10,7 +10,7 @@ use money::Size;
 use orders::{CommandOutcome, Execution, OrderEvent, Status};
 use portfolio::{Balance, ReportedPosition};
 use rust_decimal::Decimal;
-use timers::TimerFired;
+use timers::{TimerFired, TimerId};
 
 use crate::{Code, Correlation, Scope, TurnError};
 
@@ -363,6 +363,19 @@ impl<C> OutputEnvelope<C> {
     }
 }
 
+/// A change an engine asks of the node's timers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerRequest {
+    /// Arm the timer, or move it if it is armed.
+    Schedule {
+        id: TimerId,
+        deadline: Timestamp,
+    },
+    Cancel {
+        id: TimerId,
+    },
+}
+
 /// What the bus carries within a turn.
 #[derive(Debug)]
 pub enum Message<C: Chain> {
@@ -374,6 +387,7 @@ pub enum Message<C: Chain> {
     Fact(Fact),
     Notice(Notice),
     HoldRequest(HoldRequest),
+    Timer(TimerRequest),
 }
 
 /// A bus message with its sequencing. Deliveries use no journal positions.
