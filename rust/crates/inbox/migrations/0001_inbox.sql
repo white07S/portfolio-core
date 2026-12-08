@@ -21,7 +21,8 @@ CREATE TABLE inbox_poison (
     delivery_id   text COLLATE "C" NOT NULL,
     payload       bytea NOT NULL,
     reason        text NOT NULL CHECK (reason IN
-                      ('undecodable', 'unknown_type', 'unknown_version', 'max_deliveries')),
+                      ('undecodable', 'unknown_type', 'unknown_version', 'max_deliveries',
+                       'conflicting_duplicate')),
     created_at    timestamptz NOT NULL DEFAULT now(),
     -- A pending alert/fault obligation survives death between parking and the hook.
     alerted_at    timestamptz

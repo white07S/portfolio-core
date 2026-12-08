@@ -17,8 +17,11 @@ bytes); bind the source at ingress and keep delivery ids stable across retries.
 - `Inserted`: stage the decision/effects/outbox in this same transaction and commit together.
 - `Duplicate`: discard all candidate state and outputs; return the original reference/result.
   A different proposed result or journal position does not change the original.
-- `Conflict`: the key exists with different bytes. Stop, roll back candidate writes and request
-  reconciliation. Do not acknowledge, replace the original or silently drop conflicting bytes.
+- `Conflict`: the key exists with different bytes. Roll back the transaction and candidate
+  writes, then call `park_and_alert` with the conflicting delivery and
+  `PoisonReason::ConflictingDuplicate`. This retains the conflicting bytes separately and calls
+  the reconciliation hook. Do not replace the original receipt. Acknowledge only after parking
+  and the hook succeed; never wait for `MaxDeliveries` to handle a known conflict.
 
 Check receipts before expected-end checks. A batch with any duplicate installs none of its
 candidates: roll back the batch, read/acknowledge the original, then restage the other inputs.
@@ -66,16 +69,42 @@ async fn receipt<T: ReceiptTransaction<&'static str>>(
 This returns a provisional outcome, not a commit: the caller must handle all three variants
 and commit its decision and receipt together before acknowledging.
 
+After rolling back a `Recorded::Conflict`, retain its incoming bytes through the same parking
+and alert ports used by pre-admission rejection:
+
+```rust
+use inbox::{Delivery, Poison, PoisonError, PoisonHandler, PoisonReason, park_and_alert};
+
+async fn after_conflict_rollback<H: PoisonHandler>(
+    conflicting_delivery: Delivery<'_>,
+    handler: &mut H,
+) -> Result<(), PoisonError<H::Error>> {
+    // The caller has completed rollback and discarded candidate state before this call.
+    park_and_alert(Poison {
+        delivery: conflicting_delivery,
+        reason: PoisonReason::ConflictingDuplicate,
+    }, handler).await?;
+    // It is now safe to acknowledge the retained input; no business effect was applied.
+    Ok(())
+}
+```
+
 ## Before admission
 
 `admit` reuses `Envelope::decode`. Undecodable bytes, unknown types/versions, or exhausted
 application failures call `PoisonHandler::park` and then its `alert` hook. `park` must durably
 retain identity, raw bytes, reason and a pending alert/fault obligation before returning.
-The hook is at least once. Recover pending alerts on startup; cancellation or process death
-between the two calls cannot lose the alert. Neither error permits acknowledgement.
+The hook is at least once. The handler's adapter must recover pending alerts on startup;
+cancellation or process death between the two calls cannot lose the alert. Neither error
+permits acknowledgement.
 `Admission::Parked` means both parking and the hook succeeded, and permits acknowledging that
 retained input. The bridge supplies a coded fault input and hold request to the node; do not
 admit the poison bytes as a business event.
+
+`admit` validates the envelope format, not the relationship between transport and envelope
+identities. The ingress bridge binds `Delivery.source` to the authenticated publisher and must
+check that the decoded envelope's `source` agrees before admitting it. `delivery_id` may be a
+broker stream sequence rather than the envelope's id, so their equality is not required.
 
 `max_deliveries: NonZeroU32` is required; there is no universal safe default (example: 3).
 `failed_deliveries` counts completed failed applications, excluding the current attempt.
@@ -105,7 +134,9 @@ constraint indicates a duplicate; a reference collision is an error. Never updat
 
 Poison adapters serialize same-key parking attempts, compare full bytes and reason, and reuse
 an identical row. Different bytes must be retained separately or returned as an explicit
-conflict. Alert completion can update only the parked row it actually alerted. The template
+conflict. Store `PoisonReason::ConflictingDuplicate` as `conflicting_duplicate`; its row retains
+the incoming bytes while the receipt's existing key identifies the immutable original.
+Alert completion can update only the parked row it actually alerted. The template
 permits separate conflicting payloads rather than a unique key that could hide them.
 
 ## Verification and limits
@@ -113,7 +144,10 @@ permits separate conflicting payloads rather than a unique key that could hide t
 The deterministic transaction fake tests redelivery, original results (including `NotApplied`),
 conflicting bytes, source scoping, reference collisions, rollback, crash after commit, lost
 commit reply, failed acknowledgement, and cancellation before commit. Poison tests cover each
-reason, the last allowed attempt, storage/hook errors, retained conflicting bytes and alert recovery after cancellation.
+reason, the last allowed attempt, storage/hook errors, and the handoff of a decodable receipt
+conflict to parking. They also cover cancellation after conflict parking and retry without
+acknowledging early. The startup recovery example exercises the fake handler, not a crate-owned
+recovery task: adapters own scanning and draining pending alerts.
 
 These tests prove orchestration and the fake's transaction visibility, not database durability,
 PostgreSQL locking/RLS or broker integration. The production adapter must run the same scenarios

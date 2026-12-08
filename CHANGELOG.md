@@ -8,7 +8,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - `inbox`: caller-transaction receipt API with fixed references, exact duplicate comparison and
   original-result recovery; commit-before-acknowledge sequencing; poison parking/alert hooks
-  and a PostgreSQL migration template with row-level security. Depends only on `contracts`;
+  for rejected inputs and conflicting duplicates; a PostgreSQL migration template with
+  row-level security. Depends only on `contracts`;
   database and node bridge implementations remain separate.
 
 - `node`: a failed turn rolls back completely and still yields a `Candidate`, marked

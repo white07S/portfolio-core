@@ -57,8 +57,9 @@ pub enum Recorded<R> {
     Inserted { reference: ReceiptRef },
     /// Discard every candidate write/output and use this original result after commit.
     Duplicate { reference: ReceiptRef, result: R },
-    /// Stop, roll back candidate writes and request reconciliation. Do not acknowledge or
-    /// replace the original row. Retain the conflicting delivery until reconciled.
+    /// Roll back candidate writes, then call `crate::park_and_alert` with the conflicting
+    /// delivery and `crate::PoisonReason::ConflictingDuplicate`. Do not replace the original
+    /// row or acknowledge until parking and the alert hook succeed.
     Conflict { original: ReceiptRef },
 }
 

@@ -3,7 +3,7 @@
 mod admission;
 mod receipt;
 
-pub use admission::{Admission, Poison, PoisonError, PoisonHandler, PoisonReason, admit};
+pub use admission::{Admission, Poison, PoisonError, PoisonHandler, PoisonReason, admit, park_and_alert};
 pub use receipt::{Delivery, Receipt, ReceiptRef, ReceiptTransaction, Recorded, record};
 
 use std::future::Future;

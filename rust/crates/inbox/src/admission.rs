@@ -11,6 +11,8 @@ pub enum PoisonReason {
     UnknownType,
     UnknownVersion,
     MaxDeliveries,
+    /// An existing receipt has the same transport key but different original bytes.
+    ConflictingDuplicate,
 }
 
 /// Original bytes and identity to retain for operator reconciliation.
@@ -41,6 +43,22 @@ pub trait PoisonHandler {
 pub enum PoisonError<E> {
     Park(E),
     Alert(E),
+}
+
+/// Durably retain an input and request operator reconciliation through the alert hook.
+///
+/// For `Recorded::Conflict`, first roll back the receipt transaction and all candidate writes,
+/// then call this with the conflicting delivery and `PoisonReason::ConflictingDuplicate`.
+/// Never replace the original receipt or wait for the application's retry budget to expire.
+/// Success permits acknowledging the retained input, not applying it. Neither an error nor
+/// cancellation permits acknowledgement; retry parking idempotently and recover pending alerts
+/// through the handler. This function starts no transaction and runs outside the decision turn.
+pub async fn park_and_alert<H: PoisonHandler>(
+    poison: Poison<'_>,
+    handler: &mut H,
+) -> Result<(), PoisonError<H::Error>> {
+    handler.park(poison).await.map_err(PoisonError::Park)?;
+    handler.alert(poison).await.map_err(PoisonError::Alert)
 }
 
 #[derive(Debug)]
@@ -80,8 +98,6 @@ pub async fn admit<H: PoisonHandler>(
             ) => PoisonReason::Undecodable,
         }
     };
-    let poison = Poison { delivery, reason };
-    handler.park(poison).await.map_err(PoisonError::Park)?;
-    handler.alert(poison).await.map_err(PoisonError::Alert)?;
+    park_and_alert(Poison { delivery, reason }, handler).await?;
     Ok(Admission::Parked(reason))
 }
