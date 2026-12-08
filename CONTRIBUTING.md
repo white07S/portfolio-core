@@ -42,6 +42,98 @@ A separate check, `leaks`, scans the code, the commit messages and the pull requ
 secrets and for text that must not go public. `scripts/leakscan.py` is the part you can run
 locally; see the next section.
 
+## Decision-turn checks
+
+From the repository root, with `just`, `uv`, and the pinned Rust toolchain installed:
+
+```sh
+# Keep build and install output inside this working copy.
+export CARGO_TARGET_DIR="$PWD/rust/target"
+export CARGO_INSTALL_ROOT="$PWD/rust/target/tools"
+export PATH="$CARGO_INSTALL_ROOT/bin:$PATH"
+cargo install cargo-deny --version 0.20.2 --locked
+cargo install gungraun-runner --version 0.20.1 --locked
+# Install Valgrind using your operating system's package manager.
+just decision-dependencies
+just decision-allocations
+just decision-sizes
+just decision-instructions
+just decision-wall-clock
+uv run --no-project python -m unittest discover -s scripts -p 'test_*.py'
+```
+
+Run the workspace clippy command above for the workspace-wide float, clock, lock and wait
+lints. The listed APIs include mutexes, reader/writer locks, condition variables, thread
+sleep/park calls, barriers, blocking channel receives and lazy/one-time initialization.
+The list does not cover every blocking standard-library API. Transport integration tests may
+share observations across tasks, with a local lint exemption that explains why.
+
+`rust/dependency-policy.json` classifies **every** workspace member as pure, adapter or tooling.
+An added or removed member, duplicate classification or unknown policy field fails. The script
+reads Cargo's JSON metadata for coverage; **cargo-deny** resolves and checks each pure crate's
+graph with all features and no target filter. Its `rust/deny.toml` allow-list includes only the
+current pure crates and their reviewed dependencies. New direct or transitive dependencies,
+including an edge into an adapter, fail until reviewed. Normal and build dependencies count;
+dev-dependencies do not. This checks crate boundaries, not standard-library I/O inside functions.
+
+The development-only `decision-checks` package in `rust/benches` shares workloads between the
+allocation tests and benchmarks. `allocation-counter` measures the current thread's total
+allocations, including those freed during the closure. A negative test proves that the helper
+rejects an allocation. The fixed-point and seven ID operations run 1,000 times each. ID and
+market-data size pins reuse the existing tests in their owning crates; the memory layout is
+not a wire format. These tests cover primitives, not a complete turn or replay.
+
+### Updating the instruction baseline
+
+`rust/benches/baseline.rs` commits absolute Callgrind `Ir` ceilings for each workload, the
+Valgrind version, and the hosted runner image and image version used to measure them. The gate
+works on a fresh checkout, without a previous run's cache. Use the pinned Rust toolchain and
+Gungraun versions, the default release profile and generic CPU settings (no `target-cpu=native`).
+CI uses `ubuntu-24.04` and its packaged Valgrind; package versions are not pinned because old
+packages can disappear. The job prints `valgrind --version`.
+
+The benchmark checks the Valgrind **major and minor** version before collecting counts. With
+`CI` set, a mismatch fails and asks for a new baseline; counts from different versions are
+never gated against one another. Locally, a mismatch prints a notice and reports counts without
+ceilings. An unreadable or malformed version fails in either environment. Patch differences
+are accepted. The `rust` job runs allocation tests, version-policy tests and existing size pins
+as part of `cargo test --workspace`; `decision-rules` does not repeat those tests.
+
+1. Measure on the GitHub-hosted `ubuntu-24.04` runner used by `decision-rules`, never from a
+   developer-machine run. Its successful instruction step is sufficient when the existing
+   version and ceilings still fit. The initial hosted measurements are linked in `baseline.rs`.
+2. For a tool-version change or a deliberate workload change that exceeds the old ceilings,
+   temporarily replace the instruction step's command on the PR branch with:
+   `env -u CI cargo bench -p decision-checks --bench instructions --locked -- --callgrind-limits=ir=1000000000`.
+   This is a measurement run only, not a passing gate. Keep the runner and tool installation
+   steps unchanged. Investigate any increase before accepting it.
+3. From that hosted run's log, record the Valgrind version, runner image/version (in **Set up
+   job**), run URL and observed counts in `baseline.rs`. Set each ceiling to the count plus 5%
+   (rounded up). Explain any increase in the PR; never refresh the baseline automatically.
+4. Restore the normal instruction step with no override, commit the baseline with the
+   code/toolchain change, and require a successful hosted gate on the final revision. A green
+   measurement run alone is not validation.
+
+`just decision-wall-clock` records elapsed nanoseconds for the same workloads; it has no
+performance threshold. CI keeps the result in its job log. For a release, run it on a quiet
+machine and include the result, tool versions and machine details in the release measurements.
+
+### Proving that the gates reject a violation
+
+These temporary mutations were checked against the unchanged primitive implementations when
+the gates were introduced. Restore each mutation before running the passing checks again;
+never commit a probe or raise a ceiling merely to pass it.
+
+| Gate | Deliberate violation | Observed failure |
+|---|---|---|
+| Workspace coverage | Remove `ids` from the policy | `unclassified=['ids']` |
+| Dependency boundary | Add `tokio` as a normal dependency of `ids` | cargo-deny rejects `contracts → ids → tokio` as not allowed |
+| Locks | Return `std::sync::Mutex<()>` from a public function in `money` | clippy reports a disallowed type |
+| Sleeps | Call `std::thread::sleep(Duration::ZERO)` in `money` | clippy reports a disallowed method |
+| Allocations | Allocate and drop a black-boxed 32-byte vector in the arithmetic workload | 1,000 total allocations, zero retained; the zero-allocation test fails |
+| ID sizes | Add a byte field to each ID wrapper | All seven existing size pins fail (for example 34 instead of 33 bytes) |
+| Instructions | Add 1,000 black-boxed loop iterations to the arithmetic workload | 4,418 instructions exceed the committed ceiling of 436; benchmark exits 3 |
+
 ## Commits
 
 One coherent change per commit, with a message of this form:

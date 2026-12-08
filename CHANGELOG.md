@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- CI checks decision-path crate dependencies, locks and sleeps, zero-allocation primitive
+  operations, existing size pins, and instruction counts against committed baselines.
+  Contributor recipes document local checks and deliberate baseline updates; wall-clock
+  measurements are informational only.
 - `orders`: `Scope` is a fixed-size `Copy` value, and `ExecutionLedger` reserves the memory for
   its capacity when built, so admitting an execution, applying it and meeting a duplicate
   allocate nothing in the ledger or the order (a book may, and so do `restore` and a

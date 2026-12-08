@@ -1,6 +1,7 @@
 # What every pull request and every release must pass: formatting, clippy with warnings as
 # errors, the tests (doc-tests included, so the README's example runs), the fuzz target's build
-# and the decoder's never-panics properties with more cases. The toolchain is the one
+# and the decoder's never-panics properties with more cases, dependency boundaries and
+# instruction ceilings. Wall-clock timings are informational. The toolchain is the one
 # rust/rust-toolchain.toml names.
 name: ci
 
@@ -34,7 +35,37 @@ jobs:
       - name: cargo clippy -D warnings
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: cargo test
+        # Includes the allocation checks and the existing size pins in their owning crates.
         run: cargo test --workspace --locked
+
+  decision-rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+      - name: Install dependency and instruction-count tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind
+          valgrind --version
+          cargo install cargo-deny --version 0.20.2 --locked
+          cargo install gungraun-runner --version 0.20.1 --locked
+      - name: Dependency policy and coverage tests
+        run: |
+          python3 -m unittest discover -s ../scripts -p 'test_*.py'
+          python3 ../scripts/check_decision_dependencies.py
+      - name: Instruction-count gate against committed limits
+        run: cargo bench -p decision-checks --bench instructions --locked
+      - name: Record wall-clock timings (no threshold)
+        run: cargo bench -p decision-checks --bench wall_clock --locked
 
   # The fuzz target lives in its own workspace (rust/fuzz). Build it on the pinned stable
   # toolchain so it cannot rot, and run the decoder's never-panics properties with more cases

@@ -234,6 +234,11 @@ async fn rows_are_published_in_order_and_a_failure_holds_back_later_rows() {
 
 #[tokio::test]
 #[ignore = "needs Postgres and nats-server"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "this adapter test shares observations across runtime tasks, outside the decision turn"
+)]
 async fn a_row_past_its_budget_calls_the_alert_hook_once() {
     let env = setup("alert").await;
     let mut tx = env.pool.begin().await.unwrap();
@@ -321,6 +326,11 @@ fn relay_is_send(r: Relay) {
 
 #[tokio::test]
 #[ignore = "needs Postgres and nats-server"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "this adapter test shares observations across runtime tasks, outside the decision turn"
+)]
 async fn a_row_behind_a_blocked_one_is_alerted_and_a_parked_row_stops_being_retried() {
     let env = setup("parked").await;
     let mut tx = env.pool.begin().await.unwrap();
