@@ -1,5 +1,5 @@
 {
-  "pure": ["bus", "cache", "clock", "contracts", "ids", "instruments", "market-data", "money", "orders", "portfolio", "session", "venue-access"],
+  "pure": ["bus", "cache", "clock", "contracts", "ids", "instruments", "market-data", "money", "orders", "portfolio", "session", "timers", "venue-access"],
   "adapters": ["outbox", "session-uds"],
   "tooling": ["decision-checks"]
 }

@@ -15,6 +15,7 @@ rust_decimal = { version = "1.43", default-features = false, features = ["std"] 
 thiserror = "2"
 clock = { path = "crates/clock" }
 cache = { path = "crates/cache" }
+timers = { path = "crates/timers" }
 session = { path = "crates/session" }
 money = { path = "crates/money" }
 instruments = { path = "crates/instruments" }
