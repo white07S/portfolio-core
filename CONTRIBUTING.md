@@ -98,7 +98,8 @@ The counts are for these test engines and sizes, not for your engines.
 
 The execution ledger's hash map is seeded randomly, so the three turn counts differ between runs
 of one binary, by up to about 10% above their mean in 40 local runs. Their ceilings are therefore
-the measured count plus 25%: enough to catch a second state copy, not a small increase.
+the measured count plus 25%. Until [#99](https://github.com/white07S/portfolio-core/issues/99)
+removes the random seed, these three counts do not catch a regression smaller than a quarter.
 
 `turn.rs` is compiled into the benchmarks and tests, not into the `decision-checks` library.
 Generic functions are compiled in the crate that calls them, so a new caller in the library can

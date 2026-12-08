@@ -8,6 +8,9 @@ pub(crate) const RUNNER_IMAGE: &str = "ubuntu-24.04 (20261129.29.1)";
 pub(crate) const FIXED_ARITHMETIC: u64 = 436; // measured: 415
 pub(crate) const ID_CONSTRUCTION: u64 = 4093; // measured: 3898
 pub(crate) const ID_COMPARISON: u64 = 9936; // measured: 9462
+// With the turn workloads in the same benchmark binary, the three counts above are unchanged:
+// https://github.com/white07S/portfolio-core/actions/runs/48099951601 (id_comparison: 9462,
+// the same as without them: https://github.com/white07S/portfolio-core/actions/runs/48095730451).
 // Whole turns, measured on the same runner image and Valgrind:
 // https://github.com/white07S/portfolio-core/actions/runs/48097076169
 // The ledger's randomly seeded hash map moves these counts between runs: plus 25%, rounded up.
