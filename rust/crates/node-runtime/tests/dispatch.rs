@@ -18,6 +18,7 @@ use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::num::NonZeroUsize;
 use std::pin::pin;
+use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -75,7 +76,7 @@ impl Persist for Number {
     }
 }
 
-/// A command is a number, which stands for its ids.
+/// A command is a number, from which its ids are made.
 struct Test;
 impl Chain for Test {
     type Intent = ();
@@ -85,8 +86,8 @@ impl Chain for Test {
     fn is_cancel(_: &u32) -> bool {
         false
     }
-    fn command_id(_: &u32) -> CommandId {
-        CommandId::new("command-1").unwrap()
+    fn command_id(command: &u32) -> CommandId {
+        identity(*command).command_id
     }
 }
 impl Partitions for Test {
@@ -152,10 +153,17 @@ impl Engines<Test> for Commanding {
     }
 }
 
-struct Frozen;
-impl Clock for Frozen {
+/// A clock that moves only when a test moves it.
+#[derive(Clone)]
+struct Manual(Rc<Cell<i64>>);
+impl Manual {
+    fn new() -> Self {
+        Self(Rc::new(Cell::new(100)))
+    }
+}
+impl Clock for Manual {
     fn now(&self) -> Timestamp {
-        Timestamp::from_unix_nanos(100)
+        Timestamp::from_unix_nanos(self.0.get())
     }
 }
 
@@ -172,14 +180,17 @@ impl Release<u32> for Ignore {
 struct Guard {
     deny: Option<Code>,
     asked: Cell<u32>,
+    /// What the last check was given: the command, execution's state and the send time.
+    saw: Cell<Option<(u32, u32, Timestamp)>>,
 }
 impl DispatchGuard<Test> for Guard {
-    fn check(&self, _: &u32, _: Views<'_, Test>, _: Timestamp, stop_latch: bool) -> Eligibility {
+    fn check(&self, command: &u32, views: Views<'_, Test>, now: Timestamp, stop_latch: bool) -> Eligibility {
         self.asked.set(self.asked.get() + 1);
+        self.saw.set(Some((*command, views.execution.get().0, now)));
         let code = self.deny.or(stop_latch.then_some(Code::IngressGap));
         code.map_or(Eligibility::Eligible, |code| Eligibility::NeedsDisposition {
             code,
-            command_id: Test::command_id(&0),
+            command_id: Test::command_id(command),
         })
     }
 }
@@ -190,8 +201,8 @@ struct Port {
     results: VecDeque<SendResult>,
 }
 impl OrdersPort<u32> for Port {
-    fn identity(&self, _: &u32) -> CommandIdentity {
-        identity()
+    fn identity(&self, command: &u32) -> CommandIdentity {
+        identity(*command)
     }
     fn send(&mut self, dispatch: Dispatch<u32>) {
         self.sent.push((dispatch.record(), *dispatch.command()));
@@ -201,10 +212,17 @@ impl OrdersPort<u32> for Port {
     }
 }
 
-fn identity() -> CommandIdentity {
+/// No heap: the port is asked for ids while allocations are counted.
+fn identity(command: u32) -> CommandIdentity {
+    let (command_id, client_order_id) = match command {
+        1 => ("command-1", "order-1"),
+        2 => ("command-2", "order-2"),
+        3 => ("command-3", "order-3"),
+        _ => ("command-n", "order-n"),
+    };
     CommandIdentity {
-        command_id: CommandId::new("command-1").unwrap(),
-        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        command_id: CommandId::new(command_id).unwrap(),
+        client_order_id: ClientOrderId::new(client_order_id).unwrap(),
     }
 }
 
@@ -229,8 +247,12 @@ impl Arrivals for Feed {
 
 /// One operator input, which makes the node emit its commands.
 fn order() -> Feed {
+    order_named("operator-1")
+}
+
+fn order_named(command_id: &str) -> Feed {
     let input = Input::Operator(OperatorInput {
-        command_id: CommandId::new("operator-1").unwrap(),
+        command_id: CommandId::new(command_id).unwrap(),
         principal: PrincipalTag(1),
         command: OperatorCommand::Halt { scope: Scope::Node },
     });
@@ -240,7 +262,7 @@ fn order() -> Feed {
     }
 }
 
-type Subject = Runner<Test, Commanding, MemoryStore, Frozen, Dispatcher<u32, Ignore, Port, Guard>>;
+type Subject = Runner<Test, Commanding, MemoryStore, Manual, Dispatcher<u32, Ignore, Port, Guard>>;
 
 fn limits() -> Limits {
     Limits::new(4, 1024, 4096).unwrap()
@@ -312,7 +334,7 @@ fn runner_over(node: Node<Test>, store: MemoryStore, per_input: u32, capacity: u
     let capacity = NonZeroUsize::new(capacity).unwrap();
     let dispatcher = Dispatcher::try_new(Ignore, port, Guard::default(), ORDERS, capacity).unwrap();
     let engines = Commanding { per_input };
-    Runner::try_new(node, engines, store, Frozen, dispatcher, config()).unwrap()
+    Runner::try_new(node, engines, store, Manual::new(), dispatcher, config()).unwrap()
 }
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -378,11 +400,11 @@ fn last_input(runner: &mut Subject) -> Input {
     inputs(runner.journal_mut()).pop().unwrap()
 }
 
-fn delivery(outcome: CommandOutcome) -> Input {
+fn delivery(command: u32, outcome: CommandOutcome) -> Input {
     let CommandIdentity {
         command_id,
         client_order_id,
-    } = identity();
+    } = identity(command);
     Input::Venue(VenueFact::CommandDelivery {
         command_id,
         client_order_id,
@@ -410,7 +432,7 @@ fn an_eligible_command_is_sent_once_and_its_result_becomes_an_input() {
         // The result wakes the runner and is the next turn.
         run(runner.wait(&mut Feed::default()));
         turn(&mut runner, &mut Feed::default());
-        assert_eq!(last_input(&mut runner), delivery(outcome));
+        assert_eq!(last_input(&mut runner), delivery(1, outcome));
         assert_eq!(owed(runner.journal_mut()), 1);
         assert_eq!(dispatch(&mut runner), Dispatched::Idle);
         assert_eq!(owed(runner.journal_mut()), 0);
@@ -451,6 +473,31 @@ fn a_send_that_never_left_is_a_delivery_failure() {
     assert_eq!(last_input(&mut runner), failed);
     assert_eq!(dispatch(&mut runner), Dispatched::Idle);
     assert_eq!(owed(runner.journal_mut()), 0);
+}
+
+#[test]
+fn the_guard_is_asked_with_the_state_and_time_of_the_send() {
+    let clock = Manual::new();
+    let port = Port {
+        sent: Vec::new(),
+        results: VecDeque::new(),
+    };
+    let capacity = NonZeroUsize::new(4).unwrap();
+    let dispatcher = Dispatcher::try_new(Ignore, port, Guard::default(), ORDERS, capacity).unwrap();
+    let engines = Commanding { per_input: 1 };
+    let mut runner = Runner::try_new(node(), engines, memory(), clock.clone(), dispatcher, config()).unwrap();
+    turn(&mut runner, &mut Feed::default());
+    turn(&mut runner, &mut order());
+    // A later turn changes the state before the first command is sent.
+    clock.0.set(200);
+    turn(&mut runner, &mut order_named("operator-2"));
+    clock.0.set(300);
+    for command in [1, 2] {
+        assert!(matches!(dispatch(&mut runner), Dispatched::Sent { .. }));
+        let saw = runner.release_mut().guard_mut().saw.get();
+        assert_eq!(saw, Some((command, 2, Timestamp::from_unix_nanos(clock.0.get()))));
+        clock.0.set(400);
+    }
 }
 
 #[test]
@@ -517,6 +564,14 @@ fn a_restored_command_is_not_resent_and_a_retry_keeps_its_ids() {
     assert!(matches!(retry, Dispatched::Sent { record } if record > first));
     assert_eq!(sent(&mut runner), [1]);
     assert_eq!(owed(runner.journal_mut()), 1);
+    // Its result returns under the ids of the command that was lost.
+    answer(
+        &mut runner,
+        record_of(retry),
+        Transport::Called(CommandOutcome::Success),
+    );
+    turn(&mut runner, &mut Feed::default());
+    assert_eq!(last_input(&mut runner), delivery(1, CommandOutcome::Success));
 }
 
 #[test]
