@@ -1,0 +1,755 @@
+//! The version-1 JSON form of the node's messages, as serde adapters over the types themselves.
+//! A new variant or field does not compile until it has a stable name here.
+//!
+//! The public adapters are for your own durable data, such as the holds in controls' partition:
+//! `#[serde(with = "node::wire::code")]`, `#[serde(with = "node::wire::ScopeDef")]` and
+//! `#[serde(with = "node::wire::HoldRequestDef")]`.
+
+use clock::Timestamp;
+use contracts::OrderSide;
+use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
+use journal::RecordSeq;
+use journal::wire::{decimal, source, timestamp};
+use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
+use money::{Currency, Price, Quantity, Size};
+use orders::{CommandOutcome, Execution, Fill, OrderEvent, RejectCode, Status};
+use portfolio::{Balance, ReportedPosition};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use timers::{Generation, TimerFired, TimerId};
+
+use crate::{
+    Approval, Code, CommandResult, Correlation, DataFact, Engine, Fact, HoldChange, HoldRequest, Input,
+    LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange, PortfolioChange,
+    PrincipalTag, Reason, ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity, StrategyTag,
+    TradingState, TurnError, VenueFact,
+};
+
+/// A [`Code`] as its [`Code::wire_name`].
+pub mod code {
+    use serde::{Deserializer, Serializer, de};
+
+    use crate::Code;
+
+    pub fn serialize<S: Serializer>(value: &Code, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.wire_name())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Code, D::Error> {
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = Code;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("the name of a code")
+            }
+            fn visit_str<E: de::Error>(self, name: &str) -> Result<Code, E> {
+                Code::ALL
+                    .into_iter()
+                    .find(|code| code.wire_name() == name)
+                    .ok_or_else(|| E::custom("unknown code"))
+            }
+        }
+        deserializer.deserialize_str(Visitor)
+    }
+}
+
+/// `price`, `quantity` and `size`: exact decimal text, checked by the type's constructor.
+macro_rules! amount {
+    ($module:ident, $type:ident) => {
+        mod $module {
+            use super::*;
+
+            pub(super) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
+                decimal::serialize(&value.to_decimal(), serializer)
+            }
+
+            pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
+                $type::from_decimal(decimal::deserialize(deserializer)?).map_err(de::Error::custom)
+            }
+        }
+    };
+}
+
+amount!(price, Price);
+amount!(quantity, Quantity);
+amount!(size, Size);
+
+mod optional_price {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Amount(#[serde(with = "price")] Price);
+
+    pub(super) fn serialize<S: Serializer>(value: &Option<Price>, serializer: S) -> Result<S::Ok, S::Error> {
+        value.map(Amount).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Price>, D::Error> {
+        Ok(Option::<Amount>::deserialize(deserializer)?.map(|amount| amount.0))
+    }
+}
+
+/// Adapts a foreign type that is built by a constructor, through a data struct with its fields.
+macro_rules! through {
+    ($module:ident, $type:ty, $data:ident, $take:expr, $build:expr) => {
+        mod $module {
+            use super::*;
+
+            pub(super) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
+                let take: fn(&$type) -> $data = $take;
+                take(value).serialize(serializer)
+            }
+
+            pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
+                let build: fn($data) -> Result<$type, D::Error> = $build;
+                build($data::deserialize(deserializer)?)
+            }
+        }
+    };
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CurrencyData<'a> {
+    code: &'a str,
+    scale: u32,
+}
+
+mod currency {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(value: &Currency, serializer: S) -> Result<S::Ok, S::Error> {
+        let data = CurrencyData {
+            code: value.code(),
+            scale: value.scale(),
+        };
+        data.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Currency, D::Error> {
+        let data = CurrencyData::deserialize(deserializer)?;
+        Currency::new(data.code, data.scale).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountData {
+    venue: VenueId,
+    account: AccountId,
+}
+
+through!(
+    account,
+    orders::Scope,
+    AccountData,
+    |scope| AccountData {
+        venue: scope.venue(),
+        account: scope.account()
+    },
+    |data| orders::Scope::new(data.venue.as_str(), data.account.as_str()).map_err(de::Error::custom)
+);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeaderData {
+    instrument: InstrumentId,
+    #[serde(with = "source")]
+    source: SourceTag,
+    #[serde(with = "timestamp")]
+    event_time: Timestamp,
+    #[serde(with = "timestamp")]
+    receive_time: Timestamp,
+}
+
+impl HeaderData {
+    fn of(header: Header) -> Self {
+        Self {
+            instrument: header.instrument,
+            source: header.source,
+            event_time: header.event_time,
+            receive_time: header.receive_time,
+        }
+    }
+
+    fn header(self) -> Header {
+        Header::new(self.instrument, self.source, self.event_time, self.receive_time)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BarData {
+    header: HeaderData,
+    #[serde(with = "timestamp")]
+    open_time: Timestamp,
+    #[serde(with = "price")]
+    open: Price,
+    #[serde(with = "price")]
+    high: Price,
+    #[serde(with = "price")]
+    low: Price,
+    #[serde(with = "price")]
+    close: Price,
+    #[serde(with = "size")]
+    volume: Size,
+}
+
+through!(
+    bar,
+    Bar,
+    BarData,
+    |bar| BarData {
+        header: HeaderData::of(bar.header),
+        open_time: bar.open_time,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+    },
+    |data| Ok(Bar::new(
+        data.header.header(),
+        data.open_time,
+        data.open,
+        data.high,
+        data.low,
+        data.close,
+        data.volume
+    ))
+);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Level {
+    #[serde(with = "price")]
+    price: Price,
+    #[serde(with = "quantity")]
+    quantity: Quantity,
+}
+
+impl Level {
+    fn of((price, quantity): (Price, Quantity)) -> Self {
+        Self { price, quantity }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuoteData {
+    header: HeaderData,
+    bid: Option<Level>,
+    ask: Option<Level>,
+}
+
+through!(
+    quote,
+    Quote,
+    QuoteData,
+    |quote| QuoteData {
+        header: HeaderData::of(quote.header),
+        bid: quote.bid.map(Level::of),
+        ask: quote.ask.map(Level::of),
+    },
+    |data| Ok(Quote::new(
+        data.header.header(),
+        data.bid.map(|level| (level.price, level.quantity)),
+        data.ask.map(|level| (level.price, level.quantity)),
+    ))
+);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Aggressor", rename_all = "snake_case")]
+enum AggressorDef {
+    Buy,
+    Sell,
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TradeData {
+    header: HeaderData,
+    #[serde(with = "price")]
+    price: Price,
+    #[serde(with = "quantity")]
+    quantity: Quantity,
+    #[serde(with = "AggressorDef")]
+    aggressor: Aggressor,
+}
+
+through!(
+    trade,
+    Trade,
+    TradeData,
+    |trade| TradeData {
+        header: HeaderData::of(trade.header),
+        price: trade.price,
+        quantity: trade.quantity,
+        aggressor: trade.aggressor,
+    },
+    |data| Ok(Trade::new(
+        data.header.header(),
+        data.price,
+        data.quantity,
+        data.aggressor
+    ))
+);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "MarketData", rename_all = "snake_case", deny_unknown_fields)]
+enum MarketDataDef {
+    Bar(#[serde(with = "bar")] Bar),
+    Quote(#[serde(with = "quote")] Quote),
+    Trade(#[serde(with = "trade")] Trade),
+    InstrumentRevision { instrument: InstrumentId, revision: u32 },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ReportedPosition", deny_unknown_fields)]
+struct ReportedPositionDef {
+    instrument: InstrumentId,
+    #[serde(with = "decimal")]
+    quantity: Decimal,
+    #[serde(with = "currency")]
+    currency: Currency,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BalanceData {
+    #[serde(with = "decimal")]
+    amount: Decimal,
+    #[serde(with = "currency")]
+    currency: Currency,
+}
+
+through!(
+    balance,
+    Balance,
+    BalanceData,
+    |balance| BalanceData {
+        amount: balance.amount(),
+        currency: balance.currency()
+    },
+    |data| Ok(Balance::new(data.amount, data.currency))
+);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Fill", deny_unknown_fields)]
+struct FillDef {
+    execution_id: ExecutionId,
+    #[serde(with = "quantity")]
+    quantity: Quantity,
+    #[serde(with = "price")]
+    price: Price,
+    #[serde(with = "timestamp")]
+    executed_at: Timestamp,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Execution", deny_unknown_fields)]
+struct ExecutionDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    instrument: InstrumentId,
+    client_order_id: ClientOrderId,
+    side: OrderSide,
+    #[serde(with = "FillDef")]
+    fill: Fill,
+    #[serde(with = "currency")]
+    currency: Currency,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ReconciliationRow", rename_all = "snake_case", deny_unknown_fields)]
+enum ReconciliationRowDef {
+    Position(#[serde(with = "ReportedPositionDef")] ReportedPosition),
+    Cash(#[serde(with = "balance")] Balance),
+    Order {
+        client_order_id: ClientOrderId,
+        venue_order_id: VenueOrderId,
+        #[serde(with = "size")]
+        filled: Size,
+    },
+    Execution(#[serde(with = "ExecutionDef")] Execution),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "OrderEvent", rename_all = "snake_case", deny_unknown_fields)]
+enum OrderEventDef {
+    Acknowledged,
+    Rejected {
+        code: RejectCode,
+    },
+    Cancelled,
+    Modified {
+        #[serde(with = "quantity")]
+        quantity: Quantity,
+        #[serde(with = "optional_price")]
+        limit_price: Option<Price>,
+    },
+    CommandUnknown {
+        command_id: CommandId,
+    },
+    CommandConfirmed {
+        command_id: CommandId,
+    },
+    CommandRefused {
+        command_id: CommandId,
+        code: RejectCode,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CommandOutcome", rename_all = "snake_case", deny_unknown_fields)]
+enum CommandOutcomeDef {
+    Success,
+    Refused { code: RejectCode },
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "VenueFact", rename_all = "snake_case", deny_unknown_fields)]
+enum VenueFactDef {
+    Order {
+        #[serde(with = "account")]
+        scope: orders::Scope,
+        client_order_id: ClientOrderId,
+        #[serde(with = "OrderEventDef")]
+        event: OrderEvent,
+    },
+    Execution(#[serde(with = "ExecutionDef")] Execution),
+    ReconciliationRow {
+        request_id: CommandId,
+        #[serde(with = "account")]
+        scope: orders::Scope,
+        #[serde(with = "ReconciliationRowDef")]
+        row: ReconciliationRow,
+    },
+    ReconciliationEnd {
+        request_id: CommandId,
+        #[serde(with = "account")]
+        scope: orders::Scope,
+        rows: u64,
+    },
+    SessionStatus {
+        venue: VenueId,
+        connected: bool,
+    },
+    CommandDelivery {
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+        #[serde(with = "CommandOutcomeDef")]
+        outcome: CommandOutcome,
+    },
+}
+
+mod timer_id {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(value: &TimerId, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(value.get())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<TimerId, D::Error> {
+        u64::deserialize(deserializer).map(TimerId::new)
+    }
+}
+
+mod generation {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(value: &Generation, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(value.get())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Generation, D::Error> {
+        u64::deserialize(deserializer).map(Generation::new)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "TimerFired", deny_unknown_fields)]
+pub(crate) struct TimerFiredDef {
+    #[serde(with = "timer_id")]
+    timer_id: TimerId,
+    #[serde(with = "generation")]
+    generation: Generation,
+    #[serde(with = "timestamp")]
+    scheduled_at: Timestamp,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PrincipalTag")]
+struct PrincipalTagDef(u16);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "StrategyTag")]
+struct StrategyTagDef(u16);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Engine", rename_all = "snake_case")]
+enum EngineDef {
+    Validators,
+    Data,
+    Strategy,
+    Risk,
+    Controls,
+    Execution,
+    Portfolio,
+    Kernel,
+}
+
+/// The version-1 form of a [`Scope`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Scope", rename_all = "snake_case")]
+pub enum ScopeDef {
+    Node,
+    Account(#[serde(with = "account")] orders::Scope),
+    Strategy(#[serde(with = "StrategyTagDef")] StrategyTag),
+    Instrument(InstrumentId),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "OperatorCommand", rename_all = "snake_case", deny_unknown_fields)]
+enum OperatorCommandDef {
+    Halt {
+        #[serde(with = "ScopeDef")]
+        scope: Scope,
+    },
+    Cancel {
+        client_order_id: ClientOrderId,
+    },
+    Reconcile {
+        #[serde(with = "account")]
+        scope: orders::Scope,
+    },
+    ReleaseHold {
+        #[serde(with = "EngineDef")]
+        source: Engine,
+        #[serde(with = "ScopeDef")]
+        scope: Scope,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "OperatorInput", deny_unknown_fields)]
+struct OperatorInputDef {
+    command_id: CommandId,
+    #[serde(with = "PrincipalTagDef")]
+    principal: PrincipalTag,
+    #[serde(with = "OperatorCommandDef")]
+    command: OperatorCommand,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Approval", deny_unknown_fields)]
+struct ApprovalDef {
+    request_id: CommandId,
+    approved: bool,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    #[serde(with = "PrincipalTagDef")]
+    principal: PrincipalTag,
+    #[serde(with = "timestamp")]
+    expires_at: Timestamp,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "LifecycleInput", rename_all = "snake_case", deny_unknown_fields)]
+enum LifecycleInputDef {
+    Start,
+    Stop,
+    IngressGap {
+        #[serde(with = "source")]
+        source: SourceTag,
+    },
+    DeliveryCheck {
+        record: RecordSeq,
+    },
+    DeliveryFailed {
+        record: RecordSeq,
+        #[serde(with = "code")]
+        code: Code,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Input", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "mirrors `Input`; never built")]
+pub(crate) enum InputDef {
+    Market(#[serde(with = "MarketDataDef")] MarketData),
+    Venue(#[serde(with = "VenueFactDef")] VenueFact),
+    Timer(#[serde(with = "TimerFiredDef")] TimerFired),
+    Operator(#[serde(with = "OperatorInputDef")] OperatorInput),
+    Approval(#[serde(with = "ApprovalDef")] Approval),
+    Lifecycle(#[serde(with = "LifecycleInputDef")] LifecycleInput),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Severity", rename_all = "snake_case")]
+enum SeverityDef {
+    Info,
+    Warning,
+    Critical,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Correlation", deny_unknown_fields)]
+struct CorrelationDef {
+    command_id: Option<CommandId>,
+    client_order_id: Option<ClientOrderId>,
+    execution_id: Option<ExecutionId>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Notice", deny_unknown_fields)]
+pub(crate) struct NoticeDef {
+    #[serde(with = "EngineDef")]
+    source: Engine,
+    #[serde(with = "SeverityDef")]
+    severity: Severity,
+    #[serde(with = "code")]
+    code: Code,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    #[serde(with = "CorrelationDef")]
+    correlation: Correlation,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Restriction", rename_all = "snake_case")]
+enum RestrictionDef {
+    ReduceOnly,
+    Halt,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Reason", rename_all = "snake_case")]
+enum ReasonDef {
+    Fault(#[serde(with = "code")] Code),
+    Startup,
+    Operator,
+    Shutdown,
+}
+
+/// The version-1 form of a [`HoldRequest`].
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "HoldRequest", deny_unknown_fields)]
+pub struct HoldRequestDef {
+    #[serde(with = "EngineDef")]
+    source: Engine,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    #[serde(with = "ReasonDef")]
+    reason: Reason,
+    #[serde(with = "RestrictionDef")]
+    restriction: Restriction,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "TradingState", rename_all = "snake_case")]
+enum TradingStateDef {
+    Active,
+    ReduceOnly,
+    Halted,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "HoldChange", deny_unknown_fields)]
+struct HoldChangeDef {
+    #[serde(with = "HoldRequestDef")]
+    hold: HoldRequest,
+    placed: bool,
+    #[serde(with = "TradingStateDef")]
+    state: TradingState,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "TurnError", deny_unknown_fields)]
+struct TurnErrorDef {
+    #[serde(with = "code")]
+    code: Code,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    #[serde(with = "CorrelationDef")]
+    correlation: Correlation,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "DataFact", rename_all = "snake_case")]
+enum DataFactDef {
+    Accepted(#[serde(with = "MarketDataDef")] MarketData),
+    Rejected(#[serde(with = "TurnErrorDef")] TurnError),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Status", rename_all = "snake_case")]
+enum StatusDef {
+    PendingNew,
+    Working,
+    PartiallyFilled,
+    Filled,
+    Cancelled,
+    Rejected,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "OrderChange", deny_unknown_fields)]
+struct OrderChangeDef {
+    client_order_id: ClientOrderId,
+    #[serde(with = "StatusDef")]
+    status: Status,
+    #[serde(with = "size")]
+    filled: Size,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PortfolioChange", deny_unknown_fields)]
+struct PortfolioChangeDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    instrument: InstrumentId,
+    execution_id: ExecutionId,
+    #[serde(with = "decimal")]
+    quantity: Decimal,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CommandResult", rename_all = "snake_case")]
+enum CommandResultDef {
+    Released,
+    Refused(#[serde(with = "code")] Code),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ReconciliationResult", rename_all = "snake_case")]
+enum ReconciliationResultDef {
+    Agreed,
+    Differs,
+    Incomplete,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Fact", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum FactDef {
+    Data(#[serde(with = "DataFactDef")] DataFact),
+    Rejected(#[serde(with = "TurnErrorDef")] TurnError),
+    Order(#[serde(with = "OrderChangeDef")] OrderChange),
+    Portfolio(#[serde(with = "PortfolioChangeDef")] PortfolioChange),
+    TimerScheduled(#[serde(with = "TimerFiredDef")] TimerFired),
+    TimerCancelled(#[serde(with = "TimerFiredDef")] TimerFired),
+    Hold(#[serde(with = "HoldChangeDef")] HoldChange),
+    Command {
+        command_id: CommandId,
+        #[serde(with = "CommandResultDef")]
+        result: CommandResult,
+    },
+    Reconciliation {
+        request_id: CommandId,
+        #[serde(with = "ReconciliationResultDef")]
+        result: ReconciliationResult,
+    },
+}

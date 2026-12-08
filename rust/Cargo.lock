@@ -1090,6 +1090,8 @@ dependencies = [
  "orders",
  "portfolio",
  "rust_decimal",
+ "serde",
+ "serde_json",
  "thiserror",
  "timers",
 ]

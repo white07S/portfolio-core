@@ -6,6 +6,14 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node`: durable records and snapshots, made outside the turn. `Recorder` turns a candidate into
+  a journal turn, `decode_turn` and `received_input` give the input to replay, and
+  `Node::snapshot` and `Node::restore` save and load the composed state; restore applies all of a
+  snapshot or nothing, and no record turns back into a command or proof. `timers` gains
+  `Timers::capacity`, `last_generation` and `restore`; `journal` gains `Turn::into_outputs`.
+  Migration for users of the unreleased crates: the committed `Kernel::position` now advances to
+  the last record of each committed turn; to use records, implement `Persist` for your partitions
+  and `Durable` for your chain.
 - `node`: timers and calendar coverage. `Node::select` picks the next due timer or queued input,
   with a burst limit (64 unless set); the strategy and controls emitters schedule and cancel their
   own timers; a timer turn consumes its timer; and the end of a calendar's coverage fires a timer

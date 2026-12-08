@@ -11,6 +11,7 @@ license.workspace = true
 bus = { path = "../bus" }
 cache.workspace = true
 clock.workspace = true
+contracts.workspace = true
 ids.workspace = true
 journal.workspace = true
 market-data = { path = "../market-data" }
@@ -18,13 +19,14 @@ money.workspace = true
 orders.workspace = true
 portfolio = { path = "../portfolio" }
 rust_decimal.workspace = true
+serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 timers.workspace = true
 
 [dev-dependencies]
 allocation-counter.workspace = true
-contracts.workspace = true
 instruments.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

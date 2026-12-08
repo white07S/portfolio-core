@@ -12,7 +12,7 @@ use std::time::Duration;
 use bus::{InvalidCapacity, QueueFull};
 use cache::{Banks, Read, Write};
 use clock::Timestamp;
-use journal::Disposition;
+use journal::{Disposition, RecordSeq, TurnId};
 use timers::{TimerError, TimerFired};
 
 use crate::schedule::{count_turn, is_coverage_end, is_strategy_timer, select};
@@ -226,7 +226,7 @@ pub enum NodeError {
 
 /// The state banks and turn buffers of one node. Nothing allocates after [`Node::try_new`].
 pub struct Node<N: Chain + Partitions> {
-    banks: Banks<NodeState<N>>,
+    pub(crate) banks: Banks<NodeState<N>>,
     turn: Turn<N>,
     timer_burst_limit: NonZeroU32,
 }
@@ -249,10 +249,17 @@ struct Turn<N: Chain> {
 #[must_use = "a candidate that is not committed is discarded"]
 pub struct Candidate<'a, N: Chain + Partitions> {
     node: &'a mut Node<N>,
+    turn: TurnId,
     fault: Option<TurnError>,
 }
 
 impl<N: Chain + Partitions> Candidate<'_, N> {
+    /// The turn this candidate is of.
+    #[must_use]
+    pub fn turn(&self) -> TurnId {
+        self.turn
+    }
+
     /// In journal order.
     #[must_use]
     pub fn outputs(&self) -> &[OutputEnvelope<N::Command>] {
@@ -317,6 +324,11 @@ impl<N: Chain + Partitions> Node<N> {
         })
     }
 
+    /// The most outputs one turn can have, a failed one's included.
+    pub(crate) fn output_room(&self) -> usize {
+        self.turn.output_capacity.max(FAULT_OUTPUTS)
+    }
+
     /// Observe the committed state.
     pub fn read<R>(&self, read: impl FnOnce(Read<'_, NodeState<N>>) -> R) -> R {
         self.banks.read(read)
@@ -359,7 +371,16 @@ impl<N: Chain + Partitions> Node<N> {
             self.banks
                 .with_working(|state| turn.fault(received, error, state));
         }
-        Candidate { node: self, fault }
+        // Admission reserves the positions of a turn, so the end of an admitted one fits.
+        let outputs = u64::try_from(self.turn.outputs.len()).unwrap_or(u64::MAX);
+        let end = received.turn.seq().checked_add(outputs).unwrap_or(RecordSeq::MAX);
+        self.banks
+            .with_working(|state| state.kernel().get_mut().position = end);
+        Candidate {
+            node: self,
+            turn: received.turn,
+            fault,
+        }
     }
 }
 
@@ -703,7 +724,6 @@ mod tests {
     use std::convert::Infallible;
 
     use clock::Timestamp;
-    use journal::{RecordSeq, TurnId};
     use market_data::SourceTag;
     use timers::{TimerFired, TimerId};
 
