@@ -235,6 +235,9 @@ mod tests {
         );
         let snapshot = Snapshot::new(stream, manifest_id, turn.footer().end, [4_u64, 3]).unwrap();
         let mut bytes = vec![0; codec.limits().turn_bytes()];
+        // Codec work runs outside a decision turn, where allocation is allowed, including
+        // refusal diagnostics and owned-data decoding. This measures successful reserved
+        // encoding and fixed-data record decoding; manifest/snapshot decoding is not covered.
         assert_no_allocations(|| {
             for _ in 0..100 {
                 assert_eq!(RecordSeq::MAX.next(), Err(journal::Invalid::Exhausted));

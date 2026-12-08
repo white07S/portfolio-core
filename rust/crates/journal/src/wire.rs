@@ -62,6 +62,8 @@ pub mod source {
 }
 
 pub mod decimal {
+    use std::io::Write;
+
     use rust_decimal::Decimal;
     use serde::{Deserializer, Serializer, de};
     pub fn serialize<S: Serializer>(value: &Decimal, serializer: S) -> Result<S::Ok, S::Error> {
@@ -72,10 +74,21 @@ pub mod decimal {
         impl de::Visitor<'_> for DecimalVisitor {
             type Value = Decimal;
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("an exact decimal string")
+                formatter.write_str("a normalized exact decimal string")
             }
             fn visit_str<E: de::Error>(self, text: &str) -> Result<Decimal, E> {
-                Decimal::from_str_exact(text).map_err(E::custom)
+                let value = Decimal::from_str_exact(text).map_err(E::custom)?;
+                // Compare with the encoder's spelling, without another parser or an allocation.
+                // Decimal needs at most 31 bytes: sign, 29 digits and a decimal point.
+                let mut bytes = [0; 31];
+                let capacity = bytes.len();
+                let mut buffer = bytes.as_mut_slice();
+                write!(&mut buffer, "{}", value.normalize()).map_err(E::custom)?;
+                let len = capacity.saturating_sub(buffer.len());
+                if bytes.get(..len) != Some(text.as_bytes()) {
+                    return Err(E::custom("decimal string must use normalized spelling"));
+                }
+                Ok(value)
             }
         }
         deserializer.deserialize_str(DecimalVisitor)

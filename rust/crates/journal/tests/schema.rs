@@ -447,13 +447,37 @@ fn decimal_text_refuses_json_numbers_and_precision_loss() {
         value["payload"] = json!({"price":{"instrument":"EXAMPLE","amount":invalid}});
         rejects_record(&value);
     }
-    for text in ["-0.000000001", "0", "25.00", "79228162514264337593543950335"] {
+    for text in [
+        "-0.0000000000000000000000000001",
+        "0.0000000000000000000000000001",
+        "0",
+        "25",
+        "0.5",
+        "-12.5",
+        "7.9228162514264337593543950335",
+        "79228162514264337593543950335",
+        "-79228162514264337593543950335",
+    ] {
         value["payload"] = json!({"price":{"instrument":"EXAMPLE","amount":text}});
-        assert!(
-            codec()
-                .decode_record::<Message>(&serde_json::to_vec(&value).unwrap())
-                .is_ok()
-        );
+        let decoded = codec()
+            .decode_record::<Message>(&serde_json::to_vec(&value).unwrap())
+            .unwrap();
+        let mut bytes = [0; MAX_MESSAGE_BYTES];
+        let len = codec().encode_record(&decoded, &mut bytes).unwrap();
+        let encoded: Value = serde_json::from_slice(&bytes[..len]).unwrap();
+        assert_eq!(encoded, value, "{text}");
+    }
+}
+
+#[test]
+fn decimal_text_refuses_noncanonical_spellings() {
+    let mut value = record_value();
+    for text in [
+        "+1", " .5", ".5", "5.", "1_000", "00012", "00", "01.5", "-01", "-0", "-0.0", "0.0", "25.00", "1.20",
+        "1e2", "0x10", " 1", "1 ",
+    ] {
+        value["payload"] = json!({"price":{"instrument":"EXAMPLE","amount":text}});
+        rejects_record(&value);
     }
 }
 

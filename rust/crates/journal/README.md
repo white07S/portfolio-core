@@ -105,7 +105,8 @@ migration, not reuse of the same version with different meaning.
 
 `wire::timestamp`, `wire::source` and `wire::decimal` are serde field adapters for existing base
 values. Decimal amounts encode as normalized text (no trailing zeros), never JSON numbers;
-decode uses the exact decimal parser and refuses precision loss. Conversion to price/quantity
+decode uses the exact decimal parser, refuses precision loss and accepts only the same normalized
+spelling the encoder produces. Decimal scale is not preserved. Conversion to price/quantity
 and other domain values still goes through their validated constructors.
 
 Sequence operations, record construction, turn validation and successful encoding to reserved
