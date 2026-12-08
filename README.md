@@ -230,6 +230,10 @@ and its other buffers before starting. There is no default capacity.
 **timers** takes a required capacity through `Timers::try_new(capacity)`: the most timers, armed
 or suspended, held at once. Its memory is reserved there. There is no default.
 
+**portfolio** takes required `Limits` through `Book::new`: positions, open lots per position and
+cash currencies, each at least 1. Their memory is reserved there. There is no default
+([details](rust/crates/portfolio/README.md#capacity)).
+
 **money** has no settings: the program supplies its currencies (`Currency::new(code, scale)`:
 1 to 8 upper-case ASCII letters or digits, scale at most 18).
 

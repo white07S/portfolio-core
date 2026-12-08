@@ -10,6 +10,13 @@ no stable API: a minor version may change any public item, and the entry says ho
   recorded time into another ledger's reserved storage without allocating, including at full
   capacity. Both ledgers must have the same capacity and retention horizon; a mismatch panics
   before changing state. No migration: this is an additive API; journal `restore` is unchanged.
+- `portfolio`: a `Book` has fixed limits on positions, open lots per position and cash
+  currencies, reserves their memory when built, refuses a fill that does not fit
+  (`ApplyError::CapacityReached`) without changing anything, and copies into another book with
+  `Book::copy_from`; booking and copying allocate nothing. Migration for users of the unreleased
+  crate: `Book::new` takes `Limits` as its second argument; `Book::positions` returns an
+  iterator in instrument order, not a `BTreeMap` (look one up with `Book::position`); exhaustive
+  matches on `ApplyError` need `ZeroCapacity`, `CapacityTooLarge` and `CapacityReached`.
 - `bus` (new): `Queue`, a first-in, first-out message queue whose capacity bounds what one turn
   appends and that allocates nothing after construction, and subscription sets that are built at
   start-up and then frozen, delivering in one fixed order. No migration: nothing used it before.

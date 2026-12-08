@@ -197,12 +197,12 @@ impl Book {
             return Err(SnapshotError::ScopeMismatch);
         }
         let mut differences = Vec::new();
-        for (instrument, position) in &self.positions {
-            let row = snapshot.positions.get(instrument);
+        for (instrument, position) in self.positions() {
+            let row = snapshot.positions.get(&instrument);
             let venue = row.map_or(Decimal::ZERO, |r| r.quantity);
             if position.quantity() != venue {
                 differences.push(Difference::Position {
-                    instrument: *instrument,
+                    instrument,
                     book: position.quantity(),
                     venue,
                 });
@@ -211,14 +211,14 @@ impl Book {
                 && position.cost_basis().currency() != row.currency
             {
                 differences.push(Difference::PositionCurrency {
-                    instrument: *instrument,
+                    instrument,
                     book: position.cost_basis().currency(),
                     venue: row.currency,
                 });
             }
         }
         for (instrument, row) in &snapshot.positions {
-            if !self.positions.contains_key(instrument) && !row.quantity.is_zero() {
+            if self.position(instrument).is_none() && !row.quantity.is_zero() {
                 differences.push(Difference::Position {
                     instrument: *instrument,
                     book: Decimal::ZERO,
