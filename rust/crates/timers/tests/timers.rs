@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::time::Duration;
 
 use clock::Timestamp;
@@ -266,17 +265,25 @@ fn a_refused_restore_changes_nothing() {
 }
 
 #[test]
-fn restore_reads_a_large_heap_a_fixed_number_of_times() {
-    const COUNT: u64 = 100_000;
-    let capacity = usize::try_from(COUNT).unwrap();
-    let mut timers = Timers::try_new(capacity).unwrap();
-    // Comparing every pair would read about COUNT * COUNT / 2 entries.
-    let reads = Cell::new(0_u64);
-    let given = (0..COUNT).map(|index| {
-        reads.set(reads.get() + 1);
-        saved(COUNT - index, index + 1)
-    });
-    timers.restore(given, COUNT).unwrap();
-    assert_eq!(timers.len(), capacity);
-    assert!(reads.get() <= 3 * COUNT);
+fn restore_takes_a_million_timers() {
+    // Too many to compare every entry with every earlier one in a test run.
+    const COUNT: u64 = 1 << 20;
+    // Multiplying by an odd number puts the values below a power of two out of order.
+    let given = |index: u64| {
+        let mixed = index * 0x9E37_79B1 % COUNT;
+        saved(mixed, mixed + 1)
+    };
+    let mut timers = Timers::try_new(usize::try_from(COUNT).unwrap()).unwrap();
+    timers.restore((0..COUNT).map(given), COUNT).unwrap();
+    assert_eq!(timers.len(), timers.capacity());
+    assert_eq!(timers.last_generation(), COUNT);
+    for index in [0, 1, COUNT / 2, COUNT - 1] {
+        let entry = given(index);
+        assert_eq!(
+            timers
+                .iter()
+                .find(|held| held.timer.timer_id == entry.timer.timer_id),
+            Some(entry)
+        );
+    }
 }

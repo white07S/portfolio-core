@@ -123,7 +123,7 @@ pub struct Timers {
     heap: BinaryHeap<Reverse<Entry>>,
     capacity: usize,
     last_generation: u64,
-    /// Room for [`Self::restore`] to sort ids and generations in.
+    /// Room for [`Self::restore`] to sort a copy of the generations or ids in.
     scratch: Vec<u64>,
 }
 
@@ -167,7 +167,11 @@ impl Timers {
     }
 
     /// Replace this state with saved timers and the saved [`Self::last_generation`], keeping the
-    /// capacity. Takes O(n log n) time for n timers and does not allocate.
+    /// capacity.
+    ///
+    /// To find a repeat, it sorts a copy of the generations, then one of the ids, and looks for
+    /// equal neighbours: O(n log n) time for n timers. It is not for use inside a turn, so these
+    /// checks are allowed to allocate.
     pub fn restore(
         &mut self,
         entries: impl Iterator<Item = Entry> + Clone,
