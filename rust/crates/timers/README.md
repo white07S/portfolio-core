@@ -1,8 +1,9 @@
 # timers
 
-A bounded heap of one-shot timers for a synchronous decision kernel. It does no I/O and reads no
+A bounded heap of one-shot timers and immutable trading calendars for a synchronous decision
+kernel. It does no I/O and reads no
 clock: the caller passes `now`. This crate has no stable Rust API yet and is not published
-separately; the workspace's version policy applies. Calendars are not part of it yet.
+separately; the workspace's version policy applies.
 
 ```rust
 use clock::Timestamp;
@@ -50,3 +51,50 @@ A kernel that keeps committed and working state holds one `Timers` in each, buil
 capacity, and restores one from the other with `copy_from`, which copies the generation counter
 too. Select due timers from the committed one, so that a timer takes effect only after the turn
 that scheduled it commits. Writing the timers to durable storage is not provided here.
+
+## Calendars
+
+A `Calendar` says when each session stream is open. You supply it: there is no calendar
+provider, time-zone database or holiday service. Resolve holidays, breaks, early closes, local
+time and daylight saving to UTC before building it.
+
+```rust
+use clock::Timestamp;
+use ids::{InstrumentId, VenueId};
+use timers::{Calendar, Interval, Listing, SessionId, SessionIntervals, Status};
+
+let at = Timestamp::from_unix_millis;
+let span = |start, end| Interval { start: at(start), end: at(end) };
+let venue = VenueId::new("XEXA")?;
+let instrument = InstrumentId::new("EXAMPLE")?;
+let regular = SessionId::new(1);
+let calendar = Calendar::new(
+    1, // your version of this data
+    span(0, 10_000), // coverage
+    vec![SessionIntervals { id: regular, intervals: vec![span(1_000, 4_000), span(5_000, 8_000)] }],
+    vec![Listing { venue, instrument, session: regular }],
+)?;
+
+let schedule = calendar.schedule_for(&venue, &instrument).expect("listed");
+assert_eq!(schedule.status(at(1_000)), Status::Open);
+assert_eq!(schedule.status(at(4_000)), Status::Closed);
+assert_eq!(schedule.status(at(10_000)), Status::Unknown);
+let next = schedule.next_boundary(at(4_000)).expect("covered");
+assert_eq!((next.at, next.status), (at(5_000), Status::Open));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- **Intervals** and the coverage are half-open, `[start, end)`. Within one session stream the
+  intervals are given in time order, do not overlap (one may start where another ends) and lie
+  within the coverage. Different streams may overlap. A stream without intervals is closed
+  throughout the coverage.
+- **Listings** give each instrument at a venue one session stream; several may share it.
+- **Outside the coverage** the status is `Unknown`, not open or closed. An unlisted instrument
+  has no schedule. What to do in either case belongs to the caller.
+- **Boundaries** are interval starts and ends and the coverage's own. `next_boundary` returns
+  the first one later than the time given, and `None` from the end of the coverage on. To learn
+  that the coverage has run out, schedule a timer at `coverage().end`.
+- **Immutable:** a calendar cannot be changed once built. `version`, `coverage`, `schedules`
+  and `listings` return everything it holds, so it can be recorded and rebuilt.
+- **Memory:** building may allocate, and its size follows the data supplied; lookups take
+  logarithmic time and do not allocate.

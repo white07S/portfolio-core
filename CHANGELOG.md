@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `timers`: `Calendar`, a validated, immutable trading calendar that you supply: UTC half-open
+  session intervals, instrument and venue listings and an explicit coverage, with status and
+  next-boundary lookups that do not allocate. Outside the coverage the status is unknown. The
+  crate now depends on `ids`. No migration: this only adds to the unreleased crate.
 - `portfolio`: a `Book` has fixed limits on positions, open lots per position and cash
   currencies, reserves their memory when built, refuses a fill that does not fit
   (`ApplyError::CapacityReached`) without changing anything, and copies into another book with

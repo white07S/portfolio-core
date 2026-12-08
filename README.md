@@ -10,7 +10,7 @@ The node is being built. What you can use today are its first building blocks:
 - `cache`: generic state banks with bounded restoration and borrowed partition read/write
   handles ([API and examples](rust/crates/cache/README.md));
 - `timers`: a bounded heap of one-shot timers with generations and suspension, driven by the
-  time you pass in ([API and examples](rust/crates/timers/README.md));
+  time you pass in, and validated trading calendars that you supply ([API and examples](rust/crates/timers/README.md));
 - `money`: exact fixed-point prices and quantities, decimal cash, and checked arithmetic;
 - `instruments`: venue tick, lot and minimum-notional rules, plus the immutable startup set
   ([API and examples](rust/crates/instruments/README.md));
@@ -225,7 +225,9 @@ owner validates sizes and reserves bounded storage for each bank; the kernel bud
 and its other buffers before starting. There is no default capacity.
 
 **timers** takes a required capacity through `Timers::try_new(capacity)`: the most timers, armed
-or suspended, held at once. Its memory is reserved there. There is no default.
+or suspended, held at once. Its memory is reserved there. There is no default. A trading
+calendar is data you pass to `Calendar::new`: a version, the coverage, the session intervals in
+UTC and the instrument listings ([rules](rust/crates/timers/README.md#calendars)).
 
 **portfolio** takes required `Limits` through `Book::new`: positions, open lots per position and
 cash currencies, each at least 1. Their memory is reserved there. There is no default

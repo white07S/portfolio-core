@@ -142,6 +142,50 @@ mod tests {
     }
 
     #[test]
+    fn calendar_lookups_do_not_allocate_after_construction() {
+        use clock::Timestamp;
+        use ids::{InstrumentId, VenueId};
+        use timers::{Calendar, Interval, Listing, SessionId, SessionIntervals};
+
+        let at = Timestamp::from_unix_nanos;
+        let session = SessionId::new(1);
+        let venue = VenueId::new("XEXA").unwrap();
+        let instrument = InstrumentId::new("EXAMPLE").unwrap();
+        let intervals = (0..100)
+            .map(|day| Interval {
+                start: at(day * 10 + 1),
+                end: at(day * 10 + 5),
+            })
+            .collect();
+        let calendar = Calendar::new(
+            1,
+            Interval {
+                start: at(0),
+                end: at(1_000),
+            },
+            vec![SessionIntervals {
+                id: session,
+                intervals,
+            }],
+            vec![Listing {
+                venue,
+                instrument,
+                session,
+            }],
+        )
+        .unwrap();
+        assert_no_allocations(|| {
+            for time in -1..=1_000 {
+                let schedule = calendar
+                    .schedule_for(black_box(&venue), black_box(&instrument))
+                    .unwrap();
+                black_box(schedule.status(at(time)));
+                black_box(schedule.next_boundary(at(time)));
+            }
+        });
+    }
+
+    #[test]
     fn timers_do_not_allocate_after_construction_at_full_capacity() {
         use clock::Timestamp;
         use timers::{TimerError, TimerId, Timers};
