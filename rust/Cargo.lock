@@ -972,6 +972,7 @@ dependencies = [
  "inbox",
  "journal",
  "market-data",
+ "outbox",
  "serde",
  "serde_json",
  "sqlx",

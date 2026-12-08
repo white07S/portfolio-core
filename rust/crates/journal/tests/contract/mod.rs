@@ -18,7 +18,7 @@ pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-pub(crate) use journal::test_support::{MANIFEST, ORDERS, PUBLISH, STREAM, codec, manifest, owed, seq, turn};
+pub(crate) use journal::test_support::{MANIFEST, PUBLISH, STREAM, codec, manifest, owed, seq, turn};
 
 pub(crate) fn append<S: Journal>(
     store: &mut S,
@@ -52,9 +52,7 @@ pub(crate) fn read<S: Journal>(store: &mut S, after: u64) -> (Vec<Turn<String, S
 }
 
 pub(crate) fn pending<S: Deliveries>(store: &mut S, destination: Destination) -> Vec<RecordSeq> {
-    let mut out = [RecordSeq::BEFORE_FIRST; 8];
-    let count = block_on(store.pending(destination, RecordSeq::BEFORE_FIRST, &mut out)).unwrap();
-    out[..count].to_vec()
+    block_on(journal::test_support::pending(store, destination))
 }
 
 pub(crate) fn run<S: Journal + Snapshots + Deliveries>(fresh: impl Fn() -> S) {
@@ -66,7 +64,7 @@ pub(crate) fn run<S: Journal + Snapshots + Deliveries>(fresh: impl Fn() -> S) {
     ));
     retries_redeliveries_and_conflicts_are_told_apart(fresh());
     block_on(journal::test_support::snapshots(fresh()));
-    progress_is_kept_per_destination(fresh());
+    block_on(journal::test_support::deliveries(fresh()));
 }
 
 fn retries_redeliveries_and_conflicts_are_told_apart(mut store: impl Journal) {
@@ -142,39 +140,4 @@ fn retries_redeliveries_and_conflicts_are_told_apart(mut store: impl Journal) {
         ));
     }
     assert_eq!(read(&mut store, 0).1, seq(4));
-}
-
-fn progress_is_kept_per_destination(mut store: impl Journal + Deliveries) {
-    let turns = [turn(1, None, "a", "b")];
-    let obligations = [owed(1, PUBLISH), owed(2, PUBLISH), owed(2, ORDERS)];
-    append(&mut store, 0, &turns, &obligations).unwrap();
-    assert_eq!(pending(&mut store, PUBLISH), [seq(1), seq(2)]);
-    assert_eq!(pending(&mut store, ORDERS), [seq(2)]);
-
-    let by = |at| Progress::Suppressed {
-        by: TurnId::new(seq(at)).unwrap(),
-    };
-    // Not committed yet, then the record's own turn.
-    for at in [3, 1] {
-        assert!(matches!(
-            block_on(store.settle(owed(2, ORDERS), by(at))),
-            Err(StoreError::InvalidSuppression)
-        ));
-    }
-    append(&mut store, 2, &[turn(3, None, "check", "suppress")], &[]).unwrap();
-    block_on(store.settle(owed(2, ORDERS), by(3))).unwrap();
-    for _ in 0..2 {
-        block_on(store.settle(owed(1, PUBLISH), Progress::Acknowledged)).unwrap();
-    }
-    assert!(matches!(
-        block_on(store.settle(owed(2, ORDERS), Progress::Acknowledged)),
-        Err(StoreError::ProgressConflict)
-    ));
-    assert!(matches!(
-        block_on(store.settle(owed(1, ORDERS), Progress::Acknowledged)),
-        Err(StoreError::UnknownObligation)
-    ));
-    assert_eq!(pending(&mut store, PUBLISH), [seq(2)]);
-    assert_eq!(pending(&mut store, ORDERS), []);
-    assert_eq!(read(&mut store, 0).0[0], turns[0]);
 }

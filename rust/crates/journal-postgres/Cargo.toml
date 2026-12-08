@@ -1,6 +1,6 @@
 [package]
 name = "journal-postgres"
-description = "Durable PostgreSQL journal append and read with transactional inbox receipts."
+description = "Durable PostgreSQL journal append and read with transactional inbox receipts and delivery projection."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,8 @@ license.workspace = true
 
 [dependencies]
 journal.workspace = true
+contracts.workspace = true
+outbox = { path = "../outbox" }
 inbox = { path = "../inbox" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -17,7 +19,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 clock.workspace = true
-contracts.workspace = true
 market-data = { path = "../market-data" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 journal = { workspace = true, features = ["test-support"] }

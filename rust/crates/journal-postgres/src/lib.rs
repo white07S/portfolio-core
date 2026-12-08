@@ -1,10 +1,12 @@
 #![doc = include_str!("../README.md")]
 
 mod append;
+mod delivery;
 mod read;
 mod receipt;
 mod snapshot;
 
+pub use delivery::{Publication, event_id};
 pub use receipt::{InputReceipt, source_key};
 
 use journal::{
@@ -19,6 +21,9 @@ pub const MIGRATION: &str = include_str!("../migrations/0001_journal.sql");
 /// Apply once, atomically after [`MIGRATION`], before opening this adapter.
 pub const SNAPSHOT_MIGRATION: &str = include_str!("../migrations/0002_snapshots.sql");
 
+/// Apply once, atomically after [`SNAPSHOT_MIGRATION`], before opening this adapter.
+pub const DELIVERY_MIGRATION: &str = include_str!("../migrations/0003_delivery.sql");
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -29,10 +34,14 @@ pub enum Error {
     WriterBusy,
     #[error("PostgreSQL requires fsync and full_page_writes enabled")]
     UnsafeDurability,
-    #[error("unsupported journal database schema; expected version 2")]
+    #[error("unsupported journal database schema; expected version 3")]
     SchemaVersion,
     #[error("stored journal framing or metadata is inconsistent")]
     Corrupt,
+    #[error("the stream was opened with another publication destination")]
+    PublicationChanged,
+    #[error(transparent)]
+    Outbox(#[from] outbox::Error),
 }
 
 impl From<Error> for StoreError {
@@ -40,7 +49,10 @@ impl From<Error> for StoreError {
         match error {
             Error::Store(error) => error,
             Error::Corrupt | Error::SchemaVersion => Self::Corrupt,
-            Error::Database(_) | Error::WriterBusy | Error::UnsafeDurability => Self::Unavailable,
+            Error::PublicationChanged => Self::WrongStream,
+            Error::Database(_) | Error::WriterBusy | Error::UnsafeDurability | Error::Outbox(_) => {
+                Self::Unavailable
+            }
         }
     }
 }
@@ -55,16 +67,39 @@ pub struct PostgresJournal {
     stream: StreamId,
     manifest_id: ManifestId,
     manifest: Vec<u8>,
+    publication: Option<Publication>,
 }
 
 impl PostgresJournal {
     /// Create or reopen the stream with exactly this immutable manifest. A new manifest is
     /// durably committed before return. Uses a session advisory lock scoped by table and stream.
     /// Cancellation closes the consumed connection, including any lock it acquired.
+    /// Publishes nothing: every obligation is settled through `journal::Deliveries`.
     pub async fn open<C: Serialize, D: Serialize, L: Serialize, B: Serialize, K: Serialize>(
+        connection: PgConnection,
+        codec: Codec,
+        manifest: &Manifest<C, D, L, B, K>,
+    ) -> Result<Self, Error> {
+        Self::open_with(connection, codec, manifest, None).await
+    }
+
+    /// As [`PostgresJournal::open`], projecting the records owed to the publication's destination
+    /// into the `outbox` table. The destination, or its absence, is fixed by the stream's first
+    /// open: put the same selection in your manifest.
+    pub async fn open_publishing<C: Serialize, D: Serialize, L: Serialize, B: Serialize, K: Serialize>(
+        connection: PgConnection,
+        codec: Codec,
+        manifest: &Manifest<C, D, L, B, K>,
+        publication: Publication,
+    ) -> Result<Self, Error> {
+        Self::open_with(connection, codec, manifest, Some(publication)).await
+    }
+
+    async fn open_with<C: Serialize, D: Serialize, L: Serialize, B: Serialize, K: Serialize>(
         mut connection: PgConnection,
         codec: Codec,
         manifest: &Manifest<C, D, L, B, K>,
+        publication: Option<Publication>,
     ) -> Result<Self, Error> {
         let mut encoded = vec![0; codec.limits().manifest_bytes()];
         let len = codec
@@ -74,7 +109,7 @@ impl PostgresJournal {
         let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM journal_schema")
             .fetch_all(&mut connection)
             .await?;
-        if versions != [2] {
+        if versions != [3] {
             return Err(Error::SchemaVersion);
         }
         let durable: bool = sqlx::query_scalar(
@@ -111,6 +146,20 @@ impl PostgresJournal {
         if !acquired {
             return Err(Error::WriterBusy);
         }
+        let selected = publication
+            .as_ref()
+            .map_or(-1, |publication| i32::from(publication.destination().0));
+        let fixed: i32 = sqlx::query_scalar(
+            "UPDATE journal_stream SET publication = coalesce(publication, $2) WHERE stream_id = $1 \
+             RETURNING publication",
+        )
+        .bind(manifest.stream_id().bytes().as_slice())
+        .bind(selected)
+        .fetch_one(&mut *tx)
+        .await?;
+        if fixed != selected {
+            return Err(Error::PublicationChanged);
+        }
         tx.commit().await.map_err(|_| StoreError::UnknownOutcome)?;
         Ok(Self {
             connection,
@@ -118,6 +167,7 @@ impl PostgresJournal {
             stream: manifest.stream_id(),
             manifest_id: manifest.manifest_id(),
             manifest: encoded,
+            publication,
         })
     }
 
@@ -162,7 +212,6 @@ impl Journal for PostgresJournal {
     }
 
     /// Receipt-free inputs only. For externally delivered inputs use `append_with_receipts`.
-    /// Both methods reject nonempty obligations until delivery projection is implemented.
     async fn append<I: Serialize + Sync, O: Serialize + Sync>(
         &mut self,
         append: Append<'_, I, O>,

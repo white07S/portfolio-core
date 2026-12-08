@@ -6,6 +6,9 @@
 )]
 //! Real PostgreSQL tests; see the crate README for the disposable database command.
 
+#[path = "postgres/delivery.rs"]
+mod delivery;
+
 use contracts::{EventId, Source};
 use inbox::{Delivery, ReceiptRef};
 use journal::test_support::{self, *};
@@ -24,7 +27,24 @@ impl Env {
     async fn new(name: &str) -> Self {
         let mut env = Self::without_snapshots(name).await;
         env.migrate_snapshots().await;
+        env.migrate_delivery().await;
         env
+    }
+
+    async fn migrate_delivery(&mut self) {
+        let mut tx = self.admin.begin().await.unwrap();
+        for migration in [journal_postgres::DELIVERY_MIGRATION, outbox::MIGRATION] {
+            tx.execute(sqlx::raw_sql(migration)).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        for grant in [
+            "GRANT SELECT, INSERT ON journal_obligation TO journal_test_app",
+            "GRANT UPDATE (acknowledged, suppressed_by) ON journal_obligation TO journal_test_app",
+            "GRANT UPDATE (publication) ON journal_stream TO journal_test_app",
+            "GRANT INSERT ON outbox TO journal_test_app",
+        ] {
+            self.admin.execute(grant).await.unwrap();
+        }
     }
 
     async fn migrate_snapshots(&mut self) {
@@ -441,7 +461,7 @@ async fn exclusive_writer_manifest_and_dead_session() {
         Err(Error::Store(StoreError::WrongStream))
     ));
     env.admin
-        .execute("UPDATE journal_schema SET version = 3")
+        .execute("UPDATE journal_schema SET version = 4")
         .await
         .unwrap();
     assert!(matches!(
@@ -452,7 +472,7 @@ async fn exclusive_writer_manifest_and_dead_session() {
 
 #[tokio::test]
 #[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
-async fn rls_grants_sync_and_delivery_disabled() {
+async fn rls_grants_and_sync() {
     let mut env = Env::new("guards").await;
     // Abort if the adapter fails to force sync durability inside its write transaction.
     env.admin.execute(sqlx::raw_sql("CREATE FUNCTION check_sync() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_setting('synchronous_commit') <> 'on' THEN RAISE EXCEPTION 'async write'; END IF; RETURN NEW; END $$; CREATE TRIGGER check_sync BEFORE INSERT ON journal_turn FOR EACH ROW EXECUTE FUNCTION check_sync();")).await.unwrap();
@@ -467,16 +487,6 @@ async fn rls_grants_sync_and_delivery_disabled() {
             })
             .await,
         Err(StoreError::InvalidBatch)
-    ));
-    assert!(matches!(
-        store
-            .append(Append {
-                expected_end: seq(0),
-                turns: &[turn(1, None, "input", "output")],
-                obligations: &[owed(2, PUBLISH)]
-            })
-            .await,
-        Err(StoreError::InvalidObligations)
     ));
     received(&mut store, 0, &[first.turn(1)], &[first.receipt(0)])
         .await
@@ -785,6 +795,7 @@ async fn snapshot_migration_preserves_existing_journal() {
         .await
         .unwrap();
     env.migrate_snapshots().await;
+    env.migrate_delivery().await;
     let mut store = env.open().await;
     assert_eq!(read(&mut store, 0).await, (vec![original], seq(2)));
     assert_eq!(store.latest_snapshot(&mut [0; 4096]).await.unwrap(), None);
