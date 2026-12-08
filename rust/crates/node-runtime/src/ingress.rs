@@ -37,11 +37,12 @@ impl External {
 /// The adapters. For each method, return [`Poll::Pending`] when there is nothing, after arranging
 /// for the waker to be woken.
 pub trait Arrivals {
-    /// The next external input. The runner asks only while its queue has room, so what it does
-    /// not ask for waits with you, unacknowledged.
+    /// The next external input. The runner asks only while it is live and its queue has room, so
+    /// what it does not ask for waits with you, unacknowledged.
     fn poll_input(&mut self, context: &mut Context<'_>) -> Poll<External>;
 
-    /// A source that cannot pause lost deliveries. Asked even when the queue is full.
+    /// A source that cannot pause lost deliveries. Asked even when the queue is full, and before
+    /// `Start` is committed; not once the runner is stopping or stopped.
     fn poll_gap(&mut self, context: &mut Context<'_>) -> Poll<SourceTag>;
 }
 
@@ -90,12 +91,16 @@ impl Ingress {
         Ok(())
     }
 
-    /// Take one reported gap, and external inputs while the queue has room.
-    pub(crate) fn pull(&mut self, arrivals: &mut impl Arrivals, context: &mut Context<'_>) {
+    /// Take one reported gap.
+    pub(crate) fn pull_gap(&mut self, arrivals: &mut impl Arrivals, context: &mut Context<'_>) {
         // Gaps coalesce: one is enough to tell the node that something was lost.
         if let Poll::Ready(source) = arrivals.poll_gap(context) {
             self.gap.get_or_insert(source);
         }
+    }
+
+    /// Take external inputs while the queue has room.
+    pub(crate) fn pull_inputs(&mut self, arrivals: &mut impl Arrivals, context: &mut Context<'_>) {
         while self.queue.len() < self.capacity {
             let Poll::Ready(external) = arrivals.poll_input(context) else {
                 return;

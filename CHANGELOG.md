@@ -9,10 +9,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `node-runtime`: lifecycle. `restore` rebuilds a node from its journal, from the latest
   snapshot or genesis. A `Runner` always commits `Start` first, admits nothing while the clock
   is behind the last turn, reports `sending_blocked` while a gap or a turn is unresolved, stores
-  optional snapshots and shuts down within a deadline.
+  optional snapshots and shuts down within a deadline. It takes no external input before `Start`
+  is committed, nothing once shutdown began, and stops if `Start` or `Stop` is not applied.
   `node`: `Start` and `Stop` turns ask controls for a node-wide halt, and the kernel state keeps
   the time of the last turn.
-  **Migration:** handle `Turned::ShutDown` and `RunError::ClockBehind`. `Runner::request` takes
+  **Migration:** handle `Turned::ShutDown`, `RunError::ClockBehind` and
+  `Stop::LifecycleNotApplied`. `Runner::request` takes
   only delivery checks and failures and returns `RequestError` instead of `SlotTaken`.
   `Replay::try_new` no longer takes `last_now`. `Kernel` and `KernelData` have a `last_now`
   field, so snapshots stored before are refused: restore with `RestoreFrom::Genesis`. Journals

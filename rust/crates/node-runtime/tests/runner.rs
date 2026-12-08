@@ -41,6 +41,8 @@ const OWN: SourceTag = SourceTag::new(0);
 const FEED: SourceTag = SourceTag::new(7);
 const PUBLISH: Destination = Destination(1);
 const OUTPUTS: usize = 4;
+/// At this time the controls engine fails to apply a hold.
+const REFUSES_HOLDS: i64 = 666;
 
 struct Count(u32);
 impl cache::State for Count {
@@ -134,8 +136,15 @@ impl Engines<Test> for Counting {
         _: ExecutionEmitter<'_, Test>) -> Result<(), TurnError> {
         Ok(())
     }
-    fn apply_hold(&mut self, _: &ReceivedInput, _: HoldRequest, _: Write<'_, Count>,
+    fn apply_hold(&mut self, received: &ReceivedInput, _: HoldRequest, _: Write<'_, Count>,
         _: ControlsViews<'_, Test>, _: ControlsEmitter<'_, Test>) -> Result<(), TurnError> {
+        if received.now.unix_nanos() == REFUSES_HOLDS {
+            return Err(TurnError {
+                code: Code::CapacityReached,
+                scope: Scope::Node,
+                correlation: Correlation::default(),
+            });
+        }
         Ok(())
     }
     fn preventative(&mut self, _: &ReceivedInput, _: Write<'_, Count>, _: ControlsViews<'_, Test>,

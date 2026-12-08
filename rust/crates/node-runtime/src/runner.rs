@@ -90,6 +90,9 @@ pub enum Stop {
     Refused,
     /// The turn could not be made into records.
     Record,
+    /// The `Start` or `Stop` turn is committed as not applied: the node holds its fault halt,
+    /// not the start-up or shutdown hold. Reconcile the fault before restoring.
+    LifecycleNotApplied,
     /// No journal positions are left for a whole turn.
     Exhausted,
 }
@@ -141,6 +144,19 @@ enum Phase {
     /// No more admission; `Stop` is not committed yet.
     Stopping,
     ShutDown,
+}
+
+/// Take from the adapters only what `phase` admits.
+fn admit(ingress: &mut Ingress, phase: Phase, arrivals: &mut impl Arrivals, context: &mut Context<'_>) {
+    match phase {
+        // A gap only restricts, so it is heard before the start; inputs wait for it.
+        Phase::Starting => ingress.pull_gap(arrivals, context),
+        Phase::Live => {
+            ingress.pull_gap(arrivals, context);
+            ingress.pull_inputs(arrivals, context);
+        }
+        Phase::Stopping | Phase::ShutDown => {}
+    }
 }
 
 /// `None` if `deadline` completes first. The work is then dropped.
@@ -220,7 +236,8 @@ where
     /// it, and this runner must be the stream's only writer.
     ///
     /// The first turn is always [`LifecycleInput::Start`], which halts the node whatever its
-    /// history. Nothing else is admitted before it is committed.
+    /// history. No external input is taken before it is committed. If it is committed as not
+    /// applied, the runner stops with [`Stop::LifecycleNotApplied`].
     pub fn try_new(
         node: Node<N>,
         engines: E,
@@ -307,7 +324,10 @@ where
     /// wait for your next deadline. Dropping the future loses nothing.
     pub async fn wait(&mut self, arrivals: &mut impl Arrivals) {
         poll_fn(|context| {
-            self.ingress.pull(arrivals, context);
+            if self.stopped.is_some() {
+                return Poll::Ready(());
+            }
+            admit(&mut self.ingress, self.phase, arrivals, context);
             if self.ingress.is_empty() && self.phase == Phase::Live {
                 Poll::Pending
             } else {
@@ -331,7 +351,7 @@ where
             return Err(RunError::Stopped { reason, cause: None });
         }
         poll_fn(|context| {
-            self.ingress.pull(arrivals, context);
+            admit(&mut self.ingress, self.phase, arrivals, context);
             Poll::Ready(())
         })
         .await;
@@ -346,7 +366,9 @@ where
     /// left a snapshot is stored. No hold is cleared.
     ///
     /// On [`RunError::NotCommitted`] or [`RunError::ClockBehind`], back off and call again with
-    /// the same deadline.
+    /// the same deadline. A `Stop` committed as not applied fails with
+    /// [`Stop::LifecycleNotApplied`]: nothing is drained or stored, and what is owed stays in the
+    /// journal.
     pub async fn shutdown<D>(
         &mut self,
         deadline: D,
@@ -430,6 +452,7 @@ where
                 })
             }));
 
+        let phase = self.phase;
         let appended = {
             let mut append = pin!(self.journal.append(Append {
                 expected_end: position,
@@ -438,7 +461,7 @@ where
             }));
             poll_fn(|context| {
                 if let Some(arrivals) = arrivals.as_deref_mut() {
-                    self.ingress.pull(arrivals, context);
+                    admit(&mut self.ingress, phase, arrivals, context);
                 }
                 append.as_mut().poll(context)
             })
@@ -514,7 +537,12 @@ where
             source,
             source_key,
         };
+        let applied = candidate.disposition() == Disposition::Applied;
         match candidate.received().input {
+            // Its own hold was rolled back, so the runner is neither started nor shut down.
+            Input::Lifecycle(LifecycleInput::Start | LifecycleInput::Stop) if !applied => {
+                self.stopped = Some(Stop::LifecycleNotApplied);
+            }
             Input::Lifecycle(LifecycleInput::Start) if self.phase == Phase::Starting => {
                 self.phase = Phase::Live;
             }

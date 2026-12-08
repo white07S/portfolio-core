@@ -67,7 +67,10 @@ manifest, loads the latest snapshot (`RestoreFrom::LatestSnapshot`) or none
 Historical holds stay.
 
 **Start.** A runner's first turn is always `Start`: the node asks controls for a node-wide halt
-with `Reason::Startup`, whatever its history. Nothing else is admitted before it is committed.
+with `Reason::Startup`, whatever its history. No external input is taken before it is committed; a gap is
+already heard. A `Start` or `Stop` committed as `NotApplied` has rolled back its hold, leaving the
+kernel's fault halt: the runner stops with `Stop::LifecycleNotApplied`. Reconcile the fault before
+restoring.
 Your controls engine must make that hold one that does not expire, and release it only after
 reconciliation and approval.
 
@@ -79,7 +82,7 @@ nothing.
 **Clock.** While the clock reads earlier than the last committed turn, `turn` returns
 `RunError::ClockBehind` and admits nothing. Recorded times are never rewritten.
 
-**Shutdown.** `Runner::shutdown(deadline, drain)` admits no more input, finishes the pending
+**Shutdown.** `Runner::shutdown(deadline, drain)` takes nothing more from your adapters (nor does `turn` or `wait` afterwards), finishes the pending
 turn, records a waiting gap, commits `Stop` (a halt with `Reason::Shutdown`), calls your `drain`
 and stores a snapshot, all before `deadline`, a timer future of your runtime. Undelivered
 obligations stay in the journal. If the deadline passes before `Stop` is committed, restoring
@@ -119,7 +122,7 @@ where
    wait together become one.
 2. Otherwise a due timer or the oldest external input, as `Node::select` picks.
 
-While an append is in flight the runner keeps taking arrivals, until its queue is full. What it
+While a live runner's append is in flight it keeps taking arrivals, until its queue is full. What it
 does not ask for waits in your adapter: do not acknowledge it. A source that cannot pause reports
 a gap through `Arrivals::poll_gap`.
 

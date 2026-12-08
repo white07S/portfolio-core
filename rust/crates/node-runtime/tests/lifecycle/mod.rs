@@ -65,6 +65,7 @@ fn nothing_is_admitted_or_sent_before_the_start_is_committed() {
     runner.journal_mut().inner.inject(Fault::Unavailable);
     assert!(turn(&mut runner, &mut feed).is_err());
     assert!(runner.sending_blocked());
+    assert_eq!(feed.inputs.len(), 1);
     for _ in 0..3 {
         committed(turn(&mut runner, &mut feed));
     }
@@ -277,4 +278,81 @@ fn start_shutdown_and_snapshot_allocate_nothing() {
         shutdown(&mut runner).unwrap();
     });
     assert_eq!(allocated.count_total, 0);
+}
+
+fn not_applied(result: Result<Turned, RunError>) -> bool {
+    matches!(
+        result,
+        Ok(Turned::Committed {
+            disposition: Disposition::NotApplied,
+            ..
+        })
+    )
+}
+
+#[test]
+fn inputs_are_not_taken_while_the_start_is_in_flight() {
+    let (mut runner, _) = unstarted();
+    runner.journal_mut().delay = 3;
+    let mut feed = feed(&["a"]);
+    run(runner.wait(&mut feed));
+    committed(turn(&mut runner, &mut feed));
+    assert_eq!(feed.inputs.len(), 1);
+}
+
+#[test]
+fn nothing_is_taken_once_shutdown_has_begun() {
+    let mut runner = runner();
+    runner.journal_mut().delay = u32::MAX;
+    assert!(matches!(
+        run(runner.shutdown(ready(()), async |_| {})),
+        Err(ShutdownError::Deadline)
+    ));
+    runner.journal_mut().delay = 3;
+    let mut feed = feed(&["a"]);
+    feed.gaps.push_back(FEED);
+    // The caller goes back to `turn`, which commits `Stop`, and then once more.
+    run(runner.wait(&mut feed));
+    committed(turn(&mut runner, &mut feed));
+    assert_eq!(turn(&mut runner, &mut feed).unwrap(), Turned::ShutDown);
+    run(runner.wait(&mut feed));
+    assert_eq!((feed.inputs.len(), feed.gaps.len()), (1, 1));
+    assert_eq!(inputs(&mut runner), [START, STOP]);
+}
+
+#[test]
+fn a_start_that_is_not_applied_stops_the_runner() {
+    let (mut runner, clock) = unstarted();
+    clock.0.set(REFUSES_HOLDS);
+    let mut feed = feed(&["a"]);
+    assert!(not_applied(turn(&mut runner, &mut feed)));
+    assert_eq!(runner.stopped(), Some(Stop::LifecycleNotApplied));
+    assert!(runner.sending_blocked());
+    // The fault's outputs are released.
+    assert_eq!(runner.release_mut().0.len(), 1);
+    run(runner.wait(&mut feed));
+    assert_eq!(stopped(turn(&mut runner, &mut feed)), Stop::LifecycleNotApplied);
+    assert_eq!(feed.inputs.len(), 1);
+    assert_eq!(inputs(&mut runner), [START]);
+}
+
+#[test]
+fn a_stop_that_is_not_applied_is_not_a_shutdown() {
+    let (mut runner, clock) = wound();
+    clock.0.set(REFUSES_HOLDS);
+    let mut drained = false;
+    let result = run(runner.shutdown(pending(), async |_| drained = true));
+    assert!(matches!(
+        result,
+        Err(ShutdownError::Run(RunError::Stopped {
+            reason: Stop::LifecycleNotApplied,
+            ..
+        }))
+    ));
+    assert!(!drained && runner.sending_blocked());
+    assert_eq!(
+        stopped(turn(&mut runner, &mut Feed::default())),
+        Stop::LifecycleNotApplied
+    );
+    assert_eq!(inputs(&mut runner), [START, STOP]);
 }
