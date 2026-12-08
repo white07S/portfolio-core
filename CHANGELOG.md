@@ -10,6 +10,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   session intervals, instrument and venue listings and an explicit coverage, with status and
   next-boundary lookups that do not allocate. Outside the coverage the status is unknown. The
   crate now depends on `ids`. No migration: this only adds to the unreleased crate.
+- `orders`: `ExecutionLedger::copy_from` copies or restores all retained executions and the
+  recorded time into another ledger's reserved storage without allocating, including at full
+  capacity. Both ledgers must have the same capacity and retention horizon; a mismatch panics
+  before changing state. No migration: this is an additive API; journal `restore` is unchanged.
 - `portfolio`: a `Book` has fixed limits on positions, open lots per position and cash
   currencies, reserves their memory when built, refuses a fill that does not fit
   (`ApplyError::CapacityReached`) without changing anything, and copies into another book with

@@ -28,6 +28,9 @@ The node is being built. What you can use today are its first building blocks:
 - `contracts`: the event envelope, its version rule and the first events, including the order
   commands and execution events;
 - `orders`: typed order commands and a deterministic order lifecycle with no I/O;
+  `ExecutionLedger::copy_from` copies or restores retained executions and recorded time into
+  reserved storage without allocating. Construct both ledgers with the same capacity and
+  retention horizon; journal replay uses the separate, allocating `restore` method;
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
 - `outbox`: events written with your state and relayed to a broker afterwards

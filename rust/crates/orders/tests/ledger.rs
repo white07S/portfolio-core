@@ -224,6 +224,181 @@ fn restore_refuses_what_it_cannot_hold() {
 }
 
 #[test]
+fn copying_a_full_ledger_preserves_keys_conflicts_and_expiry_order() {
+    let mut source = ledger(3);
+    // Executions need not arrive in execution-time order.
+    for (id, executed) in [("newest", 5), ("oldest", 0), ("middle", 3)] {
+        commit(&mut source, execution(id, executed), HORIZON);
+    }
+    let before = source.clone();
+    let mut target = ledger(3);
+    commit(&mut target, execution("discarded", 100), 100);
+    target.copy_from(&source);
+    assert_eq!(target, source);
+    assert!(
+        target
+            .get(&scope(), &ExecutionId::new("discarded").unwrap())
+            .is_none()
+    );
+
+    // Backwards input time cannot undo the copied high-water mark, and the horizon is inclusive.
+    assert!(matches!(
+        target.admit(execution("oldest", 0), at(0)),
+        Ok(Admission::Duplicate)
+    ));
+    let mut conflicting = execution("middle", 3);
+    conflicting.side = OrderSide::Sell;
+    assert_eq!(
+        target.admit(conflicting, at(HORIZON)).unwrap_err(),
+        LedgerError::Conflict {
+            held: Box::new(execution("middle", 3))
+        }
+    );
+    assert_eq!(
+        target
+            .admit(execution("extra", HORIZON), at(HORIZON))
+            .unwrap_err(),
+        LedgerError::Full
+    );
+    assert_eq!(target.len(), 3);
+
+    // Rebuilding the expiry index must remove the oldest, not the first copied entry.
+    commit(&mut target, execution("extra", HORIZON + 1), HORIZON + 1);
+    assert_eq!(target.len(), 3);
+    assert_eq!(
+        target.admit(execution("oldest", 0), at(0)).unwrap_err(),
+        LedgerError::TooOld
+    );
+    assert!(matches!(
+        target.admit(execution("middle", 3), at(HORIZON + 3)),
+        Ok(Admission::Duplicate)
+    ));
+    assert_eq!(
+        target.admit(execution("middle", 3), at(HORIZON + 4)).unwrap_err(),
+        LedgerError::TooOld
+    );
+    assert!(matches!(
+        target.admit(execution("newest", 5), at(HORIZON + 4)),
+        Ok(Admission::Duplicate)
+    ));
+    assert_eq!(source, before);
+}
+
+#[test]
+fn copying_back_restores_evicted_entries_and_rolls_back_recorded_time() {
+    let mut committed = ledger(2);
+    commit(&mut committed, execution("e1", 0), 0);
+    commit(&mut committed, execution("e2", 5), 5);
+    let mut working = ledger(2);
+    working.copy_from(&committed);
+    commit(&mut working, execution("uncommitted", HORIZON + 1), HORIZON + 1);
+    assert_ne!(working, committed);
+    working.copy_from(&committed);
+    assert_eq!(working, committed);
+    assert!(
+        working
+            .get(&scope(), &ExecutionId::new("uncommitted").unwrap())
+            .is_none()
+    );
+    assert!(matches!(
+        working.admit(execution("e1", 0), at(5)),
+        Ok(Admission::Duplicate)
+    ));
+    assert_eq!(
+        working
+            .admit(execution("extra", HORIZON), at(HORIZON))
+            .unwrap_err(),
+        LedgerError::Full
+    );
+}
+
+#[test]
+fn copying_an_empty_ledger_replaces_entries_and_preserves_its_recorded_time() {
+    let mut empty = ledger(2);
+    assert_eq!(
+        empty.admit(execution("old", 0), at(HORIZON + 1)).unwrap_err(),
+        LedgerError::TooOld
+    );
+    let mut target = ledger(2);
+    commit(&mut target, execution("old", 0), 0);
+    target.copy_from(&empty);
+    assert_eq!(target, empty);
+    assert!(target.is_empty());
+    assert_eq!(
+        target.admit(execution("old", 0), at(0)).unwrap_err(),
+        LedgerError::TooOld
+    );
+    // A reset to the initial empty bank restores its initial clock as well.
+    target.copy_from(&ledger(2));
+    commit(&mut target, execution("old", 0), 0);
+    assert_eq!(target.len(), 1);
+}
+
+#[test]
+fn copying_refuses_changed_configuration_before_mutating_the_destination() {
+    let mut target = ledger(2);
+    commit(&mut target, execution("kept", 0), 0);
+    let before = target.clone();
+    for source in [
+        ledger(1),
+        ledger(3),
+        ExecutionLedger::new(2, Duration::from_secs(1)).unwrap(),
+    ] {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            target.copy_from(&source);
+        }));
+        assert!(result.is_err());
+        assert_eq!(target, before);
+    }
+}
+
+#[test]
+fn copying_empty_and_full_ledgers_and_reusing_their_storage_allocate_nothing() {
+    const CAPACITY: usize = 32;
+    let mut committed = ledger(CAPACITY);
+    let mut working = ledger(CAPACITY);
+    let empty = ledger(CAPACITY);
+    let executions: Vec<_> = (0..CAPACITY).map(|id| execution(&id.to_string(), 0)).collect();
+    let allocated = allocation_counter::measure(|| {
+        for round in 0..200 {
+            let now = round * (HORIZON + 1);
+            // Each round expires the previous full set and reuses the map and heap slots.
+            for execution in &executions {
+                let mut execution = execution.clone();
+                execution.fill.executed_at = at(now);
+                commit(&mut working, execution, now);
+            }
+            assert_eq!(working.len(), CAPACITY);
+            committed.copy_from(&working);
+            working.copy_from(&committed);
+            let mut duplicate = executions[0].clone();
+            duplicate.fill.executed_at = at(now);
+            assert!(matches!(
+                working.admit(duplicate, at(now)),
+                Ok(Admission::Duplicate)
+            ));
+            assert_eq!(
+                working.admit(execution("extra", now), at(now)).unwrap_err(),
+                LedgerError::Full
+            );
+            working.copy_from(&empty);
+            assert!(working.is_empty());
+            working.copy_from(&committed);
+            assert_eq!(working, committed);
+        }
+    });
+    assert_eq!(allocated.count_total, 0, "{allocated:?}");
+    assert_eq!(
+        allocated.count_current, 0,
+        "storage was deallocated: {allocated:?}"
+    );
+    assert_eq!(
+        allocated.bytes_current, 0,
+        "storage was deallocated: {allocated:?}"
+    );
+}
+
+#[test]
 fn applying_an_execution_and_meeting_a_duplicate_allocate_nothing() {
     const CAPACITY: i64 = 64;
     const STEPS: usize = 2_000;

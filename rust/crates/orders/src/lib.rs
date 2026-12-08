@@ -31,6 +31,20 @@
 //!
 //! The ledger holds a bounded number of entries for a retention horizon; see
 //! [`ExecutionLedger`]. After a restart, [`ExecutionLedger::restore`] refills it.
+//! For a state-bank reset, [`ExecutionLedger::copy_from`] replaces its complete state without
+//! allocating. Construct both ledgers with the same capacity and retention horizon first:
+//!
+//! ```
+//! use std::time::Duration;
+//! use orders::ExecutionLedger;
+//!
+//! let committed = ExecutionLedger::new(128, Duration::from_secs(3600))?;
+//! let mut working = ExecutionLedger::new(128, Duration::from_secs(3600))?;
+//! working.copy_from(&committed);
+//! // After a failed turn, this also restores the recorded time and removed entries.
+//! working.copy_from(&committed);
+//! # Ok::<(), orders::InvalidLedger>(())
+//! ```
 //!
 //! # The lifecycle
 //!
