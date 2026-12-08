@@ -11,7 +11,7 @@ booking from execution to portfolio and the durable form of these values are not
 | Trait | You name |
 |---|---|
 | `Chain` | the engine-owned intent, passed order, cleared order and order command, and how to tell a command's id and whether it cancels |
-| `Partitions` | each engine's state type, a `cache::State` |
+| `Partitions` | each engine's state type, a `cache::State`; controls' type is also a `ControlsState` |
 
 Give a proof private fields and no public constructor, so that only the engine that checks an
 order can build it. An engine declares a small output trait and names neither this crate nor the
@@ -19,8 +19,12 @@ bus; your composition implements that trait for the engine's emitter.
 
 ```rust
 use cache::{Banks, State};
+use clock::Timestamp;
 use journal::{RecordSeq, TurnId};
-use node::{Chain, Input, LifecycleInput, Mailbox, NodeState, Partitions, StateConfig};
+use node::{
+    Chain, Code, ControlsState, HoldChange, HoldRequest, Input, LifecycleInput, Mailbox, NodeState,
+    Partitions, StateConfig, TradingState,
+};
 
 #[derive(Default)]
 struct Count(u64);
@@ -32,6 +36,34 @@ impl State for Count {
     }
     fn copy_from(&mut self, source: &Self) {
         self.0 = source.0;
+    }
+}
+
+#[derive(Default)]
+struct Holds {
+    fault: Option<Code>,
+}
+impl State for Holds {
+    type Config = ();
+    type Error = std::convert::Infallible;
+    fn try_new((): &()) -> Result<Self, Self::Error> {
+        Ok(Self::default())
+    }
+    fn copy_from(&mut self, source: &Self) {
+        self.fault = source.fault;
+    }
+}
+impl ControlsState for Holds {
+    fn apply_fault_hold(&mut self, code: Code, _now: Timestamp) -> HoldChange {
+        self.fault = Some(code);
+        HoldChange {
+            hold: HoldRequest::fault(code),
+            placed: true,
+            state: TradingState::Halted,
+        }
+    }
+    fn fault_hold(&self) -> Option<Code> {
+        self.fault
     }
 }
 
@@ -53,7 +85,7 @@ impl Partitions for Example {
     type Data = Count;
     type Strategy = Count;
     type Risk = Count;
-    type Controls = Count;
+    type Controls = Holds;
     type Execution = Count;
     type Portfolio = Count;
 }
@@ -113,17 +145,22 @@ The candidate's `disposition` is then `NotApplied` and `fault` says why. Keep th
 reconciliation; record and commit the candidate like any other. On the committed state:
 
 - the firing of a timer input is suspended, so it is not selected again;
-- the node stores its own node-wide halt in `Kernel::fault_hold`. It has one place there, which
-  a later fault overwrites, and storing it cannot fail. Every engine can read it; controls should
-  count it in the trading state it reports.
+- controls places the node-wide halt of `HoldRequest::fault` in its own partition.
 
-While that hold is set, a command other than a cancel is not released and `permit` is not asked:
-the node publishes a refused `Fact::Command` with the fault's code. Nothing releases the hold
-yet, because release needs reconciliation, which is not built.
+The node keeps no hold of its own. Your controls partition implements `ControlsState`:
+
+- `apply_fault_hold(code, now)` places the halt, or updates it on a later fault, and returns the
+  `HoldChange`. It cannot fail and must not allocate: reserve its slot when the partition is
+  built, apart from the room for other holds.
+- `fault_hold()` returns the code while the halt is in force.
+
+While it is in force, a command other than a cancel is not released and `permit` is not asked:
+the node publishes a refused `Fact::Command` with that code. The node releases no hold; release
+belongs to controls and needs reconciliation, which is not built.
 
 The candidate has exactly three outputs, from `Engine::Kernel`: a critical `Notice` with the
-error's code, scope and ids, the `HoldRequest` and the `Fact::Hold` change. Their room does not
-depend on the `outputs` setting. No subscriber is called with them.
+error's code, scope and ids, the `HoldRequest` and the `Fact::Hold` change that controls returned.
+Their room does not depend on the `outputs` setting. No subscriber is called with them.
 
 ## Messages
 

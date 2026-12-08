@@ -23,8 +23,8 @@ pub use message::{
     ReconciliationResult, ReconciliationRow, Restriction, Severity, TradingState, VenueFact,
 };
 pub use state::{
-    ControlsViews, DataViews, ExecutionViews, Kernel, NodeState, Partitions, PortfolioViews, RiskViews,
-    StateConfig, StateError, StrategyViews, Views,
+    ControlsState, ControlsViews, DataViews, ExecutionViews, Kernel, NodeState, Partitions, PortfolioViews,
+    RiskViews, StateConfig, StateError, StrategyViews, Views,
 };
 pub use subscriptions::{SubscriptionError, Subscriptions, Tag};
 pub use turn::{Candidate, Engines, Event, Node, NodeConfig, NodeError, Verdict};

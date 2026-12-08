@@ -210,7 +210,7 @@ impl Engines<Test> for Scripted {
         &mut self,
         _: &ReceivedInput,
         order: risk::Passed,
-        _: Write<'_, engines::Counter>,
+        _: Write<'_, wiring::Holds>,
         _: ControlsViews<'_, Test>,
         mut out: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
@@ -236,7 +236,7 @@ impl Engines<Test> for Scripted {
         &mut self,
         _: &ReceivedInput,
         _: HoldRequest,
-        _: Write<'_, engines::Counter>,
+        _: Write<'_, wiring::Holds>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
@@ -248,7 +248,7 @@ impl Engines<Test> for Scripted {
     fn preventative(
         &mut self,
         _: &ReceivedInput,
-        _: Write<'_, engines::Counter>,
+        _: Write<'_, wiring::Holds>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
@@ -260,7 +260,7 @@ impl Engines<Test> for Scripted {
         &mut self,
         _: &ReceivedInput,
         command: &execution::Command,
-        _: Read<'_, engines::Counter>,
+        _: Read<'_, wiring::Holds>,
         _: ControlsViews<'_, Test>,
         mut out: ControlsEmitter<'_, Test>,
     ) -> Result<Verdict, TurnError> {

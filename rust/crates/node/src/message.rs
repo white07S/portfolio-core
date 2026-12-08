@@ -228,6 +228,19 @@ pub struct HoldRequest {
     pub restriction: Restriction,
 }
 
+impl HoldRequest {
+    /// The node-wide halt of a turn that failed with `code`.
+    #[must_use]
+    pub fn fault(code: Code) -> Self {
+        Self {
+            source: Engine::Kernel,
+            scope: Scope::Node,
+            reason: Reason::Fault(code),
+            restriction: Restriction::Halt,
+        }
+    }
+}
+
 /// Ordered from the least to the most strict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TradingState {

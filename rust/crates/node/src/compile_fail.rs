@@ -214,3 +214,73 @@
 //! }
 //! fn main() { let _ = Mailbox::<Big>::new(1); }
 //! ```
+//!
+//! Controls' partition holds the fault hold:
+//!
+//! ```
+//! # mod engines { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/mod.rs")); }
+//! # use engines::{controls, risk, strategy};
+//! # mod wiring { use crate::engines; include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/wiring.rs")); }
+//! # use wiring::Test;
+//! # use node::{Mailbox, NodeState};
+//! struct Parts;
+//! impl node::Partitions for Parts {
+//!     type Data = engines::Counter;
+//!     type Strategy = engines::Counter;
+//!     type Risk = engines::Counter;
+//!     type Controls = wiring::Holds;
+//!     type Execution = engines::Counter;
+//!     type Portfolio = engines::Counter;
+//! }
+//! fn main() {}
+//! ```
+//!
+//! so one with no place for it is not a partition of controls:
+//!
+//! ```compile_fail,E0277
+//! # mod engines { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/mod.rs")); }
+//! # use engines::{controls, risk, strategy};
+//! # mod wiring { use crate::engines; include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/wiring.rs")); }
+//! # use wiring::Test;
+//! # use node::{Mailbox, NodeState};
+//! struct Parts;
+//! impl node::Partitions for Parts {
+//!     type Data = engines::Counter;
+//!     type Strategy = engines::Counter;
+//!     type Risk = engines::Counter;
+//!     type Controls = engines::Counter;
+//!     type Execution = engines::Counter;
+//!     type Portfolio = engines::Counter;
+//! }
+//! fn main() {}
+//! ```
+//!
+//! The kernel's partition has its timers:
+//!
+//! ```
+//! # mod engines { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/mod.rs")); }
+//! # use engines::{controls, risk, strategy};
+//! # mod wiring { use crate::engines; include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/wiring.rs")); }
+//! # use wiring::Test;
+//! # use node::{Mailbox, NodeState};
+//! fn held(state: &mut NodeState<Test>) {
+//!     let views = state.views();
+//!     let _ = &views.kernel.get().timers;
+//! }
+//! fn main() {}
+//! ```
+//!
+//! and no hold of its own:
+//!
+//! ```compile_fail,E0609
+//! # mod engines { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/mod.rs")); }
+//! # use engines::{controls, risk, strategy};
+//! # mod wiring { use crate::engines; include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/wiring.rs")); }
+//! # use wiring::Test;
+//! # use node::{Mailbox, NodeState};
+//! fn held(state: &mut NodeState<Test>) {
+//!     let views = state.views();
+//!     let _ = &views.kernel.get().fault_hold;
+//! }
+//! fn main() {}
+//! ```

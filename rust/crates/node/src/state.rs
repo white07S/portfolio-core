@@ -3,10 +3,29 @@
 use std::error::Error;
 
 use cache::{Read, State, Write};
+use clock::Timestamp;
 use journal::RecordSeq;
 use timers::{CapacityTooLarge, Timers};
 
-use crate::{Engine, HoldRequest};
+use crate::{Code, Engine, HoldChange};
+
+/// What the node requires of controls' partition: a place for the fault hold.
+///
+/// The node keeps no hold of its own. It reaches this one only through these two methods. The
+/// partition reserves the hold's slot when it is built, apart from the room for its other holds.
+/// Nothing in the node releases it.
+pub trait ControlsState: State {
+    /// A turn failed with `code` at `now`: place the node-wide halt of
+    /// [`crate::HoldRequest::fault`], or update it if it is in force, and return that change.
+    ///
+    /// It cannot fail or be refused and must not allocate. It is called on a copy of the
+    /// committed state, without any change of the failed turn.
+    fn apply_fault_hold(&mut self, code: Code, now: Timestamp) -> HoldChange;
+
+    /// The code of the fault hold, while it is in force. The node then releases no command
+    /// except a cancel.
+    fn fault_hold(&self) -> Option<Code>;
+}
 
 /// The partition type each engine owns. Every partition is bounded and copies without
 /// allocating, as [`cache::State`] requires.
@@ -17,7 +36,7 @@ pub trait Partitions: 'static {
     /// Reservations.
     type Risk: State<Config: Sized, Error: Error + Send + Sync + 'static>;
     /// Holds and approvals.
-    type Controls: State<Config: Sized, Error: Error + Send + Sync + 'static>;
+    type Controls: ControlsState<Config: Sized, Error: Error + Send + Sync + 'static>;
     /// Orders and execution deduplication.
     type Execution: State<Config: Sized, Error: Error + Send + Sync + 'static>;
     /// Positions and cash.
@@ -53,9 +72,6 @@ pub struct Kernel {
     pub timers: Timers,
     /// The last journal position this state includes.
     pub position: RecordSeq,
-    /// The halt of the last failed turn. Only the node sets it, and while it is set the node
-    /// releases no command except a cancel. It has one place, which a later fault overwrites.
-    pub fault_hold: Option<HoldRequest>,
 }
 
 /// Read views of every partition.
@@ -103,7 +119,6 @@ impl<P: Partitions> State for NodeState<P> {
             kernel: Kernel {
                 timers: Timers::try_new(config.timers)?,
                 position: RecordSeq::BEFORE_FIRST,
-                fault_hold: None,
             },
             data: partition(Engine::Data, &config.data)?,
             strategy: partition(Engine::Strategy, &config.strategy)?,
@@ -117,7 +132,6 @@ impl<P: Partitions> State for NodeState<P> {
     fn copy_from(&mut self, source: &Self) {
         self.kernel.timers.copy_from(&source.kernel.timers);
         self.kernel.position = source.kernel.position;
-        self.kernel.fault_hold = source.kernel.fault_hold;
         self.data.copy_from(&source.data);
         self.strategy.copy_from(&source.strategy);
         self.risk.copy_from(&source.risk);

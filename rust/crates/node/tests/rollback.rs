@@ -30,10 +30,11 @@ use journal::{Disposition, RecordSeq, TurnId};
 use market_data::SourceTag;
 use money::Currency;
 use node::{
-    Chain, Code, CommandResult, ControlsEmitter, ControlsViews, Correlation, DataEmitter, DataViews, Engine,
-    Engines, Event, ExecutionEmitter, ExecutionViews, Fact, HoldChange, HoldRequest, Input, Node, NodeConfig,
-    Notice, Output, Partitions, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope, Severity,
-    StateConfig, SubscriptionError, Subscriptions, Tag, TradingState, TurnError, VenueFact, Verdict,
+    Chain, Code, CommandResult, ControlsEmitter, ControlsState, ControlsViews, Correlation, DataEmitter,
+    DataViews, Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, HoldChange, HoldRequest,
+    Input, Node, NodeConfig, Notice, Output, Partitions, Reason, ReceivedInput, Restriction, RiskEmitter,
+    RiskViews, Scope, Severity, StateConfig, SubscriptionError, Subscriptions, Tag, TradingState, TurnError,
+    VenueFact, Verdict,
 };
 use orders::{Admission, Execution, ExecutionLedger, Fill, FillRefused, Order, PlaceOrder};
 use portfolio::{ApplyError, Book, Limits};
@@ -83,6 +84,52 @@ impl State for Fills {
     }
 }
 
+/// Controls' state: one ordinary hold and, apart from it, the place for the fault hold.
+#[derive(Default)]
+struct Holds {
+    ordinary: Option<HoldRequest>,
+    fault: Option<(Code, Timestamp)>,
+}
+
+impl Holds {
+    fn trading_state(&self) -> TradingState {
+        match (self.fault, self.ordinary) {
+            (Some(_), _) => TradingState::Halted,
+            (None, Some(_)) => TradingState::ReduceOnly,
+            (None, None) => TradingState::Active,
+        }
+    }
+}
+
+impl State for Holds {
+    type Config = ();
+    type Error = std::convert::Infallible;
+
+    fn try_new((): &()) -> Result<Self, Self::Error> {
+        Ok(Self::default())
+    }
+
+    fn copy_from(&mut self, source: &Self) {
+        self.ordinary = source.ordinary;
+        self.fault = source.fault;
+    }
+}
+
+impl ControlsState for Holds {
+    fn apply_fault_hold(&mut self, code: Code, now: Timestamp) -> HoldChange {
+        self.fault = Some((code, now));
+        HoldChange {
+            hold: HoldRequest::fault(code),
+            placed: true,
+            state: self.trading_state(),
+        }
+    }
+
+    fn fault_hold(&self) -> Option<Code> {
+        self.fault.map(|(code, _)| code)
+    }
+}
+
 struct Test;
 
 impl Chain for Test {
@@ -105,7 +152,7 @@ impl Partitions for Test {
     type Data = Counter;
     type Strategy = Counter;
     type Risk = Counter;
-    type Controls = Counter;
+    type Controls = Holds;
     type Execution = Fills;
     type Portfolio = Counter;
 }
@@ -159,6 +206,8 @@ struct Booker {
     fail_after_booking: bool,
     /// Also cancel after booking.
     cancel: bool,
+    /// Ask controls for a hold after booking.
+    request_hold: bool,
 }
 
 impl Engines<Test> for Booker {
@@ -204,6 +253,14 @@ impl Engines<Test> for Booker {
         if self.cancel {
             out.command(true).unwrap();
         }
+        if self.request_hold {
+            out.request_hold(
+                Scope::Node,
+                Reason::Fault(Code::StaleData),
+                Restriction::ReduceOnly,
+            )
+            .unwrap();
+        }
         if self.fail_after_booking {
             return Err(error(Code::ArithmeticOverflow, execution));
         }
@@ -225,7 +282,7 @@ impl Engines<Test> for Booker {
         &mut self,
         _: &ReceivedInput,
         (): (),
-        _: Write<'_, Counter>,
+        _: Write<'_, Holds>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
@@ -246,18 +303,25 @@ impl Engines<Test> for Booker {
     fn apply_hold(
         &mut self,
         _: &ReceivedInput,
-        _: HoldRequest,
-        _: Write<'_, Counter>,
+        request: HoldRequest,
+        mut state: Write<'_, Holds>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
+        if state.get_mut().ordinary.replace(request).is_some() {
+            return Err(TurnError {
+                code: Code::CapacityReached,
+                scope: Scope::Node,
+                correlation: Correlation::default(),
+            });
+        }
         Ok(())
     }
 
     fn preventative(
         &mut self,
         _: &ReceivedInput,
-        _: Write<'_, Counter>,
+        _: Write<'_, Holds>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
@@ -268,7 +332,7 @@ impl Engines<Test> for Booker {
         &mut self,
         _: &ReceivedInput,
         _: &bool,
-        _: Read<'_, Counter>,
+        _: Read<'_, Holds>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<Verdict, TurnError> {
@@ -319,7 +383,7 @@ fn committed(node: &Node<Test>) -> (u32, usize, Decimal, usize, bool) {
             fills.ledger.len(),
             fills.order.filled().to_decimal(),
             fills.book.positions().len(),
-            views.kernel.get().fault_hold.is_some(),
+            views.controls.get().trading_state() == TradingState::Halted,
         )
     })
 }
@@ -438,10 +502,70 @@ fn a_full_ledger_faults_again_into_the_same_hold_without_allocating() {
         &second,
     );
     assert_eq!(committed(&node), (1, 1, Decimal::ONE, 1, true));
+}
+
+fn reported(node: &Node<Test>) -> (Option<(Code, Timestamp)>, TradingState) {
     node.read(|state| {
-        let hold = state.get().views().kernel.get().fault_hold.unwrap();
-        assert_eq!(hold.reason, Reason::Fault(Code::CapacityReached));
-    });
+        let views = state.get().views();
+        let holds = views.controls.get();
+        (holds.fault, holds.trading_state())
+    })
+}
+
+#[test]
+fn a_second_fault_updates_the_one_hold_that_controls_reports() {
+    let mut node = node(1, 8);
+    let first = execution("exec-1", "FIRST");
+    let mut failing = Booker {
+        fail_after_booking: true,
+        ..Booker::default()
+    };
+    let candidate = node.step(&received(first.clone()), &mut failing);
+    assert_faulted(candidate.outputs(), Code::ArithmeticOverflow, &first);
+    candidate.commit();
+    let at = Timestamp::from_unix_nanos(2);
+    assert_eq!(
+        reported(&node),
+        (Some((Code::ArithmeticOverflow, at)), TradingState::Halted)
+    );
+
+    node.step(&received(first), &mut Booker::default()).commit();
+    let second = execution("exec-2", "FIRST");
+    let mut later = received(second.clone());
+    later.now = Timestamp::from_unix_nanos(3);
+    let allocated = allocation_counter::measure(|| node.step(&later, &mut Booker::default()).commit());
+    assert_eq!(allocated.count_total, 0);
+    assert_faulted(
+        node.step(&later, &mut Booker::default()).outputs(),
+        Code::CapacityReached,
+        &second,
+    );
+    assert_eq!(
+        reported(&node),
+        (Some((Code::CapacityReached, later.now)), TradingState::Halted)
+    );
+}
+
+#[test]
+fn a_full_controls_partition_still_takes_the_fault_hold() {
+    let mut node = node(2, 8);
+    let mut requesting = Booker {
+        request_hold: true,
+        ..Booker::default()
+    };
+    node.step(&received(execution("exec-1", "FIRST")), &mut requesting)
+        .commit();
+    assert_eq!(reported(&node), (None, TradingState::ReduceOnly));
+
+    // Controls has no room for a second ordinary hold.
+    let candidate = node.step(&received(execution("exec-2", "FIRST")), &mut requesting);
+    assert_eq!(candidate.disposition(), Disposition::NotApplied);
+    candidate.commit();
+    let at = Timestamp::from_unix_nanos(2);
+    assert_eq!(
+        reported(&node),
+        (Some((Code::CapacityReached, at)), TradingState::Halted)
+    );
 }
 
 #[test]

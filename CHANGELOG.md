@@ -8,8 +8,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - `node`: a failed turn rolls back completely and still yields a `Candidate`, marked
   `NotApplied`, with three reserved outputs (fault notice, hold request, hold change); a failed
-  timer turn suspends that firing. The node keeps the halt in `Kernel::fault_hold` and releases
-  only cancels while it is set; nothing releases the hold yet. Migration for users of the unreleased crate: `Node::step`
+  timer turn suspends that firing. Controls' partition holds the node-wide
+  halt, and while it does only cancels are released; nothing releases it yet. Migration for users
+  of the unreleased crate: your controls partition implements `ControlsState`; `Node::step`
   returns a `Candidate` instead of a `Result` (read `disposition` and `fault`); implement
   `Chain::command_id`; `Verdict::Refuse` no longer takes a `command_id`; `Engine` has a new
   `Kernel` variant.

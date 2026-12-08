@@ -1,6 +1,9 @@
 // The composition's side: the chain's types and each engine's output trait over an emitter.
 
-use node::{Chain, ControlsEmitter, ExecutionEmitter, Partitions, RiskEmitter, StrategyEmitter};
+use node::{
+    Chain, Code, ControlsEmitter, ControlsState, ExecutionEmitter, HoldChange, HoldRequest, Partitions,
+    RiskEmitter, StrategyEmitter, TradingState,
+};
 
 use crate::engines::{Counter, Refused, controls, execution, risk, strategy};
 
@@ -22,11 +25,44 @@ impl Chain for Test {
     }
 }
 
+/// Controls' partition: a counter and the place for the fault hold.
+#[derive(Debug, Default)]
+pub struct Holds(pub u32, pub Option<Code>);
+
+impl cache::State for Holds {
+    type Config = ();
+    type Error = std::convert::Infallible;
+
+    fn try_new((): &()) -> Result<Self, Self::Error> {
+        Ok(Self::default())
+    }
+
+    fn copy_from(&mut self, source: &Self) {
+        self.0 = source.0;
+        self.1 = source.1;
+    }
+}
+
+impl ControlsState for Holds {
+    fn apply_fault_hold(&mut self, code: Code, _: clock::Timestamp) -> HoldChange {
+        self.1 = Some(code);
+        HoldChange {
+            hold: HoldRequest::fault(code),
+            placed: true,
+            state: TradingState::Halted,
+        }
+    }
+
+    fn fault_hold(&self) -> Option<Code> {
+        self.1
+    }
+}
+
 impl Partitions for Test {
     type Data = Counter;
     type Strategy = Counter;
     type Risk = Counter;
-    type Controls = Counter;
+    type Controls = Holds;
     type Execution = Counter;
     type Portfolio = Counter;
 }
