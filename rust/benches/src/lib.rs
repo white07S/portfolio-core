@@ -266,6 +266,89 @@ mod tests {
     }
 
     #[test]
+    fn book_fills_and_copies_do_not_allocate_after_construction_at_full_capacity() {
+        use OrderSide::{Buy, Sell};
+        use clock::Timestamp;
+        use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+        use ids::InstrumentId;
+        use money::Currency;
+        use orders::{Admission, Execution, ExecutionLedger, Fill, FillRefused, Order, PlaceOrder, Scope};
+        use portfolio::{ApplyError, Book, Capacity, Limits};
+
+        let scope = Scope::new("example-venue", "ACC-0001").unwrap();
+        let limits = Limits {
+            positions: 3,
+            lots_per_position: 4,
+            currencies: 2,
+        };
+        let mut committed = Book::new(scope, limits, Vec::new()).unwrap();
+        let mut working = Book::new(scope, limits, Vec::new()).unwrap();
+        let order_id = ClientOrderId::new("order-1").unwrap();
+        let execution = |id: &str, name: &str, side, quantity: i64, currency: &str| Execution {
+            scope,
+            instrument: InstrumentId::new(name).unwrap(),
+            client_order_id: order_id,
+            side,
+            fill: Fill {
+                execution_id: ExecutionId::new(id).unwrap(),
+                quantity: Quantity::from_decimal(Decimal::from(quantity)).unwrap(),
+                price: Price::from_decimal(Decimal::from(100)).unwrap(),
+                executed_at: Timestamp::from_unix_nanos(0),
+            },
+            currency: Currency::new(currency, 2).unwrap(),
+        };
+        // Inputs are built here: only booking and copying are measured.
+        // Instruments arrive out of order, to move positions already held.
+        let fills = [
+            execution("1", "CCC", Buy, 1, "USD"),
+            execution("2", "BBB", Sell, 1, "EUR"),
+            execution("3", "AAA", Buy, 1, "USD"),
+            execution("4", "AAA", Buy, 1, "USD"),
+            execution("5", "AAA", Buy, 1, "USD"),
+            execution("6", "AAA", Buy, 1, "USD"),
+        ];
+        let refused = [
+            (execution("7", "AAA", Buy, 1, "USD"), Capacity::Lots),
+            (execution("8", "DDD", Buy, 1, "USD"), Capacity::Positions),
+            (execution("9", "DDD", Buy, 1, "GBP"), Capacity::Currencies),
+        ];
+        // Closes every lot and opens one on the other side.
+        let flip = execution("10", "AAA", Sell, 5, "USD");
+        let order = |side| {
+            let command = CommandId::new("place-1").unwrap();
+            let quantity = Quantity::from_decimal(Decimal::ONE).unwrap();
+            Order::new(&PlaceOrder::new(command, order_id, side, quantity, None, 1000))
+        };
+        let mut orders = [order(Buy), order(Sell)];
+        let mut ledger = ExecutionLedger::new(64, Duration::from_secs(60)).unwrap();
+        let mut book = |book: &mut Book, execution: Execution| {
+            let order = &mut orders[usize::from(execution.side == Sell)];
+            let now = Timestamp::from_unix_nanos(0);
+            let Ok(Admission::New(new)) = ledger.admit(execution, now) else {
+                return None;
+            };
+            Some(new.apply(order, book).map(drop))
+        };
+        assert_no_allocations(|| {
+            for fill in fills {
+                assert_eq!(book(&mut working, fill), Some(Ok(())));
+            }
+            for (fill, capacity) in refused {
+                let full = FillRefused::Book(ApplyError::CapacityReached(capacity));
+                assert_eq!(book(&mut working, fill), Some(Err(full)));
+            }
+            committed.copy_from(&working);
+            assert_eq!(book(&mut working, flip), Some(Ok(())));
+            for _ in 0..1000 {
+                working.copy_from(&committed);
+                committed.copy_from(black_box(&working));
+            }
+            assert_eq!(committed, working);
+            assert_eq!(working.positions().len(), 3);
+        });
+    }
+
+    #[test]
     fn state_banks_do_not_allocate_after_construction_at_full_capacity() {
         use cache::{Banks, Read, State, Write};
 

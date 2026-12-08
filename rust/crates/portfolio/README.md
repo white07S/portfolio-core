@@ -16,7 +16,7 @@ use instruments::{InstrumentSpec, PriceSign};
 use money::{Currency};
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
 use ids::InstrumentId;
-use portfolio::{Balance, Book};
+use portfolio::{Balance, Book, Limits};
 use rust_decimal::Decimal;
 
 let usd = Currency::new("USD", 2)?;
@@ -24,7 +24,8 @@ let spec = InstrumentSpec::new(Decimal::new(1, 2), Decimal::ONE,
     Decimal::ZERO, usd, PriceSign::Positive)?;
 let scope = Scope::new("example-venue", "ACC-0001")?;
 let opening = vec![Balance::new(Decimal::from(1000), usd)];
-let mut book = Book::new(scope.clone(), opening.clone())?;
+let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4 };
+let mut book = Book::new(scope.clone(), limits, opening.clone())?;
 let execution = Execution {
     scope, instrument: InstrumentId::new("EXAMPLE")?,
     client_order_id: ClientOrderId::new("order-1")?, side: OrderSide::Buy,
@@ -45,7 +46,7 @@ new.apply(&mut order, &mut book)?;
 assert!(matches!(ledger.admit(execution.clone(), now)?, Admission::Duplicate));
 assert_eq!(book.cash()[0].amount(), Decimal::from(800));
 // Replay goes through a ledger too, with the time each fill was first handled.
-let mut replay = Book::new(scope, opening)?;
+let mut replay = Book::new(scope, limits, opening)?;
 let mut replayed = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
 let mut replayed_order = Order::new(&place);
 if let Admission::New(new) = replayed.admit(execution, now)? {
@@ -78,6 +79,26 @@ rounding is refused; **there is no rounding site in this crate**. `Balance` hold
 currency-aware totals; the caller uses `Money::settle(total, currency, explicit_mode)` at its
 settlement boundary. A currency code must keep the same scale throughout a book.
 
+## Capacity
+
+`Book::new` takes `Limits`, all required and above zero, and reserves their memory:
+
+| Limit | Bounds |
+|---|---|
+| `positions` | instruments with a position; one that returns to flat keeps its place and realized profit |
+| `lots_per_position` | open FIFO lots in each position |
+| `currencies` | cash currencies, those of the opening cash included |
+
+There is no default. Lot memory grows with `positions * lots_per_position`, for each book.
+A fill that would exceed a limit is refused with `ApplyError::CapacityReached`, naming the
+limit, and changes nothing: nothing is evicted or merged to make room. The lot limit applies to
+what is open after the fill, so a fill that closes lots can succeed in a full position.
+
+After construction, booking a fill and `copy_from` (between two books with the same limits) do
+not allocate. `clone` does, and so do snapshots and reconciliation, which build reports outside
+the accounting storage. Replay with the same limits: smaller ones can refuse a fill that was
+accepted before.
+
 ## Reconcile
 
 Use `Report::Missing` until a report arrives and `Report::Incomplete` until **both** positions
@@ -86,9 +107,10 @@ and cash are complete. Neither is flat or reconciled. Only then construct `Snaps
 ```rust
 use std::time::Duration;
 use orders::{ExecutionLedger, Scope};
-use portfolio::{Book, Snapshot, Report, Reconciliation, ForeignPolicy};
+use portfolio::{Book, Limits, Snapshot, Report, Reconciliation, ForeignPolicy};
 let scope = Scope::new("example-venue", "ACC-0001")?;
-let book = Book::new(scope.clone(), vec![])?;
+let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4 };
+let book = Book::new(scope.clone(), limits, vec![])?;
 let ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
 assert_eq!(book.reconcile(&ledger, Report::Missing)?, Reconciliation::Missing);
 let snapshot = Snapshot::new(scope, vec![], vec![], vec![])?;

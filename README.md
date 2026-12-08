@@ -234,6 +234,10 @@ capacity may be zero; both byte limits must be positive. Limits cover complete e
 each individual record has a fixed 16 KiB ceiling. There are no defaults. The crate provides
 schema and codec only; storage and node conversion are separate components.
 
+**portfolio** takes required `Limits` through `Book::new`: positions, open lots per position and
+cash currencies, each at least 1. Their memory is reserved there. There is no default
+([details](rust/crates/portfolio/README.md#capacity)).
+
 **money** has no settings: the program supplies its currencies (`Currency::new(code, scale)`:
 1 to 8 upper-case ASCII letters or digits, scale at most 18).
 

@@ -21,6 +21,9 @@ clock.workspace = true
 timers.workspace = true
 allocation-counter = "=0.8.1"
 bus = { path = "../crates/bus" }
+contracts.workspace = true
+orders.workspace = true
+portfolio = { path = "../crates/portfolio" }
 gungraun = "=0.20.1"
 semver = "=1.0.28"
 

@@ -4,7 +4,7 @@ mod book;
 mod position;
 mod reconcile;
 
-pub use book::Book;
+pub use book::{Book, Limits};
 pub use position::Position;
 pub use reconcile::{
     Difference, ForeignPolicy, Reconciliation, Report, ReportedPosition, Snapshot, SnapshotError,
@@ -44,6 +44,14 @@ impl Balance {
     }
 }
 
+/// Which of a book's [`Limits`] a refused change would exceed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capacity {
+    Positions,
+    Lots,
+    Currencies,
+}
+
 /// Why a book cannot be opened or refuses a fill. A refusal changes nothing. Retain the input
 /// and this error in the caller's unapplied event log, and reconcile.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -54,4 +62,11 @@ pub enum ApplyError {
     Arithmetic(#[from] MoneyError),
     #[error("duplicate opening cash currency")]
     DuplicateCurrency,
+    #[error("every limit of a book must be above zero")]
+    ZeroCapacity,
+    #[error("the memory for the book's limits cannot be reserved")]
+    CapacityTooLarge,
+    /// Halt and reconcile. Nothing is evicted or merged to make room.
+    #[error("the book has no room left: {0:?}")]
+    CapacityReached(Capacity),
 }
