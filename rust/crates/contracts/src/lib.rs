@@ -34,6 +34,14 @@
 //!
 //! A publisher that moves to a new version keeps publishing the old one until every reader
 //! understands the new one; a reader that supports both versions matches on both.
+//!
+//! # Breaking changes
+//!
+//! **`order.place` and `order.modify` moved from version 1 to version 2**, a breaking change of
+//! the wire contract: both now require `phase`, `session` and `occurrence`. Version 1 of either
+//! is refused with [`DecodeError::UnsupportedVersion`] and never read with defaults. This crate
+//! has no version 1 reader or writer for them, so upgrade the publishers and readers of these
+//! two events together, with no version 1 command still waiting to be read.
 
 mod envelope;
 mod events;
