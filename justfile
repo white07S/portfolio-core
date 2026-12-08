@@ -2,7 +2,7 @@ decision-dependencies:
     uv run --no-project python scripts/check_decision_dependencies.py
 
 config-reference:
-    uv run scripts/check_config_reference.py
+    uv run --no-project --with-requirements scripts/requirements.txt python scripts/check_config_reference.py
 
 decision-allocations:
     cd rust && cargo test -p data-engine -p decision-checks -p node -p node-runtime --locked

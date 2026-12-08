@@ -19,10 +19,10 @@ ROWS = [
 ]
 
 
-def readme(rows):
+def readme(rows, *after):
     head = ["### Configuration reference", "", "| Option | Type | Meaning | Default | Example |",
             "|---|---|---|---|---|"]
-    return "\n".join(head + rows + ["", "## Next"])
+    return "\n".join([*head, *rows, "", *after, "## Next"])
 
 
 class ConfigReference(unittest.TestCase):
@@ -43,6 +43,34 @@ class ConfigReference(unittest.TestCase):
         ]:
             with self.subTest(expected):
                 self.assertIn(expected, "\n".join(self.check(rows)))
+
+    def test_an_example_must_be_a_value_of_its_option(self):
+        for row, example in [
+            (2, "`not-an-integer`"),
+            (2, '`"5"`'),
+            (2, "`true`"),
+            (2, "see below"),
+            (1, "`c`"),
+            (0, "`{}`"),
+            (0, "`[{}]`"),
+            (0, "see below"),  # with no JSON block
+        ]:
+            with self.subTest(example=example, row=row):
+                rows = list(ROWS)
+                cells = rows[row].split("|")
+                cells[-2] = f" {example} "
+                rows[row] = "|".join(cells)
+                self.assertIn("example:", "\n".join(self.check(rows)))
+
+    def test_the_json_block_must_satisfy_the_schema(self):
+        rows = [ROWS[0].replace("`[]`", "see below"), *ROWS[1:]]
+        for block, expected in [
+            ('{"streams": [{"kind": "a"}]}', []),
+            ('{"streams": [{"kind": "c"}]}', ["JSON block 1: does not satisfy any schema"]),
+        ]:
+            with self.subTest(block):
+                text = readme(rows, "```json", block, "```")
+                self.assertEqual(differences(text, {"data": SCHEMA}), expected)
 
     def test_a_readme_without_the_table_is_refused(self):
         with self.assertRaises(ValueError):

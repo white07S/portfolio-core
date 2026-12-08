@@ -59,7 +59,7 @@ just decision-allocations
 just decision-sizes
 just decision-instructions
 just decision-wall-clock
-uv run --no-project python -m unittest discover -s scripts -p 'test_*.py'
+uv run --no-project --with-requirements scripts/requirements.txt python -m unittest discover -s scripts -p 'test_*.py'
 ```
 
 Run the workspace clippy command above for the workspace-wide float, clock, lock and wait
