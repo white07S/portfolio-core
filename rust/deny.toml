@@ -4,7 +4,7 @@
 [bans]
 multiple-versions = "allow"
 allow = [
-    "clock", "contracts", "ids", "instruments", "market-data", "money",
+    "cache", "clock", "contracts", "ids", "instruments", "market-data", "money",
     "orders", "portfolio", "session", "venue-access",
     "arrayvec", "autocfg", "num-traits", "rust_decimal",
     "thiserror", "thiserror-impl", "proc-macro2", "quote", "syn", "unicode-ident",
