@@ -10,6 +10,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   snapshots, with checked journal positions, strict decoding and bounded buffer encoding.
   Typed durable payloads reuse existing base values; the crate performs no I/O. No migration:
   this is the first journal format; unknown versions require an explicit future migration.
+- `timers`: `Calendar`, a validated, immutable trading calendar that you supply: UTC half-open
+  session intervals, instrument and venue listings and an explicit coverage, with status and
+  next-boundary lookups that do not allocate. Outside the coverage the status is unknown. The
+  crate now depends on `ids`. No migration: this only adds to the unreleased crate.
 - `orders`: `ExecutionLedger::copy_from` copies or restores all retained executions and the
   recorded time into another ledger's reserved storage without allocating, including at full
   capacity. Both ledgers must have the same capacity and retention horizon; a mismatch panics

@@ -1,6 +1,6 @@
 [package]
 name = "timers"
-description = "A bounded heap of one-shot timers with generations and suspension, without I/O."
+description = "A bounded heap of one-shot timers and validated trading calendars, without I/O."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 clock.workspace = true
+ids.workspace = true
 thiserror.workspace = true
 
 [lints]
