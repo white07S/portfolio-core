@@ -205,8 +205,9 @@ assert_eq!(calendar.phase(continuous), None);
   execution does and ends no later, and `entry.start < cut_off <= entry.end`.
 - **Occurrences:** each phase of an occurrence is given once. For one session stream and phase,
   a higher occurrence number executes after the lower one's execution has ended.
-- **Continuous** execution starts and ends in its stream's open time; it may span a break, which
-  `Schedule::status` still reports as closed. A closing auction may execute outside that time.
+- **Continuous** execution starts and ends in its stream's open time. It may span a break, and
+  `executes_at` is false during it; `admits_entry` follows the entry interval alone. A closing
+  auction may execute outside the stream's open time.
 - **Unknown or unsupported:** a phase that was not given has no record, and `phase_for` also
   returns `None` for an instrument not listed in that stream. Never use another phase instead.
   Instruments that support different phases need different session streams.

@@ -412,6 +412,37 @@ fn entry_closes_at_the_cut_off_while_the_phase_still_executes() {
 }
 
 #[test]
+fn continuous_trading_does_not_execute_while_its_session_is_closed() {
+    let id = phase(1, ExecutionPhase::Continuous);
+    let calendar = build(
+        vec![session(1, &[(10, 20), (30, 40), (40, 50), (60, 70)])],
+        vec![],
+    )
+    .unwrap()
+    .with_phases(vec![phase_intervals(id, (10, 70), (5, 70), 70)])
+    .unwrap();
+    let continuous = calendar.phase(id).unwrap();
+    for (now, execution) in [
+        (9, false),
+        (10, true),
+        (19, true),
+        (20, false),
+        (29, false),
+        (30, true),
+        (40, true),
+        (50, false),
+        (59, false),
+        (60, true),
+        (69, true),
+        (70, false),
+    ] {
+        assert_eq!(continuous.executes_at(at(now)), execution, "execution at {now}");
+    }
+    // Entry is the venue's own interval: a break does not close it.
+    assert!(continuous.admits_entry(at(25)));
+}
+
+#[test]
 fn no_other_phase_occurrence_or_stream_stands_in() {
     let mut given = two_days();
     given.retain(|p| p.id != phase(2, ExecutionPhase::ClosingAuction));

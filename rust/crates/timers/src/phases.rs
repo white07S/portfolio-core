@@ -26,12 +26,14 @@ pub struct PhaseIntervals {
 /// use timers::{PhaseIntervals, PhaseRecord};
 ///
 /// fn forge(intervals: PhaseIntervals) -> PhaseRecord {
-///     PhaseRecord { intervals }
+///     PhaseRecord { intervals, breaks: Box::default() }
 /// }
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhaseRecord {
     intervals: PhaseIntervals,
+    /// For continuous trading, when its session is closed within the execution interval.
+    breaks: Box<[Interval]>,
 }
 
 impl PhaseRecord {
@@ -61,12 +63,16 @@ impl PhaseRecord {
         if cut_off <= entry.start || cut_off > entry.end {
             return Err(CalendarError::CutOffOutsideEntry { id });
         }
-        match id.phase {
-            ExecutionPhase::Continuous if !session.is_open_at_ends(execution) => {
-                Err(CalendarError::ContinuousOutsideSession { id })
+        let breaks = match id.phase {
+            ExecutionPhase::Continuous => {
+                if !session.is_open_at_ends(execution) {
+                    return Err(CalendarError::ContinuousOutsideSession { id });
+                }
+                breaks_within(session.intervals(), execution)
             }
-            ExecutionPhase::Continuous | ExecutionPhase::ClosingAuction => Ok(Self { intervals }),
-        }
+            ExecutionPhase::ClosingAuction => Box::default(),
+        };
+        Ok(Self { intervals, breaks })
     }
 
     /// Everything given, to record and rebuild the calendar with.
@@ -87,10 +93,26 @@ impl PhaseRecord {
         self.intervals.entry.contains(now) && now < self.intervals.cut_off
     }
 
-    /// Whether orders of this phase may execute at `now`. A resting order stays eligible after
-    /// the cut-off. A break in the session stream is not subtracted: see [`Schedule::status`].
+    /// Whether orders of this phase may execute at `now`: within the execution interval and,
+    /// for continuous trading, while its session is open. A resting order stays eligible after
+    /// the cut-off.
     #[must_use]
     pub fn executes_at(&self, now: Timestamp) -> bool {
-        self.intervals.execution.contains(now)
+        let next = self.breaks.partition_point(|b| b.end <= now);
+        self.intervals.execution.contains(now) && !self.breaks.get(next).is_some_and(|b| b.contains(now))
     }
+}
+
+/// The closed times between the open intervals that fall within `span`, in time order.
+fn breaks_within(open: &[Interval], span: Interval) -> Box<[Interval]> {
+    open.windows(2)
+        .filter_map(|pair| match pair {
+            [before, after] => Some(Interval {
+                start: before.end,
+                end: after.start,
+            }),
+            _ => None,
+        })
+        .filter(|gap| !gap.is_empty() && gap.start < span.end && gap.end > span.start)
+        .collect()
 }
