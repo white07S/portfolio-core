@@ -1,12 +1,15 @@
-use decision_checks::turn::Turns;
 use gungraun::{
     Callgrind, EventKind, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
 };
 
 #[path = "../baseline.rs"]
 mod baseline;
+#[path = "../turn.rs"]
+mod turn;
 #[path = "../valgrind.rs"]
 mod valgrind;
+
+use turn::Turns;
 
 fn gate_counts() -> Result<bool, String> {
     let output = std::process::Command::new("valgrind")

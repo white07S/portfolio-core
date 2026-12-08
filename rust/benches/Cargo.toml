@@ -8,24 +8,24 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-cache.workspace = true
-clock.workspace = true
-contracts.workspace = true
 ids.workspace = true
-instruments.workspace = true
-journal.workspace = true
-market-data = { path = "../crates/market-data" }
 money.workspace = true
-node = { path = "../crates/node" }
-orders.workspace = true
-portfolio = { path = "../crates/portfolio" }
 rust_decimal.workspace = true
-timers.workspace = true
 
 [dev-dependencies]
+cache.workspace = true
+journal.workspace = true
+market-data = { path = "../crates/market-data" }
 serde = { workspace = true, features = ["derive"] }
+clock.workspace = true
+timers.workspace = true
 allocation-counter = "=0.8.1"
 bus = { path = "../crates/bus" }
+contracts.workspace = true
+orders.workspace = true
+portfolio = { path = "../crates/portfolio" }
+instruments.workspace = true
+node = { path = "../crates/node" }
 gungraun = "=0.20.1"
 semver = "=1.0.28"
 

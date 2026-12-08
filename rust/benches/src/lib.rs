@@ -4,7 +4,9 @@
 #[path = "../valgrind.rs"]
 mod valgrind;
 
-pub mod turn;
+#[cfg(test)]
+#[path = "../turn.rs"]
+mod turn;
 
 use std::hint::black_box;
 

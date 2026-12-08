@@ -89,12 +89,21 @@ market-data size pins reuse the existing tests in their owning crates; the memor
 not a wire format.
 
 Whole turns run through the test engines in `rust/crates/node/tests/engines`, which book fills
-into bounded partitions. `rust/benches/src/turn.rs` measures an applied turn, a turn rolled back
+into bounded partitions. `rust/benches/turn.rs` measures an applied turn, a turn rolled back
 after booking, and a full book, ledger, output list, controls partition and a failed timer turn.
 Replay and the commit runner are checked in the `node-runtime` tests. The instruction counts cover
 the applied turn, the rolled-back turn and, separately, one copy of the same state, which holds
 63 ledger entries and lots and 64 armed timers. A turn copies the state once, a failed turn twice.
 The counts are for these test engines and sizes, not for your engines.
+
+The execution ledger's hash map is seeded randomly, so the three turn counts differ between runs
+of one binary, by up to about 10% above their mean in 40 local runs. Their ceilings are therefore
+the measured count plus 25%: enough to catch a second state copy, not a small increase.
+
+`turn.rs` is compiled into the benchmarks and tests, not into the `decision-checks` library.
+Generic functions are compiled in the crate that calls them, so a new caller in the library can
+change what is inlined into its other workloads and move their counts. Put a new family of
+workloads in its own file in the same way.
 
 ### Updating the instruction baseline
 
@@ -122,7 +131,8 @@ as part of `cargo test --workspace`; `decision-rules` does not repeat those test
    steps unchanged. Investigate any increase before accepting it.
 3. From that hosted run's log, record the Valgrind version, runner image/version (in **Set up
    job**), run URL and observed counts in `baseline.rs`. Set each ceiling to the count plus 5%
-   (rounded up). Explain any increase in the PR; never refresh the baseline automatically.
+   (rounded up), or plus 25% for the three turn workloads. Explain any increase in the PR; never
+   refresh the baseline automatically.
 4. Restore the normal instruction step with no override, commit the baseline with the
    code/toolchain change, and require a successful hosted gate on the final revision. A green
    measurement run alone is not validation.

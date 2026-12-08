@@ -1,5 +1,8 @@
 //! Whole turns through the node's booking test engines: applied, rolled back and the state copy
 //! alone, all over the same committed state.
+//!
+//! Not part of the library: generics are compiled in the crate that calls them, so code added
+//! there can change what is inlined into the library's workloads and move their counts.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,10 +14,10 @@
     reason = "test engines and fixtures that only checks and benchmarks run"
 )]
 
-#[path = "../../crates/node/tests/engines/mod.rs"]
+#[path = "../crates/node/tests/engines/mod.rs"]
 mod engines;
 
-#[path = "../../crates/node/tests/engines/booking.rs"]
+#[path = "../crates/node/tests/engines/booking.rs"]
 mod booking;
 
 use std::hint::black_box;
