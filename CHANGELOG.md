@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `orders`: `ExecutionLedger::copy_from` copies or restores all retained executions and the
+  recorded time into another ledger's reserved storage without allocating, including at full
+  capacity. Both ledgers must have the same capacity and retention horizon; a mismatch panics
+  before changing state. No migration: this is an additive API; journal `restore` is unchanged.
 - `bus` (new): `Queue`, a first-in, first-out message queue whose capacity bounds what one turn
   appends and that allocates nothing after construction, and subscription sets that are built at
   start-up and then frozen, delivering in one fixed order. No migration: nothing used it before.
