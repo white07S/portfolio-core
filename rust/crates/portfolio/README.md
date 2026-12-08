@@ -15,7 +15,7 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use instruments::{InstrumentSpec, PriceSign};
 use money::{Currency};
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
-use ids::InstrumentId;
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use portfolio::{Balance, Book, Limits};
 use rust_decimal::Decimal;
 
@@ -36,7 +36,9 @@ let execution = Execution {
 };
 let now = Timestamp::from_unix_millis(2_000);
 let place = PlaceOrder::new(CommandId::new("place-1")?, execution.client_order_id,
-    execution.side, execution.fill.quantity, None, 5_000);
+    execution.side, execution.fill.quantity, None,
+    PhaseId { session: SessionId::new(1), occurrence: 1, phase: ExecutionPhase::Continuous },
+    5_000);
 let mut order = Order::new(&place);
 let mut ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
 let Admission::New(new) = ledger.admit(execution.clone(), now)? else {

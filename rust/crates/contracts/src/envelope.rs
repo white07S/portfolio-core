@@ -92,8 +92,8 @@ impl Envelope {
             SESSION_LOGOUT => Event::SessionLogout(data_v1(ty, version, data)?),
             SESSION_PEER_DEAD => Event::SessionPeerDead(data_v1(ty, version, data)?),
             SESSION_PEER_STATUS_CHANGED => Event::SessionPeerStatusChanged(data_v1(ty, version, data)?),
-            ORDER_PLACE => Event::OrderPlace(data_v1(ty, version, data)?),
-            ORDER_MODIFY => Event::OrderModify(data_v1(ty, version, data)?),
+            ORDER_PLACE => Event::OrderPlace(data_at(2, ty, version, data)?),
+            ORDER_MODIFY => Event::OrderModify(data_at(2, ty, version, data)?),
             ORDER_CANCEL => Event::OrderCancel(data_v1(ty, version, data)?),
             ORDER_ACKNOWLEDGED => Event::OrderAcknowledged(data_v1(ty, version, data)?),
             ORDER_REJECTED => Event::OrderRejected(data_v1(ty, version, data)?),
@@ -114,11 +114,21 @@ impl Envelope {
 
 /// Reads `data` as version 1 of `ty`, and refuses any other version.
 fn data_v1<T: serde::de::DeserializeOwned>(ty: &str, version: u32, data: Value) -> Result<T, DecodeError> {
-    if version != 1 {
+    data_at(1, ty, version, data)
+}
+
+/// Reads `data` as the `supported` version of `ty`, and refuses any other version.
+fn data_at<T: serde::de::DeserializeOwned>(
+    supported: u32,
+    ty: &str,
+    version: u32,
+    data: Value,
+) -> Result<T, DecodeError> {
+    if version != supported {
         return Err(DecodeError::UnsupportedVersion {
             event_type: ty.to_owned(),
             version,
-            supported: 1,
+            supported,
         });
     }
     serde_json::from_value(data).map_err(|source| DecodeError::InvalidData {

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-use ids::InstrumentId;
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
 use money::{Currency, MoneyError};
 use orders::{
@@ -51,6 +51,11 @@ fn order_for(execution: &Execution) -> Order {
         execution.side,
         execution.fill.quantity,
         None,
+        PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::Continuous,
+        },
         1000,
     ))
 }
@@ -261,6 +266,11 @@ fn late_and_overfilled_orders_still_contribute_every_execution() {
         first.side,
         spec().quantity(dec("3")).unwrap(),
         None,
+        PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::Continuous,
+        },
         1000,
     );
     let mut order = Order::new(&place);

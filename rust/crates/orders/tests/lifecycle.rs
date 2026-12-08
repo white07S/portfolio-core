@@ -12,12 +12,13 @@ use std::time::Duration;
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, Event, ExecutionId, OrderSide};
 use ids::InstrumentId;
+use ids::{ExecutionPhase, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
 use money::{Currency, Price, Quantity, Size};
 use orders::{
     Admission, Applied, Booking, CancelOrder, Command, EmptyModify, Execution, ExecutionLedger, Fill,
-    FillBook, FillRefused, InvalidReason, MAX_UNRESOLVED, ModifyOrder, Order, OrderEvent, PlaceOrder,
-    RejectCode, Scope, Status, WireError,
+    FillBook, FillRefused, InvalidReason, MAX_UNRESOLVED, ModifyOrder, Order, OrderEvent,
+    PhaseChangeUnsupported, PlaceOrder, RejectCode, Scope, Status, WireError,
 };
 use rust_decimal::Decimal;
 
@@ -55,8 +56,17 @@ fn place() -> PlaceOrder {
         OrderSide::Buy,
         qty(10),
         Some(px(2501)),
+        auction(),
         1_000,
     )
+}
+
+fn auction() -> PhaseId {
+    PhaseId {
+        session: SessionId::new(1),
+        occurrence: 7,
+        phase: ExecutionPhase::ClosingAuction,
+    }
 }
 
 fn the_fill(id: &str, quantity: Quantity) -> Fill {
@@ -448,7 +458,8 @@ fn the_same_updates_give_the_same_order() {
 #[test]
 fn commands_share_the_order_and_keep_their_own_ids() {
     let p = Command::Place(place());
-    let m = Command::Modify(ModifyOrder::new(cid("cmd-m"), oid(), Some(qty(5)), None, 2_000).unwrap());
+    let m =
+        Command::Modify(ModifyOrder::new(cid("cmd-m"), oid(), Some(qty(5)), None, auction(), 2_000).unwrap());
     let c = Command::Cancel(CancelOrder::new(cid("cmd-c"), oid(), 3_000));
     assert!(p.client_order_id() == m.client_order_id() && m.client_order_id() == c.client_order_id());
     assert!(p.command_id() != m.command_id() && m.command_id() != c.command_id());
@@ -456,7 +467,7 @@ fn commands_share_the_order_and_keep_their_own_ids() {
     assert!(p.is_expired(1_000));
     assert_eq!(c.deadline_ms(), 3_000);
     assert_eq!(
-        ModifyOrder::new(cid("cmd-m"), oid(), None, None, 2_000),
+        ModifyOrder::new(cid("cmd-m"), oid(), None, None, auction(), 2_000),
         Err(EmptyModify)
     );
 }
@@ -465,7 +476,9 @@ fn commands_share_the_order_and_keep_their_own_ids() {
 fn commands_round_trip_through_their_wire_records() {
     let commands = [
         Command::Place(place()),
-        Command::Modify(ModifyOrder::new(cid("cmd-m"), oid(), None, Some(px(2502)), 2_000).unwrap()),
+        Command::Modify(
+            ModifyOrder::new(cid("cmd-m"), oid(), None, Some(px(2502)), auction(), 2_000).unwrap(),
+        ),
         Command::Cancel(CancelOrder::new(cid("cmd-c"), oid(), 3_000)),
     ];
     for command in commands {
@@ -506,6 +519,9 @@ fn invalid_quantities_and_prices_are_rejected_at_the_boundary() {
             side: OrderSide::Buy,
             quantity: quantity.into(),
             limit_price: limit_price.map(Into::into),
+            phase: ExecutionPhase::Continuous,
+            session: 1,
+            occurrence: 7,
             deadline_ms: 1_000,
         })
     };
@@ -590,6 +606,9 @@ fn wire_amounts_are_exact_and_written_without_trailing_zeros() {
         side: OrderSide::Buy,
         quantity: "2.00000000000000".into(),
         limit_price: Some("25.00000000000000".into()),
+        phase: ExecutionPhase::Continuous,
+        session: 1,
+        occurrence: 7,
         deadline_ms: 1_000,
     });
     let command = Command::from_event(&wire, &spec()).unwrap();
@@ -598,8 +617,17 @@ fn wire_amounts_are_exact_and_written_without_trailing_zeros() {
     };
     assert_eq!(canonical.quantity, "2");
     assert_eq!(canonical.limit_price.as_deref(), Some("25"));
-    let modify =
-        Command::Modify(ModifyOrder::new(cid("cmd-m"), oid(), Some(qty(2)), Some(px(2500)), 1_000).unwrap());
+    let modify = Command::Modify(
+        ModifyOrder::new(
+            cid("cmd-m"),
+            oid(),
+            Some(qty(2)),
+            Some(px(2500)),
+            auction(),
+            1_000,
+        )
+        .unwrap(),
+    );
     let Event::OrderModify(canonical) = modify.to_event() else {
         panic!("modify")
     };
@@ -656,4 +684,38 @@ fn wire_amounts_are_exact_and_written_without_trailing_zeros() {
             }
         }
     }
+}
+
+#[test]
+fn an_order_keeps_its_phase_and_refuses_a_modify_that_moves_it() {
+    let mut order = Order::new(&place());
+    assert_eq!(order.phase(), auction());
+    let modify = |phase| ModifyOrder::new(cid("cmd-m"), oid(), Some(qty(5)), None, phase, 2_000).unwrap();
+    assert_eq!(order.check_modify_phase(&modify(auction())), Ok(()));
+    for other in [
+        PhaseId {
+            phase: ExecutionPhase::Continuous,
+            ..auction()
+        },
+        PhaseId {
+            occurrence: 8,
+            ..auction()
+        },
+        PhaseId {
+            session: SessionId::new(2),
+            ..auction()
+        },
+    ] {
+        assert_eq!(
+            order.check_modify_phase(&modify(other)),
+            Err(PhaseChangeUnsupported)
+        );
+    }
+    order.apply(OrderEvent::Acknowledged);
+    order.apply(OrderEvent::Modified {
+        quantity: qty(5),
+        limit_price: Some(px(2502)),
+    });
+    order.apply(OrderEvent::Cancelled);
+    assert_eq!(order.phase(), auction());
 }

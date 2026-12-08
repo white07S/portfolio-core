@@ -1,8 +1,9 @@
-//! The first events. Each struct is one event type's `data` at its current version (1).
+//! The first events. Each struct is one event type's `data` at its current version: 2 for
+//! `order.place` and `order.modify`, 1 for the others.
 
 use serde::{Deserialize, Serialize};
 
-use ids::{ClientOrderId, CommandId, ExecutionId};
+use ids::{ClientOrderId, CommandId, ExecutionId, ExecutionPhase};
 
 /// The sequence numbers at the moment of a session change: the last number sent and the last
 /// number received on the connection, `0` while none has been. (The `session` crate numbers
@@ -90,6 +91,7 @@ pub enum OrderSide {
 // values and writes it without trailing zeros; these records retain the received text.
 
 /// `order.place`: a command to place an order. `limit_price` is `null` for a market order.
+/// `session` and `occurrence` name the one session occurrence whose `phase` the order is for.
 /// `deadline_ms` (Unix epoch, UTC) is when the command stops being worth sending.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderPlace {
@@ -98,16 +100,23 @@ pub struct OrderPlace {
     pub side: OrderSide,
     pub quantity: String,
     pub limit_price: Option<String>,
+    pub phase: ExecutionPhase,
+    pub session: u64,
+    pub occurrence: u64,
     pub deadline_ms: i64,
 }
 
 /// `order.modify`: a command to change a working order. A `null` field stays as it is.
+/// `phase`, `session` and `occurrence` are the order's own; a modify does not move it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderModify {
     pub command_id: CommandId,
     pub client_order_id: ClientOrderId,
     pub quantity: Option<String>,
     pub limit_price: Option<String>,
+    pub phase: ExecutionPhase,
+    pub session: u64,
+    pub occurrence: u64,
     pub deadline_ms: i64,
 }
 
@@ -231,7 +240,20 @@ impl Event {
     /// The version of this event's `data` that this crate writes.
     #[must_use]
     pub fn version(&self) -> u32 {
-        1
+        match self {
+            Self::OrderPlace(_) | Self::OrderModify(_) => 2,
+            Self::GatewayLoginChanged(_)
+            | Self::SessionLogon(_)
+            | Self::SessionLogout(_)
+            | Self::SessionPeerDead(_)
+            | Self::SessionPeerStatusChanged(_)
+            | Self::OrderCancel(_)
+            | Self::OrderAcknowledged(_)
+            | Self::OrderRejected(_)
+            | Self::OrderFilled(_)
+            | Self::OrderCancelled(_)
+            | Self::OrderModified(_) => 1,
+        }
     }
 }
 

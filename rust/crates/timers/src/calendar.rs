@@ -1,23 +1,8 @@
 use clock::Timestamp;
-use ids::{InstrumentId, VenueId};
+use ids::{InstrumentId, PhaseId, SessionId, VenueId};
 
 use crate::bars::{BarIntervals, BarSchedule, BarScheduleId};
-
-/// The caller's name for a session stream, such as a venue's regular or evening trading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SessionId(u64);
-
-impl SessionId {
-    #[must_use]
-    pub const fn new(id: u64) -> Self {
-        Self(id)
-    }
-
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
+use crate::phases::{PhaseIntervals, PhaseRecord};
 
 /// The half-open UTC interval `[start, end)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +80,7 @@ pub enum CalendarError {
         venue: VenueId,
         instrument: InstrumentId,
     },
-    /// A listing or a bar schedule names it.
+    /// A listing, a bar schedule or a phase names it.
     #[error("session {} is named but not given", session.get())]
     UnknownSession { session: SessionId },
     #[error("bar schedule {} is given twice", schedule.get())]
@@ -107,6 +92,39 @@ pub enum CalendarError {
     UnorderedBar { schedule: BarScheduleId, index: usize },
     #[error("bar {index} of bar schedule {} does not open and close in session time", schedule.get())]
     BarOutsideSession { schedule: BarScheduleId, index: usize },
+    #[error("{} is given twice", Described(*id))]
+    DuplicatePhase { id: PhaseId },
+    #[error("an interval of {} must end after it starts", Described(*id))]
+    EmptyPhaseInterval { id: PhaseId },
+    #[error("an interval of {} is not within the coverage", Described(*id))]
+    PhaseOutsideCoverage { id: PhaseId },
+    /// Order entry must start no later than execution does, and end no later.
+    #[error("order entry of {} starts or ends later than its execution", Described(*id))]
+    EntryAfterExecution { id: PhaseId },
+    #[error("the cut-off of {} must be later than the entry start and not after its end", Described(*id))]
+    CutOffOutsideEntry { id: PhaseId },
+    /// It executes before the lower-numbered occurrence of the same phase has ended.
+    #[error("{} executes before the previous occurrence's execution ends", Described(*id))]
+    UnorderedPhase { id: PhaseId },
+    #[error("{} does not start and end its execution in session time", Described(*id))]
+    ContinuousOutsideSession { id: PhaseId },
+}
+
+struct Described(PhaseId);
+
+impl std::fmt::Display for Described {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let PhaseId {
+            session,
+            occurrence,
+            phase,
+        } = self.0;
+        write!(
+            f,
+            "{phase:?} of occurrence {occurrence} of session {}",
+            session.get()
+        )
+    }
 }
 
 /// One session stream of a [`Calendar`]. Lookups take logarithmic time and do not allocate.
@@ -207,6 +225,7 @@ pub struct Calendar {
     schedules: Box<[Schedule]>,
     listings: Box<[Listing]>,
     bar_schedules: Box<[BarSchedule]>,
+    phases: Box<[PhaseRecord]>,
 }
 
 impl Calendar {
@@ -251,6 +270,7 @@ impl Calendar {
             schedules,
             listings: listings.into_boxed_slice(),
             bar_schedules: Box::default(),
+            phases: Box::default(),
         };
         for listing in &calendar.listings {
             if calendar.schedule(listing.session).is_none() {
@@ -284,6 +304,60 @@ impl Calendar {
             })
             .collect::<Result<_, _>>()?;
         Ok(self)
+    }
+
+    /// Check and take the execution phases, in place of any the calendar has. They may be given
+    /// in any order. See the crate documentation for the rules.
+    pub fn with_phases(mut self, mut phases: Vec<PhaseIntervals>) -> Result<Self, CalendarError> {
+        // By session and phase first, so that neighbours are successive occurrences.
+        phases.sort_by_key(|p| (p.id.session, p.id.phase, p.id.occurrence));
+        let mut previous: Option<PhaseIntervals> = None;
+        let mut records = Vec::with_capacity(phases.len());
+        for phase in phases {
+            let id = phase.id;
+            let session = self
+                .schedule(id.session)
+                .ok_or(CalendarError::UnknownSession { session: id.session })?;
+            records.push(PhaseRecord::new(phase, session, self.coverage)?);
+            if let Some(previous) = previous
+                && (previous.id.session, previous.id.phase) == (id.session, id.phase)
+            {
+                if previous.id == id {
+                    return Err(CalendarError::DuplicatePhase { id });
+                }
+                if phase.execution.start < previous.execution.end {
+                    return Err(CalendarError::UnorderedPhase { id });
+                }
+            }
+            previous = Some(phase);
+        }
+        records.sort_by_key(PhaseRecord::id);
+        self.phases = records.into_boxed_slice();
+        Ok(self)
+    }
+
+    /// Every execution phase, ordered by session, occurrence and phase.
+    #[must_use]
+    pub fn phases(&self) -> &[PhaseRecord] {
+        &self.phases
+    }
+
+    /// The record of exactly this phase of this occurrence; `None` if the calendar has none. No
+    /// other phase or occurrence stands in for it.
+    #[must_use]
+    pub fn phase(&self, id: PhaseId) -> Option<&PhaseRecord> {
+        let index = self.phases.binary_search_by_key(&id, PhaseRecord::id).ok()?;
+        self.phases.get(index)
+    }
+
+    /// [`Self::phase`] for an instrument at a venue: `None` also if it is not listed in the
+    /// session stream that `id` names.
+    #[must_use]
+    pub fn phase_for(&self, venue: &VenueId, instrument: &InstrumentId, id: PhaseId) -> Option<&PhaseRecord> {
+        if self.schedule_for(venue, instrument)?.id() != id.session {
+            return None;
+        }
+        self.phase(id)
     }
 
     /// The supplier's version of this data, to record with it.

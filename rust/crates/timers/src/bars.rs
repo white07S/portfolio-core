@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use clock::Timestamp;
+use ids::SessionId;
 
-use crate::calendar::{CalendarError, Interval, Schedule, SessionId};
+use crate::calendar::{CalendarError, Interval, Schedule};
 
 /// The caller's name for one expected-bar schedule, such as a session's one-minute or daily bars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

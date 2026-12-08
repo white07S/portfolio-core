@@ -8,10 +8,10 @@
 //! Every event: its golden JSON (the wire format, fixed), its round trip, and the version rule.
 
 use contracts::{
-    ClientOrderId, CommandId, DecodeError, Envelope, Event, EventId, ExecutionId, GatewayLoginChanged,
-    LoginState, LogoutReason, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified,
-    OrderModify, OrderPlace, OrderRejected, OrderSide, RejectCode, SequenceNumbers, SessionLogon,
-    SessionLogout, SessionPeerDead, SessionPeerStatusChanged, Source, Subject,
+    ClientOrderId, CommandId, DecodeError, Envelope, Event, EventId, ExecutionId, ExecutionPhase,
+    GatewayLoginChanged, LoginState, LogoutReason, OrderAcknowledged, OrderCancel, OrderCancelled,
+    OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide, RejectCode,
+    SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged, Source, Subject,
 };
 
 fn cmd(raw: &str) -> CommandId {
@@ -118,11 +118,14 @@ fn cases() -> Vec<(Event, String)> {
                 side: OrderSide::Buy,
                 quantity: "10".into(),
                 limit_price: Some("25.01".into()),
+                phase: ExecutionPhase::ClosingAuction,
+                session: 1,
+                occurrence: 7,
                 deadline_ms: 1_700_000_005_000,
             }),
-            golden(
+            golden_v2(
                 "order.place",
-                r#"{"command_id":"cmd-p1","client_order_id":"ord-1","side":"buy","quantity":"10","limit_price":"25.01","deadline_ms":1700000005000}"#,
+                r#"{"command_id":"cmd-p1","client_order_id":"ord-1","side":"buy","quantity":"10","limit_price":"25.01","phase":"closing_auction","session":1,"occurrence":7,"deadline_ms":1700000005000}"#,
             ),
         ),
         (
@@ -131,11 +134,14 @@ fn cases() -> Vec<(Event, String)> {
                 client_order_id: order("ord-1"),
                 quantity: None,
                 limit_price: Some("25.02".into()),
+                phase: ExecutionPhase::Continuous,
+                session: 1,
+                occurrence: 7,
                 deadline_ms: 1_700_000_005_000,
             }),
-            golden(
+            golden_v2(
                 "order.modify",
-                r#"{"command_id":"cmd-m1","client_order_id":"ord-1","quantity":null,"limit_price":"25.02","deadline_ms":1700000005000}"#,
+                r#"{"command_id":"cmd-m1","client_order_id":"ord-1","quantity":null,"limit_price":"25.02","phase":"continuous","session":1,"occurrence":7,"deadline_ms":1700000005000}"#,
             ),
         ),
         (
@@ -241,6 +247,47 @@ fn every_logout_reason_round_trips_and_matches_the_session_crate() {
             serde_json::to_value(r).unwrap(),
             serde_json::Value::from(name.clone())
         );
+    }
+}
+
+fn golden_v2(event_type: &str, data: &str) -> String {
+    golden(event_type, data).replace(r#""version":1,"#, r#""version":2,"#)
+}
+
+#[test]
+fn a_command_without_a_phase_is_refused_and_never_defaulted() {
+    for event_type in ["order.place", "order.modify"] {
+        // Version 1, from before commands named a phase.
+        let old = golden(event_type, "{}");
+        assert!(matches!(
+            Envelope::decode(old.as_bytes()),
+            Err(DecodeError::UnsupportedVersion {
+                version: 1,
+                supported: 2,
+                ..
+            })
+        ));
+    }
+    for (event, json) in cases() {
+        if !matches!(event, Event::OrderPlace(_) | Event::OrderModify(_)) {
+            continue;
+        }
+        for field in [r#""session":1,"#, r#""occurrence":7,"#] {
+            let missing = json.replace(field, "");
+            assert!(matches!(
+                Envelope::decode(missing.as_bytes()),
+                Err(DecodeError::InvalidData { .. })
+            ));
+        }
+        for unknown in [r#""phase":"opening_auction""#, r#""phase":null"#] {
+            let start = json.find(r#""phase":""#).unwrap();
+            let end = start + json[start..].find(',').unwrap();
+            let wrong = format!("{}{unknown}{}", &json[..start], &json[end..]);
+            assert!(matches!(
+                Envelope::decode(wrong.as_bytes()),
+                Err(DecodeError::InvalidData { .. })
+            ));
+        }
     }
 }
 

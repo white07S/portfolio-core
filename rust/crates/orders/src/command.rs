@@ -1,6 +1,7 @@
 //! The three commands that act on an order, and what can come back from sending one.
 
 use contracts::{ClientOrderId, CommandId, OrderSide, RejectCode};
+use ids::PhaseId;
 use money::{Price, Quantity};
 
 /// Place a new order. `limit_price` is `None` for a market order.
@@ -12,6 +13,8 @@ pub struct PlaceOrder {
     pub side: OrderSide,
     pub quantity: Quantity,
     pub limit_price: Option<Price>,
+    /// The only phase and session occurrence the order is for.
+    pub phase: PhaseId,
     /// Unix epoch milliseconds (UTC) after which the command must not be sent.
     pub deadline_ms: i64,
 }
@@ -24,6 +27,8 @@ pub struct ModifyOrder {
     pub client_order_id: ClientOrderId,
     pub quantity: Option<Quantity>,
     pub limit_price: Option<Price>,
+    /// The order's own phase: a modify does not move it (see [`crate::Order::check_modify_phase`]).
+    pub phase: PhaseId,
     pub deadline_ms: i64,
 }
 
@@ -49,6 +54,7 @@ impl PlaceOrder {
         side: OrderSide,
         quantity: Quantity,
         limit_price: Option<Price>,
+        phase: PhaseId,
         deadline_ms: i64,
     ) -> Self {
         Self {
@@ -57,6 +63,7 @@ impl PlaceOrder {
             side,
             quantity,
             limit_price,
+            phase,
             deadline_ms,
         }
     }
@@ -68,6 +75,7 @@ impl ModifyOrder {
         client_order_id: ClientOrderId,
         quantity: Option<Quantity>,
         limit_price: Option<Price>,
+        phase: PhaseId,
         deadline_ms: i64,
     ) -> Result<Self, EmptyModify> {
         if quantity.is_none() && limit_price.is_none() {
@@ -78,6 +86,7 @@ impl ModifyOrder {
             client_order_id,
             quantity,
             limit_price,
+            phase,
             deadline_ms,
         })
     }

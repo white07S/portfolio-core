@@ -5,8 +5,8 @@ use ids::{InstrumentId, VenueId};
 use std::time::Duration;
 
 use timers::{
-    BarIntervals, BarScheduleId, Boundary, Calendar, CalendarError, Interval, Listing, SessionId,
-    SessionIntervals, Status,
+    BarIntervals, BarScheduleId, Boundary, Calendar, CalendarError, ExecutionPhase, Interval, Listing,
+    PhaseId, PhaseIntervals, SessionId, SessionIntervals, Status,
 };
 
 fn at(nanos: i64) -> Timestamp {
@@ -348,5 +348,151 @@ fn bar_schedules_are_unique_name_a_session_and_rebuild_the_calendar() {
         Err(CalendarError::UnknownSession {
             session: SessionId::new(2)
         })
+    );
+}
+
+fn phase(occurrence: u64, phase: ExecutionPhase) -> PhaseId {
+    PhaseId {
+        session: SessionId::new(1),
+        occurrence,
+        phase,
+    }
+}
+
+fn phase_intervals(id: PhaseId, execution: (i64, i64), entry: (i64, i64), cut_off: i64) -> PhaseIntervals {
+    PhaseIntervals {
+        id,
+        execution: span(execution.0, execution.1),
+        entry: span(entry.0, entry.1),
+        cut_off: at(cut_off),
+    }
+}
+
+/// Two days, each with continuous trading and then a closing auction.
+fn two_days() -> Vec<PhaseIntervals> {
+    use ExecutionPhase::{ClosingAuction, Continuous};
+    vec![
+        phase_intervals(phase(2, ClosingAuction), (80, 85), (75, 80), 78),
+        phase_intervals(phase(1, Continuous), (10, 30), (5, 30), 30),
+        phase_intervals(phase(1, ClosingAuction), (35, 40), (30, 35), 33),
+        phase_intervals(phase(2, Continuous), (50, 75), (45, 75), 75),
+    ]
+}
+
+fn phase_calendar() -> Calendar {
+    build(
+        vec![session(1, &[(10, 30), (50, 75)]), session(2, &[])],
+        vec![listing("XEXA", "AAA", 1), listing("XEXA", "BBB", 2)],
+    )
+    .unwrap()
+}
+
+#[test]
+fn entry_closes_at_the_cut_off_while_the_phase_still_executes() {
+    let calendar = phase_calendar().with_phases(two_days()).unwrap();
+    let auction = calendar.phase(phase(1, ExecutionPhase::ClosingAuction)).unwrap();
+    for (now, entry, execution) in [
+        (29, false, false),
+        (30, true, false),
+        (32, true, false),
+        (33, false, false),
+        (34, false, false),
+        (35, false, true),
+        (39, false, true),
+        (40, false, false),
+    ] {
+        assert_eq!(auction.admits_entry(at(now)), entry, "entry at {now}");
+        assert_eq!(auction.executes_at(at(now)), execution, "execution at {now}");
+    }
+    // A cut-off at the entry end: the end itself is excluded.
+    let continuous = calendar.phase(phase(1, ExecutionPhase::Continuous)).unwrap();
+    assert!(continuous.admits_entry(at(5)));
+    assert!(continuous.admits_entry(at(29)));
+    assert!(!continuous.admits_entry(at(30)));
+}
+
+#[test]
+fn no_other_phase_occurrence_or_stream_stands_in() {
+    let mut given = two_days();
+    given.retain(|p| p.id != phase(2, ExecutionPhase::ClosingAuction));
+    let calendar = phase_calendar().with_phases(given).unwrap();
+    let venue = VenueId::new("XEXA").unwrap();
+    let listed = InstrumentId::new("AAA").unwrap();
+    let elsewhere = InstrumentId::new("BBB").unwrap();
+    let first = phase(1, ExecutionPhase::ClosingAuction);
+    assert_eq!(calendar.phase_for(&venue, &listed, first), calendar.phase(first));
+    assert!(calendar.phase(first).is_some());
+    assert_eq!(calendar.phase_for(&venue, &elsewhere, first), None);
+    assert_eq!(calendar.phase(phase(2, ExecutionPhase::ClosingAuction)), None);
+    assert_eq!(calendar.phase(phase(3, ExecutionPhase::Continuous)), None);
+    assert_eq!(phase_calendar().phase(first), None);
+}
+
+#[test]
+fn phases_rebuild_the_calendar() {
+    let calendar = phase_calendar().with_phases(two_days()).unwrap();
+    let recorded = calendar.phases().iter().map(|p| p.intervals()).collect();
+    assert_eq!(phase_calendar().with_phases(recorded), Ok(calendar.clone()));
+    assert_ne!(calendar, phase_calendar());
+}
+
+#[test]
+fn phases_are_refused_at_each_boundary() {
+    use ExecutionPhase::{ClosingAuction, Continuous};
+    let id = phase(1, ClosingAuction);
+    let refused = |given: &[PhaseIntervals]| phase_calendar().with_phases(given.to_vec()).unwrap_err();
+    let one = |execution, entry, cut_off| refused(&[phase_intervals(id, execution, entry, cut_off)]);
+    assert_eq!(
+        one((35, 35), (30, 35), 33),
+        CalendarError::EmptyPhaseInterval { id }
+    );
+    assert_eq!(
+        one((35, 40), (30, 30), 30),
+        CalendarError::EmptyPhaseInterval { id }
+    );
+    assert_eq!(
+        one((35, 101), (30, 35), 33),
+        CalendarError::PhaseOutsideCoverage { id }
+    );
+    assert_eq!(
+        one((35, 40), (-1, 35), 33),
+        CalendarError::PhaseOutsideCoverage { id }
+    );
+    assert_eq!(
+        one((35, 40), (36, 39), 37),
+        CalendarError::EntryAfterExecution { id }
+    );
+    assert_eq!(
+        one((35, 40), (30, 41), 33),
+        CalendarError::EntryAfterExecution { id }
+    );
+    assert_eq!(
+        one((35, 40), (30, 35), 30),
+        CalendarError::CutOffOutsideEntry { id }
+    );
+    assert_eq!(
+        one((35, 40), (30, 35), 36),
+        CalendarError::CutOffOutsideEntry { id }
+    );
+
+    let good = phase_intervals(id, (35, 40), (30, 35), 33);
+    assert_eq!(refused(&[good, good]), CalendarError::DuplicatePhase { id });
+    let next = phase(2, ClosingAuction);
+    let overlapping = phase_intervals(next, (39, 45), (30, 39), 33);
+    assert_eq!(
+        refused(&[overlapping, good]),
+        CalendarError::UnorderedPhase { id: next }
+    );
+
+    let continuous = phase(1, Continuous);
+    assert_eq!(
+        refused(&[phase_intervals(continuous, (35, 40), (30, 35), 33)]),
+        CalendarError::ContinuousOutsideSession { id: continuous }
+    );
+    let session = SessionId::new(9);
+    let unknown = PhaseId { session, ..id };
+    assert_eq!(
+        refused(&[phase_intervals(unknown, (35, 40), (30, 35), 33)]),
+        CalendarError::UnknownSession { session }
     );
 }

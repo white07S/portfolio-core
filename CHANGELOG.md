@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Execution phases. Every order now names one session occurrence and phase, `Continuous` or
+  `ClosingAuction`, and `Calendar::with_phases` in `timers` takes each phase's execution and
+  order-entry intervals and submission cut-off. `Order::phase` keeps it and
+  `Order::check_modify_phase` refuses a modify that would change it. New: `ids::ExecutionPhase`
+  and `ids::PhaseId`; `timers::PhaseIntervals` and `PhaseRecord`. **Migration:**
+  `PlaceOrder::new` and `ModifyOrder::new` take a `PhaseId` before the deadline. `order.place`
+  and `order.modify` are now version 2, with required `phase`, `session` and `occurrence`;
+  version 1 records are refused, not read as continuous. `SessionId` moved to `ids` and is still
+  re-exported by `timers`. `CalendarError` has seven new variants and the message of
+  `UnknownSession` changed.
 - `node-runtime`: `Bridge` admits transport deliveries through the inbox receipt. A duplicate is
   acknowledged with its original turn, a conflict stops the runner and is parked, and a poison
   input is parked and committed as a fault that halts the node. `node`: new

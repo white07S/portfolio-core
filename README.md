@@ -34,7 +34,8 @@ The node is being built. What you can use today are its first building blocks:
   ([API and examples](rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
   commands and execution events;
-- `orders`: typed order commands and a deterministic order lifecycle with no I/O;
+- `orders`: typed order commands, each naming its execution phase and session occurrence, and a
+  deterministic order lifecycle with no I/O;
   `ExecutionLedger::copy_from` copies or restores retained executions and recorded time into
   reserved storage without allocating. Construct both ledgers with the same capacity and
   retention horizon; journal replay uses the separate, allocating `restore` method;
@@ -243,7 +244,12 @@ or suspended, held at once. Its memory is reserved there. There is no default. A
 calendar is data you pass to `Calendar::new`: a version, the coverage, the session intervals in
 UTC and the instrument listings ([rules](rust/crates/timers/README.md#calendars)). Expected
 bars, if you need them, are added with `Calendar::with_bars`
-([rules](rust/crates/timers/README.md#expected-bars)).
+([rules](rust/crates/timers/README.md#expected-bars)). Execution phases are added with
+`Calendar::with_phases`; there is no default and a phase you do not give is unavailable
+([fields and rules](rust/crates/timers/README.md#execution-phases)).
+
+**orders** takes no settings of its own for phases: every place and modify command names a
+`PhaseId` (required; for example session 1, occurrence 20, `Continuous`).
 
 **journal** takes required `Limits::new(max_outputs, manifest_bytes, snapshot_bytes)`. Output
 capacity may be zero; both byte limits must be positive. Limits cover complete encoded documents;

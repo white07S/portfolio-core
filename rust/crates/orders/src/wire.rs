@@ -7,6 +7,7 @@ use contracts::{
     ClientOrderId, Event, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified,
     OrderModify, OrderPlace, OrderRejected,
 };
+use ids::{ExecutionPhase, PhaseId, SessionId};
 use instruments::{InstrumentError, InstrumentSpec};
 use money::{Price, Quantity};
 use rust_decimal::Decimal;
@@ -57,6 +58,14 @@ fn opt_price(
     text.map(|t| price(field, t, spec)).transpose()
 }
 
+fn phase_id(phase: ExecutionPhase, session: u64, occurrence: u64) -> PhaseId {
+    PhaseId {
+        session: SessionId::new(session),
+        occurrence,
+        phase,
+    }
+}
+
 impl Command {
     #[allow(
         clippy::wildcard_enum_match_arm,
@@ -71,6 +80,7 @@ impl Command {
                 e.side,
                 quantity("quantity", &e.quantity, spec)?,
                 opt_price("limit_price", e.limit_price.as_ref(), spec)?,
+                phase_id(e.phase, e.session, e.occurrence),
                 e.deadline_ms,
             ))),
             Event::OrderModify(e) => Ok(Self::Modify(ModifyOrder::new(
@@ -81,6 +91,7 @@ impl Command {
                     .map(|t| quantity("quantity", t, spec))
                     .transpose()?,
                 opt_price("limit_price", e.limit_price.as_ref(), spec)?,
+                phase_id(e.phase, e.session, e.occurrence),
                 e.deadline_ms,
             )?)),
             Event::OrderCancel(e) => Ok(Self::Cancel(CancelOrder::new(
@@ -102,6 +113,9 @@ impl Command {
                 side: c.side,
                 quantity: c.quantity.to_decimal().to_string(),
                 limit_price: c.limit_price.map(|p| p.to_decimal().to_string()),
+                phase: c.phase.phase,
+                session: c.phase.session.get(),
+                occurrence: c.phase.occurrence,
                 deadline_ms: c.deadline_ms,
             }),
             Self::Modify(c) => Event::OrderModify(OrderModify {
@@ -109,6 +123,9 @@ impl Command {
                 client_order_id: c.client_order_id,
                 quantity: c.quantity.map(|q| q.to_decimal().to_string()),
                 limit_price: c.limit_price.map(|p| p.to_decimal().to_string()),
+                phase: c.phase.phase,
+                session: c.phase.session.get(),
+                occurrence: c.phase.occurrence,
                 deadline_ms: c.deadline_ms,
             }),
             Self::Cancel(c) => Event::OrderCancel(OrderCancel {

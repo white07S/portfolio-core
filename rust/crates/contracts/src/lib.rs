@@ -47,5 +47,5 @@ pub use events::{
 };
 /// The order ids, from the `ids` crate: [`ClientOrderId::new`] and the others refuse with
 /// [`InvalidId`].
-pub use ids::{ClientOrderId, CommandId, ExecutionId, InvalidId};
+pub use ids::{ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InvalidId};
 pub use name::{EventId, InvalidName, Source, Subject};
