@@ -9,8 +9,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `orders`: the execution ledger hashes with a fixed seed, so one build does the same work for
   the same executions on every run, and `copy_from` copies the table without hashing any key.
   Execution ids can now be chosen to collide; a lookup then compares at most the ledger's
-  capacity in keys. The three whole-turn instruction ceilings are now the measured count plus
-  5%. No migration: behaviour and API are unchanged.
+  capacity in keys. A new instruction ceiling bounds the cost of a full ledger of 32 colliding
+  ids. The three whole-turn instruction ceilings are now the measured count plus 5%. No migration: behaviour and API are unchanged.
 
 - Decision-turn checks now cover whole turns: zero allocations for applied and failed turns,
   instruction ceilings for an applied turn, a rolled-back turn and, separately, the state copy,

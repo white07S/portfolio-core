@@ -96,6 +96,10 @@ the applied turn, the rolled-back turn and, separately, one copy of the same sta
 63 ledger entries and lots and 64 armed timers. A turn copies the state once, a failed turn twice.
 The counts are for these test engines and sizes, not for your engines.
 
+`rust/benches/collisions.rs` counts the execution ledger's worst case: 32 entries whose ids all
+collide, one lookup that finds, one that does not, and a recording that drops an aged entry. Its
+ids are the ones the ledger's unit test uses.
+
 `turn.rs` is compiled into the benchmarks and tests, not into the `decision-checks` library.
 Generic functions are compiled in the crate that calls them, so a new caller in the library can
 change what is inlined into its other workloads and move their counts. Put a new family of

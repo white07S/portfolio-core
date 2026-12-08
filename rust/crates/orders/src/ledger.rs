@@ -212,8 +212,10 @@ impl NewExecution<'_> {
 /// The hash seed is fixed, so whoever chooses execution ids can choose ones that collide. The
 /// ledger never holds more than `capacity` entries, and an entry leaves once it is older than
 /// the horizon. A lookup or a recording therefore compares at most `capacity` keys however the
-/// ids were chosen, and [`Self::copy_from`] hashes and compares none. Choose a capacity whose
-/// worst case you can afford.
+/// ids were chosen, and [`Self::copy_from`] hashes and compares none. What that costs is bounded
+/// by an instruction ceiling in this repository (`rust/benches/collisions.rs`): a full ledger of
+/// 32 colliding ids, one lookup that finds, one that does not, and a recording that drops an aged
+/// entry. Choose a capacity whose worst case you can afford.
 #[derive(Debug)]
 pub struct ExecutionLedger {
     capacity: NonZeroUsize,
@@ -391,12 +393,14 @@ impl ExecutionLedger {
 }
 
 #[cfg(test)]
+#[path = "../tests/collisions/mod.rs"]
+mod collisions;
+
+#[cfg(test)]
 mod tests {
     use std::hash::BuildHasher;
 
-    use money::{Price, Quantity};
-    use rust_decimal::Decimal;
-
+    use super::collisions::{CAPACITY, colliding_ids, execution};
     use super::*;
 
     #[test]
@@ -406,37 +410,6 @@ mod tests {
         copy::<Key>();
         assert_eq!(size_of::<Scope>(), 66);
         assert_eq!(size_of::<Key>(), 131);
-    }
-
-    const CAPACITY: usize = 32;
-
-    fn execution(id: ExecutionId, executed_at: Timestamp) -> Execution {
-        Execution {
-            scope: Scope::new("example-venue", "ACC-0001").unwrap(),
-            instrument: InstrumentId::new("EXAMPLE").unwrap(),
-            client_order_id: ClientOrderId::new("order-1").unwrap(),
-            side: OrderSide::Buy,
-            fill: Fill {
-                execution_id: id,
-                quantity: Quantity::from_decimal(Decimal::ONE).unwrap(),
-                price: Price::from_decimal(Decimal::ONE).unwrap(),
-                executed_at,
-            },
-            currency: Currency::new("USD", 2).unwrap(),
-        }
-    }
-
-    /// Ids whose keys start at the same slot of `ledger`'s table and carry the same tag there:
-    /// the low bits and the top seven bits of the hash are zero.
-    fn colliding_ids(ledger: &ExecutionLedger, count: usize) -> Vec<ExecutionId> {
-        let scope = execution(ExecutionId::new("any").unwrap(), at(0)).scope;
-        // More slots than the table of a ledger this size has.
-        let mask = (CAPACITY * 8 - 1) as u64 | (0x7f << 57);
-        (0_u64..)
-            .map(|n| ExecutionId::new(format!("exec-{n}")).unwrap())
-            .filter(|id| ledger.entries.hasher().hash_one((scope, *id)) & mask == 0)
-            .take(count)
-            .collect()
     }
 
     fn at(seconds: i64) -> Timestamp {
@@ -451,10 +424,10 @@ mod tests {
     }
 
     #[test]
-    fn colliding_ids_cost_no_more_than_the_capacity_and_the_horizon_allow() {
+    fn a_full_ledger_of_colliding_ids_behaves_as_any_other() {
         let new = || ExecutionLedger::new(CAPACITY, Duration::from_secs(10)).unwrap();
         let (mut ledger, mut copy) = (new(), new());
-        let ids = colliding_ids(&ledger, 2 * CAPACITY + 1);
+        let ids = colliding_ids(2 * CAPACITY + 1);
         let table = ledger.entries.capacity();
         // Fill, age everything out and fill again, so dropped slots are reused too.
         for (round, ids) in ids.chunks_exact(CAPACITY).enumerate() {
@@ -478,16 +451,14 @@ mod tests {
         assert_eq!(ledger.entries.capacity(), table, "the table never grew");
     }
 
+    /// `colliding_ids` hashes with this seed, so this also keeps its ids colliding.
     #[test]
     fn every_ledger_hashes_a_key_the_same_way() {
-        let new = || ExecutionLedger::new(1, Duration::from_secs(1)).unwrap();
-        let key = (
-            execution(ExecutionId::new("exec-1").unwrap(), at(0)).scope,
-            ExecutionId::new("exec-1").unwrap(),
-        );
+        let ledger = ExecutionLedger::new(1, Duration::from_secs(1)).unwrap();
+        let key = (super::collisions::scope(), ExecutionId::new("exec-1").unwrap());
         assert_eq!(
-            new().entries.hasher().hash_one(key),
-            new().entries.hasher().hash_one(key)
+            ledger.entries.hasher().hash_one(key),
+            BuildHasherDefault::<DefaultHasher>::default().hash_one(key)
         );
     }
 }
