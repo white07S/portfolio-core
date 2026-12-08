@@ -14,6 +14,7 @@ rust_decimal.workspace = true
 
 [dev-dependencies]
 allocation-counter = "=0.8.1"
+bus = { path = "../crates/bus" }
 gungraun = "=0.20.1"
 semver = "=1.0.28"
 

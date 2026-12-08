@@ -107,6 +107,34 @@ mod tests {
     }
 
     #[test]
+    fn bus_operations_do_not_allocate_after_construction() {
+        let mut builder = bus::SubscriptionsBuilder::<1>::new();
+        for place in [0, 1] {
+            builder
+                .subscribe(0, bus::Subscriber::new(place).unwrap())
+                .unwrap();
+        }
+        let subscriptions = builder.freeze();
+        let mut queue = bus::Queue::new(64).unwrap();
+        assert_no_allocations(|| {
+            for _ in 0..1000 {
+                // Fill to overflow, deliver everything, then leave some behind for `clear`.
+                while queue.push(black_box([0_u8; 512])).is_ok() {}
+                while let Some(delivery) = queue.pop() {
+                    black_box(delivery);
+                    for subscriber in subscriptions.subscribers(0).unwrap() {
+                        black_box(subscriber);
+                    }
+                }
+                black_box(queue.push([0; 512])).unwrap_err();
+                queue.clear();
+                queue.push([0; 512]).unwrap();
+                queue.clear();
+            }
+        });
+    }
+
+    #[test]
     #[should_panic(expected = "decision operation allocated")]
     fn allocation_guard_detects_even_a_freed_allocation() {
         assert_no_allocations(|| drop(black_box(vec![black_box(1_u8); 32])));

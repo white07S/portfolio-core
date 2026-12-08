@@ -12,6 +12,8 @@ The node is being built. What you can use today are its first building blocks:
   ([API and examples](rust/crates/instruments/README.md));
 - `clock`: nanosecond UTC timestamps and real or simulated clocks without an async runtime
   ([API and examples](rust/crates/clock/README.md));
+- `bus`: a fixed-capacity message queue and frozen subscription sets
+  ([API and examples](rust/crates/bus/README.md));
 - `session`: a FIX-style session (logon, heartbeats, sequence and sending-time checks, logout)
   as a pure state machine;
 - `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
@@ -209,6 +211,10 @@ route-construction examples. The type does not itself enforce the application's 
 | heartbeat interval | set in `session`, not here | see the `session` table | the initiator's `heartbeat`; the acceptor takes the peer's Logon interval if within `heartbeats`; a silent peer is declared dead after 2.4 intervals |
 
 The socket path, the `session` configuration and the application's codec go in an `Endpoint`.
+
+**bus** takes its capacity, the number of messages one turn may append, through
+`Queue::new(capacity)` (required, at least 1; refused if its memory cannot be reserved). Message
+tags and subscribers are registered at start-up and then frozen.
 
 **money** has no settings: the program supplies its currencies (`Currency::new(code, scale)`:
 1 to 8 upper-case ASCII letters or digits, scale at most 18).

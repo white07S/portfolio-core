@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `bus` (new): `Queue`, a first-in, first-out message queue whose capacity bounds what one turn
+  appends and that allocates nothing after construction, and subscription sets that are built at
+  start-up and then frozen, delivering in one fixed order. No migration: nothing used it before.
 - CI checks decision-path crate dependencies, locks and sleeps, zero-allocation primitive
   operations, existing size pins, and instruction counts against committed baselines.
   Contributor recipes document local checks and deliberate baseline updates; wall-clock
