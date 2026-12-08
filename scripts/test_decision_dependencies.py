@@ -3,12 +3,12 @@
 import json
 import unittest
 
-from check_decision_dependencies import pure_members, unique_object
+from check_decision_dependencies import check_direction, pure_members, unique_object
 
 
 class CoverageTests(unittest.TestCase):
     def setUp(self):
-        self.policy = {"pure": ["domain"], "adapters": ["transport"], "tooling": []}
+        self.policy = {"pure": ["domain"], "adapters": ["transport"], "tooling": [], "dependents": {}}
         self.metadata = {
             "workspace_members": ["domain-id", "transport-id"],
             "packages": [
@@ -41,6 +41,22 @@ class CoverageTests(unittest.TestCase):
                        dict(self.policy, pure=[False]), []]:
             with self.subTest(policy=policy), self.assertRaises(ValueError):
                 pure_members(policy, self.metadata)
+
+    def test_only_listed_crates_may_depend_on_a_restricted_one(self):
+        policy = {"pure": ["bus", "node", "engine"], "dependents": {"bus": ["node"]}}
+
+        def member(name, kind=None):
+            return {"name": name, "dependencies": [{"name": "bus", "kind": kind}]}
+
+        check_direction(policy, [member("node"), member("engine", "dev")])
+        for kind in [None, "build"]:
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "engine must not depend on bus"):
+                check_direction(policy, [member("engine", kind)])
+
+    def test_direction_rules_fail_closed(self):
+        for rules in [[], {"removed": []}, {"domain": ["transport"]}, {"domain": "domain"}]:
+            with self.subTest(rules=rules), self.assertRaises(ValueError):
+                check_direction(dict(self.policy, dependents=rules), [])
 
     def test_duplicate_json_keys_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "duplicate policy key"):

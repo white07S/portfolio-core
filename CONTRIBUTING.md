@@ -76,12 +76,25 @@ current pure crates and their reviewed dependencies. New direct or transitive de
 including an edge into an adapter, fail until reviewed. Normal and build dependencies count;
 dev-dependencies do not. This checks crate boundaries, not standard-library I/O inside functions.
 
+The policy's `dependents` entry fixes the direction between pure crates: for each crate it names,
+only the listed pure crates may depend on it. Only `node` may use `bus`, and no pure crate may use
+`node` or `inbox`. The script reads these direct edges from Cargo's metadata; dev-dependencies do
+not count.
+
 The development-only `decision-checks` package in `rust/benches` shares workloads between the
 allocation tests and benchmarks. `allocation-counter` measures the current thread's total
 allocations, including those freed during the closure. A negative test proves that the helper
 rejects an allocation. The fixed-point and seven ID operations run 1,000 times each. ID and
 market-data size pins reuse the existing tests in their owning crates; the memory layout is
-not a wire format. These tests cover primitives, not a complete turn or replay.
+not a wire format.
+
+Whole turns run through the test engines in `rust/crates/node/tests/engines`, which book fills
+into bounded partitions. `rust/benches/src/turn.rs` measures an applied turn, a turn rolled back
+after booking, and a full book, ledger, output list, controls partition and a failed timer turn.
+Replay and the commit runner are checked in the `node-runtime` tests. The instruction counts cover
+the applied turn, the rolled-back turn and, separately, one copy of the same state, which holds
+63 ledger entries and lots and 64 armed timers. A turn copies the state once, a failed turn twice.
+The counts are for these test engines and sizes, not for your engines.
 
 ### Updating the instruction baseline
 
@@ -128,6 +141,7 @@ never commit a probe or raise a ceiling merely to pass it.
 |---|---|---|
 | Workspace coverage | Remove `ids` from the policy | `unclassified=['ids']` |
 | Dependency boundary | Add `tokio` as a normal dependency of `ids` | cargo-deny rejects `contracts → ids → tokio` as not allowed |
+| Dependency direction | Add `inbox` as a normal dependency of `timers` | `timers must not depend on inbox` |
 | Locks | Return `std::sync::Mutex<()>` from a public function in `money` | clippy reports a disallowed type |
 | Sleeps | Call `std::thread::sleep(Duration::ZERO)` in `money` | clippy reports a disallowed method |
 | Allocations | Allocate and drop a black-boxed 32-byte vector in the arithmetic workload | 1,000 total allocations, zero retained; the zero-allocation test fails |

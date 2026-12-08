@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Decision-turn checks now cover whole turns: zero allocations for applied and failed turns,
+  instruction ceilings for an applied turn, a rolled-back turn and, separately, the state copy,
+  and dependency direction rules between pure crates. **Migration:**
+  `rust/dependency-policy.json` needs a `dependents` object, which may be empty.
+
 - `node-runtime`: lifecycle. `restore` rebuilds a node from its journal, from the latest
   snapshot or genesis. A `Runner` always commits `Start` first, admits nothing while the clock
   is behind the last turn, reports `sending_blocked` while a gap or a turn is unresolved, stores

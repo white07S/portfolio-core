@@ -8,3 +8,6 @@ pub(crate) const RUNNER_IMAGE: &str = "ubuntu-24.04 (20261129.29.1)";
 pub(crate) const FIXED_ARITHMETIC: u64 = 436; // measured: 415
 pub(crate) const ID_CONSTRUCTION: u64 = 4093; // measured: 3898
 pub(crate) const ID_COMPARISON: u64 = 9936; // measured: 9462
+pub(crate) const TURN_APPLIED: u64 = 1_000_000_000;
+pub(crate) const TURN_FAILED: u64 = 1_000_000_000;
+pub(crate) const STATE_COPY: u64 = 1_000_000_000;

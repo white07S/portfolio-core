@@ -16,5 +16,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "{iterations} workload iterations: {} ns (informational, never gated)",
         start.elapsed().as_nanos()
     );
+    let mut turns = decision_checks::turn::Turns::new();
+    for (name, work) in [
+        (
+            "applied turns",
+            (|turns| {
+                black_box(turns.applied());
+            }) as fn(&mut decision_checks::turn::Turns),
+        ),
+        ("failed turns", |turns| {
+            black_box(turns.failed());
+        }),
+        ("state copies", decision_checks::turn::Turns::copy_state),
+    ] {
+        let start = Instant::now();
+        for _ in 0..iterations {
+            work(black_box(&mut turns));
+        }
+        println!(
+            "{iterations} {name}: {} ns (informational, never gated)",
+            start.elapsed().as_nanos()
+        );
+    }
     Ok(())
 }
