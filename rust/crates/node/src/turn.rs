@@ -249,7 +249,8 @@ struct Turn<N: Chain> {
 #[must_use = "a candidate that is not committed is discarded"]
 pub struct Candidate<'a, N: Chain + Partitions> {
     node: &'a mut Node<N>,
-    turn: TurnId,
+    /// A copy, so that what is recorded is what was stepped.
+    received: ReceivedInput,
     fault: Option<TurnError>,
 }
 
@@ -257,7 +258,13 @@ impl<N: Chain + Partitions> Candidate<'_, N> {
     /// The turn this candidate is of.
     #[must_use]
     pub fn turn(&self) -> TurnId {
-        self.turn
+        self.received.turn
+    }
+
+    /// The input this candidate was stepped with.
+    #[must_use]
+    pub fn received(&self) -> &ReceivedInput {
+        &self.received
     }
 
     /// In journal order.
@@ -378,7 +385,7 @@ impl<N: Chain + Partitions> Node<N> {
             .with_working(|state| state.kernel().get_mut().position = end);
         Candidate {
             node: self,
-            turn: received.turn,
+            received: received.clone(),
             fault,
         }
     }

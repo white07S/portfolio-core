@@ -81,9 +81,9 @@ pub type DurableTurn<C> = Turn<InputData, OutputData<C>>;
 /// A turn that could not be made into records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RecordError {
-    #[error("the candidate is not the turn of this input")]
-    OtherTurn,
-    #[error("cannot reserve the output records")]
+    #[error("the last turn was not given back")]
+    NotRecycled,
+    #[error("no room reserved for the output records")]
     Capacity,
     #[error(transparent)]
     Journal(#[from] journal::Invalid),
@@ -95,7 +95,8 @@ pub struct Recorder<N: Durable> {
     stream: StreamId,
     manifest: ManifestId,
     output_source: SourceTag,
-    spare: Vec<Record<OutputData<N::CommandData>>>,
+    /// Absent while a recorded turn holds it.
+    spare: Option<Vec<Record<OutputData<N::CommandData>>>>,
 }
 
 impl<N: Durable> Recorder<N> {
@@ -115,20 +116,18 @@ impl<N: Durable> Recorder<N> {
             stream,
             manifest,
             output_source,
-            spare,
+            spare: Some(spare),
         })
     }
 
-    /// The journal turn of `candidate`, which `received` produced. Give it back with
-    /// [`Self::recycle`] once it is stored: until then another call allocates.
+    /// The journal turn of `candidate` and the input it was stepped with. It holds the
+    /// recorder's storage: give it back with [`Self::recycle`] once it is stored. Does not
+    /// allocate if [`Durable::command_data`] does not, and a refusal keeps the storage.
     pub fn record(
         &mut self,
-        received: &ReceivedInput,
         candidate: &Candidate<'_, N>,
     ) -> Result<DurableTurn<N::CommandData>, RecordError> {
-        if candidate.turn() != received.turn {
-            return Err(RecordError::OtherTurn);
-        }
+        let received = candidate.received();
         let input = Record::input(
             self.stream,
             received.turn.seq(),
@@ -137,7 +136,16 @@ impl<N: Durable> Recorder<N> {
             received.source_key,
             InputData(received.input.clone()),
         )?;
-        let mut outputs = std::mem::take(&mut self.spare);
+        // With the last position known to fit, nothing below fails once the storage is taken.
+        let count = candidate.outputs().len();
+        input
+            .seq()
+            .checked_add(u64::try_from(count).map_err(|_| RecordError::Capacity)?)?;
+        let spare = self.spare.as_ref().ok_or(RecordError::NotRecycled)?;
+        if count > spare.capacity() {
+            return Err(RecordError::Capacity);
+        }
+        let mut outputs = self.spare.take().ok_or(RecordError::NotRecycled)?;
         outputs.clear();
         for envelope in candidate.outputs() {
             let data = match envelope.output() {
@@ -153,7 +161,7 @@ impl<N: Durable> Recorder<N> {
     }
 
     pub fn recycle(&mut self, turn: DurableTurn<N::CommandData>) {
-        self.spare = turn.into_outputs();
+        self.spare = Some(turn.into_outputs());
     }
 }
 

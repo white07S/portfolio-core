@@ -201,8 +201,9 @@ stores nothing itself. Implement `Persist` for every partition and `Durable` for
 - `Persist` saves a partition as plain serde data and restores it, checking its own rules and
   capacities. `Durable::command_data` is the record of a command. There is no way back from a
   record to a command or a proof: replay runs your engines again and compares records.
-- `Recorder::record(&received, &candidate)` makes the `journal::Turn` of a candidate. Encode it
-  with `journal::Codec`, append it, then `recycle` it to reuse its storage.
+- `Recorder::record(&candidate)` makes the `journal::Turn` of a candidate and the input it was
+  stepped with. Encode it with `journal::Codec`, append it, then `recycle` it: the recorder
+  holds storage for one turn and refuses another until it has it back.
 - `decode_turn` reads a stored turn and `received_input` gives the input to replay, with its
   recorded time and identity.
 - `Node::snapshot` writes the committed state, at its committed position, into data reserved once

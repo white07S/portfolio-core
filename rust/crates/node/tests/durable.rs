@@ -35,9 +35,9 @@ use node::{
     Engines, Event, ExecutionEmitter, ExecutionViews, Fact, HoldChange, HoldRequest, Input, InputData,
     LifecycleInput, MarketData, Node, NodeConfig, NodeData, Notice, OperatorCommand, OperatorInput,
     OrderChange, OutputData, Persist, PortfolioChange, PrincipalTag, Reason, ReceivedInput,
-    ReconciliationResult, ReconciliationRow, Recorder, RestoreError, Restriction, RiskEmitter, RiskViews,
-    Scope, Severity, StateConfig, StateRefused, StrategyEmitter, StrategyTag, StrategyViews, Subscriptions,
-    Tag, TimerData, TradingState, TurnError, VenueFact, Verdict, decode_snapshot, decode_turn,
+    ReconciliationResult, ReconciliationRow, RecordError, Recorder, RestoreError, Restriction, RiskEmitter,
+    RiskViews, Scope, Severity, StateConfig, StateRefused, StrategyEmitter, StrategyTag, StrategyViews,
+    Subscriptions, Tag, TimerData, TradingState, TurnError, VenueFact, Verdict, decode_snapshot, decode_turn,
     received_input,
 };
 use orders::{CommandOutcome, Execution, Fill, OrderEvent, RejectCode, Status};
@@ -581,7 +581,7 @@ fn a_recorded_turn_replays_to_the_same_records_without_allocating() {
     let mut len = 0;
     let allocated = allocation_counter::measure(|| {
         let candidate = live.step(&input, &mut Trading);
-        let turn = recorder.record(&input, &candidate).unwrap();
+        let turn = recorder.record(&candidate).unwrap();
         len = codec.encode_turn(&turn, &mut bytes).unwrap();
         recorder.recycle(turn);
         candidate.commit();
@@ -600,11 +600,40 @@ fn a_recorded_turn_replays_to_the_same_records_without_allocating() {
     assert_eq!(replayed, input);
     let mut replay = node();
     let candidate = replay.step(&replayed, &mut Trading);
-    assert_eq!(recorder.record(&replayed, &candidate).unwrap(), stored);
-    assert_eq!(
-        recorder.record(&received(9, Input::Market(bar())), &candidate),
-        Err(node::RecordError::OtherTurn)
-    );
+    assert_eq!(recorder.record(&candidate).unwrap(), stored);
+}
+
+#[test]
+fn a_refused_record_keeps_the_storage_and_allocates_nothing() {
+    let mut live = node();
+    let mut recorder = Recorder::try_new(&live, STREAM, MANIFEST, SourceTag::new(0)).unwrap();
+    let input = received(1, Input::Market(bar()));
+    let candidate = live.step(&input, &mut Trading);
+    let held = recorder.record(&candidate).unwrap();
+    let mut refused = None;
+    let allocated = allocation_counter::measure(|| refused = recorder.record(&candidate).err());
+    assert_eq!(refused, Some(RecordError::NotRecycled));
+    assert_eq!(allocated.count_total, 0);
+    recorder.recycle(held);
+    drop(candidate);
+
+    // There is no position left for the outputs of this turn.
+    let last = ReceivedInput {
+        turn: TurnId::new(RecordSeq::MAX).unwrap(),
+        ..input.clone()
+    };
+    let candidate = live.step(&last, &mut Trading);
+    let allocated = allocation_counter::measure(|| refused = recorder.record(&candidate).err());
+    assert!(matches!(refused, Some(RecordError::Journal(_))));
+    assert_eq!(allocated.count_total, 0);
+    drop(candidate);
+
+    let candidate = live.step(&input, &mut Trading);
+    let allocated = allocation_counter::measure(|| {
+        let turn = recorder.record(&candidate).unwrap();
+        recorder.recycle(turn);
+    });
+    assert_eq!(allocated.count_total, 0);
 }
 
 #[test]
@@ -613,7 +642,7 @@ fn only_the_canonical_document_is_accepted() {
     let codec = codec();
     let mut recorder = Recorder::try_new(&live, STREAM, MANIFEST, SourceTag::new(0)).unwrap();
     let input = received(1, Input::Lifecycle(LifecycleInput::Start));
-    let turn = recorder.record(&input, &live.step(&input, &mut Trading)).unwrap();
+    let turn = recorder.record(&live.step(&input, &mut Trading)).unwrap();
     let mut bytes = vec![0; codec.limits().turn_bytes()];
     let len = codec.encode_turn(&turn, &mut bytes).unwrap();
     let text = String::from_utf8(bytes[..len].to_vec()).unwrap();
