@@ -73,7 +73,7 @@ setting does not add to that.
 | is new | holds it for the append, and after the commit acknowledges `Recorded` with the turn, applied or not |
 | was recorded before, with the same bytes | installs nothing and acknowledges `Recorded` with the original turn |
 | reuses an identity with other bytes | lets the runner stop with `Stop::ReceiptConflict`, parks it and does not acknowledge it |
-| cannot be decoded, is a timer or lifecycle input, or reached `max_deliveries` failures | parks it, commits `LifecycleInput::InputFault`, resolves the obligation, acknowledges `Parked` |
+| cannot be decoded, is a timer or lifecycle input, or reached `max_deliveries` failures with no receipt under its identity | parks it, commits `LifecycleInput::InputFault`, resolves the obligation, acknowledges `Parked` |
 | was parked and resolved before | acknowledges `Parked` |
 
 An `InputFault` turn asks controls for a node-wide halt with `Reason::Fault`
@@ -89,8 +89,11 @@ after a restart.
 
 `BridgeError::Store` and `BridgeError::Acknowledge` change no committed state. After the first,
 back off and call again. After the second, the transport delivers again and the bridge
-acknowledges then. The bridge allocates nothing itself; your ports may, and `unresolved` returns
-owned bytes.
+acknowledges then.
+
+The bridge's own steps, from an admitted delivery to the input of the node's turn and from the
+turn's result to the receipt and acknowledgement, allocate nothing, while store calls are outside
+the turn and may allocate, as the `journal-postgres` store does for each delivery.
 
 ## Lifecycle
 

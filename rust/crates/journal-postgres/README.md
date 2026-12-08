@@ -39,7 +39,8 @@ the existing external identity still returns the original turn.
 
 A `node-runtime` runner appends through the `Journal` port instead. For it, this type implements
 `inbox::InboxStore`: `hold` keeps one original delivery, and `Journal::append` records its
-receipt with the turn whose input carries the returned source key. It also parks inputs in
+receipt with the turn whose input carries the returned source key. `received` says whether an
+identity already has a receipt. It also parks inputs in
 `inbox_poison` (`inbox::PoisonHandler`), where `alert` only marks a row's obligation resolved.
 
 ```rust,no_run

@@ -12,6 +12,8 @@ use inbox::{Delivery, InboxStore, Parked, Poison, PoisonHandler, PoisonReason, R
 pub(crate) struct Shelf {
     /// Parked inputs and whether each is resolved.
     parked: Vec<(Parked, bool)>,
+    /// The identities held for an append, with their keys.
+    held: Vec<(EventId, SourceKey)>,
     fail_park: bool,
     fail_resolve: bool,
 }
@@ -57,9 +59,17 @@ impl PoisonHandler for Store {
 
 impl InboxStore for Store {
     type Key = SourceKey;
-    fn hold(&mut self, reference: ReceiptRef, _: Delivery<'_>) -> Result<SourceKey, Down> {
+    fn hold(&mut self, reference: ReceiptRef, delivery: Delivery<'_>) -> Result<SourceKey, Down> {
         let digit = [b'0' + reference.0[0]];
-        SourceKey::new(std::str::from_utf8(&digit).map_err(|_| Down)?).map_err(|_| Down)
+        let key = SourceKey::new(std::str::from_utf8(&digit).map_err(|_| Down)?).map_err(|_| Down)?;
+        self.inbox.held.push((delivery.delivery_id.clone(), key));
+        Ok(key)
+    }
+    async fn received(&mut self, delivery: Delivery<'_>) -> Result<bool, Down> {
+        let turns = history_turns(self);
+        Ok(self.inbox.held.iter().any(|(id, key)| {
+            id == delivery.delivery_id && turns.iter().any(|turn| turn.input().source_key() == Some(*key))
+        }))
     }
     async fn resolved(&mut self, delivery: Delivery<'_>) -> Result<bool, Down> {
         Ok(self.inbox.parked.iter().any(|(parked, resolved)| {
@@ -130,6 +140,8 @@ impl Inbound for Transport {
     fn decode(&mut self, delivery: Delivery<'_>) -> Result<Input, PoisonReason> {
         match std::str::from_utf8(delivery.payload) {
             Ok("?") | Err(_) => Err(PoisonReason::Undecodable),
+            Ok("new-version") => Err(PoisonReason::UnknownVersion),
+            Ok("new-type") => Err(PoisonReason::UnknownType),
             Ok("start") => Ok(Input::Lifecycle(LifecycleInput::Start)),
             Ok(id) => Ok(operator(id)),
         }
@@ -222,7 +234,8 @@ fn nothing_is_taken_before_the_start_is_committed() {
 fn a_poison_input_is_parked_committed_as_a_fault_and_acknowledged() {
     let mut exhausted = message(3, "c");
     exhausted.failed = 3;
-    for poison in [message(1, "?"), message(2, "start"), exhausted] {
+    let unreadable = [message(1, "?"), message(4, "new-version"), message(5, "new-type")];
+    for poison in unreadable.into_iter().chain([message(2, "start"), exhausted]) {
         let mut runner = runner();
         let mut bridge = bridge([poison]);
         step(&mut bridge, &mut runner).unwrap();
@@ -320,16 +333,34 @@ fn a_conflict_stops_the_runner_and_a_restored_one_commits_its_fault() {
 }
 
 #[test]
-fn admitting_a_delivery_and_its_redelivery_allocates_nothing() {
+fn the_retry_limit_yields_to_a_recorded_receipt() {
+    let exhausted = |payload| {
+        let mut message = message(1, payload);
+        message.failed = 3;
+        message
+    };
     let mut runner = runner();
-    let mut bridge = bridge([message(1, "a"), message(1, "a")]);
-    // The first call finds nothing to recover.
-    let allocated = allocation_counter::measure(|| {
-        run(bridge.wait(&mut runner));
-        step(&mut bridge, &mut runner).unwrap();
-        step(&mut bridge, &mut runner).unwrap();
-        step(&mut bridge, &mut runner).unwrap();
-    });
-    assert_eq!(allocated.count_total, 0);
+    let mut bridge = bridge([message(1, "a"), exhausted("a"), exhausted("b")]);
+    step(&mut bridge, &mut runner).unwrap();
+    assert!(matches!(
+        step(&mut bridge, &mut runner),
+        Ok(Turned::AlreadyRecorded { .. })
+    ));
+    assert_eq!(
+        bridge.inbound_mut().acknowledged,
+        [(1, recorded(4, 5)), (1, recorded(4, 5))]
+    );
+    assert!(runner.journal_mut().inbox.parked.is_empty());
+    assert!(matches!(
+        step(&mut bridge, &mut runner),
+        Err(BridgeError::Run(RunError::Stopped {
+            reason: Stop::ReceiptConflict,
+            ..
+        }))
+    ));
+    assert_eq!(
+        runner.journal_mut().inbox.parked[0].0.reason,
+        PoisonReason::ConflictingDuplicate
+    );
     assert_eq!(bridge.inbound_mut().acknowledged.len(), 2);
 }

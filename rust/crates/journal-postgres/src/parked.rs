@@ -91,6 +91,20 @@ impl InboxStore for PostgresJournal {
         Ok(key)
     }
 
+    async fn received(&mut self, delivery: Delivery<'_>) -> Result<bool, Error> {
+        let mut tx = self.connection.begin().await?;
+        configure(&mut tx).await?;
+        let received = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM inbox_receipt WHERE source = $1 AND delivery_id = $2)",
+        )
+        .bind(delivery.source.as_str())
+        .bind(delivery.delivery_id.as_str())
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        Ok(received)
+    }
+
     async fn resolved(&mut self, delivery: Delivery<'_>) -> Result<bool, Error> {
         let mut tx = self.connection.begin().await?;
         configure(&mut tx).await?;

@@ -39,6 +39,11 @@ pub trait InboxStore: PoisonHandler {
     /// records the same receipt.
     fn hold(&mut self, reference: ReceiptRef, delivery: Delivery<'_>) -> Result<Self::Key, Self::Error>;
 
+    /// Whether a receipt is recorded under this identity, with these bytes or with others.
+    /// Such a delivery is never parked for its failed attempts: its append tells a redelivery
+    /// from a conflict.
+    fn received(&mut self, delivery: Delivery<'_>) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
     /// Whether exactly these bytes were parked under this identity and their obligation is
     /// resolved. Such a redelivery is only acknowledged.
     fn resolved(&mut self, delivery: Delivery<'_>) -> impl Future<Output = Result<bool, Self::Error>> + Send;

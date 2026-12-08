@@ -111,11 +111,58 @@ impl<I: Inbound> Arrivals for Feed<'_, I> {
     }
 }
 
+// The bridge's own steps between its ports. None takes the store, and none may allocate.
+
+/// What becomes of a decoded delivery whose receipt is named by `key`.
+fn admitted(source: SourceTag, key: SourceKey, input: Input) -> State {
+    // A timer or lifecycle input cannot come from outside.
+    match External::new(source, Some(key), input) {
+        Some(external) => State::Admitted {
+            external: Some(external),
+            key,
+        },
+        None => State::Poison(PoisonReason::UnknownType),
+    }
+}
+
+/// Where the runner takes the admitted input from.
+fn offered<M>(current: &mut Option<(M, State)>) -> Option<&mut Option<External>> {
+    match current {
+        Some((_, State::Admitted { external, .. })) => Some(external),
+        _ => None,
+    }
+}
+
+/// The admitted delivery that this result records, with how to acknowledge it.
+fn settled<M>(current: &mut Option<(M, State)>, turned: Turned) -> Option<(M, Acknowledgement)> {
+    let (recorded, turn, end) = match turned {
+        Turned::Committed {
+            turn,
+            end,
+            source_key,
+            ..
+        } => (source_key?, turn, end),
+        Turned::AlreadyRecorded {
+            original,
+            end,
+            source_key,
+            ..
+        } => (source_key?, original, end),
+        Turned::Idle | Turned::ShutDown => return None,
+    };
+    if !matches!(current, Some((_, State::Admitted { key, .. })) if *key == recorded) {
+        return None;
+    }
+    let (message, _) = current.take()?;
+    Some((message, Acknowledgement::Recorded { turn, end }))
+}
+
 /// Turns deliveries into node turns through the inbox receipt. Drive the runner through
 /// [`Bridge::turn`] and [`Bridge::wait`] in place of its own methods.
 ///
 /// It takes one delivery at a time and the next only once that one is acknowledged or dropped.
-/// The bridge itself allocates nothing.
+/// Its own steps, from an admitted delivery to the turn's input and from the turn's result to
+/// the acknowledgement, allocate nothing.
 pub struct Bridge<I: Inbound> {
     inbound: I,
     max_deliveries: NonZeroU32,
@@ -200,10 +247,7 @@ impl<I: Inbound> Bridge<I> {
         self.park(runner).await?;
         self.settle(runner).await?;
 
-        let external = match &mut self.current {
-            Some((_, State::Admitted { external, .. })) => Some(external),
-            _ => None,
-        };
+        let external = offered(&mut self.current);
         let mut feed = Feed {
             external,
             inbound: &mut self.inbound,
@@ -226,36 +270,15 @@ impl<I: Inbound> Bridge<I> {
             }
         };
 
-        let recorded = match turned {
-            Turned::Committed {
-                turn,
-                end,
-                source_key,
-                ..
-            } => {
-                // The reserved slot is empty after a commit only if its turn is this or an
-                // earlier one.
-                if let Some(fault) = &mut self.fault
-                    && !runner.has_request()
-                {
-                    fault.committed = true;
-                }
-                source_key.map(|key| (key, turn, end))
-            }
-            Turned::AlreadyRecorded {
-                original,
-                end,
-                source_key,
-                ..
-            } => source_key.map(|key| (key, original, end)),
-            Turned::Idle | Turned::ShutDown => None,
-        };
-        if let Some((recorded_key, turn, end)) = recorded
-            && matches!(&self.current, Some((_, State::Admitted { key, .. })) if *key == recorded_key)
-            && let Some((message, _)) = self.current.take()
+        // The reserved slot is empty after a commit only if its turn is this or an earlier one.
+        if matches!(turned, Turned::Committed { .. })
+            && let Some(fault) = &mut self.fault
+            && !runner.has_request()
         {
-            self.acknowledge(message, Acknowledgement::Recorded { turn, end })
-                .await?;
+            fault.committed = true;
+        }
+        if let Some((message, outcome)) = settled(&mut self.current, turned) {
+            self.acknowledge(message, outcome).await?;
         }
         self.settle(runner).await?;
         Ok(turned)
@@ -307,7 +330,9 @@ impl<I: Inbound> Bridge<I> {
             }
             return Ok(());
         }
-        let decoded = if self.inbound.failed_deliveries(message) >= self.max_deliveries.get() {
+        let exhausted = self.inbound.failed_deliveries(message) >= self.max_deliveries.get()
+            && !store.received(delivery).await.map_err(BridgeError::Store)?;
+        let decoded = if exhausted {
             Err(PoisonReason::MaxDeliveries)
         } else {
             self.inbound.decode(delivery)
@@ -318,14 +343,7 @@ impl<I: Inbound> Bridge<I> {
                 let key = store
                     .hold(self.inbound.reference(message), delivery)
                     .map_err(BridgeError::Store)?;
-                // A timer or lifecycle input cannot come from outside.
-                match External::new(source, Some(key), input) {
-                    Some(external) => State::Admitted {
-                        external: Some(external),
-                        key,
-                    },
-                    None => State::Poison(PoisonReason::UnknownType),
-                }
+                admitted(source, key, input)
             }
             Err(reason) => State::Poison(reason),
         };
@@ -437,5 +455,58 @@ impl<I: Inbound> Bridge<I> {
             self.acknowledge(message, Acknowledgement::Parked).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test fails by panicking")]
+
+    use ids::CommandId;
+    use journal::{Disposition, RecordSeq, SourceKey, TurnId};
+    use node::{Input, LifecycleInput, OperatorCommand, OperatorInput, PrincipalTag, Scope, SourceTag};
+
+    use super::{State, admitted, offered, settled};
+    use crate::Turned;
+
+    // The steps are run without a store, so nothing a store allocates is counted or hidden.
+    #[test]
+    fn the_bridges_own_steps_allocate_nothing() {
+        let source = SourceTag::new(7);
+        let key = SourceKey::new("1").unwrap();
+        let end = RecordSeq::new(5).unwrap();
+        let turn = TurnId::new(RecordSeq::new(4).unwrap()).unwrap();
+        let results = [
+            Turned::Committed {
+                turn,
+                end,
+                disposition: Disposition::Applied,
+                source,
+                source_key: Some(key),
+            },
+            Turned::AlreadyRecorded {
+                original: turn,
+                end,
+                source,
+                source_key: Some(key),
+            },
+        ];
+        for turned in results {
+            let input = Input::Operator(OperatorInput {
+                command_id: CommandId::new("command-1").unwrap(),
+                principal: PrincipalTag(1),
+                command: OperatorCommand::Halt { scope: Scope::Node },
+            });
+            let allocated = allocation_counter::measure(|| {
+                let mut current = Some(((), admitted(source, key, input)));
+                let external = offered(&mut current).and_then(Option::take);
+                assert_eq!(external.and_then(|external| external.source_key), Some(key));
+                assert!(settled(&mut current, turned).is_some());
+                assert!(current.is_none());
+            });
+            assert_eq!(allocated.count_total, 0);
+        }
+        let lifecycle = Input::Lifecycle(LifecycleInput::Start);
+        assert!(matches!(admitted(source, key, lifecycle), State::Poison(_)));
     }
 }

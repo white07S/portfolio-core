@@ -934,6 +934,12 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
     let mut store = env.open().await;
 
     // The port's append records the held delivery, and a retry still has it.
+    assert!(
+        !store
+            .received(Input::new("event-1", 1, b"original").receipt(0).delivery)
+            .await
+            .unwrap()
+    );
     let first = Input::new("event-1", 1, b"original");
     let delivery = first.receipt(0).delivery;
     assert_eq!(
@@ -970,6 +976,10 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
         Err(StoreError::ReceiptConflict { index: 0 })
     ));
     assert_eq!(env.counts().await, (2, 1, 4));
+    // A receipt is found by identity, whatever the bytes.
+    assert!(store.received(delivery).await.unwrap());
+    assert!(store.received(conflicting.receipt(0).delivery).await.unwrap());
+    assert!(!store.received(other.receipt(0).delivery).await.unwrap());
 
     let poison = inbox::Poison {
         delivery: conflicting.receipt(0).delivery,
