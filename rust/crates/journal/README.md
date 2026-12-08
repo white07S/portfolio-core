@@ -1,8 +1,8 @@
 # journal
 
-Version-1 durable records and a bounded JSON codec for an ordered decision journal. This is a
-pure schema crate: it does no I/O, reads no clock and grants no engine authority. Storage ports,
-append/commit semantics, delivery progress and node message conversion are separate work.
+Version-1 durable records, a bounded JSON codec, the storage port of an ordered decision journal
+and an in-memory implementation of it. The crate does no I/O, reads no clock and grants no engine
+authority. Durable stores and node message conversion are separate work.
 The workspace's pre-1.0 API policy applies; this crate is not published separately.
 
 ```rust
@@ -78,6 +78,49 @@ Persist the immutable manifest before its first turn.
 position, and the complete composed state `S`. The store must verify that the position is an
 exact committed turn end and that the stream/manifest match. This crate cannot establish
 commitment, manifest existence, or completeness of a node state it does not own.
+
+## Storage port
+
+A store holds one stream and its immutable manifest, saved before the first turn. Three traits,
+with `async` calls that need no particular runtime:
+
+| Trait | Operations |
+|---|---|
+| `Journal` | `manifest`, `append`, `read` |
+| `Snapshots` | `store_snapshot`, `latest_snapshot` |
+| `Deliveries` | `pending`, `settle` |
+
+**Append** takes the expected committed end, one or more complete turns with contiguous positions
+and the records to deliver (`Obligation`: sequence and destination, strictly ascending). It
+stores all of it atomically and succeeds only when durable. A turn's source receipt is its
+input's `(source, source_key)`. The result is one of:
+
+- `Committed`: newly stored.
+- `Retried`: the same turns and obligations are already at these positions. Equality is judged
+  on the canonical encoding, so another JSON spelling of the same records is the same.
+- `AlreadyRecorded`: an earlier turn has the receipt with the same input payload, even if this
+  call names another or a stale position. Nothing is appended. Acknowledge the original,
+  install none of the batch and restage its other inputs.
+- `StoreError::ReceiptConflict`: the receipt exists with another payload.
+- `StoreError::PositionConflict`: other contents at occupied positions, or an expected end that
+  is not the committed end.
+
+`StoreError::UnknownOutcome` means a write may or may not have happened: stop, then `read` from
+the expected end and compare, or repeat the identical call. Every other error wrote nothing.
+
+**Read** fills the caller's buffers with the canonical documents of whole committed turns after
+a turn end, and reports the committed end. Decode each with `Codec::decode_turn`.
+**Snapshots** are published atomically at a committed turn end; an older one, or another at the
+same position, is refused and a failure keeps the previous one.
+**Deliveries** keeps progress per destination. Settling is repeatable; a suppression names a
+committed turn later than the record. The store cannot tell what that turn decided.
+
+`MemoryStore::new(codec, &manifest, capacity)` is the in-memory implementation for tests. It has
+fixed capacities for turns, bytes and obligations, with no defaults, and allocates nothing after
+construction, except the diagnostics of a document the codec refuses. It models commit
+visibility, and with `inject(Fault)` failed and unknown writes; it is not durable.
+
+The checks that apply to any implementation are in `tests/contract/mod.rs`.
 
 ## Codec contract and limits
 

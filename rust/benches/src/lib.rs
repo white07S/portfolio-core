@@ -313,6 +313,106 @@ mod tests {
     }
 
     #[test]
+    fn journal_memory_store_does_not_allocate_after_construction_at_full_capacity() {
+        use clock::Timestamp;
+        use journal::{
+            Append, Appended, BuildId, Capacity, Codec, Deliveries, Destination, Disposition, Frame, Journal,
+            Limits, Manifest, ManifestData, ManifestId, MemoryStore, Obligation, Progress, Record, RecordSeq,
+            Snapshot, Snapshots, SourceKey, StoreError, StreamId, Turn,
+        };
+        use market_data::SourceTag;
+        use std::future::Future;
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
+
+        // The in-memory store never waits, so one poll completes each call.
+        fn now<F: Future>(future: F) -> F::Output {
+            match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(output) => output,
+                Poll::Pending => panic!("the in-memory store waited"),
+            }
+        }
+
+        let stream = StreamId::new([1; 16]);
+        let manifest_id = ManifestId::new([2; 16]);
+        let manifest = Manifest::new(
+            stream,
+            manifest_id,
+            ManifestData {
+                configuration: (),
+                definitions: (),
+                calendar: (),
+                initial_balances: (),
+                strategy_id: BuildId::new("strategy-v1").unwrap(),
+                build_id: BuildId::new("build-v1").unwrap(),
+                initial_counters: (),
+            },
+        );
+        let turn = |first: u64, key: &str| {
+            let input = Record::input(
+                stream,
+                RecordSeq::new(first).unwrap(),
+                Timestamp::from_unix_nanos(0),
+                SourceTag::new(0),
+                Some(SourceKey::new(key).unwrap()),
+                7_u64,
+            )
+            .unwrap();
+            Turn::<_, ()>::new(manifest_id, input, Vec::new(), Disposition::Applied).unwrap()
+        };
+        let turns = [turn(1, "r-1"), turn(2, "r-2")];
+        let redelivered = [turn(3, "r-1")];
+        let overflow = [turn(3, "r-3")];
+        let end = RecordSeq::new(2).unwrap();
+        let owed = Obligation {
+            seq: end,
+            destination: Destination(1),
+        };
+        let snapshot = Snapshot::new(stream, manifest_id, end, 7_u64).unwrap();
+        let codec = Codec::new(Limits::new(0, 4096, 4096).unwrap());
+        let mut store = MemoryStore::new(
+            codec,
+            &manifest,
+            Capacity {
+                turns: 2,
+                bytes: 4096,
+                obligations: 1,
+            },
+        )
+        .unwrap();
+        let mut bytes = vec![0; 4096];
+        let mut frames = [Frame::default(); 2];
+        let mut due = [RecordSeq::BEFORE_FIRST; 1];
+        let request = |expected_end, turns, obligations| Append {
+            expected_end,
+            turns,
+            obligations,
+        };
+        let obligations = [owed];
+        assert_no_allocations(|| {
+            let batch = || request(RecordSeq::BEFORE_FIRST, &turns, &obligations);
+            assert_eq!(now(store.append(batch())).unwrap(), Appended::Committed { end });
+            for _ in 0..100 {
+                assert_eq!(now(store.append(batch())).unwrap(), Appended::Retried { end });
+                assert!(matches!(
+                    now(store.append(request(end, &redelivered, &[]))),
+                    Ok(Appended::AlreadyRecorded { .. })
+                ));
+                assert!(matches!(
+                    now(store.append(request(end, &overflow, &[]))),
+                    Err(StoreError::CapacityReached)
+                ));
+                black_box(now(store.manifest(&mut bytes)).unwrap());
+                black_box(now(store.read(RecordSeq::BEFORE_FIRST, &mut bytes, &mut frames)).unwrap());
+                now(store.store_snapshot(&snapshot)).unwrap();
+                black_box(now(store.latest_snapshot(&mut bytes)).unwrap());
+                black_box(now(store.pending(Destination(1), RecordSeq::BEFORE_FIRST, &mut due)).unwrap());
+                now(store.settle(owed, Progress::Acknowledged)).unwrap();
+            }
+        });
+    }
+
+    #[test]
     fn book_fills_and_copies_do_not_allocate_after_construction_at_full_capacity() {
         use OrderSide::{Buy, Sell};
         use clock::Timestamp;

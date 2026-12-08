@@ -163,7 +163,7 @@ fn decode<'de, T: Deserialize<'de>>(input: &'de [u8], limit: usize) -> Result<T,
     Ok(crate::wire::decode_object(input)?)
 }
 
-fn encode<T: Serialize>(value: &T, output: &mut [u8], limit: usize) -> Result<usize, CodecError> {
+pub(crate) fn encode<T: Serialize>(value: &T, output: &mut [u8], limit: usize) -> Result<usize, CodecError> {
     let required = measure(value, limit)?;
     let available = output.len();
     let mut buffer = output

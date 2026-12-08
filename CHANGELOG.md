@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `journal`: the storage port (`Journal`, `Snapshots`, `Deliveries`) and `MemoryStore`, a bounded
+  in-memory implementation for tests with injectable failed and unknown writes. `RecordSeq` now
+  implements `Default` (before the first record). No migration: this only adds to the unreleased
+  crate, and the version-1 format is unchanged.
+
 - `journal` (new): version-1 JSON records, complete turn framing, immutable manifests and
   snapshots, with checked journal positions, strict decoding and bounded buffer encoding.
   Typed durable payloads reuse existing base values; the crate performs no I/O. No migration:

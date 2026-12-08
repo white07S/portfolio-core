@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::Invalid;
 
 /// A stream position. Zero is the boundary before the first record, never a record itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
 pub struct RecordSeq(u64);
 

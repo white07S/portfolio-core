@@ -2,14 +2,21 @@
 
 mod codec;
 mod identity;
+mod memory;
 mod record;
 mod state;
+mod store;
 pub mod wire;
 
 pub use codec::{Codec, CodecError, Limits, MAX_MESSAGE_BYTES};
 pub use identity::{BuildId, ManifestId, RecordSeq, SourceKey, StreamId, TurnId};
+pub use memory::{Capacity, Fault, MemoryStore};
 pub use record::{Disposition, Footer, Record, RecordKind, Turn};
 pub use state::{Manifest, ManifestData, Snapshot};
+pub use store::{
+    Append, Appended, Deliveries, Destination, Frame, Journal, Obligation, Page, Progress, Snapshots,
+    StoreError, StoredSnapshot,
+};
 
 /// A logical framing or configuration violation, independent of JSON syntax.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
