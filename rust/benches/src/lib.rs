@@ -149,18 +149,24 @@ mod tests {
     fn calendar_lookups_do_not_allocate_after_construction() {
         use clock::Timestamp;
         use ids::{InstrumentId, VenueId};
-        use timers::{Calendar, Interval, Listing, SessionId, SessionIntervals};
+        use std::time::Duration;
+        use timers::{BarIntervals, BarScheduleId, Calendar, Interval, Listing, SessionId, SessionIntervals};
 
         let at = Timestamp::from_unix_nanos;
         let session = SessionId::new(1);
         let venue = VenueId::new("XEXA").unwrap();
         let instrument = InstrumentId::new("EXAMPLE").unwrap();
-        let intervals = (0..100)
+        let intervals: Vec<_> = (0..100)
             .map(|day| Interval {
                 start: at(day * 10 + 1),
                 end: at(day * 10 + 5),
             })
             .collect();
+        let bars = BarIntervals {
+            id: BarScheduleId::new(1),
+            session,
+            intervals: intervals.clone(),
+        };
         let calendar = Calendar::new(
             1,
             Interval {
@@ -177,6 +183,7 @@ mod tests {
                 session,
             }],
         )
+        .and_then(|calendar| calendar.with_bars(vec![bars]))
         .unwrap();
         assert_no_allocations(|| {
             for time in -1..=1_000 {
@@ -185,6 +192,12 @@ mod tests {
                     .unwrap();
                 black_box(schedule.status(at(time)));
                 black_box(schedule.next_boundary(at(time)));
+                let bars = calendar.bar_schedule(black_box(BarScheduleId::new(1))).unwrap();
+                let grace = black_box(Duration::from_nanos(3));
+                black_box(bars.previous_bar(at(time)));
+                black_box(bars.next_bar(at(time)));
+                black_box(bars.last_due(at(time), grace));
+                black_box(bars.next_due(at(time), grace));
             }
         });
     }
