@@ -331,8 +331,15 @@ impl<N: Chain + Partitions> Node<N> {
         })
     }
 
-    /// The most outputs one turn can have, a failed one's included.
-    pub(crate) fn output_room(&self) -> usize {
+    /// The room in one turn's output budget: the most outputs a turn can have, a failed one's
+    /// included. Size what receives a turn's outputs with it. It is the larger of the configured
+    /// output capacity and the fault path's own outputs, so a turn that succeeds may be held to
+    /// fewer.
+    ///
+    /// The value is fixed when the node is built and never changes for that node: turns, failed
+    /// ones included, neither use it up nor alter it, and every turn starts with all of it. It is
+    /// not a count of what the last turn left unused.
+    pub fn output_room(&self) -> usize {
         self.turn.output_capacity.max(FAULT_OUTPUTS)
     }
 

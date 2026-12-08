@@ -1,0 +1,23 @@
+[package]
+name = "node-runtime"
+description = "Runs a node's turns: bounded ingress, commit to the journal, then install and release."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+clock.workspace = true
+journal.workspace = true
+node = { path = "../node" }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+allocation-counter.workspace = true
+cache.workspace = true
+ids.workspace = true
+
+[lints]
+workspace = true

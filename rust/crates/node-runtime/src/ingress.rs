@@ -1,0 +1,115 @@
+//! What waits for a turn: a bounded queue of external inputs and two reserved slots.
+
+use std::collections::VecDeque;
+use std::num::NonZeroUsize;
+use std::task::{Context, Poll};
+
+use journal::SourceKey;
+use node::{Input, LifecycleInput, MAX_ENVELOPE_BYTES, SourceTag};
+
+/// An input from outside the node: market data, a venue fact, an operator command or an
+/// approval. Timers and lifecycle inputs are the node's and the runner's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct External {
+    pub(crate) source: SourceTag,
+    pub(crate) source_key: Option<SourceKey>,
+    pub(crate) input: Input,
+}
+
+const _: () = assert!(size_of::<External>() <= MAX_ENVELOPE_BYTES);
+
+impl External {
+    /// `source_key` is the delivery's identity at its source, if it has one. Returns `None` for
+    /// a timer or lifecycle input.
+    #[must_use]
+    pub fn new(source: SourceTag, source_key: Option<SourceKey>, input: Input) -> Option<Self> {
+        match input {
+            Input::Market(_) | Input::Venue(_) | Input::Operator(_) | Input::Approval(_) => Some(Self {
+                source,
+                source_key,
+                input,
+            }),
+            Input::Timer(_) | Input::Lifecycle(_) => None,
+        }
+    }
+}
+
+/// The adapters. For each method, return [`Poll::Pending`] when there is nothing, after arranging
+/// for the waker to be woken.
+pub trait Arrivals {
+    /// The next external input. The runner asks only while its queue has room, so what it does
+    /// not ask for waits with you, unacknowledged.
+    fn poll_input(&mut self, context: &mut Context<'_>) -> Poll<External>;
+
+    /// A source that cannot pause lost deliveries. Asked even when the queue is full.
+    fn poll_gap(&mut self, context: &mut Context<'_>) -> Poll<SourceTag>;
+}
+
+/// The lifecycle slot already holds an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a lifecycle input is already waiting")]
+pub struct SlotTaken;
+
+#[derive(Debug)]
+pub(crate) struct Ingress {
+    queue: VecDeque<External>,
+    capacity: usize,
+    gap: Option<SourceTag>,
+    lifecycle: Option<LifecycleInput>,
+}
+
+impl Ingress {
+    /// `None` if the memory cannot be reserved.
+    pub(crate) fn try_new(capacity: NonZeroUsize) -> Option<Self> {
+        let mut queue = VecDeque::new();
+        queue.try_reserve_exact(capacity.get()).ok()?;
+        Some(Self {
+            queue,
+            capacity: capacity.get(),
+            gap: None,
+            lifecycle: None,
+        })
+    }
+
+    pub(crate) fn request(&mut self, input: LifecycleInput) -> Result<(), SlotTaken> {
+        if self.lifecycle.is_some() {
+            return Err(SlotTaken);
+        }
+        self.lifecycle = Some(input);
+        Ok(())
+    }
+
+    /// Take one reported gap, and external inputs while the queue has room.
+    pub(crate) fn pull(&mut self, arrivals: &mut impl Arrivals, context: &mut Context<'_>) {
+        // Gaps coalesce: one is enough to tell the node that something was lost.
+        if let Poll::Ready(source) = arrivals.poll_gap(context) {
+            self.gap.get_or_insert(source);
+        }
+        while self.queue.len() < self.capacity {
+            let Poll::Ready(external) = arrivals.poll_input(context) else {
+                return;
+            };
+            self.queue.push_back(external);
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.queue.is_empty() && self.gap.is_none() && self.lifecycle.is_none()
+    }
+
+    pub(crate) fn has_external(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    /// The reserved work that goes before any timer or external input: a gap, then lifecycle.
+    pub(crate) fn take_reserved(&mut self) -> Option<(Option<SourceTag>, LifecycleInput)> {
+        match self.gap.take() {
+            Some(source) => Some((Some(source), LifecycleInput::IngressGap { source })),
+            None => self.lifecycle.take().map(|input| (None, input)),
+        }
+    }
+
+    pub(crate) fn take_external(&mut self) -> Option<External> {
+        self.queue.pop_front()
+    }
+}

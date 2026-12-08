@@ -4,7 +4,7 @@ The composition layer of a trading node: its closed message sets, fixed-size tur
 state built from the engines' partitions, the emitters the engines write to and the turn that
 runs them, with the fault path of a failed turn, and the timers: which turn comes next and what
 happens at the end of a calendar's coverage. It does no I/O. Direct fill booking from execution to
-portfolio is not built yet, nor is the runner that stores turns; see
+portfolio is not built yet, and [`node-runtime`](../node-runtime/README.md) stores the turns; see
 [the design](../../../docs/architecture.md#node).
 
 ## What you supply

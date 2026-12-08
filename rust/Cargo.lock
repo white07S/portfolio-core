@@ -1121,6 +1121,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "node-runtime"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "cache",
+ "clock",
+ "ids",
+ "journal",
+ "node",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "nuid"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
