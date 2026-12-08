@@ -16,7 +16,7 @@ mod engines;
 #[path = "engines/wiring.rs"]
 mod wiring;
 
-use cache::Write;
+use cache::{Read, Write};
 use clock::Timestamp;
 use engines::{controls, execution, risk, strategy};
 use journal::{RecordSeq, TurnId};
@@ -48,6 +48,8 @@ struct Script {
     cancel: bool,
     /// Request a hold while judging the command of this quantity.
     hold_while_judging: Option<u32>,
+    /// Refuse the command of this quantity. Risk then reacts so that nothing else may leave.
+    refuse: Option<u32>,
     /// Emit notices until refused, and ignore the refusal.
     flood: bool,
 }
@@ -148,6 +150,19 @@ impl Engines<Test> for Scripted {
         Ok(())
     }
 
+    fn risk(
+        &mut self,
+        _: &ReceivedInput,
+        _: Event<'_>,
+        _: Write<'_, engines::Counter>,
+        _: RiskViews<'_, Test>,
+        _: RiskEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        self.trace.push("risk");
+        self.held = true;
+        Ok(())
+    }
+
     fn execution(
         &mut self,
         _: &ReceivedInput,
@@ -245,7 +260,7 @@ impl Engines<Test> for Scripted {
         &mut self,
         _: &ReceivedInput,
         command: &execution::Command,
-        _: Write<'_, engines::Counter>,
+        _: Read<'_, engines::Counter>,
         _: ControlsViews<'_, Test>,
         mut out: ControlsEmitter<'_, Test>,
     ) -> Result<Verdict, TurnError> {
@@ -254,7 +269,7 @@ impl Engines<Test> for Scripted {
         if self.script.hold_while_judging == Some(command.quantity()) && !held {
             Self::hold(|a, b, c| out.request_hold(a, b, c))?;
         }
-        Ok(if held {
+        Ok(if held || self.script.refuse == Some(command.quantity()) {
             Verdict::Refuse {
                 command_id: ids::CommandId::new("command-1").unwrap(),
                 code: Code::StaleData,
@@ -274,6 +289,7 @@ fn node(messages: usize, outputs: usize) -> Node<Test> {
     for engine in [Engine::Portfolio, Engine::Strategy] {
         subscriptions.subscribe(Tag::DataFact, engine).unwrap();
     }
+    subscriptions.subscribe(Tag::CommandFact, Engine::Risk).unwrap();
     Node::try_new(NodeConfig {
         messages,
         outputs,
@@ -397,6 +413,16 @@ fn a_finding_during_the_final_check_judges_every_command_again() {
 }
 
 #[test]
+fn a_reaction_to_a_refusal_judges_the_earlier_commands_again() {
+    let (_, outputs) = run(Script {
+        intents: 2,
+        refuse: Some(2),
+        ..Script::default()
+    });
+    assert_eq!(outputs, [("fact", 0), ("refused", 0), ("refused", 0)]);
+}
+
+#[test]
 fn a_cancel_leaves_while_a_hold_refuses_the_rest() {
     let (trace, outputs) = run(Script {
         intents: 1,
@@ -412,30 +438,40 @@ fn a_cancel_leaves_while_a_hold_refuses_the_rest() {
 }
 
 #[test]
-fn a_strategy_never_sees_refused_data_or_raw_inputs() {
+fn a_strategy_never_sees_refused_data() {
     let (trace, _) = run(Script {
         refuse_data: true,
         ..Script::default()
     });
     assert!(!trace.contains(&"strategy"));
     assert!(!trace.contains(&"preventative"));
+}
 
+#[test]
+fn a_strategy_subscribes_only_to_accepted_data_accounting_and_timers() {
     let mut subscriptions = Subscriptions::new();
+    for tag in [Tag::DataFact, Tag::PortfolioFact, Tag::TimerInput] {
+        subscriptions.subscribe(tag, Engine::Strategy).unwrap();
+    }
     for tag in [
         Tag::MarketInput,
         Tag::VenueInput,
         Tag::OperatorInput,
         Tag::ApprovalInput,
         Tag::LifecycleInput,
+        Tag::RejectedFact,
+        Tag::OrderFact,
+        Tag::TimerScheduledFact,
+        Tag::TimerCancelledFact,
+        Tag::HoldFact,
+        Tag::CommandFact,
+        Tag::ReconciliationFact,
     ] {
         assert_eq!(
             subscriptions.subscribe(tag, Engine::Strategy),
-            Err(SubscriptionError::RawInputForStrategy { tag })
+            Err(SubscriptionError::NotForStrategy { tag })
         );
     }
-    subscriptions
-        .subscribe(Tag::TimerInput, Engine::Strategy)
-        .unwrap();
 }
 
 fn data_count(node: &Node<Test>) -> u32 {

@@ -92,12 +92,14 @@ discards the turn. An error (an engine's, or a full queue or output list) leaves
   strategy, risk, controls, execution, portfolio, whatever the order of `subscribe`.
 - An intent goes to `check`, a passed order to `clear` and a cleared order to `place`. These need
   no subscription.
-- A strategy cannot subscribe to a raw input other than its timers, and is not given refused data.
+- A strategy can subscribe only to `DataFact`, `PortfolioFact` and `TimerInput`, and is not given
+  refused data. Which strategy owns a timer is not checked yet.
 - Before each strategy call, controls applies the pending hold requests (`apply_hold`); before
   the first one of a turn it also runs `preventative`.
 - Commands wait until the queue is empty and every hold request is applied. Controls then
-  `permit`s or refuses each one, and judges them all again if anything it saw changed. A refusal
-  publishes a `Fact::Command`. A command for which `Chain::is_cancel` is true is not judged.
+  `permit`s or refuses each one, reading its state without changing it. A hold request made there,
+  or any later delivery to a subscriber, has them all judged again. A refusal publishes a
+  `Fact::Command`. A command for which `Chain::is_cancel` is true is not judged.
 - Outputs are facts, notices and hold requests in delivery order, then the released commands.
 
 ## Messages

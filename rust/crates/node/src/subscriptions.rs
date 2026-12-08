@@ -69,10 +69,9 @@ impl Tag {
 /// A subscription the node does not allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SubscriptionError {
-    /// A strategy reacts to what the owning engine accepted, never to a raw input other than
-    /// its timers.
+    /// A strategy reacts only to accepted data, accounting facts and timers.
     #[error("a strategy cannot subscribe to {tag:?}")]
-    RawInputForStrategy { tag: Tag },
+    NotForStrategy { tag: Tag },
     #[error(transparent)]
     UnknownTag(#[from] UnknownTag),
     #[error("{engine:?} has no place in the delivery order")]
@@ -91,16 +90,9 @@ impl Subscriptions {
     }
 
     pub fn subscribe(&mut self, tag: Tag, engine: Engine) -> Result<(), SubscriptionError> {
-        let raw = matches!(
-            tag,
-            Tag::MarketInput
-                | Tag::VenueInput
-                | Tag::OperatorInput
-                | Tag::ApprovalInput
-                | Tag::LifecycleInput
-        );
-        if raw && engine == Engine::Strategy {
-            return Err(SubscriptionError::RawInputForStrategy { tag });
+        let allowed = matches!(tag, Tag::DataFact | Tag::PortfolioFact | Tag::TimerInput);
+        if engine == Engine::Strategy && !allowed {
+            return Err(SubscriptionError::NotForStrategy { tag });
         }
         let subscriber = ORDER
             .iter()

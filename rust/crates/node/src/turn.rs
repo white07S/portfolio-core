@@ -171,13 +171,15 @@ pub trait Engines<N: Chain + Partitions> {
 
     /// Second barrier: whether a staged command, other than a cancel, may leave.
     ///
-    /// It is asked again about a command it permitted if controls' state may have changed since,
-    /// so answer from the state each time.
+    /// Controls' state is read-only here, so one answer cannot silently change another. Record a
+    /// finding with `out.request_hold`: it is applied and every command is judged again. A
+    /// command is also asked about again after any later delivery, so answer from the state each
+    /// time.
     fn permit(
         &mut self,
         received: &ReceivedInput,
         command: &N::Command,
-        state: Write<'_, N::Controls>,
+        state: Read<'_, N::Controls>,
         views: ControlsViews<'_, N>,
         out: ControlsEmitter<'_, N>,
     ) -> Result<Verdict, TurnError>;
@@ -392,6 +394,8 @@ impl<N: Chain + Partitions> Turn<N> {
         engines: &mut impl Engines<N>,
     ) -> Result<(), TurnError> {
         for engine in self.subscriptions.engines(tag) {
+            // Whatever a subscriber does may change what the final check reads.
+            self.unjudged = true;
             match engine {
                 Engine::Validators => {
                     let out = self.mailbox.validators();
@@ -414,7 +418,6 @@ impl<N: Chain + Partitions> Turn<N> {
                     engines.risk(received, event, own, views, self.mailbox.risk())?;
                 }
                 Engine::Controls => {
-                    self.unjudged = true;
                     let (own, views) = state.controls();
                     engines.controls(received, event, own, views, self.mailbox.controls())?;
                 }
@@ -480,7 +483,7 @@ impl<N: Chain + Partitions> Turn<N> {
                 continue;
             };
             let (own, views) = state.controls();
-            let verdict = engines.permit(received, command, own, views, self.mailbox.controls())?;
+            let verdict = engines.permit(received, command, own.read(), views, self.mailbox.controls())?;
             if let Verdict::Refuse { command_id, code } = verdict {
                 *slot = None;
                 let result = CommandResult::Refused(code);
