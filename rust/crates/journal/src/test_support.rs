@@ -162,3 +162,43 @@ pub async fn append_and_read(mut store: impl Journal) {
         ));
     }
 }
+
+/// Check framing before receipt conflicts, including a gap after the conflicting inputs.
+/// The callback may attach transport receipts for inputs whose source key is `key`:
+/// index 0 has payload `first`, index 1 has payload `different`, and both name one receipt.
+/// This lets adapters test their receipt-aware append entry point with the same cases.
+pub async fn framing_before_receipts<F>(key: &str, mut append: F)
+where
+    F: for<'a> AsyncFnMut(Append<'a, String, String>) -> Result<Appended, StoreError>,
+{
+    let mut batch = [
+        turn(1, Some(key), "first", "output"),
+        turn(3, Some(key), "different", "output"),
+        turn(6, None, "last", "output"),
+    ];
+    assert!(
+        matches!(
+            append(Append {
+                expected_end: RecordSeq::BEFORE_FIRST,
+                turns: &batch,
+                obligations: &[],
+            })
+            .await,
+            Err(StoreError::InvalidBatch)
+        ),
+        "a later framing gap must precede an earlier receipt conflict"
+    );
+    batch[2] = turn(5, None, "last", "output");
+    assert!(
+        matches!(
+            append(Append {
+                expected_end: RecordSeq::BEFORE_FIRST,
+                turns: &batch,
+                obligations: &[],
+            })
+            .await,
+            Err(StoreError::ReceiptConflict { index: 1 })
+        ),
+        "with valid framing, the same receipt conflict must be reported"
+    );
+}

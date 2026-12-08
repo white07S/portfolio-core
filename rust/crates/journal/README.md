@@ -120,7 +120,15 @@ fixed capacities for turns, bytes and obligations, with no defaults, and allocat
 construction, except the diagnostics of a document the codec refuses. It models commit
 visibility, and with `inject(Fault)` failed and unknown writes; it is not durable.
 
-The checks that apply to any implementation are in `tests/contract/mod.rs`.
+`Append::validate` checks the whole batch's stream, manifest, turn framing, contiguous positions
+and ordered obligations before any receipt checks. Store implementations must preserve that
+precedence: an earlier conflicting receipt must not hide a later framing gap.
+
+The `test-support` feature is disabled by default and is for tests of store implementations
+only. Enable it as a dev-dependency to use `test_support::append_and_read` and
+`test_support::framing_before_receipts`. Both suites run against `MemoryStore` and
+`journal-postgres`; the latter callback lets adapters attach original transport receipts.
+The remaining memory, snapshot and delivery checks are in `tests/contract/mod.rs`.
 
 ## Codec contract and limits
 

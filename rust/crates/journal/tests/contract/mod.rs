@@ -59,6 +59,11 @@ pub(crate) fn pending<S: Deliveries>(store: &mut S, destination: Destination) ->
 
 pub(crate) fn run<S: Journal + Snapshots + Deliveries>(fresh: impl Fn() -> S) {
     block_on(journal::test_support::append_and_read(fresh()));
+    let mut store = fresh();
+    block_on(journal::test_support::framing_before_receipts(
+        "receipt-1",
+        async |append| store.append(append).await,
+    ));
     retries_redeliveries_and_conflicts_are_told_apart(fresh());
     snapshots_are_published_at_turn_ends(fresh());
     progress_is_kept_per_destination(fresh());

@@ -12,8 +12,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   runner before use; these add tables and do not rewrite existing data. The adapter needs a
   dedicated PostgreSQL session and restricted runtime grants, documented in its README.
 - `journal`: shared `Append::validate` framing checks and a `test-support` append/read contract.
-  New `StoreError::Corrupt` reports inconsistent stored metadata; exhaustive matches must handle
-  this variant.
+  **Breaking:** the public `StoreError` enum adds `Corrupt` for inconsistent stored metadata;
+  exhaustive matches must handle this variant. Batch framing is checked before receipt conflicts.
 
 - `inbox`: caller-transaction receipt API with fixed references, exact duplicate comparison and
   original-result recovery; commit-before-acknowledge sequencing; poison parking/alert hooks

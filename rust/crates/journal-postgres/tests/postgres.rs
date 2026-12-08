@@ -157,7 +157,18 @@ async fn received(
 #[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
 async fn shared_append_read_contract() {
     let env = Env::new("contract").await;
-    test_support::append_and_read(env.open().await).await;
+    let mut store = env.open().await;
+    let first = Input::new("event-1", 1, b"first");
+    let different = Input::new("event-1", 1, b"different");
+    let receipts = [first.receipt(0), different.receipt(1)];
+    test_support::framing_before_receipts(source_key(first.reference).unwrap().as_str(), async |append| {
+        store
+            .append_with_receipts(append, &receipts)
+            .await
+            .map_err(Into::into)
+    })
+    .await;
+    test_support::append_and_read(store).await;
 }
 
 #[tokio::test]
