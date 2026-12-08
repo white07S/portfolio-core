@@ -6,10 +6,17 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node-runtime`: `Replay` reproduces recorded inputs through the same node step from genesis
+  or a restored snapshot, checks complete ordered outputs and dispositions, and compares final
+  logical state. It refuses incompatible manifests, gaps and backwards time, stops at the
+  first mismatch, and never writes journal records or releases external outputs. Migration:
+  no existing API or format changes; replay state comparison requires logical `PartialEq`
+  on partition snapshot data. Automatic lifecycle recovery remains separate.
+
 - `node-runtime` (new): the commit runner. `Runner` runs one pending turn at a time from a bounded
   ingress queue with reserved gap and lifecycle slots, installs state and releases outputs only
   after the journal commit, resolves a lost commit reply by reading the journal, and installs
-  nothing for an already recorded delivery. Replay, restore, shutdown and order dispatch are not
+  nothing for an already recorded delivery. Automatic start-up, shutdown and order dispatch are not
   built yet. `node` now re-exports `SourceTag` and makes `Node::output_room` public. No
   migration: this only adds.
 

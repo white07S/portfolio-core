@@ -16,7 +16,8 @@ The node is being built. What you can use today are its first building blocks:
 - `node`: the node's closed message sets, fixed-size errors, composed state and restricted
   engine emitters, and the turn with both controls barriers ([API and examples](rust/crates/node/README.md));
 - `node-runtime`: the commit runner: bounded ingress, one pending turn, and state installed and
-  outputs released only after the journal commit ([API and examples](rust/crates/node-runtime/README.md));
+  outputs released only after the journal commit; recorded-input replay with output and state
+  equivalence checks ([API and examples](rust/crates/node-runtime/README.md));
 - `money`: exact fixed-point prices and quantities, decimal cash, and checked arithmetic;
 - `instruments`: venue tick, lot and minimum-notional rules, plus the immutable startup set
   ([API and examples](rust/crates/instruments/README.md));
@@ -265,6 +266,9 @@ partition's configuration. All but the burst limit are required
 
 **node-runtime** takes the journal stream and manifest, its source tag, the journal's limits and the
 ingress capacity, with no defaults ([details](rust/crates/node-runtime/README.md#configuration)).
+Its replay driver takes the original manifest and implementation manifest, output source tag
+and last committed input time; it uses the node's existing capacities and no live clock or
+delivery ports ([replay](rust/crates/node-runtime/README.md#replay)).
 
 **portfolio** takes required `Limits` through `Book::new`: positions, open lots per position and
 cash currencies, each at least 1. Their memory is reserved there. There is no default

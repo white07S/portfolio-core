@@ -17,7 +17,12 @@ thiserror.workspace = true
 [dev-dependencies]
 allocation-counter.workspace = true
 cache.workspace = true
+contracts.workspace = true
 ids.workspace = true
+money.workspace = true
+orders.workspace = true
+rust_decimal.workspace = true
+timers.workspace = true
 
 [lints]
 workspace = true

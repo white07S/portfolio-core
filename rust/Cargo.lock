@@ -1127,11 +1127,16 @@ dependencies = [
  "allocation-counter",
  "cache",
  "clock",
+ "contracts",
  "ids",
  "journal",
+ "money",
  "node",
+ "orders",
+ "rust_decimal",
  "serde",
  "thiserror",
+ "timers",
 ]
 
 [[package]]

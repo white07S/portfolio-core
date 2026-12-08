@@ -4,7 +4,8 @@ The commit runner of a [`node`](../node/README.md). It takes one input, steps th
 the turn to the [journal](../journal/README.md), and only then installs the new state and releases
 the outputs. It holds no trading decisions. It needs no particular async runtime.
 
-Replay, restore and start-up, shutdown and the dispatch of order commands are not built yet.
+`Replay` reproduces recorded turns from genesis or a restored snapshot and checks outputs and
+logical state. Automatic start-up recovery, shutdown and order dispatch are not built yet.
 
 ## What you supply
 
@@ -86,3 +87,66 @@ your engines must give the same outputs for the same state and input.
 | `ingress` | the most external inputs waiting for a turn |
 
 All buffers, two of `limits.turn_bytes()` among them, are reserved by `Runner::try_new`.
+
+## Replay
+
+Build the same node and engines from the original immutable manifest. `Replay::try_new`
+compares the recorded manifest with the manifest of that implementation, including its
+configuration, strategy and build identity. A difference requires an explicit migration or
+the original implementation; matching outputs alone cannot waive a version difference.
+The caller is responsible for constructing the node and engines described by that manifest.
+
+Decode committed turns with `node::decode_turn`, then pass them in order to `Replay::turn`.
+Only each recorded input and its recorded time enter `Node::step`. The driver uses
+`SimulatedClock`, never selects extra timer firings and has no journal writer or delivery port.
+Every output record is compared field-for-field, including identity, order and source, followed
+by the footer's disposition. Matching candidates are installed; a mismatch discards the
+candidate and permanently stops that driver with the first differing position and category.
+
+Call `compare_state` with the expected final snapshot to check the ending position and every
+logical partition, including timers, holds, reservations, counters and retained executions.
+The `Persist::Data` types must implement logical `PartialEq`; memory layout is not compared.
+
+```rust
+use clock::Timestamp;
+use journal::{Manifest, Snapshot};
+use node::{Durable, DurableTurn, Engines, Node, NodeData, SourceTag};
+use node_runtime::Replay;
+
+// This example uses unit manifest sections; applications use their own strict data types.
+fn verify<N: Durable, E: Engines<N>>(
+    node: Node<N>,
+    engines: E,
+    recorded: &Manifest<(), (), (), (), ()>,
+    implementation: &Manifest<(), (), (), (), ()>,
+    turns: &[DurableTurn<N::CommandData>],
+    expected: &Snapshot<NodeData<N>>,
+) -> Result<Node<N>, Box<dyn std::error::Error>>
+where
+    NodeData<N>: PartialEq,
+{
+    let mut replay = Replay::try_new(
+        node, engines, recorded, implementation,
+        SourceTag::new(0), // The original output source tag.
+        Timestamp::from_unix_nanos(i64::MIN), // Genesis has no preceding turn.
+    )?;
+    for turn in turns {
+        replay.turn(turn)?;
+    }
+    replay.compare_state(expected)?;
+    Ok(replay.into_parts().0)
+}
+```
+
+For snapshot replay, first decode a snapshot with `node::decode_snapshot`, verify that its
+position is a committed boundary in the journal, and use `Node::restore`. Pass that boundary's
+recorded input time as `last_now` to `Replay::try_new` and feed only its suffix. Historical
+holds are preserved. Returning a node through `into_parts` does not authorise live delivery;
+start-up holds and reconciliation still belong to lifecycle recovery.
+
+`Replay::try_new` reserves output and snapshot storage. Turn replay and state comparison
+allocate nothing if the supplied engines, `Durable::command_data`, partition persistence and
+equality do not. JSON decoding and storage reads remain outside this allocation claim.
+The tests use bounded fake engines and the in-memory journal to cover a market/order/fill,
+duplicate/conflict, timer and hold/approval trace, snapshot suffixes, mismatches and interrupted
+commit/delivery boundaries. They do not prove physical durability or production engine policy.

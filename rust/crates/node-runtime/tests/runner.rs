@@ -32,6 +32,8 @@ use node::*;
 use node_runtime::*;
 use serde::Serialize;
 
+mod replay;
+
 const STREAM: StreamId = StreamId::new([1; 16]);
 const MANIFEST: ManifestId = ManifestId::new([2; 16]);
 const OWN: SourceTag = SourceTag::new(0);
@@ -160,6 +162,8 @@ struct Store {
     /// The polls an append waits before it reaches the store.
     delay: u32,
     unreadable: bool,
+    /// Simulate a process stopping after the durable write but before the runner sees it.
+    pause_after_commit: bool,
 }
 
 impl Journal for Store {
@@ -181,7 +185,11 @@ impl Journal for Store {
             Poll::Pending
         })
         .await;
-        self.inner.append(append).await
+        let result = self.inner.append(append).await;
+        if self.pause_after_commit {
+            std::future::pending::<()>().await;
+        }
+        result
     }
     async fn read(
         &mut self,
@@ -233,13 +241,13 @@ fn limits(outputs: usize) -> Limits {
     Limits::new(outputs, 1024, 4096).unwrap()
 }
 
-fn memory() -> MemoryStore {
+fn manifest() -> Manifest<u32, (), (), (), ()> {
     let id = BuildId::new("example").unwrap();
-    let manifest = Manifest::new(
+    Manifest::new(
         STREAM,
         MANIFEST,
         ManifestData {
-            configuration: (),
+            configuration: 1,
             definitions: (),
             calendar: (),
             initial_balances: (),
@@ -247,13 +255,16 @@ fn memory() -> MemoryStore {
             build_id: id,
             initial_counters: (),
         },
-    );
+    )
+}
+
+fn memory() -> MemoryStore {
     let capacity = Capacity {
         turns: 16,
         bytes: 64 * 1024,
         obligations: 64,
     };
-    MemoryStore::new(Codec::new(limits(OUTPUTS)), &manifest, capacity).unwrap()
+    MemoryStore::new(Codec::new(limits(OUTPUTS)), &manifest(), capacity).unwrap()
 }
 
 fn node() -> Node<Test> {
@@ -309,6 +320,7 @@ fn wound() -> (Subject, Wound) {
         inner: memory(),
         delay: 0,
         unreadable: false,
+        pause_after_commit: false,
     };
     let runner = Runner::try_new(
         node(),
@@ -389,22 +401,26 @@ fn stopped(result: Result<Turned, RunError>) -> Stop {
 
 /// The input of each stored turn.
 fn history(runner: &mut Subject) -> Vec<Record<InputData>> {
+    history_turns(runner.journal_mut())
+        .into_iter()
+        .map(|turn| turn.input().clone())
+        .collect()
+}
+
+fn history_turns(store: &mut impl Journal) -> Vec<DurableTurn<u32>> {
     let codec = Codec::new(limits(OUTPUTS));
     let mut bytes = vec![0; 64 * 1024];
     let mut frames = [Frame::default(); 16];
-    let page = run(runner
-        .journal_mut()
-        .read(RecordSeq::BEFORE_FIRST, &mut bytes, &mut frames))
-    .unwrap();
+    let page = run(store.read(RecordSeq::BEFORE_FIRST, &mut bytes, &mut frames)).unwrap();
     let mut used = 0;
+    let mut scratch = vec![0; codec.limits().turn_bytes()];
     frames
         .iter()
         .take(page.turns)
         .map(|frame| {
             let document = bytes.get(used..used + frame.len).unwrap();
             used += frame.len;
-            let turn: Turn<InputData, OutputData<u32>> = codec.decode_turn(document).unwrap();
-            turn.input().clone()
+            decode_turn(codec, document, &mut scratch).unwrap()
         })
         .collect()
 }
@@ -630,6 +646,7 @@ fn the_journal_limits_must_cover_a_turn_of_the_node() {
         inner: memory(),
         delay: 0,
         unreadable: false,
+        pause_after_commit: false,
     };
     let result = Runner::try_new(
         node(),
