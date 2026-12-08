@@ -148,7 +148,9 @@ the firing as `Input::Timer`, with that `now`), `Selection::External` (your olde
 or `Selection::Idle`. A due timer comes first, in `(deadline, timer_id, generation)` order, but at
 most `timer_burst_limit` consecutive timer turns go ahead of a queued external input. The count is
 `Kernel::timer_burst`; market, venue, operator and approval inputs reset it, lifecycle inputs
-leave it alone. Reserved lifecycle and fault work is yours to run before asking. To sleep until
+leave it alone. A `Start` or `Stop` turn asks controls for a node-wide halt with
+`Reason::Startup` or `Reason::Shutdown`. `Kernel::last_now` is the time of the last turn, and is
+part of a snapshot. Reserved lifecycle and fault work is yours to run before asking. To sleep until
 there is something to do, read `Kernel::timers.next_deadline()` from the committed state.
 
 The strategy and controls emitters have `schedule_timer(local, deadline)` and

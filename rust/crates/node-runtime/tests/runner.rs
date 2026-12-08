@@ -25,13 +25,14 @@ use clock::{Clock, Timestamp};
 use ids::{CommandId, VenueId};
 use journal::{
     Append, Appended, BuildId, Capacity, Codec, Deliveries, Destination, Disposition, Fault, Frame, Journal,
-    Limits, Manifest, ManifestData, ManifestId, MemoryStore, Page, Record, RecordSeq, SourceKey, StoreError,
-    StreamId, Turn,
+    Limits, Manifest, ManifestData, ManifestId, MemoryStore, Page, Record, RecordSeq, Snapshot, Snapshots,
+    SourceKey, StoreError, StoredSnapshot, StreamId, Turn,
 };
 use node::*;
 use node_runtime::*;
 use serde::Serialize;
 
+mod lifecycle;
 mod replay;
 
 const STREAM: StreamId = StreamId::new([1; 16]);
@@ -204,6 +205,18 @@ impl Journal for Store {
     }
 }
 
+impl Snapshots for Store {
+    async fn store_snapshot<S: Serialize + Sync>(
+        &mut self,
+        snapshot: &Snapshot<S>,
+    ) -> Result<(), StoreError> {
+        self.inner.store_snapshot(snapshot).await
+    }
+    async fn latest_snapshot(&mut self, out: &mut [u8]) -> Result<Option<StoredSnapshot>, StoreError> {
+        self.inner.latest_snapshot(out).await
+    }
+}
+
 /// The released turns, as the positions of their first and last records.
 struct Released(Vec<(u64, u64)>);
 impl Release<u32> for Released {
@@ -310,11 +323,19 @@ fn config(outputs: usize) -> Config {
     }
 }
 
+/// A live runner: its start is turn 1, with records 1 to 3, and the data engine counted it.
 fn runner() -> Subject {
     wound().0
 }
 
 fn wound() -> (Subject, Wound) {
+    let (mut runner, clock) = unstarted();
+    committed(turn(&mut runner, &mut Feed::default()));
+    runner.release_mut().0.clear();
+    (runner, clock)
+}
+
+fn unstarted() -> (Subject, Wound) {
     let clock = Wound(Rc::new(Cell::new(100)));
     let store = Store {
         inner: memory(),
@@ -431,17 +452,18 @@ fn a_committed_turn_is_installed_and_released_with_its_obligations() {
     let mut feed = feed(&["a"]);
     assert_eq!(
         committed(turn(&mut runner, &mut feed)),
-        (1, 2, Some(SourceKey::new("a").unwrap()))
+        (4, 5, Some(SourceKey::new("a").unwrap()))
     );
-    assert_eq!(installed(&runner), (1, 2));
-    assert_eq!(runner.release_mut().0, [(1, 2)]);
+    assert_eq!(installed(&runner), (2, 5));
+    assert_eq!(runner.release_mut().0, [(4, 5)]);
     let mut pending = [RecordSeq::BEFORE_FIRST; 4];
     let owed = run(runner
         .journal_mut()
         .inner
         .pending(PUBLISH, RecordSeq::BEFORE_FIRST, &mut pending))
     .unwrap();
-    assert_eq!((owed, pending[0].get()), (1, 2));
+    // The first two are the start's.
+    assert_eq!((owed, pending[2].get()), (3, 5));
     assert_eq!(turn(&mut runner, &mut feed).unwrap(), Turned::Idle);
 }
 
@@ -453,7 +475,7 @@ fn arrivals_during_an_append_wait_in_the_bounded_queue_in_order() {
     committed(turn(&mut runner, &mut feed));
     // "a" ran, "b" and "c" wait, and the rest stay with the adapter.
     assert_eq!(feed.inputs.len(), 2);
-    assert_eq!(installed(&runner), (1, 2));
+    assert_eq!(installed(&runner), (2, 5));
     for key in ["b", "c", "d", "e"] {
         let (_, _, source_key) = committed(turn(&mut runner, &mut feed));
         assert_eq!(source_key, Some(SourceKey::new(key).unwrap()));
@@ -470,8 +492,17 @@ fn a_gap_and_then_lifecycle_go_before_queued_input_even_when_the_queue_is_full()
     feed.gap_delay = 1;
     committed(turn(&mut runner, &mut feed));
     assert!(feed.inputs.is_empty() && feed.gaps.is_empty());
-    runner.request(LifecycleInput::Start).unwrap();
-    assert_eq!(runner.request(LifecycleInput::Stop), Err(SlotTaken));
+    let record = RecordSeq::FIRST;
+    let check = LifecycleInput::DeliveryCheck { record };
+    for own in [
+        LifecycleInput::Start,
+        LifecycleInput::Stop,
+        LifecycleInput::IngressGap { source: FEED },
+    ] {
+        assert_eq!(runner.request(own), Err(RequestError::RunnersOwn));
+    }
+    runner.request(check).unwrap();
+    assert_eq!(runner.request(check), Err(RequestError::SlotTaken));
     for _ in 0..4 {
         committed(turn(&mut runner, &mut feed));
     }
@@ -483,9 +514,10 @@ fn a_gap_and_then_lifecycle_go_before_queued_input_even_when_the_queue_is_full()
     assert_eq!(
         inputs,
         [
+            Input::Lifecycle(LifecycleInput::Start),
             operator("a"),
             Input::Lifecycle(LifecycleInput::IngressGap { source: FEED }),
-            Input::Lifecycle(LifecycleInput::Start),
+            Input::Lifecycle(check),
             operator("b"),
             operator("c"),
         ]
@@ -526,11 +558,11 @@ fn a_failed_append_installs_nothing_and_retries_the_same_turn() {
             turn(&mut runner, &mut feed),
             Err(RunError::NotCommitted(_))
         ));
-        assert_eq!(installed(&runner), (0, 0));
+        assert_eq!(installed(&runner), (1, 3));
         assert!(runner.release_mut().0.is_empty());
         let (at, _, key) = committed(turn(&mut runner, &mut feed));
-        assert_eq!((at, key), (1, Some(SourceKey::new("a").unwrap())));
-        assert_eq!(installed(&runner), (1, 2));
+        assert_eq!((at, key), (4, Some(SourceKey::new("a").unwrap())));
+        assert_eq!(installed(&runner), (2, 5));
     }
 }
 
@@ -540,9 +572,9 @@ fn a_lost_reply_after_commit_installs_the_turn_once() {
     let mut feed = feed(&["a"]);
     runner.journal_mut().inner.inject(Fault::LostAfterCommit);
     committed(turn(&mut runner, &mut feed));
-    assert_eq!(installed(&runner), (1, 2));
-    assert_eq!(runner.release_mut().0, [(1, 2)]);
-    assert_eq!(history(&mut runner).len(), 1);
+    assert_eq!(installed(&runner), (2, 5));
+    assert_eq!(runner.release_mut().0, [(4, 5)]);
+    assert_eq!(history(&mut runner).len(), 2);
 }
 
 #[test]
@@ -555,9 +587,9 @@ fn a_dropped_call_appends_the_same_turn_again() {
         let mut context = Context::from_waker(Waker::noop());
         assert!(call.as_mut().poll(&mut context).is_pending());
     }
-    assert_eq!(installed(&runner), (0, 0));
-    assert_eq!(committed(turn(&mut runner, &mut feed)).0, 1);
-    assert_eq!(runner.release_mut().0, [(1, 2)]);
+    assert_eq!(installed(&runner), (1, 3));
+    assert_eq!(committed(turn(&mut runner, &mut feed)).0, 4);
+    assert_eq!(runner.release_mut().0, [(4, 5)]);
 }
 
 #[test]
@@ -574,11 +606,11 @@ fn an_already_recorded_receipt_installs_and_releases_nothing() {
     else {
         panic!("the redelivery was not recognised");
     };
-    assert_eq!((original.seq().get(), end.get()), (1, 2));
+    assert_eq!((original.seq().get(), end.get()), (4, 5));
     assert_eq!(source_key, Some(SourceKey::new("a").unwrap()));
-    assert_eq!(installed(&runner), (1, 2));
-    assert_eq!(runner.release_mut().0, [(1, 2)]);
-    assert_eq!(committed(turn(&mut runner, &mut feed)).0, 3);
+    assert_eq!(installed(&runner), (2, 5));
+    assert_eq!(runner.release_mut().0, [(4, 5)]);
+    assert_eq!(committed(turn(&mut runner, &mut feed)).0, 6);
 }
 
 /// Put another writer's turn at the first position.
@@ -620,7 +652,7 @@ fn other_contents_or_an_unreadable_journal_stop_the_runner_for_good() {
         (&lost_and_unreadable, Stop::Unreadable),
     ];
     for (arrange, reason) in cases {
-        let mut runner = runner();
+        let mut runner = unstarted().0;
         let mut feed = feed(&["a", "b"]);
         arrange(&mut runner);
         assert_eq!(stopped(turn(&mut runner, &mut feed)), reason);
@@ -637,7 +669,7 @@ fn a_reused_receipt_with_other_contents_stops_the_runner() {
     let mut feed = queued([arrival("a", operator("a")), arrival("a", operator("other"))]);
     committed(turn(&mut runner, &mut feed));
     assert_eq!(stopped(turn(&mut runner, &mut feed)), Stop::ReceiptConflict);
-    assert_eq!(installed(&runner), (1, 2));
+    assert_eq!(installed(&runner), (2, 5));
 }
 
 #[test]
@@ -666,7 +698,8 @@ fn nothing_allocates_after_construction() {
     let mut feed = feed(&["a", "b", "b", "c", "d"]);
     feed.gaps.push_back(FEED);
     let allocated = allocation_counter::measure(|| {
-        runner.request(LifecycleInput::Start).unwrap();
+        let record = RecordSeq::FIRST;
+        runner.request(LifecycleInput::DeliveryCheck { record }).unwrap();
         run(runner.wait(&mut feed));
         // The gap, the lifecycle input, then "a".
         committed(turn(&mut runner, &mut feed));
@@ -687,7 +720,7 @@ fn nothing_allocates_after_construction() {
     });
     assert_eq!(allocated.count_total, 0);
     assert_eq!(runner.release_mut().0.len(), 6);
-    assert_eq!(installed(&runner).0, 6);
+    assert_eq!(installed(&runner).0, 7);
 }
 
 #[test]

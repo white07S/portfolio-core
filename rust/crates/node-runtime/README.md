@@ -2,17 +2,18 @@
 
 The commit runner of a [`node`](../node/README.md). It takes one input, steps the node, appends
 the turn to the [journal](../journal/README.md), and only then installs the new state and releases
-the outputs. It holds no trading decisions. It needs no particular async runtime.
+the outputs. It also restores a node, starts it halted and shuts it down. It holds no trading
+decisions. It needs no particular async runtime.
 
 `Replay` reproduces recorded turns from genesis or a restored snapshot and checks outputs and
-logical state. Automatic start-up recovery, shutdown and order dispatch are not built yet.
+logical state. Order dispatch is not built yet.
 
 ## What you supply
 
 | Port | What it does |
 |---|---|
 | `node::Node` and `node::Engines` | your state and engines, with `node::Durable` implemented |
-| `journal::Journal` | the store, whose only writer is this runner |
+| `journal::Journal` and `journal::Snapshots` | the store, whose only writer is this runner |
 | `clock::Clock` | read once for each turn |
 | `Arrivals` | your adapters, as external inputs and reported gaps |
 | `Release` | which destination each output is owed to, and what to do with a committed turn |
@@ -28,7 +29,7 @@ use node_runtime::{Arrivals, Release, RunError, Runner, Turned};
 async fn drive<N, E, J, C, R>(
     mut runner: Runner<N, E, J, C, R>,
     mut arrivals: impl Arrivals,
-) -> RunError
+) -> Result<(), RunError>
 where
     N: Durable<CommandData: Sync>,
     E: Engines<N>,
@@ -44,18 +45,78 @@ where
             Ok(Turned::Committed { .. } | Turned::AlreadyRecorded { .. }) => {}
             // The next call retries the same turn: back off here first.
             Err(RunError::NotCommitted(_)) => {}
-            Err(error @ RunError::Stopped { .. }) => return error,
+            // Nothing is admitted until the clock catches up: back off here too.
+            Err(RunError::ClockBehind { .. }) => {}
+            // Only after `Runner::shutdown`, which your program calls instead of this loop.
+            Ok(Turned::ShutDown) => return Ok(()),
+            Err(error @ RunError::Stopped { .. }) => return Err(error),
         }
     }
 }
 ```
 
-`node` must hold the state at the journal's committed end. A new node and an empty stream do.
+`node` must hold the state at the journal's committed end. A new node and an empty stream do;
+otherwise use `restore`.
+
+## Lifecycle
+
+**Restore.** Own the stream exclusively (your store's job), build the node and engines from the
+manifest, and call `restore` with the same `Config` you give the runner. It refuses another
+manifest, loads the latest snapshot (`RestoreFrom::LatestSnapshot`) or none
+(`RestoreFrom::Genesis`), and replays the rest as `Replay` does, writing and delivering nothing.
+Historical holds stay.
+
+**Start.** A runner's first turn is always `Start`: the node asks controls for a node-wide halt
+with `Reason::Startup`, whatever its history. Nothing else is admitted before it is committed.
+Your controls engine must make that hold one that does not expire, and release it only after
+reconciliation and approval.
+
+**Sending.** Check `Runner::sending_blocked` before you send anything that adds exposure. It is
+true before `Start` is committed, from a reported gap until its `IngressGap` turn is committed,
+while a turn is unresolved, and once shutdown began or the runner stopped. `false` authorises
+nothing.
+
+**Clock.** While the clock reads earlier than the last committed turn, `turn` returns
+`RunError::ClockBehind` and admits nothing. Recorded times are never rewritten.
+
+**Shutdown.** `Runner::shutdown(deadline, drain)` admits no more input, finishes the pending
+turn, records a waiting gap, commits `Stop` (a halt with `Reason::Shutdown`), calls your `drain`
+and stores a snapshot, all before `deadline`, a timer future of your runtime. Undelivered
+obligations stay in the journal. If the deadline passes before `Stop` is committed, restoring
+recovers it like a crash.
+
+```rust
+use std::future::Future;
+
+use clock::Clock;
+use journal::{Journal, Snapshots};
+use node::{Durable, Engines, NodeData};
+use node_runtime::{Release, Runner, ShutdownError, ShutdownReport};
+
+async fn stop<N, E, J, C, R>(
+    runner: &mut Runner<N, E, J, C, R>,
+    deadline: impl Future<Output = ()>,
+) -> Result<ShutdownReport, ShutdownError>
+where
+    N: Durable<CommandData: Sync>,
+    NodeData<N>: Sync,
+    E: Engines<N>,
+    J: Journal + Snapshots,
+    C: Clock,
+    R: Release<N::CommandData>,
+{
+    // Deliver what is owed in the closure.
+    runner.shutdown(deadline, async |_journal| {}).await
+}
+```
+
+**Snapshots** are optional. `Runner::store_snapshot` stores the committed state between turns.
 
 ## Order of work
 
-1. A reported gap, then a lifecycle input given to `Runner::request`. Each has a reserved slot,
-   so a full queue cannot keep them out. Gaps that wait together become one.
+1. `Start`, once. Then a reported gap, then a delivery check or failure given to
+   `Runner::request`. Each has a reserved slot, so a full queue cannot keep them out. Gaps that
+   wait together become one.
 2. Otherwise a due timer or the oldest external input, as `Node::select` picks.
 
 While an append is in flight the runner keeps taking arrivals, until its queue is full. What it
@@ -108,7 +169,6 @@ logical partition, including timers, holds, reservations, counters and retained 
 The `Persist::Data` types must implement logical `PartialEq`; memory layout is not compared.
 
 ```rust
-use clock::Timestamp;
 use journal::{Manifest, Snapshot};
 use node::{Durable, DurableTurn, Engines, Node, NodeData, SourceTag};
 use node_runtime::Replay;
@@ -128,7 +188,6 @@ where
     let mut replay = Replay::try_new(
         node, engines, recorded, implementation,
         SourceTag::new(0), // The original output source tag.
-        Timestamp::from_unix_nanos(i64::MIN), // Genesis has no preceding turn.
     )?;
     for turn in turns {
         replay.turn(turn)?;
@@ -139,10 +198,9 @@ where
 ```
 
 For snapshot replay, first decode a snapshot with `node::decode_snapshot`, verify that its
-position is a committed boundary in the journal, and use `Node::restore`. Pass that boundary's
-recorded input time as `last_now` to `Replay::try_new` and feed only its suffix. Historical
-holds are preserved. Returning a node through `into_parts` does not authorise live delivery;
-start-up holds and reconciliation still belong to lifecycle recovery.
+position is a committed boundary in the journal, and use `Node::restore`, then feed only its
+suffix. Historical holds are preserved. Returning a node through `into_parts` does not
+authorise live delivery; a `Runner` starts it halted.
 
 `Replay::try_new` reserves output and snapshot storage. Turn replay and state comparison
 allocate nothing if the supplied engines, `Durable::command_data`, partition persistence and

@@ -2,8 +2,12 @@
 
 mod ingress;
 mod replay;
+mod restore;
 mod runner;
 
-pub use ingress::{Arrivals, External, SlotTaken};
+pub use ingress::{Arrivals, External, RequestError};
 pub use replay::{Mismatch, Replay, ReplayError, ReplaySetupError};
-pub use runner::{Config, Release, RunError, Runner, SetupError, Stop, Turned};
+pub use restore::{RestoreFailure, RestoreFrom, restore};
+pub use runner::{
+    Config, Release, RunError, Runner, SetupError, ShutdownError, ShutdownReport, Stop, Turned,
+};

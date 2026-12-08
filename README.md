@@ -267,8 +267,10 @@ partition's configuration. All but the burst limit are required
 
 **node-runtime** takes the journal stream and manifest, its source tag, the journal's limits and the
 ingress capacity, with no defaults ([details](rust/crates/node-runtime/README.md#configuration)).
-Its replay driver takes the original manifest and implementation manifest, output source tag
-and last committed input time; it uses the node's existing capacities and no live clock or
+`restore` takes the manifest and whether to start from the latest snapshot; shutdown takes your
+deadline ([lifecycle](rust/crates/node-runtime/README.md#lifecycle)).
+Its replay driver takes the original manifest and implementation manifest and the output source
+tag; it uses the node's existing capacities and no live clock or
 delivery ports ([replay](rust/crates/node-runtime/README.md#replay)).
 
 **portfolio** takes required `Limits` through `Book::new`: positions, open lots per position and

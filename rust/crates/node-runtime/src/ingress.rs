@@ -45,10 +45,15 @@ pub trait Arrivals {
     fn poll_gap(&mut self, context: &mut Context<'_>) -> Poll<SourceTag>;
 }
 
-/// The lifecycle slot already holds an input.
+/// Why [`crate::Runner::request`] did not take an input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a lifecycle input is already waiting")]
-pub struct SlotTaken;
+pub enum RequestError {
+    #[error("a lifecycle input is already waiting")]
+    SlotTaken,
+    /// `Start`, `Stop` and `IngressGap` are made by the runner itself.
+    #[error("only the runner makes this input")]
+    RunnersOwn,
+}
 
 #[derive(Debug)]
 pub(crate) struct Ingress {
@@ -71,9 +76,15 @@ impl Ingress {
         })
     }
 
-    pub(crate) fn request(&mut self, input: LifecycleInput) -> Result<(), SlotTaken> {
+    pub(crate) fn request(&mut self, input: LifecycleInput) -> Result<(), RequestError> {
+        match input {
+            LifecycleInput::Start | LifecycleInput::Stop | LifecycleInput::IngressGap { .. } => {
+                return Err(RequestError::RunnersOwn);
+            }
+            LifecycleInput::DeliveryCheck { .. } | LifecycleInput::DeliveryFailed { .. } => {}
+        }
         if self.lifecycle.is_some() {
-            return Err(SlotTaken);
+            return Err(RequestError::SlotTaken);
         }
         self.lifecycle = Some(input);
         Ok(())
@@ -101,12 +112,20 @@ impl Ingress {
         !self.queue.is_empty()
     }
 
+    pub(crate) fn has_gap(&self) -> bool {
+        self.gap.is_some()
+    }
+
     /// The reserved work that goes before any timer or external input: a gap, then lifecycle.
     pub(crate) fn take_reserved(&mut self) -> Option<(Option<SourceTag>, LifecycleInput)> {
         match self.gap.take() {
             Some(source) => Some((Some(source), LifecycleInput::IngressGap { source })),
             None => self.lifecycle.take().map(|input| (None, input)),
         }
+    }
+
+    pub(crate) fn take_gap(&mut self) -> Option<SourceTag> {
+        self.gap.take()
     }
 
     pub(crate) fn take_external(&mut self) -> Option<External> {

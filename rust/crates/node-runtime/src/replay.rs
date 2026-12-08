@@ -59,15 +59,13 @@ impl<N: Durable, E: Engines<N>> Replay<N, E> {
     /// build would happen to produce the same outputs on this trace.
     ///
     /// Start with a genesis node or use [`Node::restore`] first with a validated snapshot at a
-    /// committed boundary. Set `last_now` to that boundary's recorded input time (or the earliest
-    /// allowed time at genesis). Feed only the committed suffix after the node's position.
+    /// committed boundary. Feed only the committed suffix after the node's position.
     pub fn try_new<C: PartialEq, D: PartialEq, L: PartialEq, B: PartialEq, K: PartialEq>(
         node: Node<N>,
         engines: E,
         recorded: &Manifest<C, D, L, B, K>,
         expected: &Manifest<C, D, L, B, K>,
         source: SourceTag,
-        last_now: Timestamp,
     ) -> Result<Self, ReplaySetupError> {
         if recorded != expected {
             return Err(ReplaySetupError::Manifest);
@@ -76,6 +74,7 @@ impl<N: Durable, E: Engines<N>> Replay<N, E> {
         let manifest = recorded.manifest_id();
         let recorder = Recorder::try_new(&node, stream, manifest, source)?;
         let state = node.empty_data();
+        let last_now = node.read(|state| state.get().views().kernel.get().last_now);
         Ok(Self {
             node,
             engines,

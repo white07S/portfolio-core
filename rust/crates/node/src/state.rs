@@ -83,6 +83,8 @@ pub struct Kernel {
     pub timer_burst: u32,
     /// The last journal position this state includes.
     pub position: RecordSeq,
+    /// The time of the last turn this state includes; the earliest representable before any.
+    pub last_now: Timestamp,
 }
 
 /// Read views of every partition.
@@ -135,6 +137,7 @@ impl<P: Partitions> State for NodeState<P> {
                 calendars: Arc::clone(&config.calendars),
                 timer_burst: 0,
                 position: RecordSeq::BEFORE_FIRST,
+                last_now: Timestamp::from_unix_nanos(i64::MIN),
             },
             data: partition(Engine::Data, &config.data)?,
             strategy: partition(Engine::Strategy, &config.strategy)?,
@@ -149,6 +152,7 @@ impl<P: Partitions> State for NodeState<P> {
         self.kernel.timers.copy_from(&source.kernel.timers);
         self.kernel.timer_burst = source.kernel.timer_burst;
         self.kernel.position = source.kernel.position;
+        self.kernel.last_now = source.kernel.last_now;
         self.data.copy_from(&source.data);
         self.strategy.copy_from(&source.strategy);
         self.risk.copy_from(&source.risk);

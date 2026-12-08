@@ -2,21 +2,21 @@
 
 use std::future::{Future, poll_fn};
 use std::num::NonZeroUsize;
-use std::pin::pin;
-use std::task::Poll;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll};
 
-use clock::Clock;
+use clock::{Clock, Timestamp};
 use journal::{
     Append, Appended, Codec, Destination, Disposition, Frame, Journal, Limits, ManifestId, Obligation,
-    RecordSeq, SourceKey, StoreError, StreamId, TurnId,
+    RecordSeq, Snapshots, SourceKey, StoreError, StreamId, TurnId,
 };
 use node::{
-    Durable, DurableTurn, Engines, Input, LifecycleInput, Node, OutputData, ReceivedInput, Recorder,
-    Selection, SourceTag,
+    Durable, DurableTurn, Engines, Input, LifecycleInput, Node, NodeData, OutputData, ReceivedInput,
+    Recorder, Selection, SourceTag,
 };
 
 use crate::ingress::Ingress;
-use crate::{Arrivals, SlotTaken};
+use crate::{Arrivals, External, RequestError};
 
 /// Where committed turns go.
 pub trait Release<C> {
@@ -56,6 +56,8 @@ pub enum SetupError {
 pub enum Turned {
     /// Nothing is due and nothing is queued.
     Idle,
+    /// The `Stop` turn is committed. This runner runs no more turns.
+    ShutDown,
     /// The turn is durable, installed and released. Its delivery can now be acknowledged.
     Committed {
         turn: TurnId,
@@ -98,6 +100,10 @@ pub enum RunError {
     /// turn.
     #[error("the turn was not committed")]
     NotCommitted(#[source] StoreError),
+    /// The clock reads earlier than the last committed turn. Nothing is admitted until it has
+    /// caught up: call again later.
+    #[error("the clock is behind the last committed turn")]
+    ClockBehind { now: Timestamp, last: Timestamp },
     #[error("the runner stopped: {reason:?}")]
     Stopped {
         reason: Stop,
@@ -105,6 +111,60 @@ pub enum RunError {
         #[source]
         cause: Option<StoreError>,
     },
+}
+
+/// What [`Runner::shutdown`] got done after committing `Stop`.
+#[derive(Debug)]
+pub struct ShutdownReport {
+    /// Whether your drain finished before the deadline. What it left stays in the journal.
+    pub drained: bool,
+    /// `None` if the deadline passed first. A failed snapshot loses no history.
+    pub snapshot: Option<Result<(), StoreError>>,
+}
+
+/// Why [`Runner::shutdown`] did not commit `Stop`.
+#[derive(Debug, thiserror::Error)]
+pub enum ShutdownError {
+    /// The deadline passed first. Restoring recovers this the same way as a crash.
+    #[error("the shutdown deadline passed before Stop was committed")]
+    Deadline,
+    #[error(transparent)]
+    Run(#[from] RunError),
+}
+
+/// Where the runner is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// `Start` is not committed yet.
+    Starting,
+    Live,
+    /// No more admission; `Stop` is not committed yet.
+    Stopping,
+    ShutDown,
+}
+
+/// `None` if `deadline` completes first. The work is then dropped.
+async fn before<F: Future>(mut deadline: Pin<&mut impl Future<Output = ()>>, work: F) -> Option<F::Output> {
+    let mut work = pin!(work);
+    poll_fn(|context| {
+        if deadline.as_mut().poll(context).is_ready() {
+            return Poll::Ready(None);
+        }
+        work.as_mut().poll(context).map(Some)
+    })
+    .await
+}
+
+/// The type of the arrivals that a shutdown does not have.
+struct NoArrivals;
+
+impl Arrivals for NoArrivals {
+    fn poll_input(&mut self, _: &mut Context<'_>) -> Poll<External> {
+        Poll::Pending
+    }
+    fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
+        Poll::Pending
+    }
 }
 
 /// Drives a node: one pending turn, committed to the journal before its state is installed and
@@ -129,6 +189,11 @@ pub struct Runner<N: Durable, E, J, C, R> {
     stored: Vec<u8>,
     encoded: Vec<u8>,
     stopped: Option<Stop>,
+    phase: Phase,
+    stream: StreamId,
+    manifest: ManifestId,
+    /// Room for a snapshot of the node.
+    state: NodeData<N>,
 }
 
 fn zeroed(len: usize) -> Result<Vec<u8>, SetupError> {
@@ -151,8 +216,11 @@ where
     C: Clock,
     R: Release<N::CommandData>,
 {
-    /// `node` must hold the state at the journal's committed end, and this runner must be the
-    /// stream's only writer.
+    /// `node` must hold the state at the journal's committed end, as [`crate::restore`] leaves
+    /// it, and this runner must be the stream's only writer.
+    ///
+    /// The first turn is always [`LifecycleInput::Start`], which halts the node whatever its
+    /// history. Nothing else is admitted before it is committed.
     pub fn try_new(
         node: Node<N>,
         engines: E,
@@ -171,7 +239,12 @@ where
         obligations
             .try_reserve_exact(room)
             .map_err(|_| SetupError::Memory)?;
+        let state = node.empty_data();
         Ok(Self {
+            state,
+            phase: Phase::Starting,
+            stream: config.stream,
+            manifest: config.manifest,
             node,
             engines,
             journal,
@@ -211,9 +284,22 @@ where
         self.stopped
     }
 
-    /// Put a lifecycle input in its reserved slot. It goes before timers and external inputs,
-    /// after a waiting gap.
-    pub fn request(&mut self, input: LifecycleInput) -> Result<(), SlotTaken> {
+    /// Whether nothing that adds exposure may be sent now: before `Start` is committed, from
+    /// the report of a gap until its [`LifecycleInput::IngressGap`] turn is committed, while a
+    /// turn is unresolved, and once the runner is stopping or stopped. It only restricts:
+    /// `false` authorises nothing.
+    #[must_use]
+    pub fn sending_blocked(&self) -> bool {
+        // A gap that is selected is the pending turn.
+        self.phase != Phase::Live
+            || self.stopped.is_some()
+            || self.pending.is_some()
+            || self.ingress.has_gap()
+    }
+
+    /// Put a delivery check or failure in the reserved slot. It goes before timers and external
+    /// inputs, after a waiting gap.
+    pub fn request(&mut self, input: LifecycleInput) -> Result<(), RequestError> {
         self.ingress.request(input)
     }
 
@@ -222,7 +308,7 @@ where
     pub async fn wait(&mut self, arrivals: &mut impl Arrivals) {
         poll_fn(|context| {
             self.ingress.pull(arrivals, context);
-            if self.ingress.is_empty() {
+            if self.ingress.is_empty() && self.phase == Phase::Live {
                 Poll::Pending
             } else {
                 Poll::Ready(())
@@ -233,7 +319,7 @@ where
 
     /// Run at most one turn.
     ///
-    /// A waiting gap goes first, then a lifecycle input, then what [`Node::select`] picks at one
+    /// `Start` goes before everything. After it a waiting gap goes first, then a lifecycle input, then what [`Node::select`] picks at one
     /// reading of the clock. While the append is in flight, arrivals join the queue; no other
     /// turn runs and nothing is released.
     ///
@@ -249,6 +335,73 @@ where
             Poll::Ready(())
         })
         .await;
+        self.run(Some(arrivals)).await
+    }
+
+    /// Shut down before `deadline`, a timer of your runtime.
+    ///
+    /// No further input is admitted: what is queued was never acknowledged, so its source
+    /// delivers it again. The pending turn is finished, a waiting gap is recorded, and `Stop`
+    /// halts the node. Then `drain` gets the journal to deliver what is owed, and with the time
+    /// left a snapshot is stored. No hold is cleared.
+    ///
+    /// On [`RunError::NotCommitted`] or [`RunError::ClockBehind`], back off and call again with
+    /// the same deadline.
+    pub async fn shutdown<D>(
+        &mut self,
+        deadline: D,
+        drain: impl AsyncFnOnce(&mut J),
+    ) -> Result<ShutdownReport, ShutdownError>
+    where
+        D: Future<Output = ()>,
+        J: Snapshots,
+        NodeData<N>: Sync,
+    {
+        let mut deadline = pin!(deadline);
+        if self.phase != Phase::ShutDown {
+            self.phase = Phase::Stopping;
+        }
+        before(deadline.as_mut(), async {
+            while self.phase != Phase::ShutDown {
+                self.run(None::<&mut NoArrivals>).await?;
+            }
+            Ok::<_, RunError>(())
+        })
+        .await
+        .ok_or(ShutdownError::Deadline)??;
+        let drained = before(deadline.as_mut(), drain(&mut self.journal))
+            .await
+            .is_some();
+        // A completed deadline must not be polled again.
+        let snapshot = if drained {
+            before(deadline, self.store_snapshot()).await
+        } else {
+            None
+        };
+        Ok(ShutdownReport { drained, snapshot })
+    }
+
+    /// Store a snapshot of the committed state, at any time between turns. Before the first
+    /// committed turn there is nothing to store. The runner goes on after a failure.
+    pub async fn store_snapshot(&mut self) -> Result<(), StoreError>
+    where
+        J: Snapshots,
+        NodeData<N>: Sync,
+    {
+        let Ok(snapshot) = self.node.snapshot(self.stream, self.manifest, &mut self.state) else {
+            return Ok(());
+        };
+        self.journal.store_snapshot(&snapshot).await
+    }
+
+    /// One turn. Without `arrivals` nothing is admitted.
+    async fn run(&mut self, mut arrivals: Option<&mut impl Arrivals>) -> Result<Turned, RunError> {
+        if let Some(reason) = self.stopped {
+            return Err(RunError::Stopped { reason, cause: None });
+        }
+        if self.phase == Phase::ShutDown {
+            return Ok(Turned::ShutDown);
+        }
         let position = self.node.read(|state| state.get().views().kernel.get().position);
         if self.pending.is_none() {
             self.pending = self.select(position)?;
@@ -284,7 +437,9 @@ where
                 obligations: &self.obligations,
             }));
             poll_fn(|context| {
-                self.ingress.pull(arrivals, context);
+                if let Some(arrivals) = arrivals.as_deref_mut() {
+                    self.ingress.pull(arrivals, context);
+                }
                 append.as_mut().poll(context)
             })
             .await
@@ -359,6 +514,18 @@ where
             source,
             source_key,
         };
+        match candidate.received().input {
+            Input::Lifecycle(LifecycleInput::Start) if self.phase == Phase::Starting => {
+                self.phase = Phase::Live;
+            }
+            Input::Lifecycle(LifecycleInput::Stop) => self.phase = Phase::ShutDown,
+            Input::Market(_)
+            | Input::Venue(_)
+            | Input::Timer(_)
+            | Input::Operator(_)
+            | Input::Approval(_)
+            | Input::Lifecycle(_) => {}
+        }
         candidate.commit();
         self.release.release(turn);
         self.pending = None;
@@ -379,6 +546,10 @@ where
             return Err(stop(&mut self.stopped, Stop::Exhausted, None));
         };
         let now = self.clock.now();
+        let last = self.node.read(|state| state.get().views().kernel.get().last_now);
+        if now < last {
+            return Err(RunError::ClockBehind { now, last });
+        }
         let own = self.source;
         let received = |source, source_key, input| {
             Some(ReceivedInput {
@@ -389,6 +560,17 @@ where
                 input,
             })
         };
+        if self.phase == Phase::Starting {
+            return Ok(received(own, None, Input::Lifecycle(LifecycleInput::Start)));
+        }
+        if self.phase == Phase::Stopping {
+            // A waiting gap is still recorded; other reserved work waits for the next start.
+            let (source, input) = match self.ingress.take_gap() {
+                Some(source) => (source, LifecycleInput::IngressGap { source }),
+                None => (own, LifecycleInput::Stop),
+            };
+            return Ok(received(source, None, Input::Lifecycle(input)));
+        }
         if let Some((source, input)) = self.ingress.take_reserved() {
             return Ok(received(source.unwrap_or(own), None, Input::Lifecycle(input)));
         }

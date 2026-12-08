@@ -19,10 +19,11 @@ use crate::schedule::{count_turn, is_coverage_end, is_strategy_timer, select};
 use crate::subscriptions::Frozen;
 use crate::{
     Chain, Code, CommandResult, ControlsEmitter, ControlsState, ControlsViews, Correlation, DataEmitter,
-    DataFact, DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, Mailbox,
-    Message, NodeState, Notice, Output, OutputEnvelope, Partitions, PortfolioEmitter, PortfolioViews, Reason,
-    ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope, Selection, Severity, StateConfig, StateError,
-    StrategyEmitter, StrategyViews, Subscriptions, Tag, TimerRequest, TurnError, ValidatorsEmitter, Views,
+    DataFact, DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, LifecycleInput,
+    Mailbox, Message, NodeState, Notice, Output, OutputEnvelope, Partitions, PortfolioEmitter,
+    PortfolioViews, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope, Selection, Severity,
+    StateConfig, StateError, StrategyEmitter, StrategyViews, Subscriptions, Tag, TimerRequest, TurnError,
+    ValidatorsEmitter, Views,
 };
 
 /// The outputs reserved for a failed turn: the fault, the hold request and the hold change.
@@ -363,6 +364,9 @@ impl<N: Chain + Partitions> Node<N> {
 
     /// Run one admitted input to completion against a copy of the committed state.
     ///
+    /// A [`LifecycleInput::Start`] or [`LifecycleInput::Stop`] asks controls for a node-wide
+    /// halt, with [`Reason::Startup`] or [`Reason::Shutdown`].
+    ///
     /// A timer input consumes its timer. A firing that does not name an armed, due timer fails the
     /// turn with [`Code::InvariantViolation`]. At the end of a calendar's coverage the node asks
     /// controls for a node-wide halt with [`Code::CalendarUnavailable`].
@@ -388,8 +392,12 @@ impl<N: Chain + Partitions> Node<N> {
         // Admission reserves the positions of a turn, so the end of an admitted one fits.
         let outputs = u64::try_from(self.turn.outputs.len()).unwrap_or(u64::MAX);
         let end = received.turn.seq().checked_add(outputs).unwrap_or(RecordSeq::MAX);
-        self.banks
-            .with_working(|state| state.kernel().get_mut().position = end);
+        self.banks.with_working(|state| {
+            let mut kernel = state.kernel();
+            let kernel = kernel.get_mut();
+            kernel.position = end;
+            kernel.last_now = received.now;
+        });
         Candidate {
             node: self,
             received: received.clone(),
@@ -427,6 +435,9 @@ impl<N: Chain + Partitions> Turn<N> {
         count_turn(state.kernel().get_mut(), &received.input);
         if let Input::Timer(fired) = received.input {
             self.fire(received.now, fired, state)?;
+        }
+        if let Input::Lifecycle(input) = received.input {
+            self.lifecycle(input)?;
         }
         loop {
             self.drain(received, state, engines)?;
@@ -481,6 +492,24 @@ impl<N: Chain + Partitions> Turn<N> {
             self.outputs
                 .push(OutputEnvelope::new(received.turn, index, output));
         }
+    }
+
+    /// A node that starts or stops asks controls for a node-wide halt. Neither hold expires.
+    fn lifecycle(&mut self, input: LifecycleInput) -> Result<(), TurnError> {
+        let reason = match input {
+            LifecycleInput::Start => Reason::Startup,
+            LifecycleInput::Stop => Reason::Shutdown,
+            LifecycleInput::IngressGap { .. }
+            | LifecycleInput::DeliveryCheck { .. }
+            | LifecycleInput::DeliveryFailed { .. } => return Ok(()),
+        };
+        let request = HoldRequest {
+            source: Engine::Kernel,
+            scope: Scope::Node,
+            reason,
+            restriction: Restriction::Halt,
+        };
+        self.mailbox.kernel_hold(request).map_err(full)
     }
 
     /// Consume the firing and add what the node itself has to say about it.

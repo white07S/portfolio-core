@@ -242,8 +242,10 @@ fn received(now: i64, input: Input) -> ReceivedInput {
     }
 }
 
-fn start(now: i64) -> ReceivedInput {
-    received(now, Input::Lifecycle(LifecycleInput::Start))
+/// A lifecycle input that asks for nothing by itself.
+fn tick(now: i64) -> ReceivedInput {
+    let record = journal::RecordSeq::FIRST;
+    received(now, Input::Lifecycle(LifecycleInput::DeliveryCheck { record }))
 }
 
 fn operator(now: i64) -> ReceivedInput {
@@ -269,7 +271,7 @@ fn seed(node: &mut Node<Test>) {
         seed: true,
         ..Timing::default()
     };
-    node.step(&start(0), &mut engines).commit();
+    node.step(&tick(0), &mut engines).commit();
 }
 
 fn held(node: &Node<Test>) -> Option<Code> {
@@ -284,7 +286,7 @@ fn a_firing_is_selected_in_order_and_consumed_on_commit() {
         arm: &[(2, 5), (1, 5), (3, 4)],
         ..Timing::default()
     };
-    let candidate = node.step(&start(0), &mut engines);
+    let candidate = node.step(&tick(0), &mut engines);
     let scheduled = candidate
         .outputs()
         .iter()
@@ -294,7 +296,7 @@ fn a_firing_is_selected_in_order_and_consumed_on_commit() {
     drop(candidate);
     assert_eq!(node.select(at(9), false), Selection::Idle);
 
-    node.step(&start(0), &mut engines).commit();
+    node.step(&tick(0), &mut engines).commit();
     assert_eq!(node.select(at(3), false), Selection::Idle);
     assert_eq!(node.select(at(3), true), Selection::External);
     for local in [3, 1, 2] {
@@ -318,14 +320,14 @@ fn a_cancelled_firing_cannot_be_replayed() {
         arm: &[(1, 5)],
         ..Timing::default()
     };
-    node.step(&start(0), &mut engines).commit();
+    node.step(&tick(0), &mut engines).commit();
     let old = due(&node, 5);
 
     let mut engines = Timing {
         cancel: Some(1),
         ..Timing::default()
     };
-    let candidate = node.step(&start(1), &mut engines);
+    let candidate = node.step(&tick(1), &mut engines);
     assert!(matches!(
         candidate.outputs()[0].output(),
         Output::Fact(Fact::TimerCancelled(fired)) if *fired == old
@@ -353,7 +355,7 @@ fn a_past_deadline_is_refused_without_a_halt() {
         arm: &[(1, 5)],
         ..Timing::default()
     };
-    let candidate = node.step(&start(5), &mut engines);
+    let candidate = node.step(&tick(5), &mut engines);
     assert_eq!(candidate.disposition(), Disposition::Applied);
     assert!(matches!(
         candidate.outputs()[0].output(),
@@ -368,7 +370,7 @@ fn a_full_timer_table_fails_the_turn() {
         arm: &[(1, 5), (2, 5)],
         ..Timing::default()
     };
-    let candidate = node.step(&start(0), &mut engines);
+    let candidate = node.step(&tick(0), &mut engines);
     assert_eq!(candidate.fault().unwrap().code, Code::CapacityReached);
 }
 
@@ -393,7 +395,7 @@ fn the_burst_limit_lets_a_queued_input_in() {
             assert_eq!(node.select(at(now), true), Selection::External);
             // With nothing queued the timer goes on, and a lifecycle turn does not reset.
             assert!(matches!(node.select(at(now), false), Selection::Timer(_)));
-            node.step(&start(now), &mut Timing::default()).commit();
+            node.step(&tick(now), &mut Timing::default()).commit();
             assert_eq!(node.select(at(now), true), Selection::External);
             node.step(&operator(now), &mut engines).commit();
         }
@@ -594,4 +596,31 @@ fn scheduling_and_firing_allocate_nothing() {
     });
     assert_eq!(allocated.count_total, 0);
     assert_eq!(engines.fired, 99);
+}
+
+#[test]
+fn starting_and_stopping_ask_controls_for_a_halt_and_keep_the_turn_time() {
+    let mut node = node(Vec::new(), None);
+    for (input, reason) in [
+        (LifecycleInput::Start, Reason::Startup),
+        (LifecycleInput::Stop, Reason::Shutdown),
+    ] {
+        let mut engines = Timing::default();
+        let candidate = node.step(&received(7, Input::Lifecycle(input)), &mut engines);
+        let expected = HoldRequest {
+            source: Engine::Kernel,
+            scope: Scope::Node,
+            reason,
+            restriction: Restriction::Halt,
+        };
+        assert!(
+            candidate
+                .outputs()
+                .iter()
+                .any(|o| matches!(o.output(), Output::HoldRequest(request) if *request == expected))
+        );
+        candidate.commit();
+        assert_eq!(engines.holds, 1);
+    }
+    node.read(|state| assert_eq!(state.get().views().kernel.get().last_now, at(7)));
 }

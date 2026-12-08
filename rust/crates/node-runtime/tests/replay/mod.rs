@@ -161,6 +161,10 @@ impl Engines<Script> for Scripted {
     }
     fn apply_hold(&mut self, _: &ReceivedInput, hold: HoldRequest, mut state: Write<'_, ScriptState>,
         _: ControlsViews<'_, Script>, mut out: ControlsEmitter<'_, Script>) -> Result<(), TurnError> {
+        // This script plays the history after its start-up hold was approved.
+        if !matches!(hold.reason, Reason::Fault(_)) {
+            return Ok(());
+        }
         state.get_mut().held = true;
         out.hold_changed(HoldChange { hold, placed: true, state: TradingState::Halted }).unwrap();
         Ok(())
@@ -210,17 +214,9 @@ fn snapshot<N: Durable>(node: &Node<N>) -> Snapshot<NodeData<N>> {
     Snapshot::new(STREAM, MANIFEST, at, data).unwrap()
 }
 
-fn replay<N: Durable, E: Engines<N>>(node: Node<N>, engines: E, last_now: i64) -> Replay<N, E> {
+fn replay<N: Durable, E: Engines<N>>(node: Node<N>, engines: E) -> Replay<N, E> {
     let manifest = manifest();
-    Replay::try_new(
-        node,
-        engines,
-        &manifest,
-        &manifest,
-        OWN,
-        Timestamp::from_unix_nanos(last_now),
-    )
-    .unwrap()
+    Replay::try_new(node, engines, &manifest, &manifest, OWN).unwrap()
 }
 
 fn execution(quantity: i64) -> Input {
@@ -278,7 +274,9 @@ fn trace(interruption: Option<Interruption>) -> Trace {
         principal: PrincipalTag(1),
         expires_at: Timestamp::from_unix_nanos(200),
     });
+    committed(run(live.turn(&mut Feed::default())));
     committed(run(live.turn(&mut queued([arrival("market", market)]))));
+    run(live.store_snapshot()).unwrap();
     let prefix = snapshot(live.node());
     let mut feed = queued([arrival("fill", execution(1))]);
     match interruption {
@@ -289,8 +287,8 @@ fn trace(interruption: Option<Interruption>) -> Trace {
                 Err(RunError::NotCommitted(_))
             ));
             assert_eq!(snapshot(live.node()), prefix);
-            assert_eq!(live.release_mut().0.len(), 1);
-            assert_eq!(history_turns(live.journal_mut()).len(), 1);
+            assert_eq!(live.release_mut().0.len(), 2);
+            assert_eq!(history_turns(live.journal_mut()).len(), 2);
         }
         Some(Interruption::AfterCommit) => {
             live.journal_mut().pause_after_commit = true;
@@ -304,8 +302,8 @@ fn trace(interruption: Option<Interruption>) -> Trace {
                 );
             }
             assert_eq!(snapshot(live.node()), prefix);
-            assert_eq!(live.release_mut().0.len(), 1, "uninstalled output was released");
-            assert_eq!(history_turns(live.journal_mut()).len(), 2);
+            assert_eq!(live.release_mut().0.len(), 2, "uninstalled output was released");
+            assert_eq!(history_turns(live.journal_mut()).len(), 3);
         }
         Some(Interruption::AfterPublish) | None => {
             committed(run(live.turn(&mut feed)));
@@ -335,13 +333,15 @@ fn trace(interruption: Option<Interruption>) -> Trace {
         store.pause_after_commit = false;
         let history = history_turns(&mut store);
         drop(live);
-        let mut restored = scripted_node();
-        restored.restore(STREAM, MANIFEST, &prefix).unwrap();
-        let mut recovered = replay(restored, Scripted, 100);
-        for turn in history.iter().filter(|turn| turn.input().seq() > prefix.at()) {
-            recovered.turn(turn).unwrap();
-        }
-        let (node, engines) = recovered.into_parts();
+        let (node, engines) = run(restore(
+            scripted_node(),
+            Scripted,
+            &mut store,
+            &manifest(),
+            &config(OUTPUTS),
+            RestoreFrom::LatestSnapshot,
+        ))
+        .unwrap();
         live = Runner::try_new(
             node,
             engines,
@@ -351,17 +351,18 @@ fn trace(interruption: Option<Interruption>) -> Trace {
             config(OUTPUTS),
         )
         .unwrap();
+        committed(run(live.turn(&mut Feed::default())));
         // The source retries the same identity after its acknowledgement was lost.
         let retried = run(live.turn(&mut queued([arrival("fill", execution(1))])));
         if interruption == Interruption::BeforeAppend {
             committed(retried);
-            assert_eq!(live.release_mut().0.len(), 1);
+            assert_eq!(live.release_mut().0.len(), 2);
         } else {
             let Turned::AlreadyRecorded { original, .. } = retried.unwrap() else {
                 panic!("the committed fill must not be installed or released again");
             };
-            assert_eq!(original, history[1].input().turn_id());
-            assert!(live.release_mut().0.is_empty());
+            assert_eq!(original, history[2].input().turn_id());
+            assert_eq!(live.release_mut().0.len(), 1, "only the new start was released");
         }
         if interruption == Interruption::AfterPublish {
             let mut retried = [RecordSeq::BEFORE_FIRST; 64];
@@ -371,8 +372,9 @@ fn trace(interruption: Option<Interruption>) -> Trace {
                     .inner
                     .pending(PUBLISH, RecordSeq::BEFORE_FIRST, &mut retried))
                 .unwrap();
-            assert_eq!(retried[..retry_count], pending[..count]);
-            for seq in &retried[..retry_count] {
+            // The new start added its own; the earlier ones keep their identities.
+            assert_eq!(retried[..count], pending[..count]);
+            for seq in &retried[..count] {
                 assert!(
                     !receiver.insert(*seq),
                     "retry must have its original durable identity"
@@ -393,7 +395,7 @@ fn trace(interruption: Option<Interruption>) -> Trace {
                     .inner
                     .pending(PUBLISH, RecordSeq::BEFORE_FIRST, &mut retried))
                 .unwrap(),
-                0
+                retry_count - count
             );
         }
     }
@@ -423,7 +425,7 @@ fn trace(interruption: Option<Interruption>) -> Trace {
 #[test]
 fn genesis_and_snapshot_reproduce_every_output_and_partition_without_allocating() {
     let trace = trace(None);
-    assert_eq!(trace.turns.len(), 6);
+    assert_eq!(trace.turns.len(), 7);
     assert!(
         trace
             .turns
@@ -450,12 +452,12 @@ fn genesis_and_snapshot_reproduce_every_output_and_partition_without_allocating(
     assert!(!trace.final_state.state().controls.held);
     assert!(trace.final_state.state().kernel.timers.is_empty());
 
-    let mut genesis = replay(scripted_node(), Scripted, i64::MIN);
+    let mut genesis = replay(scripted_node(), Scripted);
     let mut restored = scripted_node();
     let allocations =
         allocation_counter::measure(|| restored.restore(STREAM, MANIFEST, &trace.middle).unwrap());
     assert_eq!(allocations.count_total, 0);
-    let mut suffix = replay(restored, Scripted, 100);
+    let mut suffix = replay(restored, Scripted);
     let allocations = allocation_counter::measure(|| {
         for turn in &trace.turns {
             genesis.turn(turn).unwrap();
@@ -492,8 +494,8 @@ fn every_partition_and_kernel_field_is_compared_logically() {
         |s| s.kernel.timers[0].scheduled_at = Timestamp::from_unix_nanos(999),
     ];
     for change in changes {
-        let mut replay = replay(scripted_node(), Scripted, i64::MIN);
-        for turn in trace.turns.iter().take(2) {
+        let mut replay = replay(scripted_node(), Scripted);
+        for turn in trace.turns.iter().take(3) {
             replay.turn(turn).unwrap();
         }
         let mut data = trace.middle.state().clone();
@@ -535,7 +537,7 @@ fn outputs(
 #[test]
 fn output_contents_order_identity_count_and_disposition_fail_at_the_first_difference() {
     let trace = trace(None);
-    let first = trace.turns.first().unwrap();
+    let first = &trace.turns[1];
     let original: Vec<_> = first.outputs().iter().map(|r| r.payload().clone()).collect();
     assert!(original.len() >= 2);
     let mut reversed = original.clone();
@@ -583,7 +585,8 @@ fn output_contents_order_identity_count_and_disposition_fail_at_the_first_differ
         ),
     ];
     for (wrong, at, kind) in cases {
-        let mut replay = replay(scripted_node(), Scripted, i64::MIN);
+        let mut replay = replay(scripted_node(), Scripted);
+        replay.turn(&trace.turns[0]).unwrap();
         let error = ReplayError { at, kind };
         let allocated = allocation_counter::measure(|| {
             assert_eq!(replay.turn(&wrong), Err(error));
@@ -592,9 +595,9 @@ fn output_contents_order_identity_count_and_disposition_fail_at_the_first_differ
         assert_eq!(allocated.count_total, 0);
         assert_eq!(
             replay.node().read(|s| s.get().views().kernel.get().position),
-            RecordSeq::BEFORE_FIRST
+            trace.turns[0].footer().end
         );
-        assert_eq!(replay.now(), Timestamp::from_unix_nanos(i64::MIN));
+        assert_eq!(replay.now(), trace.turns[0].input().now());
     }
 }
 
@@ -602,7 +605,7 @@ fn output_contents_order_identity_count_and_disposition_fail_at_the_first_differ
 fn gaps_repeats_wrong_manifests_streams_backwards_time_and_truncation_are_refused() {
     let trace = trace(None);
     let first = trace.turns.first().unwrap();
-    let mut gap = replay(scripted_node(), Scripted, i64::MIN);
+    let mut gap = replay(scripted_node(), Scripted);
     assert_eq!(
         gap.turn(&trace.turns[1]),
         Err(ReplayError {
@@ -610,7 +613,7 @@ fn gaps_repeats_wrong_manifests_streams_backwards_time_and_truncation_are_refuse
             kind: Mismatch::Position
         })
     );
-    let mut duplicate = replay(scripted_node(), Scripted, i64::MIN);
+    let mut duplicate = replay(scripted_node(), Scripted);
     duplicate.turn(first).unwrap();
     assert_eq!(
         duplicate.turn(first),
@@ -646,22 +649,28 @@ fn gaps_repeats_wrong_manifests_streams_backwards_time_and_truncation_are_refuse
         (wrong_stream, Mismatch::Stream),
     ] {
         assert_eq!(
-            replay(scripted_node(), Scripted, i64::MIN).turn(&wrong),
+            replay(scripted_node(), Scripted).turn(&wrong),
             Err(ReplayError {
                 at: RecordSeq::FIRST,
                 kind
             })
         );
     }
-    let mut backwards = replay(scripted_node(), Scripted, 101);
+    // A node whose last turn was later than the next recorded one.
+    let mut later = trace.middle.state().clone();
+    later.kernel.last_now = Timestamp::from_unix_nanos(101);
+    let later = Snapshot::new(STREAM, MANIFEST, first.footer().end, later).unwrap();
+    let mut ahead = scripted_node();
+    ahead.restore(STREAM, MANIFEST, &later).unwrap();
+    let mut backwards = replay(ahead, Scripted);
     assert_eq!(
-        backwards.turn(first),
+        backwards.turn(&trace.turns[1]),
         Err(ReplayError {
-            at: RecordSeq::FIRST,
+            at: trace.turns[1].input().seq(),
             kind: Mismatch::Time
         })
     );
-    let mut truncated = replay(scripted_node(), Scripted, i64::MIN);
+    let mut truncated = replay(scripted_node(), Scripted);
     truncated.turn(first).unwrap();
     assert_eq!(
         truncated.compare_state(&trace.final_state),
@@ -684,14 +693,7 @@ fn a_changed_build_strategy_or_configuration_requires_migration() {
         }
         let expected = Manifest::new(STREAM, MANIFEST, data);
         assert!(matches!(
-            Replay::try_new(
-                scripted_node(),
-                Scripted,
-                &recorded,
-                &expected,
-                OWN,
-                Timestamp::from_unix_nanos(0)
-            ),
+            Replay::try_new(scripted_node(), Scripted, &recorded, &expected, OWN),
             Err(ReplaySetupError::Manifest)
         ));
     }
@@ -706,21 +708,31 @@ fn replay_survives_stops_before_append_after_commit_and_after_publish() {
         Interruption::AfterPublish,
     ] {
         let recovered = trace(Some(interruption));
-        assert_eq!(recovered.turns, baseline.turns, "{interruption:?}");
-        assert_eq!(recovered.middle, baseline.middle, "{interruption:?}");
-        assert_eq!(recovered.final_state, baseline.final_state, "{interruption:?}");
-        let mut replay = replay(scripted_node(), Scripted, i64::MIN);
+        // The restart added one start turn; the business state is the same.
+        assert_eq!(recovered.turns.len(), baseline.turns.len() + 1);
+        let (got, wanted) = (recovered.final_state.state(), baseline.final_state.state());
+        assert_eq!(
+            (&got.data, &got.strategy, &got.risk, &got.controls),
+            (&wanted.data, &wanted.strategy, &wanted.risk, &wanted.controls),
+            "{interruption:?}"
+        );
+        assert_eq!(
+            (&got.execution, &got.portfolio),
+            (&wanted.execution, &wanted.portfolio),
+            "{interruption:?}"
+        );
+        let mut replay = replay(scripted_node(), Scripted);
         for turn in &recovered.turns {
             replay.turn(turn).unwrap();
         }
-        replay.compare_state(&baseline.final_state).unwrap();
+        replay.compare_state(&recovered.final_state).unwrap();
     }
 }
 
 #[test]
 fn recorded_timer_identity_and_due_time_are_checked_by_the_same_heap() {
     let trace = trace(None);
-    let timer_turn = &trace.turns[4];
+    let timer_turn = &trace.turns[5];
     let Input::Timer(fired) = timer_turn.input().payload().0 else {
         panic!("expected a timer");
     };
@@ -751,8 +763,8 @@ fn recorded_timer_identity_and_due_time_are_checked_by_the_same_heap() {
         )
         .unwrap();
         let wrong = Turn::new(MANIFEST, input, vec![], Disposition::Applied).unwrap();
-        let mut replay = replay(scripted_node(), Scripted, i64::MIN);
-        for turn in trace.turns.iter().take(4) {
+        let mut replay = replay(scripted_node(), Scripted);
+        for turn in trace.turns.iter().take(5) {
             replay.turn(turn).unwrap();
         }
         let before = snapshot(replay.node());
@@ -782,7 +794,7 @@ fn replay_follows_recorded_selection_even_with_an_overdue_timer() {
     let expected = snapshot(&node);
     let mut restored = scripted_node();
     restored.restore(STREAM, MANIFEST, &trace.middle).unwrap();
-    let mut replay = replay(restored, Scripted, 100);
+    let mut replay = replay(restored, Scripted);
     replay.turn(&stored).unwrap();
     replay.compare_state(&expected).unwrap();
     assert_eq!(expected.state().kernel.timers.len(), 1);
@@ -810,7 +822,7 @@ fn not_applied_fault_turns_replay_without_allocating_or_losing_the_hold() {
     candidate.commit();
     let expected = snapshot(&node);
     assert!(expected.state().controls.faulted);
-    let mut replay = replay(scripted_node(), Scripted, i64::MIN);
+    let mut replay = replay(scripted_node(), Scripted);
     let allocated = allocation_counter::measure(|| {
         replay.turn(&stored).unwrap();
         replay.compare_state(&expected).unwrap();

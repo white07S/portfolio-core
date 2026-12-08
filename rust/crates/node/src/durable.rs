@@ -261,6 +261,9 @@ pub struct KernelData {
     pub timers: Vec<TimerData>,
     pub last_generation: u64,
     pub timer_burst: u32,
+    /// The time of the last turn the state includes.
+    #[serde(with = "timestamp")]
+    pub last_now: Timestamp,
 }
 
 /// The composed state of a node.
@@ -297,6 +300,7 @@ impl<N: Durable> Node<N> {
                     timers: Vec::with_capacity(views.kernel.get().timers.capacity()),
                     last_generation: 0,
                     timer_burst: 0,
+                    last_now: Timestamp::from_unix_nanos(i64::MIN),
                 },
                 data: views.data.get().empty_data(),
                 strategy: views.strategy.get().empty_data(),
@@ -354,6 +358,7 @@ fn save<N: Durable>(state: &NodeState<N>, data: &mut NodeData<N>) -> RecordSeq {
     timers.sort_unstable_by_key(TimerData::entry);
     data.kernel.last_generation = kernel.timers.last_generation();
     data.kernel.timer_burst = kernel.timer_burst;
+    data.kernel.last_now = kernel.last_now;
     views.data.get().save(&mut data.data);
     views.strategy.get().save(&mut data.strategy);
     views.risk.get().save(&mut data.risk);
@@ -384,6 +389,7 @@ fn load<N: Durable>(state: &mut NodeState<N>, at: RecordSeq, data: &NodeData<N>)
             .map_err(|_| RestoreError::Timers)?;
         kernel.timer_burst = saved.timer_burst;
         kernel.position = at;
+        kernel.last_now = saved.last_now;
     }
     let mut own = state.data().0;
     own.get_mut().restore(&data.data).map_err(refused(Engine::Data))?;

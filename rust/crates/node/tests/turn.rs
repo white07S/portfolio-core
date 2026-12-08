@@ -315,7 +315,10 @@ fn received() -> ReceivedInput {
         now: Timestamp::from_unix_nanos(1),
         source: SourceTag::new(1),
         source_key: None,
-        input: Input::Lifecycle(LifecycleInput::Start),
+        // A lifecycle input that asks for nothing by itself.
+        input: Input::Lifecycle(LifecycleInput::DeliveryCheck {
+            record: RecordSeq::FIRST,
+        }),
     }
 }
 
