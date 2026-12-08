@@ -139,4 +139,61 @@ mod tests {
     fn allocation_guard_detects_even_a_freed_allocation() {
         assert_no_allocations(|| drop(black_box(vec![black_box(1_u8); 32])));
     }
+
+    #[test]
+    fn state_banks_do_not_allocate_after_construction_at_full_capacity() {
+        use cache::{Banks, Read, State, Write};
+
+        struct ReservedState {
+            slots: Vec<Option<u64>>,
+            sequence: u64,
+        }
+
+        impl State for ReservedState {
+            type Config = usize;
+            type Error = std::collections::TryReserveError;
+
+            fn try_new(capacity: &usize) -> Result<Self, Self::Error> {
+                let mut slots = Vec::new();
+                slots.try_reserve_exact(*capacity)?;
+                slots.resize(*capacity, None);
+                Ok(Self { slots, sequence: 0 })
+            }
+
+            fn copy_from(&mut self, source: &Self) {
+                self.slots.copy_from_slice(&source.slots);
+                self.sequence = source.sequence;
+            }
+        }
+
+        assert!(Banks::<ReservedState>::try_new(&usize::MAX).is_err());
+        let mut banks = Banks::<ReservedState>::try_new(&32).unwrap();
+        assert_no_allocations(|| {
+            for sequence in 1..=1000 {
+                banks.reset();
+                banks.with_working(|state| {
+                    let mut slots = Write::new(state.slots.as_mut_slice());
+                    slots.get_mut().fill(Some(black_box(sequence)));
+                    assert!(black_box(!slots.get_mut().iter().any(Option::is_none)));
+                    state.sequence = sequence;
+                });
+                banks.with_working(|state| {
+                    let view = Read::new(state.slots.as_slice());
+                    assert!(view.get().iter().all(|slot| *slot == Some(sequence)));
+                });
+                banks.commit();
+                banks.read(|view| assert_eq!(view.get().sequence, sequence));
+                banks.reset();
+                banks.with_working(|state| {
+                    state.slots.fill(None);
+                    state.sequence = 0;
+                });
+                banks.reset();
+                banks.with_working(|state| {
+                    assert_eq!(state.sequence, sequence);
+                    assert!(state.slots.iter().all(|slot| *slot == Some(sequence)));
+                });
+            }
+        });
+    }
 }

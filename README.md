@@ -7,6 +7,8 @@ adapters and configuration.
 
 The node is being built. What you can use today are its first building blocks:
 
+- `cache`: generic state banks with bounded restoration and borrowed partition read/write
+  handles ([API and examples](rust/crates/cache/README.md));
 - `money`: exact fixed-point prices and quantities, decimal cash, and checked arithmetic;
 - `instruments`: venue tick, lot and minimum-notional rules, plus the immutable startup set
   ([API and examples](rust/crates/instruments/README.md));
@@ -215,6 +217,10 @@ The socket path, the `session` configuration and the application's codec go in a
 **bus** takes its capacity, the number of messages one turn may append, through
 `Queue::new(capacity)` (required, at least 1; refused if its memory cannot be reserved). Message
 tags and subscribers are registered at start-up and then frozen.
+
+**cache** takes required state-specific capacities through `Banks::try_new(&config)`. The state
+owner validates sizes and reserves bounded storage for each bank; the kernel budgets both banks
+and its other buffers before starting. There is no default capacity.
 
 **money** has no settings: the program supplies its currencies (`Currency::new(code, scale)`:
 1 to 8 upper-case ASCII letters or digits, scale at most 18).

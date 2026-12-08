@@ -9,6 +9,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `bus` (new): `Queue`, a first-in, first-out message queue whose capacity bounds what one turn
   appends and that allocates nothing after construction, and subscription sets that are built at
   start-up and then frozen, delivering in one fixed order. No migration: nothing used it before.
+- `cache` (new): generic committed/working state banks, bounded copy/restore contracts and
+  borrowed partition read/write handles. Banks isolate pending changes until an explicit commit
+  and restore all working state on reset. No migration: this is a new crate.
 - CI checks decision-path crate dependencies, locks and sleeps, zero-allocation primitive
   operations, existing size pins, and instruction counts against committed baselines.
   Contributor recipes document local checks and deliberate baseline updates; wall-clock
