@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `journal` (new): version-1 JSON records, complete turn framing, immutable manifests and
+  snapshots, with checked journal positions, strict decoding and bounded buffer encoding.
+  Typed durable payloads reuse existing base values; the crate performs no I/O. No migration:
+  this is the first journal format; unknown versions require an explicit future migration.
+
 - `bus` (new): `Queue`, a first-in, first-out message queue whose capacity bounds what one turn
   appends and that allocates nothing after construction, and subscription sets that are built at
   start-up and then frozen, delivering in one fixed order. No migration: nothing used it before.

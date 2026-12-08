@@ -11,6 +11,8 @@ The node is being built. What you can use today are its first building blocks:
   handles ([API and examples](rust/crates/cache/README.md));
 - `timers`: a bounded heap of one-shot timers with generations and suspension, driven by the
   time you pass in ([API and examples](rust/crates/timers/README.md));
+- `journal`: versioned durable records, turn framing, manifests and snapshots with a bounded
+  JSON codec ([API and examples](rust/crates/journal/README.md));
 - `money`: exact fixed-point prices and quantities, decimal cash, and checked arithmetic;
 - `instruments`: venue tick, lot and minimum-notional rules, plus the immutable startup set
   ([API and examples](rust/crates/instruments/README.md));
@@ -226,6 +228,11 @@ and its other buffers before starting. There is no default capacity.
 
 **timers** takes a required capacity through `Timers::try_new(capacity)`: the most timers, armed
 or suspended, held at once. Its memory is reserved there. There is no default.
+
+**journal** takes required `Limits::new(max_outputs, manifest_bytes, snapshot_bytes)`. Output
+capacity may be zero; both byte limits must be positive. Limits cover complete encoded documents;
+each individual record has a fixed 16 KiB ceiling. There are no defaults. The crate provides
+schema and codec only; storage and node conversion are separate components.
 
 **money** has no settings: the program supplies its currencies (`Currency::new(code, scale)`:
 1 to 8 upper-case ASCII letters or digits, scale at most 18).

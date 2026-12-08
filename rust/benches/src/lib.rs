@@ -185,6 +185,87 @@ mod tests {
     }
 
     #[test]
+    fn journal_records_and_reserved_encoding_do_not_allocate() {
+        use clock::Timestamp;
+        use journal::{
+            BuildId, Codec, Disposition, Limits, Manifest, ManifestData, ManifestId, Record, RecordSeq,
+            Snapshot, SourceKey, StreamId, Turn, TurnId,
+        };
+        use market_data::SourceTag;
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Payload {
+            #[serde(with = "journal::wire::decimal")]
+            amount: Decimal,
+        }
+        let codec = Codec::new(Limits::new(4, 4096, 4096).unwrap());
+        let stream = StreamId::new([1; 16]);
+        let manifest_id = ManifestId::new([2; 16]);
+        let input = Record::input(
+            stream,
+            RecordSeq::FIRST,
+            Timestamp::from_unix_nanos(-1),
+            SourceTag::new(0),
+            Some(SourceKey::new("receipt-1").unwrap()),
+            Payload {
+                amount: Decimal::new(2500, 2),
+            },
+        )
+        .unwrap();
+        let outputs = (0..4)
+            .map(|index| {
+                Record::output(&input, index, SourceTag::new(0), Payload { amount: Decimal::ONE }).unwrap()
+            })
+            .collect();
+        let turn = Turn::new(manifest_id, input, outputs, Disposition::NotApplied).unwrap();
+        let manifest = Manifest::new(
+            stream,
+            manifest_id,
+            ManifestData {
+                configuration: (),
+                definitions: (),
+                calendar: (),
+                initial_balances: (),
+                strategy_id: BuildId::new("strategy-v1").unwrap(),
+                build_id: BuildId::new("build-v1").unwrap(),
+                initial_counters: [0_u64; 2],
+            },
+        );
+        let snapshot = Snapshot::new(stream, manifest_id, turn.footer().end, [4_u64, 3]).unwrap();
+        let mut bytes = vec![0; codec.limits().turn_bytes()];
+        assert_no_allocations(|| {
+            for _ in 0..100 {
+                assert_eq!(RecordSeq::MAX.next(), Err(journal::Invalid::Exhausted));
+                assert_eq!(
+                    RecordSeq::FIRST.checked_add(u64::MAX),
+                    Err(journal::Invalid::Exhausted)
+                );
+                assert!(TurnId::new(RecordSeq::BEFORE_FIRST).is_err());
+                assert!(SourceKey::new("bad key").is_err());
+                let record = Record::input(
+                    stream,
+                    RecordSeq::FIRST,
+                    Timestamp::from_unix_nanos(-1),
+                    SourceTag::new(0),
+                    Some(SourceKey::new("receipt-1").unwrap()),
+                    Payload { amount: Decimal::ONE },
+                )
+                .unwrap();
+                black_box(Record::output(&record, 0, SourceTag::new(0), ()).unwrap());
+                turn.validate().unwrap();
+                let len = codec.encode_record(&record, &mut bytes).unwrap();
+                let decoded: Record<Payload> = codec.decode_record(bytes.get(..len).unwrap()).unwrap();
+                assert_eq!(decoded, record);
+                black_box(codec.encode_turn(&turn, &mut bytes).unwrap());
+                black_box(codec.encode_manifest(&manifest, &mut bytes).unwrap());
+                black_box(codec.encode_snapshot(&snapshot, &mut bytes).unwrap());
+            }
+        });
+    }
+
+    #[test]
     fn state_banks_do_not_allocate_after_construction_at_full_capacity() {
         use cache::{Banks, Read, State, Write};
 

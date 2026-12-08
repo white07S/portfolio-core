@@ -1,0 +1,23 @@
+[package]
+name = "journal"
+description = "Versioned durable journal records and a bounded JSON codec, without I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+clock.workspace = true
+ids.workspace = true
+market-data = { path = "../market-data" }
+rust_decimal.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
