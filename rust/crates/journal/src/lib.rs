@@ -6,6 +6,8 @@ mod memory;
 mod record;
 mod state;
 mod store;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub mod wire;
 
 pub use codec::{Codec, CodecError, Limits, MAX_MESSAGE_BYTES};

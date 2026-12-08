@@ -1,0 +1,597 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "integration fixtures and assertions fail by panicking"
+)]
+//! Real PostgreSQL tests; see the crate README for the disposable database command.
+
+use contracts::{EventId, Source};
+use inbox::{Delivery, ReceiptRef};
+use journal::test_support::{self, *};
+use journal::*;
+use journal_postgres::{Error, InputReceipt, PostgresJournal, source_key};
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{Connection, Executor, PgConnection};
+
+struct Env {
+    options: PgConnectOptions,
+    schema: String,
+    admin: PgConnection,
+}
+
+impl Env {
+    async fn new(name: &str) -> Self {
+        let options: PgConnectOptions = std::env::var("JOURNAL_TEST_DATABASE_URL")
+            .expect("JOURNAL_TEST_DATABASE_URL")
+            .parse()
+            .unwrap();
+        let mut admin = PgConnection::connect_with(&options).await.unwrap();
+        let schema = format!("journal_test_{name}");
+        admin
+            .execute(format!("DROP SCHEMA IF EXISTS {schema} CASCADE").as_str())
+            .await
+            .unwrap();
+        admin
+            .execute(format!("CREATE SCHEMA {schema}").as_str())
+            .await
+            .unwrap();
+        admin
+            .execute(format!("SET search_path = {schema}").as_str())
+            .await
+            .unwrap();
+        let mut tx = admin.begin().await.unwrap();
+        tx.execute(sqlx::raw_sql(inbox::MIGRATION)).await.unwrap();
+        tx.execute(sqlx::raw_sql(journal_postgres::MIGRATION))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        admin.execute("DO $$ BEGIN CREATE ROLE journal_test_app NOSUPERUSER NOBYPASSRLS; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await.unwrap();
+        admin
+            .execute(format!("GRANT USAGE ON SCHEMA {schema} TO journal_test_app").as_str())
+            .await
+            .unwrap();
+        admin.execute("GRANT SELECT ON journal_schema, journal_stream, journal_turn, inbox_receipt TO journal_test_app").await.unwrap();
+        admin
+            .execute("GRANT INSERT ON journal_stream, journal_turn, inbox_receipt TO journal_test_app")
+            .await
+            .unwrap();
+        admin
+            .execute("GRANT UPDATE (committed_end) ON journal_stream TO journal_test_app")
+            .await
+            .unwrap();
+        admin
+            .execute("GRANT USAGE ON SEQUENCE journal_stream_writer_key_seq TO journal_test_app")
+            .await
+            .unwrap();
+        Self {
+            options,
+            schema,
+            admin,
+        }
+    }
+
+    async fn connection(&self) -> PgConnection {
+        let mut connection = PgConnection::connect_with(&self.options).await.unwrap();
+        connection
+            .execute(format!("SET search_path = {}", self.schema).as_str())
+            .await
+            .unwrap();
+        connection.execute("SET ROLE journal_test_app").await.unwrap();
+        // Force the adapter to override both defaults explicitly.
+        connection.execute("SET synchronous_commit = off").await.unwrap();
+        connection
+            .execute("SET default_transaction_isolation = 'repeatable read'")
+            .await
+            .unwrap();
+        connection
+    }
+
+    async fn open(&self) -> PostgresJournal {
+        PostgresJournal::open(self.connection().await, codec(), &manifest())
+            .await
+            .unwrap()
+    }
+
+    async fn counts(&mut self) -> (i64, i64, i64) {
+        sqlx::query_as("SELECT (SELECT count(*) FROM journal_turn), (SELECT count(*) FROM inbox_receipt), (SELECT coalesce(max(committed_end), 0) FROM journal_stream)")
+            .fetch_one(&mut self.admin).await.unwrap()
+    }
+}
+
+struct Input {
+    source: Source,
+    id: EventId,
+    payload: Vec<u8>,
+    reference: ReceiptRef,
+}
+impl Input {
+    fn new(id: &str, reference: u8, payload: &[u8]) -> Self {
+        Self {
+            source: Source::new("example-feed").unwrap(),
+            id: EventId::new(id).unwrap(),
+            payload: payload.to_vec(),
+            reference: ReceiptRef([reference; 16]),
+        }
+    }
+    fn receipt(&self, index: usize) -> InputReceipt<'_> {
+        InputReceipt {
+            index,
+            reference: self.reference,
+            delivery: Delivery {
+                source: &self.source,
+                delivery_id: &self.id,
+                payload: &self.payload,
+            },
+        }
+    }
+    fn turn(&self, first: u64) -> Turn<String, String> {
+        turn(
+            first,
+            Some(source_key(self.reference).unwrap().as_str()),
+            "input",
+            "output",
+        )
+    }
+}
+
+async fn received(
+    store: &mut PostgresJournal,
+    end: u64,
+    turns: &[Turn<String, String>],
+    receipts: &[InputReceipt<'_>],
+) -> Result<Appended, Error> {
+    store
+        .append_with_receipts(
+            Append {
+                expected_end: seq(end),
+                turns,
+                obligations: &[],
+            },
+            receipts,
+        )
+        .await
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn shared_append_read_contract() {
+    let env = Env::new("contract").await;
+    test_support::append_and_read(env.open().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn retries_redeliveries_conflicts_and_reopen() {
+    let mut env = Env::new("receipts").await;
+    let mut store = env.open().await;
+    let first = Input::new("event-1", 1, br#"{"value":1}"#);
+    // Include a zero-output NotApplied turn: acknowledgement retains the reconciliation result.
+    let input = first.turn(1).input().clone();
+    let first_turn = Turn::new(MANIFEST, input, vec![], Disposition::NotApplied).unwrap();
+    let second = Input::new("event-2", 2, b"second");
+    let batch = [first_turn, second.turn(2)];
+    assert_eq!(
+        received(&mut store, 0, &batch, &[first.receipt(0), second.receipt(1)])
+            .await
+            .unwrap(),
+        Appended::Committed { end: seq(3) }
+    );
+    store.close().await.unwrap();
+    let mut store = env.open().await;
+    assert_eq!(read(&mut store, 0).await, (batch.to_vec(), seq(3)));
+    assert_eq!(
+        received(&mut store, 0, &batch, &[first.receipt(0), second.receipt(1)])
+            .await
+            .unwrap(),
+        Appended::Retried { end: seq(3) }
+    );
+
+    let redelivery = Input::new("event-1", 3, br#"{"value":1}"#);
+    for (end, at) in [(3, 4), (1, 2), (10, 11)] {
+        assert_eq!(
+            received(&mut store, end, &[redelivery.turn(at)], &[redelivery.receipt(0)])
+                .await
+                .unwrap(),
+            Appended::AlreadyRecorded {
+                index: 0,
+                original: TurnId::new(seq(1)).unwrap(),
+                end: seq(1)
+            }
+        );
+    }
+    // Exact bytes are authoritative: even JSON whitespace changes are a conflict.
+    let conflict = Input::new("event-1", 4, br#"{ "value": 1 }"#);
+    assert!(matches!(
+        received(&mut store, 10, &[conflict.turn(11)], &[conflict.receipt(0)]).await,
+        Err(Error::Store(StoreError::ReceiptConflict { index: 0 }))
+    ));
+    let changed = turn(
+        1,
+        Some(source_key(first.reference).unwrap().as_str()),
+        "input",
+        "changed",
+    );
+    assert!(
+        matches!(received(&mut store, 0, &[changed], &[first.receipt(0)]).await,
+        Err(Error::Store(StoreError::PositionConflict { committed_end })) if committed_end == seq(3))
+    );
+    assert!(matches!(
+        append(&mut store, 8, &[turn(9, None, "new", "output")], &[]).await,
+        Err(StoreError::PositionConflict { .. })
+    ));
+    assert_eq!(env.counts().await, (2, 2, 3));
+    let result: Vec<u8> =
+        sqlx::query_scalar("SELECT result FROM inbox_receipt WHERE delivery_id = 'event-1'")
+            .fetch_one(&mut env.admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result).unwrap()["disposition"],
+        "not_applied"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn duplicate_batches_roll_back_new_receipts_and_conflicts_win() {
+    let mut env = Env::new("batch").await;
+    let mut store = env.open().await;
+    let first = Input::new("first", 1, b"original");
+    received(&mut store, 0, &[first.turn(1)], &[first.receipt(0)])
+        .await
+        .unwrap();
+    let fresh = Input::new("fresh", 2, b"new");
+    let again = Input::new("first", 3, b"original");
+    assert_eq!(
+        received(
+            &mut store,
+            2,
+            &[fresh.turn(3), again.turn(5)],
+            &[fresh.receipt(0), again.receipt(1)]
+        )
+        .await
+        .unwrap(),
+        Appended::AlreadyRecorded {
+            index: 1,
+            original: TurnId::new(seq(1)).unwrap(),
+            end: seq(2)
+        }
+    );
+    assert_eq!(env.counts().await, (1, 1, 2));
+    let conflict = Input::new("first", 4, b"changed");
+    assert!(matches!(
+        received(
+            &mut store,
+            2,
+            &[fresh.turn(3), conflict.turn(5)],
+            &[fresh.receipt(0), conflict.receipt(1)]
+        )
+        .await,
+        Err(Error::Store(StoreError::ReceiptConflict { index: 1 }))
+    ));
+    assert_eq!(env.counts().await, (1, 1, 2));
+    for payload in [b"new".as_slice(), b"changed"] {
+        let repeated = Input::new("fresh", 5, payload);
+        assert!(
+            received(
+                &mut store,
+                2,
+                &[fresh.turn(3), repeated.turn(5)],
+                &[fresh.receipt(0), repeated.receipt(1)]
+            )
+            .await
+            .is_err()
+        );
+    }
+    // A reference collision must not look like a duplicate delivery.
+    let collision = Input::new("different-event", 1, b"original");
+    assert!(matches!(
+        received(&mut store, 2, &[collision.turn(3)], &[collision.receipt(0)]).await,
+        Err(Error::Database(_))
+    ));
+    received(&mut store, 2, &[fresh.turn(3)], &[fresh.receipt(0)])
+        .await
+        .unwrap();
+    assert_eq!(env.counts().await, (2, 2, 4));
+    // External identities exceed the fixed source key and remain byte-for-byte durable.
+    let mut scoped = Input::new(&"e".repeat(256), 6, b"new source");
+    scoped.source = Source::new("s".repeat(256)).unwrap();
+    received(&mut store, 4, &[scoped.turn(5)], &[scoped.receipt(0)])
+        .await
+        .unwrap();
+    let identity: (String, String, Vec<u8>) =
+        sqlx::query_as("SELECT source, delivery_id, payload FROM inbox_receipt WHERE reference = $1")
+            .bind(scoped.reference.0.as_slice())
+            .fetch_one(&mut env.admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        identity,
+        (
+            scoped.source.as_str().to_owned(),
+            scoped.id.as_str().to_owned(),
+            scoped.payload
+        )
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn failed_statements_and_failed_commit_leave_no_partial_batch() {
+    let mut env = Env::new("rollback").await;
+    let mut store = env.open().await;
+    let first = Input::new("first", 1, b"first");
+    let second = Input::new("second", 2, b"second");
+    let batch = [first.turn(1), second.turn(3)];
+    env.admin
+        .execute("ALTER TABLE journal_turn ADD CONSTRAINT inject_failure CHECK (end_seq < 4)")
+        .await
+        .unwrap();
+    assert!(matches!(
+        received(&mut store, 0, &batch, &[first.receipt(0), second.receipt(1)]).await,
+        Err(Error::Database(_))
+    ));
+    assert_eq!(env.counts().await, (0, 0, 0));
+    env.admin
+        .execute("ALTER TABLE journal_turn DROP CONSTRAINT inject_failure")
+        .await
+        .unwrap();
+    // A deferred trigger fails only during COMMIT, after all candidate writes succeeded.
+    env.admin.execute(sqlx::raw_sql("CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected commit failure'; END $$; CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON journal_turn DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_commit();")).await.unwrap();
+    assert!(matches!(
+        received(&mut store, 0, &batch, &[first.receipt(0), second.receipt(1)]).await,
+        Err(Error::Store(StoreError::UnknownOutcome))
+    ));
+    store.close().await.unwrap();
+    assert_eq!(env.counts().await, (0, 0, 0));
+    env.admin
+        .execute("DROP TRIGGER fail_commit ON journal_turn")
+        .await
+        .unwrap();
+    let mut store = env.open().await;
+    received(&mut store, 0, &batch, &[first.receipt(0), second.receipt(1)])
+        .await
+        .unwrap();
+    // Simulate process death after commit but before the caller retains/acknowledges its result.
+    store.close().await.unwrap();
+    let mut reopened = env.open().await;
+    assert_eq!(
+        received(&mut reopened, 0, &batch, &[first.receipt(0), second.receipt(1)])
+            .await
+            .unwrap(),
+        Appended::Retried { end: seq(4) }
+    );
+    assert_eq!(env.counts().await, (2, 2, 4));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn exclusive_writer_manifest_and_dead_session() {
+    let mut env = Env::new("ownership").await;
+    let left = env.connection().await;
+    let right = env.connection().await;
+    let initial = manifest();
+    let (a, b) = tokio::join!(
+        PostgresJournal::open(left, codec(), &initial),
+        PostgresJournal::open(right, codec(), &initial)
+    );
+    let owner = match (a, b) {
+        (Ok(owner), Err(Error::WriterBusy)) | (Err(Error::WriterBusy), Ok(owner)) => owner,
+        outcomes => panic!("expected one exclusive owner, got {outcomes:?}"),
+    };
+    owner.close().await.unwrap();
+    let mut connection = env.connection().await;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    let mut owner = PostgresJournal::open(connection, codec(), &manifest())
+        .await
+        .unwrap();
+    append(&mut owner, 0, &[turn(1, None, "first", "output")], &[])
+        .await
+        .unwrap();
+    let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        .bind(pid)
+        .fetch_one(&mut env.admin)
+        .await
+        .unwrap();
+    assert!(killed);
+    assert!(
+        append(&mut owner, 2, &[turn(3, None, "stale", "output")], &[])
+            .await
+            .is_err()
+    );
+    let mut replacement = env.open().await;
+    assert_eq!(read(&mut replacement, 0).await.1, seq(2));
+    replacement.close().await.unwrap();
+    let wrong = Manifest::new(STREAM, ManifestId::new([9; 16]), manifest().data().clone());
+    assert!(matches!(
+        PostgresJournal::open(env.connection().await, codec(), &wrong).await,
+        Err(Error::Store(StoreError::WrongStream))
+    ));
+    env.admin
+        .execute("UPDATE journal_schema SET version = 2")
+        .await
+        .unwrap();
+    assert!(matches!(
+        PostgresJournal::open(env.connection().await, codec(), &manifest()).await,
+        Err(Error::SchemaVersion)
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn rls_grants_sync_and_delivery_disabled() {
+    let mut env = Env::new("guards").await;
+    // Abort if the adapter fails to force sync durability inside its write transaction.
+    env.admin.execute(sqlx::raw_sql("CREATE FUNCTION check_sync() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_setting('synchronous_commit') <> 'on' THEN RAISE EXCEPTION 'async write'; END IF; RETURN NEW; END $$; CREATE TRIGGER check_sync BEFORE INSERT ON journal_turn FOR EACH ROW EXECUTE FUNCTION check_sync();")).await.unwrap();
+    let mut store = env.open().await;
+    let first = Input::new("first", 1, b"wire");
+    assert!(matches!(
+        store
+            .append(Append {
+                expected_end: seq(0),
+                turns: &[first.turn(1)],
+                obligations: &[]
+            })
+            .await,
+        Err(StoreError::InvalidBatch)
+    ));
+    assert!(matches!(
+        store
+            .append(Append {
+                expected_end: seq(0),
+                turns: &[turn(1, None, "input", "output")],
+                obligations: &[owed(2, PUBLISH)]
+            })
+            .await,
+        Err(StoreError::InvalidObligations)
+    ));
+    received(&mut store, 0, &[first.turn(1)], &[first.receipt(0)])
+        .await
+        .unwrap();
+    let mut app = env.connection().await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM journal_turn")
+        .fetch_one(&mut app)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    for statement in [
+        "UPDATE journal_turn SET document = ''::bytea",
+        "DELETE FROM journal_turn",
+        "UPDATE journal_stream SET manifest = ''::bytea",
+        "UPDATE inbox_receipt SET payload = ''::bytea",
+        "DELETE FROM inbox_receipt",
+    ] {
+        assert!(app.execute(statement).await.is_err());
+    }
+    assert_eq!(env.counts().await, (1, 1, 2));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn gaps_corrupt_frames_and_oversized_messages_stop_recovery() {
+    let mut env = Env::new("corruption").await;
+    let mut store = env.open().await;
+    let oversized = turn(1, None, &"x".repeat(MAX_MESSAGE_BYTES), "output");
+    assert!(matches!(
+        append(&mut store, 0, &[oversized], &[]).await,
+        Err(StoreError::Codec(_))
+    ));
+    let batch = [turn(1, None, "a", "b"), turn(3, None, "c", "d")];
+    append(&mut store, 0, &batch, &[]).await.unwrap();
+    env.admin
+        .execute("DELETE FROM journal_turn WHERE first_seq = 1")
+        .await
+        .unwrap();
+    let mut bytes = vec![0; 65536];
+    let mut frames = [Frame::default(); 2];
+    assert!(matches!(
+        store.read(seq(0), &mut bytes, &mut frames).await,
+        Err(StoreError::Corrupt)
+    ));
+    env.admin
+        .execute("UPDATE journal_turn SET document = convert_to('{\"format_version\":2}', 'UTF8')")
+        .await
+        .unwrap();
+    assert!(store.read(seq(0), &mut bytes, &mut frames).await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn competing_receipts_across_streams_have_one_original() {
+    let mut env = Env::new("competing_receipts").await;
+    let mut left = env.open().await;
+    let other_stream = StreamId::new([8; 16]);
+    let other_manifest = Manifest::new(other_stream, MANIFEST, manifest().data().clone());
+    let mut right = PostgresJournal::open(env.connection().await, codec(), &other_manifest)
+        .await
+        .unwrap();
+    let a = Input::new("same-event", 1, b"same bytes");
+    let b = Input::new("same-event", 2, b"same bytes");
+    let other_input = Record::input(
+        other_stream,
+        seq(1),
+        clock::Timestamp::from_unix_nanos(1),
+        market_data::SourceTag::new(7),
+        Some(source_key(b.reference).unwrap()),
+        "input".to_owned(),
+    )
+    .unwrap();
+    let other_output = Record::output(
+        &other_input,
+        0,
+        market_data::SourceTag::new(0),
+        "output".to_owned(),
+    )
+    .unwrap();
+    let other_turn = Turn::new(MANIFEST, other_input, vec![other_output], Disposition::Applied).unwrap();
+    let left_turns = [a.turn(1)];
+    let right_turns = [other_turn];
+    let left_receipts = [a.receipt(0)];
+    let right_receipts = [b.receipt(0)];
+    let (a, b) = tokio::join!(
+        received(&mut left, 0, &left_turns, &left_receipts),
+        received(&mut right, 0, &right_turns, &right_receipts),
+    );
+    assert!(matches!(
+        (a, b),
+        (
+            Ok(Appended::Committed { .. }),
+            Err(Error::Store(StoreError::WrongStream))
+        ) | (
+            Err(Error::Store(StoreError::WrongStream)),
+            Ok(Appended::Committed { .. })
+        )
+    ));
+    assert_eq!(env.counts().await, (1, 1, 2));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn cancellation_after_receipt_insert_rolls_back_before_reuse() {
+    let mut env = Env::new("cancel").await;
+    let mut connection = env.connection().await;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    let mut store = PostgresJournal::open(connection, codec(), &manifest())
+        .await
+        .unwrap();
+    let mut monitor = PgConnection::connect_with(&env.options).await.unwrap();
+    let mut blocker = env.admin.begin().await.unwrap();
+    blocker
+        .execute("LOCK TABLE journal_turn IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let input = Input::new("cancelled", 1, b"input");
+    let turns = [input.turn(1)];
+    let receipts = [input.receipt(0)];
+    {
+        let pending = received(&mut store, 0, &turns, &receipts);
+        tokio::pin!(pending);
+        tokio::select! {
+            result = &mut pending => panic!("append should be blocked before inserting the turn: {result:?}"),
+            () = async {
+                // Observe a database lock, not a sleep or a guessed delay. The receipt insert
+                // precedes the blocked journal insert on this session.
+                for _ in 0..1000 {
+                    let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)")
+                        .bind(pid).fetch_one(&mut monitor).await.unwrap();
+                    if waiting { return; }
+                    tokio::task::yield_now().await;
+                }
+                panic!("append never reached the journal insert");
+            } => {}
+        }
+        // Dropping the append queues SQLx's rollback on the still-owned session.
+    }
+    blocker.rollback().await.unwrap();
+    assert_eq!(read(&mut store, 0).await, (vec![], seq(0)));
+    assert_eq!(env.counts().await, (0, 0, 0));
+    received(&mut store, 0, &turns, &receipts).await.unwrap();
+    assert_eq!(env.counts().await, (1, 1, 2));
+}

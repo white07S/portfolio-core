@@ -1,0 +1,26 @@
+[package]
+name = "journal-postgres"
+description = "Durable PostgreSQL journal append and read with transactional inbox receipts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+journal.workspace = true
+inbox = { path = "../inbox" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+clock.workspace = true
+contracts.workspace = true
+market-data = { path = "../market-data" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+journal = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

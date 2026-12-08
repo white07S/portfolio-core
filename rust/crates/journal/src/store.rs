@@ -28,6 +28,40 @@ pub struct Append<'a, I, O> {
     pub obligations: &'a [Obligation],
 }
 
+impl<I, O> Append<'_, I, O> {
+    /// Validate stream identity, contiguous complete turns and ordered delivery obligations.
+    /// Receipt identity/payload checks belong to the store, before its expected-end comparison.
+    pub fn validate(
+        &self,
+        stream: crate::StreamId,
+        manifest: crate::ManifestId,
+    ) -> Result<RecordSeq, StoreError> {
+        let mut end = self.expected_end;
+        if self.turns.is_empty() {
+            return Err(StoreError::InvalidBatch);
+        }
+        for turn in self.turns {
+            if turn.input().stream_id() != stream || turn.manifest_id() != manifest {
+                return Err(StoreError::WrongStream);
+            }
+            turn.validate().map_err(|_| StoreError::InvalidBatch)?;
+            if end.next().ok() != Some(turn.input().seq()) {
+                return Err(StoreError::InvalidBatch);
+            }
+            end = turn.footer().end;
+        }
+        if !self.obligations.is_sorted_by(|left, right| left < right)
+            || !self
+                .obligations
+                .iter()
+                .all(|owed| owed.seq > self.expected_end && owed.seq <= end)
+        {
+            return Err(StoreError::InvalidObligations);
+        }
+        Ok(end)
+    }
+}
+
 /// What a successful append call found or did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Appended {
@@ -82,6 +116,8 @@ pub struct StoredSnapshot {
 /// write happened.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error("stored journal framing or metadata is inconsistent")]
+    Corrupt,
     #[error("the store is unavailable; nothing was written")]
     Unavailable,
     #[error("the reply was lost; the write may or may not be durable")]

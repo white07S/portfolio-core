@@ -5,9 +5,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use clock::Timestamp;
 use journal::*;
-use market_data::SourceTag;
 
 /// Drive a future of a store that never waits. A store that does needs its runtime here.
 pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
@@ -20,56 +18,7 @@ pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-pub(crate) const STREAM: StreamId = StreamId::new([1; 16]);
-pub(crate) const MANIFEST: ManifestId = ManifestId::new([2; 16]);
-pub(crate) const PUBLISH: Destination = Destination(1);
-pub(crate) const ORDERS: Destination = Destination(2);
-
-pub(crate) fn codec() -> Codec {
-    Codec::new(Limits::new(2, 4096, 4096).unwrap())
-}
-
-pub(crate) fn manifest() -> Manifest<(), (), (), (), ()> {
-    Manifest::new(
-        STREAM,
-        MANIFEST,
-        ManifestData {
-            configuration: (),
-            definitions: (),
-            calendar: (),
-            initial_balances: (),
-            strategy_id: BuildId::new("strategy-v1").unwrap(),
-            build_id: BuildId::new("build-v1").unwrap(),
-            initial_counters: (),
-        },
-    )
-}
-
-pub(crate) fn seq(value: u64) -> RecordSeq {
-    RecordSeq::new(value).unwrap()
-}
-
-/// A turn with one output, so it covers `first` and `first + 1`.
-pub(crate) fn turn(first: u64, key: Option<&str>, input: &str, output: &str) -> Turn<String, String> {
-    let input = Record::input(
-        STREAM,
-        seq(first),
-        Timestamp::from_unix_nanos(1),
-        SourceTag::new(7),
-        key.map(|key| SourceKey::new(key).unwrap()),
-        input.to_owned(),
-    )
-    .unwrap();
-    let output = Record::output(&input, 0, SourceTag::new(0), output.to_owned()).unwrap();
-    Turn::new(MANIFEST, input, vec![output], Disposition::Applied).unwrap()
-}
-
-pub(crate) fn owed(at: u64, destination: Destination) -> Obligation {
-    Obligation {
-        seq: seq(at),
-        destination,
-    }
-}
+pub(crate) use journal::test_support::{MANIFEST, ORDERS, PUBLISH, STREAM, codec, manifest, owed, seq, turn};
 
 pub(crate) fn append<S: Journal>(
     store: &mut S,
@@ -109,67 +58,10 @@ pub(crate) fn pending<S: Deliveries>(store: &mut S, destination: Destination) ->
 }
 
 pub(crate) fn run<S: Journal + Snapshots + Deliveries>(fresh: impl Fn() -> S) {
-    appends_are_atomic_and_pages_hold_whole_turns(fresh());
+    block_on(journal::test_support::append_and_read(fresh()));
     retries_redeliveries_and_conflicts_are_told_apart(fresh());
     snapshots_are_published_at_turn_ends(fresh());
     progress_is_kept_per_destination(fresh());
-}
-
-fn appends_are_atomic_and_pages_hold_whole_turns(mut store: impl Journal) {
-    let mut out = vec![0; 4096];
-    let len = block_on(store.manifest(&mut out)).unwrap();
-    let stored: Manifest<(), (), (), (), ()> = codec().decode_manifest(&out[..len]).unwrap();
-    assert_eq!(stored, manifest());
-    assert_eq!(read(&mut store, 0), (vec![], RecordSeq::BEFORE_FIRST));
-
-    // The second turn does not follow the first: neither becomes visible.
-    let gap = [turn(1, None, "a", "b"), turn(4, None, "c", "d")];
-    assert!(matches!(
-        append(&mut store, 0, &gap, &[]),
-        Err(StoreError::InvalidBatch)
-    ));
-    assert!(matches!(
-        append(&mut store, 0, &[], &[]),
-        Err(StoreError::InvalidBatch)
-    ));
-    let batch = [turn(1, None, "a", "b"), turn(3, None, "c", "d")];
-    for obligations in [
-        [owed(2, PUBLISH), owed(2, PUBLISH)],
-        [owed(2, PUBLISH), owed(1, PUBLISH)],
-        [owed(2, PUBLISH), owed(5, PUBLISH)],
-    ] {
-        assert!(matches!(
-            append(&mut store, 0, &batch, &obligations),
-            Err(StoreError::InvalidObligations)
-        ));
-    }
-    assert_eq!(read(&mut store, 0).1, RecordSeq::BEFORE_FIRST);
-    assert_eq!(
-        append(&mut store, 0, &batch, &[]).unwrap(),
-        Appended::Committed { end: seq(4) }
-    );
-    assert_eq!(read(&mut store, 0), (batch.to_vec(), seq(4)));
-    assert_eq!(read(&mut store, 2), (batch[1..].to_vec(), seq(4)));
-    assert_eq!(read(&mut store, 4), (vec![], seq(4)));
-
-    let mut frames = [Frame::default(); 1];
-    let mut bytes = vec![0; 4096];
-    let page = block_on(store.read(seq(0), &mut bytes, &mut frames)).unwrap();
-    assert_eq!((page.turns, frames[0].end), (1, seq(2)));
-    let mut two = [Frame::default(); 2];
-    let exact = frames[0].len;
-    let page = block_on(store.read(seq(0), &mut bytes[..exact], &mut two)).unwrap();
-    assert_eq!(page.turns, 1);
-    assert!(matches!(
-        block_on(store.read(seq(0), &mut bytes[..exact - 1], &mut two)),
-        Err(StoreError::BufferTooSmall { required }) if required == exact
-    ));
-    for inside in [1, 3, 5] {
-        assert!(matches!(
-            block_on(store.read(seq(inside), &mut bytes, &mut two)),
-            Err(StoreError::NotATurnEnd)
-        ));
-    }
 }
 
 fn retries_redeliveries_and_conflicts_are_told_apart(mut store: impl Journal) {

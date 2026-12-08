@@ -954,12 +954,29 @@ version = "0.1.0"
 dependencies = [
  "clock",
  "ids",
+ "journal",
  "market-data",
  "proptest",
  "rust_decimal",
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "journal-postgres"
+version = "0.1.0"
+dependencies = [
+ "clock",
+ "contracts",
+ "inbox",
+ "journal",
+ "market-data",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

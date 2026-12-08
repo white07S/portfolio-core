@@ -1,0 +1,177 @@
+#![doc = include_str!("../README.md")]
+
+mod append;
+mod read;
+mod receipt;
+
+pub use receipt::{InputReceipt, source_key};
+
+use journal::{
+    Append, Appended, Codec, Frame, Journal, Manifest, ManifestId, Page, RecordSeq, StoreError, StreamId,
+};
+use serde::Serialize;
+use sqlx::{Connection, PgConnection, Row};
+
+/// Apply atomically after `inbox::MIGRATION`, using your migration runner.
+pub const MIGRATION: &str = include_str!("../migrations/0001_journal.sql");
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error("another writer owns this stream")]
+    WriterBusy,
+    #[error("PostgreSQL requires fsync and full_page_writes enabled")]
+    UnsafeDurability,
+    #[error("unsupported journal database schema; expected version 1")]
+    SchemaVersion,
+    #[error("stored journal framing or metadata is inconsistent")]
+    Corrupt,
+}
+
+impl From<Error> for StoreError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Store(error) => error,
+            Error::Corrupt | Error::SchemaVersion => Self::Corrupt,
+            Error::Database(_) | Error::WriterBusy | Error::UnsafeDurability => Self::Unavailable,
+        }
+    }
+}
+
+/// Exclusive writer and reader for one stream. Owns a dedicated PostgreSQL session, never a
+/// transaction-pooled connection. Dropping it closes the session and releases writer ownership.
+/// No automatic reconnect: after connection loss, open again and resolve the durable history.
+#[derive(Debug)]
+pub struct PostgresJournal {
+    connection: PgConnection,
+    codec: Codec,
+    stream: StreamId,
+    manifest_id: ManifestId,
+    manifest: Vec<u8>,
+}
+
+impl PostgresJournal {
+    /// Create or reopen the stream with exactly this immutable manifest. A new manifest is
+    /// durably committed before return. Uses a session advisory lock scoped by table and stream.
+    /// Cancellation closes the consumed connection, including any lock it acquired.
+    pub async fn open<C: Serialize, D: Serialize, L: Serialize, B: Serialize, K: Serialize>(
+        mut connection: PgConnection,
+        codec: Codec,
+        manifest: &Manifest<C, D, L, B, K>,
+    ) -> Result<Self, Error> {
+        let mut encoded = vec![0; codec.limits().manifest_bytes()];
+        let len = codec
+            .encode_manifest(manifest, &mut encoded)
+            .map_err(StoreError::from)?;
+        encoded.truncate(len);
+        let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM journal_schema")
+            .fetch_all(&mut connection)
+            .await?;
+        if versions != [1] {
+            return Err(Error::SchemaVersion);
+        }
+        let durable: bool = sqlx::query_scalar(
+            "SELECT current_setting('fsync') = 'on' AND current_setting('full_page_writes') = 'on'",
+        )
+        .fetch_one(&mut connection)
+        .await?;
+        if !durable {
+            return Err(Error::UnsafeDurability);
+        }
+        let mut tx = connection.begin().await?;
+        configure(&mut tx).await?;
+        sqlx::query(
+            "INSERT INTO journal_stream (stream_id, manifest) VALUES ($1, $2) ON CONFLICT \
+                 (stream_id) DO NOTHING",
+        )
+        .bind(manifest.stream_id().bytes().as_slice())
+        .bind(&encoded)
+        .execute(&mut *tx)
+        .await?;
+        let row = sqlx::query("SELECT writer_key, manifest FROM journal_stream WHERE stream_id = $1")
+            .bind(manifest.stream_id().bytes().as_slice())
+            .fetch_one(&mut *tx)
+            .await?;
+        let stored: Vec<u8> = row.try_get("manifest")?;
+        if stored != encoded {
+            return Err(StoreError::WrongStream.into());
+        }
+        let acquired: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock('journal_stream'::regclass::oid::int, $1)")
+                .bind(row.try_get::<i32, _>("writer_key")?)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !acquired {
+            return Err(Error::WriterBusy);
+        }
+        tx.commit().await.map_err(|_| StoreError::UnknownOutcome)?;
+        Ok(Self {
+            connection,
+            codec,
+            stream: manifest.stream_id(),
+            manifest_id: manifest.manifest_id(),
+            manifest: encoded,
+        })
+    }
+
+    /// Release ownership synchronously. A dropped journal also closes its session.
+    pub async fn close(self) -> Result<(), Error> {
+        self.connection.close().await?;
+        Ok(())
+    }
+}
+
+// A fresh transaction for each operation. Explicit READ COMMITTED is needed for the inbox's
+// insert-then-select protocol even when the caller supplied a different session default.
+async fn configure(connection: &mut PgConnection) -> Result<(), Error> {
+    for statement in [
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        "SET LOCAL synchronous_commit = on",
+        "SET LOCAL journal.writer = 'on'",
+        "SET LOCAL inbox.consumer = 'on'",
+    ] {
+        sqlx::query(statement).execute(&mut *connection).await?;
+    }
+    Ok(())
+}
+
+fn position(value: i64) -> Result<RecordSeq, Error> {
+    u64::try_from(value)
+        .ok()
+        .and_then(|value| RecordSeq::new(value).ok())
+        .ok_or(Error::Corrupt)
+}
+fn sql_position(value: RecordSeq) -> Result<i64, Error> {
+    i64::try_from(value.get()).map_err(|_| Error::Corrupt)
+}
+
+impl Journal for PostgresJournal {
+    async fn manifest(&mut self, out: &mut [u8]) -> Result<usize, StoreError> {
+        let len = self.manifest.len();
+        out.get_mut(..len)
+            .ok_or(StoreError::BufferTooSmall { required: len })?
+            .copy_from_slice(&self.manifest);
+        Ok(len)
+    }
+
+    /// Receipt-free inputs only. For externally delivered inputs use `append_with_receipts`.
+    /// Both methods reject nonempty obligations until delivery projection is implemented.
+    async fn append<I: Serialize + Sync, O: Serialize + Sync>(
+        &mut self,
+        append: Append<'_, I, O>,
+    ) -> Result<Appended, StoreError> {
+        self.append_with_receipts(append, &[]).await.map_err(Into::into)
+    }
+
+    async fn read(
+        &mut self,
+        after: RecordSeq,
+        bytes: &mut [u8],
+        frames: &mut [Frame],
+    ) -> Result<Page, StoreError> {
+        self.read_page(after, bytes, frames).await.map_err(Into::into)
+    }
+}

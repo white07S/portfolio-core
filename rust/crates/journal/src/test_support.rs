@@ -1,0 +1,164 @@
+//! Shared append/read contract and fixtures for journal implementations. Requires an empty
+//! store for `manifest()`. Delivery and snapshot contracts remain separate.
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "contract assertions and small test fixtures fail by panicking"
+)]
+use crate::*;
+use clock::Timestamp;
+use market_data::SourceTag;
+
+pub const STREAM: StreamId = StreamId::new([1; 16]);
+pub const MANIFEST: ManifestId = ManifestId::new([2; 16]);
+pub const PUBLISH: Destination = Destination(1);
+pub const ORDERS: Destination = Destination(2);
+
+pub fn codec() -> Codec {
+    Codec::new(Limits::new(2, 4096, 4096).unwrap())
+}
+
+pub fn manifest() -> Manifest<(), (), (), (), ()> {
+    Manifest::new(
+        STREAM,
+        MANIFEST,
+        ManifestData {
+            configuration: (),
+            definitions: (),
+            calendar: (),
+            initial_balances: (),
+            strategy_id: BuildId::new("strategy-v1").unwrap(),
+            build_id: BuildId::new("build-v1").unwrap(),
+            initial_counters: (),
+        },
+    )
+}
+
+pub fn seq(value: u64) -> RecordSeq {
+    RecordSeq::new(value).unwrap()
+}
+
+/// A turn with one output, so it covers `first` and `first + 1`.
+pub fn turn(first: u64, key: Option<&str>, input: &str, output: &str) -> Turn<String, String> {
+    let input = Record::input(
+        STREAM,
+        seq(first),
+        Timestamp::from_unix_nanos(1),
+        SourceTag::new(7),
+        key.map(|key| SourceKey::new(key).unwrap()),
+        input.to_owned(),
+    )
+    .unwrap();
+    let output = Record::output(&input, 0, SourceTag::new(0), output.to_owned()).unwrap();
+    Turn::new(MANIFEST, input, vec![output], Disposition::Applied).unwrap()
+}
+
+pub fn owed(at: u64, destination: Destination) -> Obligation {
+    Obligation {
+        seq: seq(at),
+        destination,
+    }
+}
+
+pub async fn append<S: Journal>(
+    store: &mut S,
+    expected_end: u64,
+    turns: &[Turn<String, String>],
+    obligations: &[Obligation],
+) -> Result<Appended, StoreError> {
+    store
+        .append(Append {
+            expected_end: seq(expected_end),
+            turns,
+            obligations,
+        })
+        .await
+}
+
+/// Every committed turn after `after`, decoded, and the committed end.
+pub async fn read<S: Journal>(store: &mut S, after: u64) -> (Vec<Turn<String, String>>, RecordSeq) {
+    let mut bytes = vec![0; 64 * 1024];
+    let mut frames = [Frame::default(); 8];
+    let page = store.read(seq(after), &mut bytes, &mut frames).await.unwrap();
+    let mut at = 0;
+    let turns = frames[..page.turns]
+        .iter()
+        .map(|frame| {
+            let turn: Turn<String, String> = codec().decode_turn(&bytes[at..at + frame.len]).unwrap();
+            assert_eq!(turn.footer().end, frame.end);
+            at += frame.len;
+            turn
+        })
+        .collect();
+    (turns, page.committed_end)
+}
+
+pub async fn append_and_read(mut store: impl Journal) {
+    let mut out = vec![0; 4096];
+    let len = store.manifest(&mut out).await.unwrap();
+    let stored: Manifest<(), (), (), (), ()> = codec().decode_manifest(&out[..len]).unwrap();
+    assert_eq!(stored, manifest());
+    assert_eq!(read(&mut store, 0).await, (vec![], RecordSeq::BEFORE_FIRST));
+
+    // The second turn does not follow the first: neither becomes visible.
+    let gap = [turn(1, None, "a", "b"), turn(4, None, "c", "d")];
+    assert!(matches!(
+        append(&mut store, 0, &gap, &[]).await,
+        Err(StoreError::InvalidBatch)
+    ));
+    assert!(matches!(
+        append(&mut store, 0, &[], &[]).await,
+        Err(StoreError::InvalidBatch)
+    ));
+    let batch = [turn(1, None, "a", "b"), turn(3, None, "c", "d")];
+    for obligations in [
+        [owed(2, PUBLISH), owed(2, PUBLISH)],
+        [owed(2, PUBLISH), owed(1, PUBLISH)],
+        [owed(2, PUBLISH), owed(5, PUBLISH)],
+    ] {
+        assert!(matches!(
+            append(&mut store, 0, &batch, &obligations).await,
+            Err(StoreError::InvalidObligations)
+        ));
+    }
+    assert_eq!(read(&mut store, 0).await.1, RecordSeq::BEFORE_FIRST);
+    assert_eq!(
+        append(&mut store, 0, &batch, &[]).await.unwrap(),
+        Appended::Committed { end: seq(4) }
+    );
+    assert_eq!(read(&mut store, 0).await, (batch.to_vec(), seq(4)));
+    assert_eq!(read(&mut store, 2).await, (batch[1..].to_vec(), seq(4)));
+    assert_eq!(read(&mut store, 4).await, (vec![], seq(4)));
+    assert_eq!(
+        append(&mut store, 0, &batch, &[]).await.unwrap(),
+        Appended::Retried { end: seq(4) }
+    );
+    assert_eq!(
+        append(&mut store, 0, &batch[..1], &[]).await.unwrap(),
+        Appended::Retried { end: seq(2) }
+    );
+    assert!(
+        matches!(append(&mut store, 0, &[turn(1, None, "changed", "b")], &[]).await,
+        Err(StoreError::PositionConflict { committed_end }) if committed_end == seq(4))
+    );
+
+    let mut frames = [Frame::default(); 1];
+    let mut bytes = vec![0; 4096];
+    let page = store.read(seq(0), &mut bytes, &mut frames).await.unwrap();
+    assert_eq!((page.turns, frames[0].end), (1, seq(2)));
+    let mut two = [Frame::default(); 2];
+    let exact = frames[0].len;
+    let page = store.read(seq(0), &mut bytes[..exact], &mut two).await.unwrap();
+    assert_eq!(page.turns, 1);
+    assert!(matches!(
+        store.read(seq(0), &mut bytes[..exact - 1], &mut two).await,
+        Err(StoreError::BufferTooSmall { required }) if required == exact
+    ));
+    for inside in [1, 3, 5] {
+        assert!(matches!(
+            store.read(seq(inside), &mut bytes, &mut two).await,
+            Err(StoreError::NotATurnEnd)
+        ));
+    }
+}

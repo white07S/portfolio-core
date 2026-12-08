@@ -37,6 +37,8 @@ The node is being built. What you can use today are its first building blocks:
   retention horizon; journal replay uses the separate, allocating `restore` method;
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
+- `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
+  bounded reads ([API and migrations](rust/crates/journal-postgres/README.md));
 - `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
   sequencing and poison parking hooks ([API and examples](rust/crates/inbox/README.md));
 - `outbox`: events written with your state and relayed to a broker afterwards
@@ -243,6 +245,11 @@ capacity may be zero; both byte limits must be positive. Limits cover complete e
 each individual record has a fixed 16 KiB ceiling. There are no defaults. The in-memory
 `MemoryStore` also takes a required `Capacity` (turns, bytes, obligations). Durable stores
 implement the crate's [storage port](rust/crates/journal/README.md#storage-port).
+
+**journal-postgres** takes an owned PostgreSQL session, a journal codec and the immutable
+manifest. Apply the inbox and journal migrations before opening; configure database connection
+options in your application. Delivery obligations are disabled in this slice
+([usage and runtime grants](rust/crates/journal-postgres/README.md)).
 
 **inbox** takes a required nonzero `max_deliveries` limit (for example 3) and a caller-supplied
 completed-failure count. Storage and alerting are supplied through transaction and poison-handler

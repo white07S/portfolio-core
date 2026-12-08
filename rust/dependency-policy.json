@@ -1,5 +1,5 @@
 {
   "pure": ["bus", "cache", "clock", "contracts", "ids", "inbox", "instruments", "journal", "market-data", "money", "node", "orders", "portfolio", "session", "timers", "venue-access"],
-  "adapters": ["outbox", "session-uds"],
+  "adapters": ["journal-postgres", "outbox", "session-uds"],
   "tooling": ["decision-checks"]
 }
