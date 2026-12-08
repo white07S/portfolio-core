@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-use ids::InstrumentId;
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use money::{Currency, Price, Quantity};
 use orders::{
     Admission, Applied, Booking, Execution, ExecutionLedger, Fill, FillBook, FillRefused, InvalidLedger,
@@ -60,6 +60,11 @@ fn order() -> Order {
         OrderSide::Buy,
         Quantity::from_decimal(Decimal::TEN).unwrap(),
         None,
+        PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::Continuous,
+        },
         1_000,
     ))
 }

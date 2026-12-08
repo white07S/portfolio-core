@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-use ids::InstrumentId;
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use money::{Currency, Quantity};
 use orders::{Admission, Booking, Execution, ExecutionLedger, Fill, FillBook, Order, PlaceOrder, Scope};
 use rust_decimal::Decimal;
@@ -69,6 +69,11 @@ impl FullLedger {
             OrderSide::Buy,
             Quantity::from_decimal(Decimal::from(CAPACITY + 1)).unwrap(),
             None,
+            PhaseId {
+                session: SessionId::new(1),
+                occurrence: 1,
+                phase: ExecutionPhase::Continuous,
+            },
             1_000,
         );
         let mut order = Order::new(&place);

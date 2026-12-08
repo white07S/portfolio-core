@@ -2,9 +2,10 @@
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide, RejectCode};
+use ids::PhaseId;
 use money::{Notional, Price, Quantity, Size, notional};
 
-use crate::command::PlaceOrder;
+use crate::command::{ModifyOrder, PlaceOrder};
 use crate::ledger::Execution;
 
 /// The most commands with an unknown outcome one order holds.
@@ -109,6 +110,12 @@ pub enum InvalidReason {
     OtherOrder,
 }
 
+/// A modify named another phase or session occurrence than the order's. Place a new order once
+/// this one is resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a modify cannot change the order's execution phase or session occurrence")]
+pub struct PhaseChangeUnsupported;
+
 /// The running totals of an order's fills.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Totals {
@@ -127,6 +134,7 @@ pub struct Order {
     side: OrderSide,
     quantity: Quantity,
     limit_price: Option<Price>,
+    phase: PhaseId,
     status: Status,
     totals: Totals,
     /// Filled from the front, oldest first.
@@ -143,6 +151,7 @@ impl Order {
             side: place.side,
             quantity: place.quantity,
             limit_price: place.limit_price,
+            phase: place.phase,
             status: Status::PendingNew,
             totals: Totals::default(),
             unresolved: [None; MAX_UNRESOLVED],
@@ -167,6 +176,20 @@ impl Order {
     #[must_use]
     pub fn limit_price(&self) -> Option<Price> {
         self.limit_price
+    }
+    /// The phase and session occurrence the order was placed for. No event changes it.
+    #[must_use]
+    pub fn phase(&self) -> PhaseId {
+        self.phase
+    }
+    /// Refuses a modify that would move the order to another phase or session occurrence. Check
+    /// it before sending the command.
+    pub fn check_modify_phase(&self, modify: &ModifyOrder) -> Result<(), PhaseChangeUnsupported> {
+        if modify.phase == self.phase {
+            Ok(())
+        } else {
+            Err(PhaseChangeUnsupported)
+        }
     }
     #[must_use]
     pub fn status(&self) -> Status {

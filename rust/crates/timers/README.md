@@ -154,3 +154,65 @@ assert_eq!(bars.previous_bar(at(400)), None);
 - **Coverage:** every lookup returns `None` at a time outside it. `None` also means that the
   coverage holds no such bar, so never read it as "no bar is due".
 - `bar_schedules` returns everything given, to record and rebuild with the rest of the calendar.
+
+### Execution phases
+
+`Calendar::with_phases` adds, for each session occurrence, when each execution phase trades and
+takes orders. A `PhaseId` names the session stream, your number for the occurrence and the phase
+(`Continuous` or `ClosingAuction`); orders carry the same value.
+
+```rust
+use clock::Timestamp;
+use timers::{
+    Calendar, ExecutionPhase, Interval, PhaseId, PhaseIntervals, SessionId, SessionIntervals,
+};
+
+let at = Timestamp::from_unix_nanos;
+let span = |start, end| Interval { start: at(start), end: at(end) };
+let session = SessionId::new(1);
+let auction = PhaseId { session, occurrence: 1, phase: ExecutionPhase::ClosingAuction };
+let calendar = Calendar::new(
+    1,
+    span(0, 400),
+    vec![SessionIntervals { id: session, intervals: vec![span(100, 200)] }],
+    vec![],
+)?
+.with_phases(vec![PhaseIntervals {
+    id: auction,
+    execution: span(210, 220),
+    entry: span(190, 210),
+    cut_off: at(205),
+}])?;
+
+let record = calendar.phase(auction).expect("given");
+assert!(record.admits_entry(at(204)));
+assert!(!record.admits_entry(at(205)));
+assert!(record.executes_at(at(210)));
+// Nothing stands in for a phase that was not given.
+let continuous = PhaseId { phase: ExecutionPhase::Continuous, ..auction };
+assert_eq!(calendar.phase(continuous), None);
+# Ok::<(), timers::CalendarError>(())
+```
+
+| `PhaseIntervals` field | Type | Meaning | Default | Example |
+|---|---|---|---|---|
+| `id` | `PhaseId` | session stream, occurrence number and phase | required | session 1, occurrence 1, `ClosingAuction` |
+| `execution` | `Interval` | when orders of the phase may execute | required | `[210, 220)` |
+| `entry` | `Interval` | when the venue takes orders for it, with any collection period | required | `[190, 210)` |
+| `cut_off` | `Timestamp` | the venue's submission cut-off; no order is submitted at or after it | required | `205` |
+
+- **Intervals** are half-open, not empty and within the coverage. Entry starts no later than
+  execution does and ends no later, and `entry.start < cut_off <= entry.end`.
+- **Occurrences:** each phase of an occurrence is given once. For one session stream and phase,
+  a higher occurrence number executes after the lower one's execution has ended.
+- **Continuous** execution starts and ends in its stream's open time. It may span a break, and
+  `executes_at` is false during it; `admits_entry` follows the entry interval alone. A closing
+  auction may execute outside the stream's open time.
+- **Unknown or unsupported:** a phase that was not given has no record, and `phase_for` also
+  returns `None` for an instrument not listed in that stream. Never use another phase instead.
+  Instruments that support different phases need different session streams.
+- **Cut-off:** it ends submission only; `executes_at` stays true for a resting order.
+- **Lookups** hand out references to the calendar's own records and never copy one: a
+  `PhaseRecord` owns its session breaks and is not `Clone`.
+- `phases` returns every record, and `PhaseRecord::intervals` what it was built from, to record
+  with the calendar's version and rebuild it.

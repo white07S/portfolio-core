@@ -1,6 +1,6 @@
 //! Identifiers: one type per kind, so one kind cannot be passed as another.
 //!
-//! Every id is a `Copy` value that never allocates. It holds visible ASCII (no spaces), is built
+//! Every text id is a `Copy` value that never allocates. It holds visible ASCII (no spaces), is built
 //! from text with [validation](InvalidId), is read back with `as_str`, orders as its text does,
 //! and is a JSON string on the wire. The representation is private.
 //!
@@ -15,7 +15,10 @@
 //! # Ok::<(), InvalidId>(())
 //! ```
 
+mod phase;
 mod text;
+
+pub use phase::{ExecutionPhase, PhaseId, SessionId};
 
 /// Why a text is not an id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

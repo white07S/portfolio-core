@@ -13,6 +13,17 @@ no stable API: a minor version may change any public item, and the entry says ho
   `DispatchGuard` and `Eligibility`; no guard over real engines yet. `Release` has two new methods,
   `poll_report` and `take_report`, with defaults. **Migration:** none for existing code or stored
   journals.
+- Execution phases. Every order now names one session occurrence and phase, `Continuous` or
+  `ClosingAuction`, and `Calendar::with_phases` in `timers` takes each phase's execution and
+  order-entry intervals and submission cut-off. `Order::phase` keeps it and
+  `Order::check_modify_phase` refuses a modify that would change it. New: `ids::ExecutionPhase`
+  and `ids::PhaseId`; `timers::PhaseIntervals` and `PhaseRecord`. **Migration:**
+  `PlaceOrder::new` and `ModifyOrder::new` take a `PhaseId` before the deadline.
+  **Breaking change of the wire contract:** the event types `order.place` and `order.modify` move
+  from version 1 to version 2, with required `phase`, `session` and `occurrence`; version 1 of
+  either is refused, not read as continuous. Upgrade their publishers and readers together. `SessionId` moved to `ids` and is still
+  re-exported by `timers`. `CalendarError` has seven new variants and the message of
+  `UnknownSession` changed.
 - `node-runtime`: `Bridge` admits transport deliveries through the inbox receipt. A duplicate is
   acknowledged with its original turn, a conflict stops the runner and is parked, and a poison
   input is parked and committed as a fault that halts the node. `node`: new

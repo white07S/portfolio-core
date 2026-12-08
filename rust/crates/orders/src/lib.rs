@@ -14,6 +14,21 @@
 //! Every command has a deadline in Unix epoch milliseconds; [`Command::is_expired`] takes `now`
 //! as an argument, because this crate reads no clock.
 //!
+//! # Phases
+//!
+//! A place or modify names one [`PhaseId`]: a session stream, the occurrence of it and the
+//! [`ExecutionPhase`]. There is no default. The [`Order`] keeps it, and
+//! [`Order::check_modify_phase`] refuses a modify that names another. When a phase takes orders
+//! comes from your calendar (`timers::Calendar::with_phases`); this crate does not check it.
+//!
+//! An order's phase cannot be reassigned:
+//!
+//! ```compile_fail,E0616
+//! fn advance(order: &mut orders::Order, next: orders::PhaseId) {
+//!     order.phase = next;
+//! }
+//! ```
+//!
 //! # Outcomes
 //!
 //! Sending a command ends in one of three [`CommandOutcome`]s: `Success`, a definitive `Refused`,
@@ -53,7 +68,7 @@
 //!
 //! use clock::Timestamp;
 //! use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-//! use ids::InstrumentId;
+//! use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 //! use instruments::{InstrumentSpec, PriceSign};
 //! use money::{Currency};
 //! use orders::{
@@ -81,6 +96,7 @@
 //!     OrderSide::Buy,
 //!     spec.quantity(Decimal::new(10, 0))?,
 //!     Some(spec.price(Decimal::new(2501, 2))?),
+//!     PhaseId { session: SessionId::new(1), occurrence: 1, phase: ExecutionPhase::Continuous },
 //!     1_700_000_005_000,
 //! );
 //! let mut order = Order::new(&place);
@@ -137,9 +153,12 @@ mod wire;
 
 pub use command::{CancelOrder, Command, CommandOutcome, EmptyModify, ModifyOrder, PlaceOrder};
 pub use contracts::RejectCode;
+pub use ids::{ExecutionPhase, PhaseId, SessionId};
 pub use ledger::{
     Admission, Booking, Execution, ExecutionLedger, FillBook, FillRefused, InvalidLedger, LedgerError,
     NewExecution, Scope,
 };
-pub use order::{Applied, Fill, InvalidReason, MAX_UNRESOLVED, Order, OrderEvent, Status};
+pub use order::{
+    Applied, Fill, InvalidReason, MAX_UNRESOLVED, Order, OrderEvent, PhaseChangeUnsupported, Status,
+};
 pub use wire::WireError;

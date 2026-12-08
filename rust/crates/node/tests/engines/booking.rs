@@ -6,7 +6,7 @@ use std::time::Duration;
 use cache::{Read, State, Write};
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-use ids::InstrumentId;
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
 use journal::{RecordSeq, TurnId};
 use market_data::SourceTag;
@@ -52,6 +52,11 @@ impl State for Fills {
             OrderSide::Buy,
             spec().quantity(Decimal::from(config.lots.max(10))).unwrap(),
             None,
+            PhaseId {
+                session: SessionId::new(1),
+                occurrence: 1,
+                phase: ExecutionPhase::Continuous,
+            },
             1_000,
         );
         Ok(Self {

@@ -146,20 +146,56 @@ mod tests {
     }
 
     #[test]
+    fn order_phases_stay_fixed_size_and_copy_without_allocating() {
+        use contracts::{ClientOrderId, CommandId, OrderSide};
+        use ids::{ExecutionPhase, PhaseId, SessionId};
+        use orders::{Command, ModifyOrder, Order, PlaceOrder};
+
+        assert_eq!(size_of::<PhaseId>(), 24);
+        assert!(size_of::<Command>() <= 512);
+        let phase = PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::ClosingAuction,
+        };
+        let quantity = Quantity::from_decimal(Decimal::ONE).unwrap();
+        let order_id = ClientOrderId::new("order-1").unwrap();
+        let command = CommandId::new("command-1").unwrap();
+        let modify = ModifyOrder::new(command, order_id, Some(quantity), None, phase, 1_000).unwrap();
+        assert_no_allocations(|| {
+            let place = PlaceOrder::new(command, order_id, OrderSide::Buy, quantity, None, phase, 1_000);
+            let committed = Order::new(black_box(&place));
+            let mut working = committed.clone();
+            working.check_modify_phase(black_box(&modify)).unwrap();
+            // Restoring a working bank takes the committed phase with it.
+            working.clone_from(&committed);
+            assert_eq!(black_box(&working).phase(), phase);
+        });
+    }
+
+    #[test]
     fn calendar_lookups_do_not_allocate_after_construction() {
         use clock::Timestamp;
         use ids::{InstrumentId, VenueId};
         use std::time::Duration;
-        use timers::{BarIntervals, BarScheduleId, Calendar, Interval, Listing, SessionId, SessionIntervals};
+        use timers::{
+            BarIntervals, BarScheduleId, Calendar, ExecutionPhase, Interval, Listing, PhaseId,
+            PhaseIntervals, SessionId, SessionIntervals,
+        };
 
         let at = Timestamp::from_unix_nanos;
         let session = SessionId::new(1);
         let venue = VenueId::new("XEXA").unwrap();
         let instrument = InstrumentId::new("EXAMPLE").unwrap();
+        let span = |start, end| Interval {
+            start: at(start),
+            end: at(end),
+        };
+        // Each day's session has a break, from 2 to 3.
         let intervals: Vec<_> = (0..100)
-            .map(|day| Interval {
-                start: at(day * 10 + 1),
-                end: at(day * 10 + 5),
+            .flat_map(|day| {
+                let open = day * 10;
+                [span(open + 1, open + 2), span(open + 3, open + 5)]
             })
             .collect();
         let bars = BarIntervals {
@@ -184,7 +220,38 @@ mod tests {
             }],
         )
         .and_then(|calendar| calendar.with_bars(vec![bars]))
+        .and_then(|calendar| {
+            let phases = (0..100_u32).flat_map(|day| {
+                let open = i64::from(day) * 10;
+                [
+                    (ExecutionPhase::Continuous, span(open + 1, open + 5)),
+                    (ExecutionPhase::ClosingAuction, span(open + 6, open + 9)),
+                ]
+                .map(|(phase, span)| PhaseIntervals {
+                    id: PhaseId {
+                        session,
+                        occurrence: u64::from(day),
+                        phase,
+                    },
+                    execution: span,
+                    entry: span,
+                    cut_off: span.end,
+                })
+            });
+            calendar.with_phases(phases.collect())
+        })
         .unwrap();
+        // The continuous phase stops for its break.
+        let continuous = calendar
+            .phase(PhaseId {
+                session,
+                occurrence: 0,
+                phase: ExecutionPhase::Continuous,
+            })
+            .unwrap();
+        assert!(continuous.executes_at(at(1)));
+        assert!(!continuous.executes_at(at(2)));
+        assert!(continuous.executes_at(at(3)));
         assert_no_allocations(|| {
             for time in -1..=1_000 {
                 let schedule = calendar
@@ -198,6 +265,21 @@ mod tests {
                 black_box(bars.next_bar(at(time)));
                 black_box(bars.last_due(at(time), grace));
                 black_box(bars.next_due(at(time), grace));
+                for kind in [ExecutionPhase::Continuous, ExecutionPhase::ClosingAuction] {
+                    let id = PhaseId {
+                        session,
+                        occurrence: black_box(u64::try_from(time / 10).unwrap_or(0)),
+                        phase: kind,
+                    };
+                    black_box(calendar.phases());
+                    black_box(calendar.phase(id));
+                    if let Some(phase) = calendar.phase_for(&venue, &instrument, id) {
+                        black_box(phase.id());
+                        black_box(phase.intervals());
+                        black_box(phase.admits_entry(at(time)));
+                        black_box(phase.executes_at(at(time)));
+                    }
+                }
             }
         });
     }
@@ -434,7 +516,7 @@ mod tests {
         use OrderSide::{Buy, Sell};
         use clock::Timestamp;
         use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-        use ids::InstrumentId;
+        use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
         use money::Currency;
         use orders::{Admission, Execution, ExecutionLedger, Fill, FillRefused, Order, PlaceOrder, Scope};
         use portfolio::{ApplyError, Book, Capacity, Limits};
@@ -481,7 +563,19 @@ mod tests {
         let order = |side| {
             let command = CommandId::new("place-1").unwrap();
             let quantity = Quantity::from_decimal(Decimal::ONE).unwrap();
-            Order::new(&PlaceOrder::new(command, order_id, side, quantity, None, 1000))
+            Order::new(&PlaceOrder::new(
+                command,
+                order_id,
+                side,
+                quantity,
+                None,
+                PhaseId {
+                    session: SessionId::new(1),
+                    occurrence: 1,
+                    phase: ExecutionPhase::Continuous,
+                },
+                1000,
+            ))
         };
         let mut orders = [order(Buy), order(Sell)];
         let mut ledger = ExecutionLedger::new(64, Duration::from_secs(60)).unwrap();
