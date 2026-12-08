@@ -50,7 +50,12 @@ timers held; `next_due` and `next_deadline` take constant time.
 A kernel that keeps committed and working state holds one `Timers` in each, built with the same
 capacity, and restores one from the other with `copy_from`, which copies the generation counter
 too. Select due timers from the committed one, so that a timer takes effect only after the turn
-that scheduled it commits. Writing the timers to durable storage is not provided here.
+that scheduled it commits.
+
+This crate stores nothing. To save timers, take `iter` and `last_generation`; `restore` loads them
+into a heap with room for them and refuses a repeated id or generation, or a generation that is
+zero or later than the last one given out. It finds repeats by sorting a copy and comparing
+neighbours, in O(n log n) time. Call it outside a turn: it is allowed to allocate.
 
 ## Calendars
 

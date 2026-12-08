@@ -4,7 +4,7 @@ The composition layer of a trading node: its closed message sets, fixed-size tur
 state built from the engines' partitions, the emitters the engines write to and the turn that
 runs them, with the fault path of a failed turn, and the timers: which turn comes next and what
 happens at the end of a calendar's coverage. It does no I/O. Direct fill booking from execution to
-portfolio and the durable form of these values are not built yet; see
+portfolio is not built yet, nor is the runner that stores turns; see
 [the design](../../../docs/architecture.md#node).
 
 ## What you supply
@@ -192,6 +192,33 @@ belongs to controls and needs reconciliation, which is not built.
 The candidate has exactly three outputs, from `Engine::Kernel`: a critical `Notice` with the
 error's code, scope and ids, the `HoldRequest` and the `Fact::Hold` change that controls returned.
 Their room does not depend on the `outputs` setting. No subscriber is called with them.
+
+## Records and snapshots
+
+The node turns its messages and state into `journal`'s version-1 documents outside the turn. It
+stores nothing itself. Implement `Persist` for every partition and `Durable` for your chain:
+
+- `Persist` saves a partition as plain serde data and restores it, checking its own rules and
+  capacities. `Durable::command_data` is the record of a command. There is no way back from a
+  record to a command or a proof: replay runs your engines again and compares records.
+- `Recorder::record(&candidate)` makes the `journal::Turn` of a candidate and the input it was
+  stepped with. Encode it with `journal::Codec`, append it, then `recycle` it: the recorder
+  holds storage for one turn and refuses another until it has it back.
+- `decode_turn` reads a stored turn and `received_input` gives the input to replay, with its
+  recorded time and identity.
+- `Node::snapshot` writes the committed state, at its committed position, into data reserved once
+  with `Node::empty_data`. `decode_snapshot` and `Node::restore` load it into a node with the same
+  configuration: all of it or, on a refusal, nothing.
+
+`decode_turn` and `decode_snapshot` accept only the exact bytes the codec writes, so another
+spelling, an omitted field or reordered fields are refused. Recording, encoding, snapshot saving
+and restoring allocate nothing after construction; decoding may allocate. A saved timer must be a
+strategy or controls timer, or the end of a configured calendar's coverage at that time.
+`restore` cannot know whether the position is a committed turn end or whether the node's
+configuration is the manifest's: check both before you call it.
+
+For data of your own that holds node values, `node::wire` has `code`, `ScopeDef` and
+`HoldRequestDef` for `#[serde(with = "...")]`.
 
 ## Messages
 

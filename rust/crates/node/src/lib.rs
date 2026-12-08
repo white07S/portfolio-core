@@ -1,18 +1,24 @@
 #![doc = include_str!("../README.md")]
 
 mod code;
+mod durable;
 mod emit;
 mod message;
 mod schedule;
 mod state;
 mod subscriptions;
 mod turn;
+pub mod wire;
 
 #[cfg(doctest)]
 mod compile_fail;
 
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
+pub use durable::{
+    Durable, DurableTurn, InputData, KernelData, NodeData, OutputData, Persist, RecordError, Recorder,
+    RestoreError, StateData, StateRefused, TimerData, decode_snapshot, decode_turn, received_input,
+};
 pub use emit::{
     ControlsEmitter, DataEmitter, ExecutionEmitter, Mailbox, PortfolioEmitter, RiskEmitter, StrategyEmitter,
     ValidatorsEmitter,

@@ -47,6 +47,19 @@ pub(crate) fn is_coverage_end(id: TimerId, calendars: &[Calendar]) -> bool {
     usize::try_from(id.get()).is_ok_and(|index| index < calendars.len())
 }
 
+/// Whether a saved timer is one the node could have armed: the strategy's, controls', or the
+/// end of a configured calendar's coverage at exactly that time.
+pub(crate) fn is_node_timer(id: TimerId, deadline: Timestamp, calendars: &[Calendar]) -> bool {
+    match id.get() >> 32 {
+        STRATEGY | CONTROLS => true,
+        COVERAGE => usize::try_from(id.get())
+            .ok()
+            .and_then(|index| calendars.get(index))
+            .is_some_and(|calendar| calendar.coverage().end == deadline),
+        _ => false,
+    }
+}
+
 /// Arm one timer at the end of each calendar's coverage. An end already past when the node starts
 /// is then due at once.
 pub(crate) fn arm_coverage(timers: &mut Timers, calendars: &[Calendar]) -> Result<(), (usize, TimerError)> {
