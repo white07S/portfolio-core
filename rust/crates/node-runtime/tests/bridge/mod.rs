@@ -1,5 +1,6 @@
 //! The inbox admission bridge: redelivery, conflict, poison and recovery.
 
+use super::lifecycle::{restored, store_of};
 use super::*;
 
 use std::num::NonZeroU32;
@@ -283,6 +284,21 @@ fn a_poison_input_is_not_acknowledged_until_parked_committed_and_resolved() {
     assert_eq!(history(&mut runner).len(), 2);
 }
 
+/// A new process on the store that `runner` leaves behind.
+fn restarted(runner: Subject) -> Subject {
+    let mut store = store_of(runner);
+    let node = restored(&mut store, RestoreFrom::Genesis).unwrap();
+    Runner::try_new(
+        node,
+        Counting,
+        store,
+        Wound(Rc::new(Cell::new(100))),
+        Released(Vec::new()),
+        config(OUTPUTS),
+    )
+    .unwrap()
+}
+
 #[test]
 fn a_conflict_stops_the_runner_and_a_restored_one_commits_its_fault() {
     let mut runner = runner();
@@ -303,34 +319,7 @@ fn a_conflict_stops_the_runner_and_a_restored_one_commits_its_fault() {
     );
 
     // A new process: the store survives, the transport delivers the conflict again.
-    let mut store = std::mem::replace(
-        runner.journal_mut(),
-        Store {
-            inner: memory(),
-            delay: 0,
-            unreadable: false,
-            pause_after_commit: false,
-            inbox: Shelf::default(),
-        },
-    );
-    let (node, engines) = run(restore(
-        node(),
-        Counting,
-        &mut store,
-        &manifest(),
-        &config(OUTPUTS),
-        RestoreFrom::Genesis,
-    ))
-    .unwrap();
-    let mut runner = Runner::try_new(
-        node,
-        engines,
-        store,
-        Wound(Rc::new(Cell::new(100))),
-        Released(Vec::new()),
-        config(OUTPUTS),
-    )
-    .unwrap();
+    let mut runner = restarted(runner);
     let mut second = bridge([message(1, "b")]);
     for _ in 0..3 {
         step(&mut second, &mut runner).unwrap();
@@ -385,6 +374,35 @@ fn a_recorded_identity_with_other_bytes_stops_the_runner_whether_or_not_they_dec
         );
         assert_eq!(bridge.inbound_mut().acknowledged, [(1, recorded(4, 5))]);
         assert_eq!(history(&mut runner).len(), 2);
+    }
+}
+
+#[test]
+fn a_resolved_conflict_delivered_again_is_acknowledged_as_parked() {
+    for (payload, failed) in ["b", "?"].into_iter().flat_map(|p| ATTEMPTS.map(|f| (p, f))) {
+        let mut runner = runner();
+        let mut first = bridge([message(1, "a"), message(1, payload)]);
+        step(&mut first, &mut runner).unwrap();
+        assert!(step(&mut first, &mut runner).is_err());
+
+        // A restored node commits the fault before the transport delivers the conflict again.
+        let mut runner = restarted(runner);
+        let mut second = bridge([]);
+        for _ in 0..3 {
+            step(&mut second, &mut runner).unwrap();
+        }
+        assert!(runner.journal_mut().inbox.parked[0].1);
+        let turns = history(&mut runner).len();
+
+        second
+            .inbound_mut()
+            .messages
+            .push_back(attempted(1, payload, failed));
+        assert_eq!(step(&mut second, &mut runner).unwrap(), Turned::Idle);
+        assert_eq!(second.inbound_mut().acknowledged, [(1, Acknowledgement::Parked)]);
+        assert_eq!(runner.journal_mut().inbox.parked.len(), 1);
+        assert_eq!(runner.stopped(), None);
+        assert_eq!(history(&mut runner).len(), turns);
     }
 }
 
