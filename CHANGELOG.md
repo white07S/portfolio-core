@@ -6,6 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node-runtime`: the dispatch boundary. `Dispatcher` keeps committed order commands,
+  `Runner::dispatch` asks a guard and gives an eligible one to your `OrdersPort` as a `Dispatch`,
+  which only the runtime makes, and the result returns as an input. A command left by an earlier
+  process is not resent: it returns as `DeliveryFailed` with `Code::DeliveryUnknown`. `node`: new
+  `DispatchGuard` and `Eligibility`; no guard over real engines yet. `Release` has two new methods,
+  `poll_report` and `take_report`, with defaults. **Migration:** none for existing code or stored
+  journals.
 - `node-runtime`: `Bridge` admits transport deliveries through the inbox receipt. A duplicate is
   acknowledged with its original turn, a conflict stops the runner and is parked, and a poison
   input is parked and committed as a fault that halts the node. `node`: new

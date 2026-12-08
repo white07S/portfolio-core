@@ -6,7 +6,8 @@ the outputs. It also restores a node, starts it halted and shuts it down. It hol
 decisions. It needs no particular async runtime.
 
 `Replay` reproduces recorded turns from genesis or a restored snapshot and checks outputs and
-logical state. Order dispatch is not built yet.
+logical state. Committed order commands are sent through a [guarded dispatch boundary](#dispatch).
+It ships no orders port and no guard over real engines.
 
 ## What you supply
 
@@ -17,6 +18,7 @@ logical state. Order dispatch is not built yet.
 | `clock::Clock` | read once for each turn |
 | `Arrivals` | your adapters, as external inputs and reported gaps |
 | `Release` | which destination each output is owed to, and what to do with a committed turn |
+| `OrdersPort`, `node::DispatchGuard` and `journal::Deliveries` | only with [`Dispatcher`](#dispatch): your venue transport, the last check before a send, and delivery progress |
 | `Inbound` and `inbox::InboxStore` | only with [`Bridge`](#inbox-admission): your transport, and a store that keeps receipts |
 
 ## Driving it
@@ -98,6 +100,38 @@ The bridge's own steps, from an admitted delivery to the input of the node's tur
 turn's result to the receipt and acknowledgement, allocate nothing, while store calls are outside
 the turn and may allocate, as the `journal-postgres` store does for each delivery.
 
+## Dispatch
+
+Wrap your `Release` in `Dispatcher::try_new(inner, port, guard, orders, capacity)` to send order
+commands. Every command output is then owed to the `orders` destination; `inner` must give that
+destination to nothing else. After each turn, call `Runner::dispatch` until it answers `Idle` or
+`Blocked`. `Runner::turn` and `Runner::wait` collect the port's results.
+
+`dispatch` asks the `DispatchGuard` about the committed command record, the committed state, the
+send time and the stop latch (`sending_blocked`), and calls `OrdersPort::send` with no turn in
+between. The port takes a `Dispatch`, which only the runtime can make. The guard decides what
+the latch holds back, so that a cancel can still go during a gap. Nothing is sent before `Start`
+is committed, while a turn is unresolved, while the clock is behind, or once the runner is
+stopping or stopped: `shutdown` leaves what is owed in the journal.
+
+| What happens | The node's next input | The obligation, once that turn is applied |
+|---|---|---|
+| the guard answers `NeedsDisposition` | `LifecycleInput::DeliveryCheck` | suppressed |
+| the port reports `Transport::NotSent` | `LifecycleInput::DeliveryFailed` with its code | suppressed |
+| the port reports `Transport::Called`, an unknown outcome included | `VenueFact::CommandDelivery` | acknowledged |
+| a command is owed but not held: left by an earlier process, or beyond `capacity` | `LifecycleInput::DeliveryFailed` with `Code::DeliveryUnknown` | suppressed |
+
+A record is never sent twice. A retry is a new command that your engines commit, under the same
+command and client order ids. If a result's turn is not applied, or the process ends before it is
+settled, the command stays owed and a restored runner returns it as unknown.
+
+`capacity` bounds the commands waiting to be sent and, separately, those waiting for a result.
+Allow for a turn's commands at least. The port must not block in `send` and must report every
+send, with `CommandOutcome::Unknown` after a time limit of its own.
+
+The dispatcher's own steps allocate nothing, if your port, guard, `inner` and the command
+record's `Clone` do not.
+
 ## Lifecycle
 
 **Restore.** Own the stream exclusively (your store's job), build the node and engines from the
@@ -159,7 +193,7 @@ where
 
 1. `Start`, once. Then a reported gap, then an input fault, delivery check or failure given to
    `Runner::request`. Each has a reserved slot, so a full queue cannot keep them out. Gaps that
-   wait together become one.
+   wait together become one. Then what a `Release` reports, such as the result of a send.
 2. Otherwise a due timer or the oldest external input, as `Node::select` picks.
 
 While a live runner's append is in flight it keeps taking arrivals, until its queue is full. What it

@@ -241,3 +241,10 @@ is the stable name under which a code is persisted.
 `subscriptions` and a `StateConfig` with the timer capacity and every partition's own
 configuration, and the calendars, which may be empty. All but the burst limit are required. Nothing allocates after construction. `Mailbox::new` takes the
 same message capacity if you drive a mailbox yourself.
+
+## Dispatch guard
+
+`DispatchGuard` is the read-only check made immediately before a committed command is sent, over
+its record, the committed views, the send time and the runner's stop latch. It answers
+`Eligible` or `NeedsDisposition`. This crate defines the interface only;
+[`node-runtime`](../node-runtime/README.md#dispatch) calls it.

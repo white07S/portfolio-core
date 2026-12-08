@@ -27,6 +27,18 @@ pub trait Release<C> {
     /// A turn that is durably committed and installed. Called once for each, in journal order.
     /// What is owed stays in the journal until it is settled, so this cannot fail.
     fn release(&mut self, turn: &DurableTurn<C>);
+
+    /// Whether an input of your own waits for a turn, such as the result of a send. The live
+    /// runner asks this to wake; return [`Poll::Pending`] after arranging for the waker.
+    fn poll_report(&mut self, _context: &mut Context<'_>) -> Poll<()> {
+        Poll::Pending
+    }
+
+    /// Hand over that input. It becomes the next turn, after a gap and a requested lifecycle
+    /// input, and the next [`Release::release`] call is that turn's.
+    fn take_report(&mut self) -> Option<Input> {
+        None
+    }
 }
 
 /// The start-up settings of a runner. There are no defaults.
@@ -314,6 +326,17 @@ where
             || self.ingress.has_gap()
     }
 
+    /// What the dispatch step needs, if the node may send now: live, with no turn unresolved.
+    pub(crate) fn send_parts(&mut self) -> Option<(&Node<N>, &mut R, Timestamp, bool)> {
+        if self.phase != Phase::Live || self.stopped.is_some() || self.pending.is_some() {
+            return None;
+        }
+        let now = self.clock.now();
+        let last = self.node.read(|state| state.get().views().kernel.get().last_now);
+        let latch = self.sending_blocked();
+        (now >= last).then_some((&self.node, &mut self.release, now, latch))
+    }
+
     /// Whether a requested lifecycle input has not been selected for a turn yet.
     pub(crate) fn has_request(&self) -> bool {
         self.ingress.has_request()
@@ -346,7 +369,8 @@ where
             return Poll::Ready(());
         }
         admit(&mut self.ingress, self.phase, arrivals, context);
-        if self.ingress.is_empty() && self.phase == Phase::Live {
+        let report = self.phase == Phase::Live && self.release.poll_report(context).is_ready();
+        if !report && self.ingress.is_empty() && self.phase == Phase::Live {
             Poll::Pending
         } else {
             Poll::Ready(())
@@ -368,6 +392,10 @@ where
         }
         poll_fn(|context| {
             admit(&mut self.ingress, self.phase, arrivals, context);
+            if self.phase == Phase::Live {
+                // Collect it for the selection; whether there is one does not matter here.
+                let _ = self.release.poll_report(context);
+            }
             Poll::Ready(())
         })
         .await;
@@ -617,6 +645,9 @@ where
         }
         if let Some((source, input)) = self.ingress.take_reserved() {
             return Ok(received(source.unwrap_or(own), None, Input::Lifecycle(input)));
+        }
+        if let Some(input) = self.release.take_report() {
+            return Ok(received(own, None, input));
         }
         Ok(match self.node.select(now, self.ingress.has_external()) {
             Selection::Timer(fired) => received(own, None, Input::Timer(fired)),

@@ -10,18 +10,18 @@ license.workspace = true
 [dependencies]
 clock.workspace = true
 contracts.workspace = true
+ids.workspace = true
 inbox = { path = "../inbox" }
 journal.workspace = true
 node = { path = "../node" }
+orders.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 allocation-counter.workspace = true
 cache.workspace = true
-ids.workspace = true
 money.workspace = true
-orders.workspace = true
 rust_decimal.workspace = true
 timers.workspace = true
 
