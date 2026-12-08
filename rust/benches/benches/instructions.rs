@@ -94,7 +94,6 @@ fn state_copy(mut turns: Turns) -> Turns {
 
 #[library_benchmark]
 #[bench::colliding(args = (), setup = FullLedger::colliding, config = limit(baseline::COLLIDING_LEDGER))]
-#[bench::ordinary(args = (), setup = FullLedger::ordinary)]
 fn full_ledger(mut full: FullLedger) -> FullLedger {
     full.lookups_and_recording();
     full

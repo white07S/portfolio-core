@@ -16,4 +16,7 @@ pub(crate) const ID_COMPARISON: u64 = 9936; // measured: 9462
 pub(crate) const TURN_APPLIED: u64 = 27_265; // measured: 25_966
 pub(crate) const TURN_FAILED: u64 = 43_727; // measured: 41_644
 pub(crate) const STATE_COPY: u64 = 17_042; // measured: 16_230
-pub(crate) const COLLIDING_LEDGER: u64 = 132_149; // provisional, from a local run
+// A full ledger of 32 colliding ids: two lookups and a recording. The same on a ledger of 32
+// ordinary ids counts 12_055, in the same run, so the worst case costs about ten times as much:
+// https://github.com/white07S/portfolio-core/actions/runs/48124836214
+pub(crate) const COLLIDING_LEDGER: u64 = 132_557; // measured: 126_244

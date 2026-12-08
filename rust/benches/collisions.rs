@@ -60,11 +60,6 @@ impl FullLedger {
         Self::new(colliding_ids(CAPACITY + 2))
     }
 
-    pub fn ordinary() -> Self {
-        let ids = (0..CAPACITY + 2).map(|n| ExecutionId::new(format!("exec-{n}")).unwrap());
-        Self::new(ids.collect())
-    }
-
     fn new(ids: Vec<ExecutionId>) -> Self {
         let mut ledger = ExecutionLedger::new(CAPACITY, Duration::from_secs(10)).unwrap();
         let (held, rest) = ids.split_at(CAPACITY);
