@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use clock::Timestamp;
 use ids::{InstrumentId, PhaseId, SessionId, VenueId};
 
@@ -225,7 +227,8 @@ pub struct Calendar {
     schedules: Box<[Schedule]>,
     listings: Box<[Listing]>,
     bar_schedules: Box<[BarSchedule]>,
-    phases: Box<[PhaseRecord]>,
+    /// Shared by clones of the calendar, so that a record needs no `Clone` of its own.
+    phases: Arc<[PhaseRecord]>,
 }
 
 impl Calendar {
@@ -270,7 +273,7 @@ impl Calendar {
             schedules,
             listings: listings.into_boxed_slice(),
             bar_schedules: Box::default(),
-            phases: Box::default(),
+            phases: Arc::default(),
         };
         for listing in &calendar.listings {
             if calendar.schedule(listing.session).is_none() {
@@ -332,7 +335,7 @@ impl Calendar {
             previous = Some(phase);
         }
         records.sort_by_key(PhaseRecord::id);
-        self.phases = records.into_boxed_slice();
+        self.phases = records.into();
         Ok(self)
     }
 

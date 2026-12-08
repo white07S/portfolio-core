@@ -187,10 +187,15 @@ mod tests {
         let session = SessionId::new(1);
         let venue = VenueId::new("XEXA").unwrap();
         let instrument = InstrumentId::new("EXAMPLE").unwrap();
+        let span = |start, end| Interval {
+            start: at(start),
+            end: at(end),
+        };
+        // Each day's session has a break, from 2 to 3.
         let intervals: Vec<_> = (0..100)
-            .map(|day| Interval {
-                start: at(day * 10 + 1),
-                end: at(day * 10 + 5),
+            .flat_map(|day| {
+                let open = day * 10;
+                [span(open + 1, open + 2), span(open + 3, open + 5)]
             })
             .collect();
         let bars = BarIntervals {
@@ -216,26 +221,37 @@ mod tests {
         )
         .and_then(|calendar| calendar.with_bars(vec![bars]))
         .and_then(|calendar| {
-            let phases = (0..100_u32).map(|day| {
+            let phases = (0..100_u32).flat_map(|day| {
                 let open = i64::from(day) * 10;
-                let span = Interval {
-                    start: at(open + 6),
-                    end: at(open + 9),
-                };
-                PhaseIntervals {
+                [
+                    (ExecutionPhase::Continuous, span(open + 1, open + 5)),
+                    (ExecutionPhase::ClosingAuction, span(open + 6, open + 9)),
+                ]
+                .map(|(phase, span)| PhaseIntervals {
                     id: PhaseId {
                         session,
                         occurrence: u64::from(day),
-                        phase: ExecutionPhase::ClosingAuction,
+                        phase,
                     },
                     execution: span,
                     entry: span,
                     cut_off: span.end,
-                }
+                })
             });
             calendar.with_phases(phases.collect())
         })
         .unwrap();
+        // The continuous phase stops for its break.
+        let continuous = calendar
+            .phase(PhaseId {
+                session,
+                occurrence: 0,
+                phase: ExecutionPhase::Continuous,
+            })
+            .unwrap();
+        assert!(continuous.executes_at(at(1)));
+        assert!(!continuous.executes_at(at(2)));
+        assert!(continuous.executes_at(at(3)));
         assert_no_allocations(|| {
             for time in -1..=1_000 {
                 let schedule = calendar
@@ -249,14 +265,20 @@ mod tests {
                 black_box(bars.next_bar(at(time)));
                 black_box(bars.last_due(at(time), grace));
                 black_box(bars.next_due(at(time), grace));
-                let id = PhaseId {
-                    session,
-                    occurrence: black_box(u64::try_from(time / 10).unwrap_or(0)),
-                    phase: ExecutionPhase::ClosingAuction,
-                };
-                if let Some(phase) = calendar.phase_for(&venue, &instrument, id) {
-                    black_box(phase.admits_entry(at(time)));
-                    black_box(phase.executes_at(at(time)));
+                for kind in [ExecutionPhase::Continuous, ExecutionPhase::ClosingAuction] {
+                    let id = PhaseId {
+                        session,
+                        occurrence: black_box(u64::try_from(time / 10).unwrap_or(0)),
+                        phase: kind,
+                    };
+                    black_box(calendar.phases());
+                    black_box(calendar.phase(id));
+                    if let Some(phase) = calendar.phase_for(&venue, &instrument, id) {
+                        black_box(phase.id());
+                        black_box(phase.intervals());
+                        black_box(phase.admits_entry(at(time)));
+                        black_box(phase.executes_at(at(time)));
+                    }
                 }
             }
         });

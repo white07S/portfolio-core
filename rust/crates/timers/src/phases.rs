@@ -18,7 +18,15 @@ pub struct PhaseIntervals {
     pub cut_off: Timestamp,
 }
 
-/// A validated phase of a [`Calendar`](crate::Calendar). Lookups do not allocate.
+/// A validated phase of a [`Calendar`](crate::Calendar). Lookups do not allocate, whatever the
+/// phase holds: they hand out references to the calendar's own records, and a record, which owns
+/// its session breaks, cannot be copied out:
+///
+/// ```compile_fail,E0277
+/// fn copyable<T: Clone>() {}
+///
+/// copyable::<timers::PhaseRecord>();
+/// ```
 ///
 /// Only a calendar builds one, so every record has been checked:
 ///
@@ -29,7 +37,7 @@ pub struct PhaseIntervals {
 ///     PhaseRecord { intervals, breaks: Box::default() }
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PhaseRecord {
     intervals: PhaseIntervals,
     /// For continuous trading, when its session is closed within the execution interval.

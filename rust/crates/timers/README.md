@@ -212,5 +212,7 @@ assert_eq!(calendar.phase(continuous), None);
   returns `None` for an instrument not listed in that stream. Never use another phase instead.
   Instruments that support different phases need different session streams.
 - **Cut-off:** it ends submission only; `executes_at` stays true for a resting order.
+- **Lookups** hand out references to the calendar's own records and never copy one: a
+  `PhaseRecord` owns its session breaks and is not `Clone`.
 - `phases` returns every record, and `PhaseRecord::intervals` what it was built from, to record
   with the calendar's version and rebuild it.
