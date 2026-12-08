@@ -19,7 +19,7 @@ fn shutdown(runner: &mut Subject) -> Result<ShutdownReport, ShutdownError> {
     run(runner.shutdown(pending(), async |_| {}))
 }
 
-fn restored(store: &mut Store, from: RestoreFrom) -> Result<Node<Test>, RestoreFailure> {
+pub(super) fn restored(store: &mut Store, from: RestoreFrom) -> Result<Node<Test>, RestoreFailure> {
     run(restore(
         node(),
         Counting,
@@ -32,7 +32,7 @@ fn restored(store: &mut Store, from: RestoreFrom) -> Result<Node<Test>, RestoreF
 }
 
 /// Move the runner's store out, as a process that ends leaves it behind.
-fn store_of(mut runner: Subject) -> Store {
+pub(super) fn store_of(mut runner: Subject) -> Store {
     std::mem::replace(
         runner.journal_mut(),
         Store {
