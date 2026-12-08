@@ -16,13 +16,19 @@ mod engines;
 #[path = "engines/wiring.rs"]
 mod wiring;
 
+use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use cache::{Read, Write};
 use clock::Timestamp;
 use engines::{Counter, controls, execution, risk, strategy};
-use journal::{Disposition, RecordSeq, TurnId};
+use journal::{
+    Append, Appended, BuildId, Capacity, Codec, Disposition, Fault, Frame, Journal, Limits, Manifest,
+    ManifestData, ManifestId, MemoryStore, Record, RecordSeq, StoreError, StreamId, Turn, TurnId,
+};
 use market_data::SourceTag;
 use node::{
     Code, ControlsEmitter, ControlsViews, DEFAULT_TIMER_BURST_LIMIT, DataEmitter, DataFact, DataViews,
@@ -32,7 +38,7 @@ use node::{
     StrategyEmitter, StrategyViews, Subscriptions, Tag, TurnError, Verdict, controls_timer, coverage_timer,
     strategy_timer,
 };
-use timers::{Calendar, Interval, TimerFired};
+use timers::{Calendar, Generation, Interval, TimerFired, TimerId};
 use wiring::{Holds, Test};
 
 fn at(nanos: i64) -> Timestamp {
@@ -421,6 +427,132 @@ fn the_end_of_coverage_halts_without_market_data() {
     assert_eq!(held(&node), Some(Code::CalendarUnavailable));
     assert_eq!(node.select(at(199), false), Selection::Idle);
     assert_eq!(due(&node, 200).timer_id, coverage_timer(0));
+}
+
+/// A journalled firing: timer id, generation and deadline. The outputs are kept as their debug
+/// text; the node has no durable form of its messages yet.
+type Journalled = Turn<(u64, u64, i64), String>;
+
+const MANIFEST: ManifestId = ManifestId::new([2; 16]);
+
+/// Drive a future of the in-memory store, which never waits.
+fn ready<F: Future>(future: F) -> F::Output {
+    let mut context = Context::from_waker(Waker::noop());
+    let Poll::Ready(output) = pin!(future).poll(&mut context) else {
+        unreachable!("the in-memory store never waits")
+    };
+    output
+}
+
+fn codec() -> Codec {
+    Codec::new(Limits::new(4, 1024, 1024).unwrap())
+}
+
+fn store() -> MemoryStore {
+    let data = ManifestData {
+        configuration: (),
+        definitions: (),
+        calendar: (),
+        initial_balances: (),
+        strategy_id: BuildId::new("strategy-v1").unwrap(),
+        build_id: BuildId::new("build-v1").unwrap(),
+        initial_counters: (),
+    };
+    let manifest = Manifest::new(StreamId::new([1; 16]), MANIFEST, data);
+    let capacity = Capacity {
+        turns: 1,
+        bytes: 4096,
+        obligations: 0,
+    };
+    MemoryStore::new(codec(), &manifest, capacity).unwrap()
+}
+
+fn texts(outputs: &[node::OutputEnvelope<execution::Command>]) -> Vec<String> {
+    outputs.iter().map(|o| format!("{:?}", o.output())).collect()
+}
+
+fn append(store: &mut MemoryStore, turn: &Journalled) -> Result<Appended, StoreError> {
+    ready(store.append(Append {
+        expected_end: RecordSeq::BEFORE_FIRST,
+        turns: std::slice::from_ref(turn),
+        obligations: &[],
+    }))
+}
+
+/// The coverage firing is its own journalled input: its timer is consumed only once the turn is
+/// recorded, and the record alone replays the halt.
+#[test]
+fn a_journalled_coverage_firing_replays_the_halt() {
+    let mut live = node(vec![calendar(100)], None);
+    let fired = due(&live, 100);
+    let mut store = store();
+
+    let candidate = live.step(&received(100, Input::Timer(fired)), &mut Timing::default());
+    let payload = (
+        fired.timer_id.get(),
+        fired.generation.get(),
+        fired.scheduled_at.unix_nanos(),
+    );
+    let stream = StreamId::new([1; 16]);
+    let input = Record::input(
+        stream,
+        RecordSeq::FIRST,
+        at(100),
+        SourceTag::new(1),
+        None,
+        payload,
+    )
+    .unwrap();
+    let outputs = texts(candidate.outputs())
+        .into_iter()
+        .zip(0..)
+        .map(|(text, index)| Record::output(&input, index, SourceTag::new(0), text).unwrap())
+        .collect();
+    let turn = Turn::new(MANIFEST, input, outputs, candidate.disposition()).unwrap();
+
+    // A failed append: the candidate is dropped and the timer is still due.
+    store.inject(Fault::Unavailable);
+    assert!(matches!(append(&mut store, &turn), Err(StoreError::Unavailable)));
+    drop(candidate);
+    assert_eq!(due(&live, 100), fired);
+    assert_eq!(held(&live), None);
+
+    let candidate = live.step(&received(100, Input::Timer(fired)), &mut Timing::default());
+    assert!(matches!(
+        append(&mut store, &turn),
+        Ok(Appended::Committed { .. })
+    ));
+    candidate.commit();
+
+    let mut bytes = [0; 4096];
+    let mut frames = [Frame::default()];
+    let page = ready(store.read(RecordSeq::BEFORE_FIRST, &mut bytes, &mut frames)).unwrap();
+    assert_eq!(page.turns, 1);
+    let recorded: Journalled = codec().decode_turn(&bytes[..frames[0].len]).unwrap();
+    assert_eq!(recorded.footer().disposition, Disposition::Applied);
+    let &(timer_id, generation, deadline) = recorded.input().payload();
+    let replayed_fired = TimerFired {
+        timer_id: TimerId::new(timer_id),
+        generation: Generation::new(generation),
+        scheduled_at: at(deadline),
+    };
+    assert_eq!(replayed_fired, fired);
+
+    let mut replay = node(vec![calendar(100)], None);
+    let now = recorded.input().now().unix_nanos();
+    let candidate = replay.step(
+        &received(now, Input::Timer(replayed_fired)),
+        &mut Timing::default(),
+    );
+    assert_eq!(candidate.disposition(), recorded.footer().disposition);
+    let kept: Vec<&String> = recorded.outputs().iter().map(Record::payload).collect();
+    assert_eq!(texts(candidate.outputs()).iter().collect::<Vec<_>>(), kept);
+    assert!(!kept.is_empty());
+    candidate.commit();
+    for node in [&live, &replay] {
+        assert_eq!(held(node), Some(Code::CalendarUnavailable));
+        assert_eq!(node.select(at(1_000), false), Selection::Idle);
+    }
 }
 
 /// A node started after its coverage halts on its first selection, and says the firing is late.
