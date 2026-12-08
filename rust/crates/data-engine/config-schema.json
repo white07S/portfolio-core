@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "The `data` section of a node's manifest. Unknown keys are refused.",
+  "type": "object",
+  "properties": {
+    "capacity": {
+      "$ref": "#/$defs/CapacitySettings"
+    },
+    "references": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReferenceSettings"
+      }
+    },
+    "streams": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StreamSettings"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "capacity",
+    "streams",
+    "references"
+  ],
+  "$defs": {
+    "BoundsSettings": {
+      "description": "Inclusive bounds, as exact decimal text.",
+      "type": "object",
+      "properties": {
+        "max_price": {
+          "type": "string"
+        },
+        "max_quantity": {
+          "type": "string"
+        },
+        "min_price": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min_price",
+        "max_price",
+        "max_quantity"
+      ]
+    },
+    "CapacitySettings": {
+      "type": "object",
+      "properties": {
+        "instruments": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "revisions": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "streams": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "instruments",
+        "revisions",
+        "streams"
+      ]
+    },
+    "ContinuitySetting": {
+      "type": "string",
+      "enum": [
+        "native",
+        "ingress_counter"
+      ]
+    },
+    "FieldSetting": {
+      "type": "string",
+      "enum": [
+        "midpoint",
+        "trade_price",
+        "bar_close"
+      ]
+    },
+    "KindSetting": {
+      "type": "string",
+      "enum": [
+        "quote",
+        "trade",
+        "bar"
+      ]
+    },
+    "ReferenceSettings": {
+      "type": "object",
+      "properties": {
+        "bar_interval": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "field": {
+          "$ref": "#/$defs/FieldSetting"
+        },
+        "instrument": {
+          "type": "string"
+        },
+        "source": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "instrument",
+        "source",
+        "field"
+      ]
+    },
+    "StreamSettings": {
+      "type": "object",
+      "properties": {
+        "bar_interval": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "baseline_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "bounds": {
+          "$ref": "#/$defs/BoundsSettings"
+        },
+        "continuity": {
+          "$ref": "#/$defs/ContinuitySetting"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "instrument": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/KindSetting"
+        },
+        "max_clock_skew": {
+          "description": "Nanoseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "source": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "instrument",
+        "revision",
+        "kind",
+        "continuity",
+        "generation",
+        "baseline_sequence",
+        "bounds"
+      ]
+    }
+  }
+}

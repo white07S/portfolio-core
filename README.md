@@ -30,6 +30,8 @@ The node is being built. What you can use today are its first building blocks:
 - `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
   processes on one machine;
 - `ids`: fixed-size identifiers, one type per kind, that never allocate;
+- `data-engine`: market-data admission: validators in a fixed order, a bounded cache of the latest
+  observations and eligible reference prices ([API and rules](rust/crates/data-engine/README.md));
 - `market-data`: fixed-size bar, quote and trade events with a common typed header
   ([API and examples](rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
@@ -294,6 +296,53 @@ cash currencies, each at least 1. Their memory is reserved there. There is no de
 (`0:0.001;2:0.002;20:0.01`, at most `TickTable::MAX_STEPS` = 64 steps). Tick and lot
 increments and tier edges must fit the price/quantity range with at most nine decimal places
 (trailing zeros do not count).
+
+**data-engine** takes `DataConfig`: the `data` settings below, read with serde (unknown keys are
+refused), and the instrument definitions of each revision
+([rules](rust/crates/data-engine/README.md)). A script compares this table with the settings'
+schema in CI.
+
+### Configuration reference
+
+| Option | Type | Meaning | Default | Example |
+|---|---|---|---|---|
+| `data.capacity` | object | limits checked at startup | required | see below |
+| `data.capacity.instruments` | integer | most configured instruments (positive) | required | `10` |
+| `data.capacity.revisions` | integer | most loaded instrument revisions (positive) | required | `2` |
+| `data.capacity.streams` | integer | most streams, each holding one latest observation (positive) | required | `20` |
+| `data.streams` | array | the streams admitted; not empty | required | see below |
+| `data.streams[].source` | integer | source tag bound to the stream's ingress | required | `1` |
+| `data.streams[].instrument` | string | instrument id | required | `ACME` |
+| `data.streams[].revision` | integer | instrument revision selected at start; one per instrument | required | `1` |
+| `data.streams[].kind` | one of `quote`, `trade`, `bar` | event kind | required | `quote` |
+| `data.streams[].bar_interval` | integer | tag of the bar interval; required for bars, refused otherwise | none | `1` |
+| `data.streams[].continuity` | one of `native`, `ingress_counter` | who numbers the records: the source, or the adapter (continuity from the adapter to the node only) | required | `native` |
+| `data.streams[].generation` | integer | initial stream generation | required | `1` |
+| `data.streams[].baseline_sequence` | integer | sequence number already seen; the next record is one above | required | `0` |
+| `data.streams[].max_clock_skew` | integer | nanoseconds an event time may be ahead of its receive time, flagged | `0` | `1000000` |
+| `data.streams[].bounds` | object | inclusive limits of an acceptable record | required | see below |
+| `data.streams[].bounds.min_price` | string | lowest price, exact decimal | required | `1` |
+| `data.streams[].bounds.max_price` | string | highest price, exact decimal | required | `1000` |
+| `data.streams[].bounds.max_quantity` | string | largest quantity or bar volume, exact decimal | required | `10000` |
+| `data.references` | array | the reference price of each instrument, at most one each; may be empty | required | see below |
+| `data.references[].instrument` | string | instrument id | required | `ACME` |
+| `data.references[].source` | integer | source of the supplying stream; there is no fallback | required | `1` |
+| `data.references[].field` | one of `midpoint`, `trade_price`, `bar_close` | price taken: two-sided quote midpoint, trade price or bar close | required | `midpoint` |
+| `data.references[].bar_interval` | integer | bar interval; required for `bar_close`, refused otherwise | none | `1` |
+
+An example of the whole section:
+
+```json
+{
+  "capacity": {"instruments": 10, "revisions": 2, "streams": 20},
+  "streams": [
+    {"source": 1, "instrument": "ACME", "revision": 1, "kind": "quote",
+     "continuity": "native", "generation": 1, "baseline_sequence": 0,
+     "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}}
+  ],
+  "references": [{"instrument": "ACME", "source": 1, "field": "midpoint"}]
+}
+```
 
 ## Deployment
 

@@ -7,6 +7,9 @@
 
 use clock::Timestamp;
 use contracts::OrderSide;
+use data_engine::{
+    Admitted, BarInterval, Continuity, Defects, MissingRange, Observation, Refusal, Rejection, Value,
+};
 use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
 use journal::RecordSeq;
 use journal::wire::{decimal, source, timestamp};
@@ -298,8 +301,130 @@ through!(
 );
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "Value", rename_all = "snake_case", deny_unknown_fields)]
+enum ValueDef {
+    Quote(#[serde(with = "quote")] Quote),
+    Trade(#[serde(with = "trade")] Trade),
+    Bar(
+        #[serde(with = "bar")] Bar,
+        #[serde(with = "BarIntervalDef")] BarInterval,
+    ),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "BarInterval")]
+struct BarIntervalDef(u16);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Observation", deny_unknown_fields)]
+pub(crate) struct ObservationDef {
+    #[serde(with = "ValueDef")]
+    value: Value,
+    revision: u32,
+    generation: u32,
+    sequence: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Continuity", rename_all = "snake_case")]
+enum ContinuityDef {
+    Native,
+    IngressCounter,
+}
+
+/// Defects as their bits; an unknown bit is refused.
+pub(crate) mod defects {
+    use super::*;
+
+    pub(crate) fn serialize<S: Serializer>(value: &Defects, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(value.bits())
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Defects, D::Error> {
+        Defects::from_bits(u8::deserialize(deserializer)?).ok_or_else(|| de::Error::custom("unknown defect"))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MissingData {
+    first: u64,
+    last: u64,
+}
+
+pub(crate) mod missing {
+    use super::*;
+
+    pub(crate) fn serialize<S: Serializer>(
+        value: &Option<MissingRange>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value
+            .map(|range| MissingData {
+                first: range.first,
+                last: range.last,
+            })
+            .serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<MissingRange>, D::Error> {
+        Ok(
+            Option::<MissingData>::deserialize(deserializer)?.map(|data| MissingRange {
+                first: data.first,
+                last: data.last,
+            }),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Admitted", deny_unknown_fields)]
+struct AdmittedDef {
+    #[serde(with = "ObservationDef")]
+    observation: Observation,
+    #[serde(with = "ContinuityDef")]
+    continuity: Continuity,
+    #[serde(with = "defects")]
+    defects: Defects,
+    #[serde(with = "missing")]
+    missing: Option<MissingRange>,
+}
+
+/// A [`Refusal`] as its [`Refusal::wire_name`].
+mod refusal {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(value: &Refusal, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.wire_name())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Refusal, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Refusal::ALL
+            .into_iter()
+            .find(|reason| reason.wire_name() == name)
+            .ok_or_else(|| de::Error::custom("unknown refusal"))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Rejection", deny_unknown_fields)]
+struct RejectionDef {
+    #[serde(with = "refusal")]
+    reason: Refusal,
+    #[serde(with = "source")]
+    source: SourceTag,
+    instrument: InstrumentId,
+    known_instrument: bool,
+    position: Option<(u32, u64)>,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "MarketData", rename_all = "snake_case", deny_unknown_fields)]
 enum MarketDataDef {
+    Observation(#[serde(with = "ObservationDef")] Observation),
     Bar(#[serde(with = "bar")] Bar),
     Quote(#[serde(with = "quote")] Quote),
     Trade(#[serde(with = "trade")] Trade),
@@ -689,6 +814,8 @@ struct TurnErrorDef {
 enum DataFactDef {
     Accepted(#[serde(with = "MarketDataDef")] MarketData),
     Rejected(#[serde(with = "TurnErrorDef")] TurnError),
+    Admitted(#[serde(with = "AdmittedDef")] Admitted),
+    Refused(#[serde(with = "RejectionDef")] Rejection),
 }
 
 #[derive(Serialize, Deserialize)]

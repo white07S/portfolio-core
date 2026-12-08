@@ -1,0 +1,379 @@
+//! The data engine composed into a node: inputs, facts, holds, records, snapshots, allocations.
+
+#![allow(
+    unreachable_pub,
+    dead_code,
+    reason = "the made-up configuration is shared with the data engine's tests"
+)]
+#![allow(
+    clippy::wildcard_enum_match_arm,
+    reason = "tests pick the one variant they look at"
+)]
+#![allow(clippy::unwrap_used, reason = "test helpers fail the test by panicking")]
+#![allow(
+    clippy::result_large_err,
+    reason = "the trait returns a fixed-size turn error"
+)]
+
+#[path = "../../data-engine/tests/common/mod.rs"]
+mod common;
+
+use std::time::Duration;
+
+use cache::{Read, Write};
+use common::{acme, at, config, quote};
+use data_engine::{DataState, Defects, Observation, Refusal, admit, select_revision};
+use journal::{Codec, Limits, MAX_MESSAGE_BYTES, ManifestId, RecordSeq, StreamId, TurnId};
+use market_data::SourceTag;
+use node::{
+    Chain, Code, ControlsEmitter, ControlsState, ControlsViews, DataEmitter, DataFact, DataViews, Durable,
+    Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, HoldChange, HoldRequest, Input,
+    MarketData, Node, NodeConfig, Output, Partitions, Persist, Reason, ReceivedInput, Recorder, Restriction,
+    RiskEmitter, RiskViews, Scope, StateConfig, StateRefused, StrategyEmitter, StrategyViews, Subscriptions,
+    Tag, TurnError, Verdict, decode_snapshot, decode_turn,
+};
+
+const STREAM: StreamId = StreamId::new([1; 16]);
+const MANIFEST: ManifestId = ManifestId::new([2; 16]);
+
+#[derive(Debug, Default)]
+struct Nothing;
+
+impl cache::State for Nothing {
+    type Config = ();
+    type Error = std::convert::Infallible;
+    fn try_new((): &()) -> Result<Self, Self::Error> {
+        Ok(Self)
+    }
+    fn copy_from(&mut self, _: &Self) {}
+}
+
+impl Persist for Nothing {
+    type Data = ();
+    fn empty_data(&self) {}
+    fn save(&self, (): &mut ()) {}
+    fn restore(&mut self, (): &()) -> Result<(), StateRefused> {
+        Ok(())
+    }
+}
+
+impl ControlsState for Nothing {
+    fn apply_fault_hold(&mut self, code: Code, _: clock::Timestamp) -> HoldChange {
+        HoldChange {
+            hold: HoldRequest::fault(code),
+            placed: true,
+            state: node::TradingState::Halted,
+        }
+    }
+    fn fault_hold(&self) -> Option<Code> {
+        None
+    }
+}
+
+struct Data;
+
+impl Chain for Data {
+    type Intent = ();
+    type Passed = ();
+    type Cleared = ();
+    type Command = ();
+    fn is_cancel((): &()) -> bool {
+        false
+    }
+    fn command_id((): &()) -> ids::CommandId {
+        ids::CommandId::new("command-1").unwrap()
+    }
+}
+
+impl Partitions for Data {
+    type Data = DataState;
+    type Strategy = Nothing;
+    type Risk = Nothing;
+    type Controls = Nothing;
+    type Execution = Nothing;
+    type Portfolio = Nothing;
+}
+
+impl Durable for Data {
+    type CommandData = ();
+    fn command_data((): &()) {}
+}
+
+#[derive(Default)]
+struct Composition {
+    strategy_calls: usize,
+    holds: usize,
+    last_hold: Option<HoldRequest>,
+}
+
+impl Engines<Data> for Composition {
+    fn data(
+        &mut self,
+        received: &ReceivedInput,
+        event: Event<'_>,
+        state: Write<'_, DataState>,
+        _: DataViews<'_, Data>,
+        mut out: DataEmitter<'_, Data>,
+    ) -> Result<(), TurnError> {
+        let result = match event {
+            Event::Input(Input::Market(MarketData::Observation(observation))) => {
+                admit(state, received.source, received.now, observation, &mut out)
+            }
+            Event::Input(Input::Market(MarketData::InstrumentRevision { instrument, revision })) => {
+                select_revision(state, received.source, *instrument, *revision, &mut out)
+            }
+            _ => Ok(()),
+        };
+        result.unwrap();
+        Ok(())
+    }
+
+    fn strategy(
+        &mut self,
+        _: &ReceivedInput,
+        _: Event<'_>,
+        _: Write<'_, Nothing>,
+        _: StrategyViews<'_, Data>,
+        _: StrategyEmitter<'_, Data>,
+    ) -> Result<(), TurnError> {
+        self.strategy_calls = self.strategy_calls.saturating_add(1);
+        Ok(())
+    }
+
+    fn check(
+        &mut self,
+        _: &ReceivedInput,
+        (): (),
+        _: Write<'_, Nothing>,
+        _: RiskViews<'_, Data>,
+        _: RiskEmitter<'_, Data>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn clear(
+        &mut self,
+        _: &ReceivedInput,
+        (): (),
+        _: Write<'_, Nothing>,
+        _: ControlsViews<'_, Data>,
+        _: ControlsEmitter<'_, Data>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn place(
+        &mut self,
+        _: &ReceivedInput,
+        (): (),
+        _: Write<'_, Nothing>,
+        _: ExecutionViews<'_, Data>,
+        _: ExecutionEmitter<'_, Data>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn apply_hold(
+        &mut self,
+        _: &ReceivedInput,
+        request: HoldRequest,
+        _: Write<'_, Nothing>,
+        _: ControlsViews<'_, Data>,
+        _: ControlsEmitter<'_, Data>,
+    ) -> Result<(), TurnError> {
+        self.holds = self.holds.saturating_add(1);
+        self.last_hold = Some(request);
+        Ok(())
+    }
+
+    fn preventative(
+        &mut self,
+        _: &ReceivedInput,
+        _: Write<'_, Nothing>,
+        _: ControlsViews<'_, Data>,
+        _: ControlsEmitter<'_, Data>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn permit(
+        &mut self,
+        _: &ReceivedInput,
+        (): &(),
+        _: Read<'_, Nothing>,
+        _: ControlsViews<'_, Data>,
+        _: ControlsEmitter<'_, Data>,
+    ) -> Result<Verdict, TurnError> {
+        Ok(Verdict::Permit)
+    }
+}
+
+fn node() -> Node<Data> {
+    let mut subscriptions = Subscriptions::new();
+    for (tag, engine) in [
+        (Tag::MarketInput, Engine::Data),
+        (Tag::DataFact, Engine::Strategy),
+    ] {
+        subscriptions.subscribe(tag, engine).unwrap();
+    }
+    Node::try_new(NodeConfig {
+        messages: 16,
+        outputs: 8,
+        timer_burst_limit: None,
+        timer_late_after: Duration::from_secs(1),
+        subscriptions,
+        state: StateConfig {
+            timers: 1,
+            calendars: [].into(),
+            data: config(),
+            strategy: (),
+            risk: (),
+            controls: (),
+            execution: (),
+            portfolio: (),
+        },
+    })
+    .unwrap()
+}
+
+fn received(turn: u64, observation: Observation) -> ReceivedInput {
+    ReceivedInput {
+        turn: TurnId::new(RecordSeq::new(turn).unwrap()).unwrap(),
+        now: at(100),
+        source: SourceTag::new(1),
+        source_key: None,
+        input: Input::Market(MarketData::Observation(observation)),
+    }
+}
+
+/// An accepted record, a gap, a conflict and a time regression.
+fn trace() -> [ReceivedInput; 4] {
+    [
+        received(1, quote(101, 10, "10", "10.02")),
+        received(10, quote(103, 20, "10", "10.02")),
+        received(20, quote(103, 20, "10", "10.03")),
+        received(30, quote(104, 19, "10", "10.02")),
+    ]
+}
+
+fn codec() -> Codec {
+    Codec::new(Limits::new(8, 1024, 64 * 1024).unwrap())
+}
+
+#[test]
+fn turns_publish_the_dispositions_ask_for_holds_and_round_trip() {
+    let mut node = node();
+    let mut engines = Composition::default();
+    let mut recorder = Recorder::try_new(&node, STREAM, MANIFEST, SourceTag::new(9)).unwrap();
+    let mut bytes = vec![0; MAX_MESSAGE_BYTES];
+    let mut scratch = vec![0; MAX_MESSAGE_BYTES];
+    let mut facts = Vec::new();
+    for input in trace() {
+        let candidate = node.step(&input, &mut engines);
+        assert_eq!(candidate.fault(), None);
+        facts.extend(
+            candidate
+                .outputs()
+                .iter()
+                .filter_map(|envelope| match envelope.output() {
+                    Output::Fact(Fact::Data(fact)) => Some(*fact),
+                    _ => None,
+                }),
+        );
+        let turn = recorder.record(&candidate).unwrap();
+        let len = codec().encode_turn(&turn, &mut bytes).unwrap();
+        let stored = decode_turn::<()>(codec(), &bytes[..len], &mut scratch[..len]).unwrap();
+        assert_eq!(stored, turn);
+        recorder.recycle(turn);
+        candidate.commit();
+    }
+    assert!(matches!(
+        facts.as_slice(),
+        [
+            DataFact::Admitted(first),
+            DataFact::Admitted(gap),
+            DataFact::Refused(conflict),
+            DataFact::Refused(regression),
+        ] if first.defects.is_empty()
+            && gap.defects == Defects::GAP
+            && conflict.reason == Refusal::DuplicateConflict
+            && regression.reason == Refusal::TimeRegression
+    ));
+    // The strategy sees what was admitted, never what was refused.
+    assert_eq!(engines.strategy_calls, 2);
+    assert_eq!(engines.holds, 3);
+    assert_eq!(
+        engines.last_hold,
+        Some(HoldRequest {
+            source: Engine::Data,
+            scope: Scope::Instrument(acme()),
+            reason: Reason::Fault(Code::InvalidInput),
+            restriction: Restriction::Halt,
+        })
+    );
+}
+
+#[test]
+fn a_snapshot_restores_the_data_partition_and_a_wrong_one_is_refused() {
+    let mut live = node();
+    for input in trace() {
+        live.step(&input, &mut Composition::default()).commit();
+    }
+    let mut data = live.empty_data();
+    let mut bytes = vec![0; 64 * 1024];
+    let mut scratch = vec![0; 64 * 1024];
+    let snapshot = live.snapshot(STREAM, MANIFEST, &mut data).unwrap();
+    let len = codec().encode_snapshot(&snapshot, &mut bytes).unwrap();
+    let saved = String::from_utf8(bytes[..len].to_vec()).unwrap();
+
+    let read = |text: &str, scratch: &mut [u8]| {
+        decode_snapshot(codec(), text.as_bytes(), &mut scratch[..text.len()]).unwrap()
+    };
+    let mut restored = node();
+    restored
+        .restore(STREAM, MANIFEST, &read(&saved, &mut scratch))
+        .unwrap();
+    let entries = |node: &Node<Data>| {
+        node.read(|state| {
+            let data = state.get().views().data;
+            data.get()
+                .streams()
+                .map(|stream| *stream.entry)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(entries(&restored), entries(&live));
+
+    // A cursor that no admission could have left, and a price off the grid.
+    for (from, to) in [
+        ("\"sequence\":103", "\"sequence\":99"),
+        ("\"10.02\"", "\"10.025\""),
+    ] {
+        let broken = saved.replace(from, to);
+        assert_ne!(broken, saved);
+        let refused = node().restore(STREAM, MANIFEST, &read(&broken, &mut scratch));
+        assert!(refused.is_err(), "{to}");
+    }
+}
+
+#[test]
+fn admission_turns_and_snapshots_do_not_allocate() {
+    let mut node = node();
+    let mut engines = Composition::default();
+    let mut data = node.empty_data();
+    let inputs = trace();
+    let info = allocation_counter::measure(|| {
+        for input in &inputs {
+            node.step(input, &mut engines).commit();
+        }
+        node.snapshot(STREAM, MANIFEST, &mut data).unwrap();
+    });
+    assert_eq!(info.count_total, 0);
+    let saved = node.snapshot(STREAM, MANIFEST, &mut data).unwrap();
+    let mut bytes = vec![0; 64 * 1024];
+    let mut scratch = vec![0; 64 * 1024];
+    let len = codec().encode_snapshot(&saved, &mut bytes).unwrap();
+    let saved = decode_snapshot(codec(), &bytes[..len], &mut scratch[..len]).unwrap();
+    let info = allocation_counter::measure(|| node.restore(STREAM, MANIFEST, &saved).unwrap());
+    assert_eq!(info.count_total, 0);
+}

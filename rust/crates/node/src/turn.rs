@@ -655,7 +655,7 @@ impl<N: Chain + Partitions> Turn<N> {
                 }
                 Engine::Strategy => {
                     match event {
-                        Event::Fact(Fact::Data(DataFact::Rejected(_))) => continue,
+                        Event::Fact(Fact::Data(DataFact::Rejected(_) | DataFact::Refused(_))) => continue,
                         Event::Input(Input::Timer(fired)) if !is_strategy_timer(fired.timer_id) => {
                             continue;
                         }

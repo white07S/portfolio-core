@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `data-engine`: new crate for data admission. `admit` checks a feed record (source, revision,
+  shape and bounds, sequence, event time, clock skew) and keeps the latest observation of each
+  stream; `DataState::reference` gives an eligible reference price, given your verdict on its
+  freshness. Calendar freshness and recovery are not built yet. `node`: new
+  `MarketData::Observation`, `DataFact::Admitted` and `DataFact::Refused`, `Persist` for the
+  data partition and `Output` on the data emitter. **Migration:** handle the new variants in
+  exhaustive matches; existing journals read unchanged, but older binaries cannot read a turn
+  that holds any of the new variants. The README's configuration reference is now checked
+  against the settings' schema in CI.
 - `orders`: local order states. `Order::awaiting_approval` starts an order as
   `Status::WaitingForApproval`; `Order::apply_local` takes a `LocalEvent`, which approves it or
   closes it as `Status::NeverSent`. Neither state takes venue events or fills.
