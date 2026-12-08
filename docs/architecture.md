@@ -788,7 +788,7 @@ own downstream engines. These views do not keep another mutable copy of the owne
 | `risk-engine` | Reservations, scoped usage counters, attributed position totals | Intents, accounting and resolved-order facts, read views of market/book/order state | Passed orders, rule refusals/breaches, reservation changes, hold requests | Move-only `PassedOrder` |
 | `controls-engine` | Register status, findings, holds, approvals and reconciliation status | Passed orders, status changes, detector events/timers, authenticated decisions | Cleared orders, approval requests/dispositions, findings/evidence, hold/state changes | Move-only `ClearedOrder` |
 | `execution-engine` | Orders, execution ledger, command identities/outcomes, reconciliation progress | Cleared orders, cancels, approval-wait bookkeeping, venue facts | Staged opaque commands, order/fill dispositions, reconciliation facts | Opaque command; never an unrestricted `orders::Command` on an output |
-| `portfolio-engine` | Books including accounting-input identities/totals, bounded report staging and reconciliation status | Borrowed booking witness, evidenced fees/cash movements, report rows/end, read-only ledger | Position/cash/accounting and reconciliation facts | Uses `orders::Booking`; creates no second fill proof |
+| `portfolio-engine` | Books including accounting-input identities/totals and waiting fees, fee-deadline timers, bounded report staging and reconciliation status | Borrowed booking witness, evidenced fees/cash movements, owned timers, report rows/end, read-only ledger | Position/cash/accounting and reconciliation facts | Uses `orders::Booking`; creates no second fill proof |
 
 All partitions implement the existing `cache::State` bounded copy contract, including removal
 of entries absent from the source bank. Configuration and immutable tables are shared read-only;
@@ -972,7 +972,7 @@ price change, evaluate the complete proposed order, not just its delta.
 |---|---|---|
 | Instrument and order kind | Configured membership, limit-order kind and allowed execution phase; definition/revision matches; reuse instrument price, lot, tick and minimum-notional validation | `InstrumentNotAllowed`, `OrderTypeNotAllowed`, `PhaseNotAllowed`, `InstrumentRule` |
 | Position policy | `LongOnly` requires the worst possible position after all open sells to remain nonnegative; `LongShort` still obeys absolute position/exposure caps | `PositionRule` |
-| No borrowing | Available cash per currency minus reserved worst-case cash debits must cover this order's debit; do not credit unsettled proceeds of another working order | `CashLimit` |
+| No borrowing | Book cash per currency minus known waiting-fee amounts and reserved worst-case cash debits must cover this order's debit; do not credit unsettled proceeds of another working order | `CashLimit` |
 | Per-order quantity and notional | Quantity and absolute price-times-quantity are at most each applicable cap | `OrderSize` |
 | Per-period size | Exact rolling window `(now - window, now]` of previously risk-admitted quantities per instrument and absolute notionals per currency, plus this admission | `PeriodSize` |
 | Price collar | Required reference satisfies data's eligibility predicate, independently of continuity mode. Limit price must lie in `[reference - distance, reference + distance]`, with checked arithmetic; absolute distance works for zero or negative prices | `ReferenceUnavailable`, `PriceCollar` |
@@ -1041,9 +1041,11 @@ Rolling-window usage charges successful risk admissions, even if controls later 
 it is not refunded by cancellation or rejection. Modifications charge their complete proposed
 size, a deliberately conservative policy that cannot be evaded by repeated replacement.
 Window entries expire by recorded `now`, never by an unrecorded timer or early eviction. New
-market marks, fills, fees and cash movements also refresh exposure and available cash; an
-existing breach emits a report and requests reduce-only. Unknown valuation uses the scoped
-restriction above; unknown accounting/order state halts. Book actual fees and withdrawals even
+market marks, fills, fees (including waiting fees) and cash movements also refresh exposure
+and available cash; an existing breach emits a report and requests reduce-only. Unknown valuation
+uses the scoped restriction above; unknown accounting/order state halts. A recorded waiting fee
+is a known liability with a bounded association wait, not unknown accounting state.
+Book actual fees and withdrawals even
 when they breach a limit, then restrict trading; never refuse an evidenced cash debit to keep
 the risk projection within a cap. A breach report names
 rule id, scope, measured value, cap, unit, reference and cause. An ordinary refused proposal
@@ -1053,7 +1055,8 @@ emits the same evidence without imposing a hold on otherwise valid trading.
 two intents competing for the last capacity; opposite orders and two reducing orders; signed
 prices; missing currency/reference; a held instrument without a mark alongside a proven
 reduction in another instrument; refusal to increase an unknown aggregate; fee/withdrawal
-cash breaches; rolling-window endpoints; partial/duplicate/late fills;
+cash breaches; waiting-fee cash deductions and atomic replacement by booked debits without
+double charging or freeing cash; rolling-window endpoints; partial/duplicate/late fills;
 modify uncertainty and reservation retention; approval recheck without double charging;
 copy/restore and compile-fail proof construction. Arithmetic, capacity and unpriced exposure
 fail closed, with zero venue calls and whole-turn rollback where required.
@@ -1140,8 +1143,8 @@ initially (`PhaseChangeUnsupported` otherwise). Cancels retain their separate pa
 Session closure is a permission check, not by itself a finding or hold. Ordinary freshness
 holds clear on eligible data or on a recorded reevaluation establishing that their open-session
 age condition is inactive while closed; closing does not
-clear any gap/conflict hold. Conflicts, gaps without recovery evidence, unknown commands and
-reconciliation differences require explicit recovery evidence and operator release. A strategy
+clear any gap/conflict hold. Conflicts, gaps without recovery evidence, unknown commands,
+overdue fees and reconciliation differences require explicit recovery evidence and operator release. A strategy
 hold request defaults to operator release. The start-up hold is node-scoped, halted and
 operator-released only after complete order/position/cash reconciliation, usable data/session
 state and the configured activation approval. The sticky kernel fault hold occupies the
@@ -1310,9 +1313,8 @@ The closed Node input vocabulary and versioned journal mappings add:
   confirmation from retained execution evidence, binding execution, order and scope without
   reapplying a fill or resetting deduplication. No fee-age limit is inferred from ledger retention.
   The fee never reapplies the fill or changes its quantity, FIFO lots or gross trading profit.
-  An unavailable execution is `FeeExecutionUnknown`: retain the unapplied input through
-  `NotApplied`, including the kernel halt, until history/evidence establishes the association and explicit reconciliation retries
-  it. This covers fee-before-fill and a fee beyond retained execution history without guessing.
+  An unavailable execution commits `FeeWaitingForExecution`, an ordinary outcome described
+  below. Delivery order alone is neither a broken invariant nor a reason for a kernel halt.
 - `CashMovement`: bound venue/account, canonical movement id, kind (`Deposit`, `Withdrawal`,
   `Interest`, `Dividend`, `Charge`), signed exact amount, currency, effective time and bounded
   evidence reference. Deposits/dividends credit, withdrawals/charges debit; interest may have
@@ -1333,9 +1335,56 @@ It does not evict entries to admit new ones: exhaustion uses `NotApplied` and re
 halted capacity migration. This avoids applying an old redelivery twice. Snapshot/copy/restore
 includes the table; fill deduplication remains solely in `ExecutionLedger`.
 
+**Fees waiting for execution.** The book owns a fixed-capacity waiting table whose entries
+reference its canonical fee identity records. Each entry retains the execution association
+key, first admitted `now`, checked deadline `now + fee_execution_grace`, and waiting/overdue
+status. Canonical fee contents provide the amount, currency, effective time and evidence.
+Admission records the identity and waiting entry atomically, emits `FeeWaitingForExecution`,
+and acknowledges the input only after commit. Book cash and applied fee totals are unchanged;
+the book exposes exact outstanding waiting amounts per currency, including overdue entries.
+Risk deducts these amounts from book cash before subtracting order reservations, at every
+applicable cash scope. This is a conservative availability projection, not a second cash
+posting. An actual cash-limit breach follows the normal risk rule; waiting alone raises no hold.
+
+| Fee state and event | Committed transition |
+|---|---|
+| New fee, execution already booked with matching scope/evidence | Apply through the shared book cash primitive; record `Applied` and emit its fee fact |
+| New fee, execution not yet established as booked | Record `Waiting` and its deadline; emit `FeeWaitingForExecution` and the waiting amount for risk |
+| Waiting or overdue, matching execution becomes booked or retained evidence confirms prior booking | Apply the fee once through the same primitive, set `Applied`, remove its waiting entry and deduction atomically; preserve its canonical identity |
+| Waiting, deadline reached with no booked execution | Set `Overdue`; emit `FeeExecutionOverdue` once and request an account-scoped halt through controls; retain the fee and deduction |
+| Any retained identity, identical redelivery | `DuplicateAccounting`; no second debit/deduction, new deadline or timer extension |
+| Any retained identity, conflicting redelivery | `AccountingConflict`; retain original contents/state and request the existing conflict halt |
+
+The fill-booking bridge applies all matching waiting fees in canonical fee-id order in the
+same candidate turn as the fill, before accounting facts reach risk or strategy. A read-only
+execution association confirmation uses that same book operation; ledger admission without
+successful booking is insufficient. Applied cash/category totals change only through this
+path. A failed fill or fee update rolls back the fill, fees, identities and waiting state
+together. Startup bounds the maximum matching fees and their output facts by waiting-table
+capacity and the turn work/output budget; there is no unbounded scan or deferred free cash.
+
+`portfolio-engine` owns one timer per book for its earliest waiting deadline. It commits the
+timer generation with the book; due entries are visited in deadline then fee-id order, bounded
+by the configured capacity. Admission, application and expiry rearm it for the next waiting
+deadline or cancel it if none remains; stale generations cannot expire a resolved fee.
+Equality expires the grace; Node's timer-first tie ordering means
+a fill at that same time may resolve the fee after the overdue finding has been committed.
+Duplicates and reconnects never restart the grace. Overdue entries do not rearm the same
+deadline or repeat its finding. Snapshot/copy/restore includes canonical identities, waiting
+entries and amounts, deadlines/statuses and the engine's timer state; replay uses recorded
+`now` and the same transitions. Expiry is an ordinary committed finding, not `NotApplied`.
+Only structural failures such as checked arithmetic, exhausted capacity or broken state use
+that kernel path. All waiting storage and timer/output slots are reserved at startup.
+
+A late fill still applies an overdue fee, but does not release its account hold. Release
+requires all fees named by that hold to be resolved, a fresh complete aligned reconciliation,
+and the existing authorized controls release procedure. A matching cash total alone is not
+proof of an execution association. No timeout discards a fee, invents a fill or repairs cash.
+
 Every input, duplicate/conflict disposition and resulting accounting fact is journalled in the
 same turn as its state. Arithmetic, currency, identity or capacity failure leaves cash, totals
-and deduplication unchanged; unbookable evidenced inputs follow `NotApplied` and recovery.
+and deduplication unchanged; structural booking failures follow `NotApplied` and recovery.
+An unknown fee execution instead follows the ordinary waiting transition above.
 Future-effective inputs are refused as `AccountingNotEffective`; they cannot credit cash
 before their effective time and must be submitted again when effective.
 There is no rounding in the book and no rejection of a real fee/withdrawal merely because it
@@ -1353,7 +1402,9 @@ Deposits/withdrawals are capital flows, not profit. Fees are separate from gross
 including when their fill still has an open lot, so later delivery changes net income/cash
 without rewriting fill history. In these identities deposits, withdrawals, fees, dividends and
 charges are nonnegative category totals; interest and net movements are signed. Currency totals
-are exact; no implicit FX conversion.
+are exact; no implicit FX conversion. `execution_fees` counts applied fees only; waiting fees
+remain separately visible and reduce risk-available cash until the atomic application removes
+that deduction and posts the real debit. The same amount is never deducted twice.
 
 After successful booking, emit bounded accounting facts for the affected order/instrument and
 currency: execution identity, filled quantity/price, resulting position, cash, realized profit
@@ -1366,12 +1417,20 @@ evidence, cash delta, resulting cash/category totals, net income and book revisi
 every relevant cash change before the next intent; the execution's owning strategy receives
 its fee fact and strategies subscribed to the permitted account receive cash-movement facts.
 No synthetic fill or invented strategy ownership is needed for an account deposit.
+Waiting/overdue fee facts expose identity, evidence, amount/currency, deadline, status, waiting
+totals and book revision with zero booked cash delta. Account subscribers and risk receive
+them before intents; strategy attribution waits for a verified execution owner.
 
 The venue report is authoritative evidence of external positions and cash; disagreement means
 the local book is not reconciled, not that the report should be overwritten with local values.
 It also does not authorize an unexplained write to the book. Keep a halt, obtain missing order,
 execution, fee or cash-movement history and replay it through the single accounting path.
-Cash comparison includes all accepted fees and movements at the aligned cutoff. A late fee
+Cash comparison includes all applied fees and movements at the aligned cutoff. An unresolved
+waiting fee effective at or before that cutoff makes accounting history incomplete: report
+`ReportUnaligned` until the execution and fee are booked, without treating risk's conservative
+deduction as a booked debit. During the fee grace, this condition alone cannot create a
+reconciliation halt or release an existing hold; the waiting-fee deadline governs escalation.
+Independent report defects and mismatches still follow their normal hold rules. A late fee
 can therefore resolve a cash difference through normal accounting and a new comparison,
 without a migration. If current accounting cannot represent the difference, require an explicit
 halted, versioned accounting migration; do not invent a fill or a cash adjustment. A successful
@@ -1403,16 +1462,26 @@ hook cannot suppress position/cash differences, conflict ids or apply fills outs
 **Refusals/findings:** map `ApplyError` and `SnapshotError` to scope/currency, arithmetic,
 capacity and conflicting-report codes; additionally `ReportMissing`, `ReportIncomplete`,
 `ReportUnaligned`, `ReportStale`, `PositionMismatch`, `CashMismatch`, `ForeignExecution`,
-`FeeExecutionUnknown`, `AccountingEvidenceMissing`, `AccountingNotEffective`, `AccountingConflict`,
+`FeeWaitingForExecution` (ordinary disposition), `FeeExecutionOverdue` (account finding),
+`AccountingEvidenceMissing`, `AccountingNotEffective`, `AccountingConflict`,
 `InvalidCashMovement` and `DuplicateAccounting` (an idempotent disposition).
 **Tests:** reuse accounting invariants; test bounded comparison parity with `reconcile`,
 missing/incomplete/complete-empty reports, both-direction differences, cutoff races, foreign
 policy evidence, report expiry, failed booking rollback and snapshot/replay equivalence.
 Add identity tests after partial/late fills and fees, multiple fees per execution, duplicate
-and conflicting fees/movements, fee-before-fill recovery, every movement kind/sign, negative
+and conflicting fees/movements, every movement kind/sign, negative
 cash after evidenced debit, exact multi-currency totals, deduplication capacity, late-fee
 cutoff invalidation, late fees and duplicates beyond execution retention, and reconciliation
 that resolves after the missing cash input arrives.
+For waiting fees, test fee-before-fill versus fill-before-fee convergence, multiple fees for
+one execution, duplicate/conflicting inputs in waiting/overdue/applied states, no hold merely
+for waiting, risk deductions before fill and their atomic replacement on booking, and a
+cash-limit breach while waiting. Test just before/at/after the grace deadline, same-time
+timer/fill ordering, one account held while another continues, no repeated overdue finding,
+late-fill application without automatic hold release, and release only after reconciliation.
+Test incomplete comparison during grace without premature escalation, retained association
+evidence, full waiting/identity/timer/output capacity, whole-turn rollback, crash before/after
+commit, snapshot/copy/restore with the original deadline, and replay with reconnect duplicates.
 
 ### Exact turn order and failure propagation
 
@@ -1422,12 +1491,15 @@ callbacks registered by an adapter. Work produced in a phase drains before the n
 
 1. **Admit/reset:** record one input and `now`; reset the working bank. Validate input identity
    and route it to its owner. Data validates and updates its cache; execution applies venue
-   facts and books fills directly; portfolio applies evidenced fees/cash movements through the
-   same book and processes report work; controls processes authenticated decisions/status;
+   facts and books fills with matching waiting fees atomically; portfolio applies evidenced
+   fees/cash movements or records waiting fees through the same book and processes report work;
+   controls processes authenticated decisions/status;
    the kernel validates timer ownership/generation. Data timers reevaluate calendar status,
-   open-session age or expected-bar grace; detector timers route only to their registered owner.
+   open-session age or expected-bar grace; portfolio timers mark due waiting fees overdue;
+   detector timers route only to their registered owner.
 2. **Update safety state:** consume accounting/order/data facts into risk reservations and
-   valuations/cash availability, controls detectors and pending holds. Continuity mode is
+   valuations/cash availability (deducting all waiting fees), controls detectors and pending
+   holds, including account halts for overdue fees. Continuity mode is
    visible independently of reference eligibility. Missing marks restrict the unmarked
    instrument and aggregate as specified above. Detectors compare matching source observations
    or deadline-driven missing values. Publish facts in deterministic bus order.
@@ -1478,7 +1550,7 @@ venue/accounting facts run through phases 2–4 in their current turn.
 | Risk | Rule-named refusal with no new reservation | Existing breach requests reduce-only; defective/missing open-session mark halts its instrument and makes aggregates reduce-only; closure alone raises no hold/finding; unknown state halts; arithmetic/capacity faults roll back |
 | Controls | Wait/refusal/finding/release refusal with evidence | Holds are applied before final clearance; inability to record safety state uses reserved kernel halt |
 | Execution | Definitive command rejection or idempotent duplicate | Unknown/contradictory outcome holds with reservations retained; failed fill uses `NotApplied` |
-| Portfolio | Idempotent accounting disposition or reconciliation result without balance repair | Missing/different reports and conflicting accounting ids hold; unbookable fill/fee/movement or exhausted storage rolls back |
+| Portfolio | Idempotent accounting disposition, waiting fee, overdue finding or reconciliation result without balance repair | Waiting alone does not hold; overdue fee holds its account until reconciliation/release; independent report defects and conflicting accounting ids hold; structural booking/storage faults roll back |
 | Runtime | Durable delivery disposition becomes a new input | Unknown commit stops admission/sending; unavailable journal cannot claim a committed hold |
 
 ### Engine configuration reference
@@ -1531,6 +1603,8 @@ only where shown; empty does not bypass a mandatory control. No trading limits a
 | `portfolio.books` | Scope, explicit opening cash, initial fill/fee/movement replay history and existing `Limits` (positions, lots per position, currencies) | Required; empty cash/history must be explicit |
 | `portfolio.accounting_sources` | Bound input source tags and permitted scopes/kinds for fee/movement evidence; adjustment principal roles are checked through `controls.principals` | Required for each book; no unauthenticated input |
 | `portfolio.accounting_capacity` | Positive retained fee/movement identity records per book, with canonical contents and category totals; no automatic eviction | Required |
+| `portfolio.waiting_fee_capacity` | Positive waiting/overdue entries per book; bounded by accounting identity capacity and sized with both state banks, comparison views and turn work/output budgets; one owned deadline timer per book | Required |
+| `portfolio.fee_execution_grace` | Positive duration from first committed fee admission's recorded `now`; at the deadline an unresolved execution produces an account halt finding; duplicates/restarts never extend it | Required |
 | `portfolio.report_max_age` | Positive duration measured from authoritative report cutoff | Required |
 | `portfolio.capacity` | Positive report rows, frozen comparison-view capacity and comparisons per continuation turn | Required |
 | `portfolio.foreign_policy` | Registered evidence-based classification hook, subject to existing `ForeignPolicy` restrictions | Every unknown execution is `Foreign` |
@@ -1543,12 +1617,15 @@ Reference fields and allowed order kinds are closed enums, not expressions evalu
 Phase calendars extend the same immutable calendar manifest, not an engine-owned alternative
 calendar. Validate expected-bar schedule coverage, comparison-source alignment and phase/cut-off
 coverage at startup. Accounting source permissions cannot waive evidence or idempotence.
+Validate waiting-fee storage, timer and worst-case matching/expiring fee output budgets together;
+reconciliation timeout does not shorten the fee grace for a waiting-only incomplete comparison.
 
 **Not configurable:** check-and-reserve atomicity; inclusion of pending/unknown working orders;
 checked arithmetic; exclusive partition writes; proof construction; both controls barriers;
 source binding; refusal of unknown freshness/completeness; startup and kernel fault holds;
 record-before-send; id-preserving recovery; single ledger/book fill path and exact fee/movement
-accounting with own-id deduplication; unknown-mark reduction proofs; and cancellation's
+accounting with own-id deduplication, conservative waiting-fee deductions and account-scoped
+expiry/reconciliation; unknown-mark reduction proofs; and cancellation's
 separate safety path. Deployments choose values, additional detectors, owners and approvers;
 they cannot disable these rules. Behavior hooks supply strategies, read-only finding detectors
 or evidenced classifications, never direct cache mutation or an alternative route to the orders port.
@@ -1562,6 +1639,8 @@ them. None is permission for an implementation to guess an accounting or safety 
   valuation? Fees and evidenced cash movements are included above; other unsupported differences
   halt, with no synthetic adjustments. Safe archival of fee/movement identities also needs a
   later replay/deduplication contract; initially retain them and halt on capacity exhaustion.
+  Fee-before-fill ordering is settled by the bounded waiting/grace path above, not a kernel
+  fault or an open question; overdue fees stay retained until their association is resolved.
 - Which margin models, FX sources and offsets can safely support cross-currency or derivative
   risk? Initially no borrowing, cross-currency netting or offsets.
 - What bounded price guarantee makes market/stop/pegged orders and non-atomic cancel/replace
@@ -1609,13 +1688,13 @@ slices depend on the corresponding Node vocabulary, composition and timer slices
 | E14: kill and cancel | `controls-engine`, `execution-engine`, `node` | Committed halt and resumable bounded cancellation sweep, unknown/transport-failure tests; after E13 |
 | E15: production chain barriers | `node` | Wire six engines, accounting/quality before detectors/intents, deferred dispositions, finalization fixed point and fault rollback; after E10/E12/E14/E20 and kernel turn slices |
 | E16: guarded delivery | `node`, `node-runtime` | Read-only guard rechecks calendar freshness and phase cut-off, committed dispatch capability and stale/reconciled command inputs; after E15 and kernel commit runner, fake orders port only |
-| E17: engine replay acceptance | `node`, `node-runtime` tests/benchmarks | After E16: genesis/snapshot traces with unsequenced data, weekend/bar gap, auction cut-off, source divergence, late/duplicate fee and movement, unknown aggregate reduction, approval, fill, unknown send and reconciliation; crash/restore and full-turn allocation checks |
+| E17: engine replay acceptance | `node`, `node-runtime` tests/benchmarks | After E16: genesis/snapshot traces with unsequenced data, weekend/bar gap, auction cut-off, source divergence, waiting/overdue/late/duplicate fee and movement, unknown aggregate reduction, approval, fill, unknown send and reconciliation; original fee deadlines across crash/restore and full-turn allocation checks |
 | E18: expected-bar calendars | `timers` calendar component | Reuse `Calendar`/`Schedule`; prevalidated bar intervals, previous/next expected closes, grace/coverage boundary tests including holidays and short sessions; no provider or second calendar implementation |
 | E19: execution phases | `orders`, `timers` calendar component | Closed phase/session fields in order proposals/state/commands and versioned mappings; calendar entry/execution intervals and cut-offs, no implicit phase change; migration and boundary tests |
 | E20: cross-source detector | `controls-engine` | Built-in same-key bar-price comparison, threshold and missing-source findings with both values, configured holds and bounded pending pairs; after E7 |
-| E21: fee accounting | `portfolio` | Extend the existing book cash primitive, own-id fee deduplication, execution association, fee/category totals and identity; late/duplicate/conflicting fee, capacity and rollback tests; preserve sole fill path |
+| E21: fee accounting | `portfolio` | Extend the existing book cash primitive, own-id fee deduplication, execution association, fixed-capacity waiting table with deadlines/status and cash deductions, atomic application on booking, fee/category totals and identity; ordering/duplicate/conflict/capacity/rollback and copy/restore tests; preserve sole fill path |
 | E22: cash-movement accounting | `portfolio` | Extend E21's same accounting identity table/path for explicit evidenced movement kinds, exact cash/category totals and replay; deposit/withdrawal/income/charge sign and duplicate/conflict tests |
-| E23: accounting input integration | `portfolio-engine`, `execution-engine`, `risk-engine`, `strategy-engine`, `node` | Map authenticated fee/movement inputs and journal versions, apply before risk/strategy facts, read-only execution association confirmation, evidence validation and explicit retry of unbookable inputs; after E9/E21/E22 |
+| E23: accounting input integration | `portfolio-engine`, `execution-engine`, `risk-engine`, `strategy-engine`, `controls-engine`, `node` | After E9/E21/E22: authenticated fee/movement inputs and journal mappings; ordinary waiting admission and conservative risk deduction; fill-triggered atomic fee application and retained association evidence; owned grace timer, one overdue finding/account halt and reconciliation-gated release. Test fee/fill order, duplicates/conflicts, grace boundaries, account isolation, risk before/after booking, late fill without auto-release, report grace, capacity rollback and crash/replay with original deadlines |
 
 This design changes no code, released API or storage schema. The listed tests are requirements
 for those implementation slices, not tests claimed to exist or pass for these engines today.
