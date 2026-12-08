@@ -332,7 +332,7 @@ impl<N: Chain + Partitions> Node<N> {
     }
 
     /// The most outputs one turn can have, a failed one's included.
-    pub(crate) fn output_room(&self) -> usize {
+    pub fn output_room(&self) -> usize {
         self.turn.output_capacity.max(FAULT_OUTPUTS)
     }
 

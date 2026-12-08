@@ -23,6 +23,7 @@ pub use emit::{
     ControlsEmitter, DataEmitter, ExecutionEmitter, Mailbox, PortfolioEmitter, RiskEmitter, StrategyEmitter,
     ValidatorsEmitter,
 };
+pub use market_data::SourceTag;
 pub use message::{
     Approval, Chain, CommandResult, DataFact, Delivery, Engine, Fact, HoldChange, HoldRequest, Input,
     LifecycleInput, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, MarketData, Message, Notice, OperatorCommand,

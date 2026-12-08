@@ -6,6 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node-runtime` (new): the commit runner. `Runner` runs one pending turn at a time from a bounded
+  ingress queue with reserved gap and lifecycle slots, installs state and releases outputs only
+  after the journal commit, resolves a lost commit reply by reading the journal, and installs
+  nothing for an already recorded delivery. Replay, restore, shutdown and order dispatch are not
+  built yet. `node` now re-exports `SourceTag` and makes `Node::output_room` public. No
+  migration: this only adds.
+
 - `journal-postgres`: durable immutable manifests, exclusive stream writers, atomic turn/inbox
   receipt appends, retries/redelivery/conflicts and bounded validated reads. Delivery is disabled.
   Apply `inbox::MIGRATION` then `journal_postgres::MIGRATION` atomically through your migration
