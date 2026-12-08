@@ -189,6 +189,7 @@
 //!     type Passed = ();
 //!     type Cleared = ();
 //!     type Command = ();
+//!     fn is_cancel((): &()) -> bool { false }
 //! }
 //! fn main() { Mailbox::<Small>::new(1).unwrap(); }
 //! ```
@@ -207,6 +208,7 @@
 //!     type Passed = ();
 //!     type Cleared = ();
 //!     type Command = ();
+//!     fn is_cancel((): &()) -> bool { false }
 //! }
 //! fn main() { let _ = Mailbox::<Big>::new(1); }
 //! ```

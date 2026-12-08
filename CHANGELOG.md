@@ -6,9 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node`: `Node` runs one turn through your `Engines`: fixed subscriber order, a controls barrier
+  before the strategy and another before commands are released, and a `Candidate` to commit or
+  drop. `ValidatorsEmitter` is new. Migration: `Chain` now requires `is_cancel`.
 - `node` (new): closed input, output and bus message sets of at most 512 bytes per envelope,
   fixed-size turn errors with stable code names, node state composed from engine partitions with
-  one write handle at a time, and a restricted emitter per engine. It runs no turn yet. No
+  one write handle at a time, and a restricted emitter per engine. No
   migration: this is a new crate.
 - `journal`: the storage port (`Journal`, `Snapshots`, `Deliveries`) and `MemoryStore`, a bounded
   in-memory implementation for tests with injectable failed and unknown writes. `RecordSeq` now

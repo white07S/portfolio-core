@@ -12,6 +12,10 @@ impl Chain for Test {
     type Passed = risk::Passed;
     type Cleared = controls::Cleared;
     type Command = execution::Command;
+
+    fn is_cancel(command: &execution::Command) -> bool {
+        command.quantity() == 0
+    }
 }
 
 impl Partitions for Test {

@@ -9,6 +9,30 @@ use crate::{
     Restriction, Scope, Severity, TurnError,
 };
 
+/// Where emitters write.
+#[derive(Debug)]
+struct Outbound<C: Chain> {
+    messages: Queue<Message<C>>,
+    /// The hold requests controls has not applied yet. Each is also in `messages`, so this
+    /// queue of the same capacity never fills first.
+    holds: Queue<HoldRequest>,
+    /// Set by a refused append, so that a caller that ignores the refusal cannot lose it.
+    overflowed: bool,
+}
+
+impl<C: Chain> Outbound<C> {
+    fn push(&mut self, message: Message<C>) -> Result<(), QueueFull> {
+        let pushed = self.messages.push(message);
+        self.overflowed |= pushed.is_err();
+        pushed
+    }
+
+    fn push_hold(&mut self, request: HoldRequest) -> Result<(), QueueFull> {
+        self.push(Message::HoldRequest(request))?;
+        self.holds.push(request)
+    }
+}
+
 /// The messages of one turn, delivered first in, first out.
 ///
 /// The composer of a node holds the mailbox and hands each engine its emitter for one call. An
@@ -17,7 +41,7 @@ use crate::{
 /// Every emit fails with [`QueueFull`] once the turn has used its capacity; abandon the turn.
 #[derive(Debug)]
 pub struct Mailbox<C: Chain> {
-    queue: Queue<Message<C>>,
+    queue: Outbound<C>,
     turn: Option<TurnId>,
 }
 
@@ -34,14 +58,20 @@ impl<C: Chain> Mailbox<C> {
             return Err(InvalidCapacity::TooLarge { capacity });
         }
         Ok(Self {
-            queue: Queue::new(capacity)?,
+            queue: Outbound {
+                messages: Queue::new(capacity)?,
+                holds: Queue::new(capacity)?,
+                overflowed: false,
+            },
             turn: None,
         })
     }
 
     /// Drop whatever is left of the last turn and queue this turn's input.
     pub fn begin(&mut self, turn: TurnId, input: Input) -> Result<(), QueueFull> {
-        self.queue.clear();
+        self.queue.messages.clear();
+        self.queue.holds.clear();
+        self.queue.overflowed = false;
         self.turn = Some(turn);
         self.queue.push(Message::Input(input))
     }
@@ -49,9 +79,15 @@ impl<C: Chain> Mailbox<C> {
     /// The oldest message not yet delivered.
     pub fn deliver(&mut self) -> Option<Delivery<C>> {
         let turn = self.turn?;
-        let (index, message) = self.queue.pop()?;
+        let (index, message) = self.queue.messages.pop()?;
         let index = u32::try_from(index).ok()?;
         Some(Delivery { turn, index, message })
+    }
+
+    pub fn validators(&mut self) -> ValidatorsEmitter<'_, C> {
+        ValidatorsEmitter {
+            queue: &mut self.queue,
+        }
     }
 
     pub fn data(&mut self) -> DataEmitter<'_, C> {
@@ -89,6 +125,21 @@ impl<C: Chain> Mailbox<C> {
             queue: &mut self.queue,
         }
     }
+
+    /// The oldest hold request controls has not applied.
+    pub(crate) fn take_hold(&mut self) -> Option<HoldRequest> {
+        self.queue.holds.pop().map(|(_, request)| request)
+    }
+
+    /// Whether any append of this turn was refused.
+    pub(crate) fn overflowed(&self) -> bool {
+        self.queue.overflowed
+    }
+
+    /// Append a fact the kernel itself states.
+    pub(crate) fn kernel_fact(&mut self, fact: Fact) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(fact))
+    }
 }
 
 /// Declares an emitter with what every engine may do: ask for a hold and give notice.
@@ -96,7 +147,7 @@ macro_rules! emitter {
     ($(#[$meta:meta])* $name:ident, $engine:ident) => {
         $(#[$meta])*
         pub struct $name<'a, C: Chain> {
-            queue: &'a mut Queue<Message<C>>,
+            queue: &'a mut Outbound<C>,
         }
 
         impl<C: Chain> $name<'_, C> {
@@ -106,12 +157,12 @@ macro_rules! emitter {
                 reason: Reason,
                 restriction: Restriction,
             ) -> Result<(), QueueFull> {
-                self.queue.push(Message::HoldRequest(HoldRequest {
+                self.queue.push_hold(HoldRequest {
                     source: Engine::$engine,
                     scope,
                     reason,
                     restriction,
-                }))
+                })
             }
 
             pub fn notice(
@@ -133,6 +184,10 @@ macro_rules! emitter {
     };
 }
 
+emitter!(
+    /// Hold requests and notices only.
+    ValidatorsEmitter, Validators
+);
 emitter!(
     /// Accepted and rejected data.
     DataEmitter, Data

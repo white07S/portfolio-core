@@ -4,6 +4,8 @@ mod code;
 mod emit;
 mod message;
 mod state;
+mod subscriptions;
+mod turn;
 
 #[cfg(doctest)]
 mod compile_fail;
@@ -12,6 +14,7 @@ pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
 pub use emit::{
     ControlsEmitter, DataEmitter, ExecutionEmitter, Mailbox, PortfolioEmitter, RiskEmitter, StrategyEmitter,
+    ValidatorsEmitter,
 };
 pub use message::{
     Approval, Chain, CommandResult, DataFact, Delivery, Engine, Fact, HoldChange, HoldRequest, Input,
@@ -23,3 +26,5 @@ pub use state::{
     ControlsViews, DataViews, ExecutionViews, Kernel, NodeState, Partitions, PortfolioViews, RiskViews,
     StateConfig, StateError, StrategyViews, Views,
 };
+pub use subscriptions::{SubscriptionError, Subscriptions, Tag};
+pub use turn::{Candidate, Engines, Event, Node, NodeConfig, NodeError, Verdict};

@@ -118,6 +118,12 @@ pub mod execution {
         fn command(&mut self, command: Command) -> Result<(), Refused>;
     }
 
+    /// A command of quantity zero stands for a cancel, which needs no proof.
+    #[allow(dead_code, reason = "not every test that includes these engines cancels")]
+    pub fn cancel(out: &mut impl Output) -> Result<(), Refused> {
+        out.command(Command { quantity: 0 })
+    }
+
     pub fn place(
         order: Cleared,
         mut state: Write<'_, Counter>,

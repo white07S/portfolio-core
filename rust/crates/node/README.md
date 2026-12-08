@@ -1,9 +1,10 @@
 # node
 
 The composition layer of a trading node: its closed message sets, fixed-size turn errors, the
-state built from the engines' partitions and the emitters the engines write to. It does no I/O.
-The turn that runs the engines, rollback after a failure and the durable form of these values are
-not built yet; see [the design](../../../docs/architecture.md#node).
+state built from the engines' partitions, the emitters the engines write to and the turn that
+runs them. It does no I/O. The fault path after a failed turn, timers, direct fill booking from
+execution to portfolio and the durable form of these values are not built yet; see
+[the design](../../../docs/architecture.md#node).
 
 ## What you supply
 
@@ -40,6 +41,9 @@ impl Chain for Example {
     type Passed = ();
     type Cleared = ();
     type Command = ();
+    fn is_cancel((): &()) -> bool {
+        false
+    }
 }
 impl Partitions for Example {
     type Data = Count;
@@ -77,6 +81,25 @@ banks.commit();
 # }
 ```
 
+## The turn
+
+Implement `Engines` over your engines and give `Node::try_new` the capacities and the
+subscriptions. `Node::step` runs one `ReceivedInput` on a copy of the committed state and returns
+a `Candidate` with the outputs. Record them durably, then call `commit`; dropping the candidate
+discards the turn. An error (an engine's, or a full queue or output list) leaves no candidate.
+
+- Delivery is breadth first. Subscribers of an input or fact are called as validators, data,
+  strategy, risk, controls, execution, portfolio, whatever the order of `subscribe`.
+- An intent goes to `check`, a passed order to `clear` and a cleared order to `place`. These need
+  no subscription.
+- A strategy cannot subscribe to a raw input other than its timers, and is not given refused data.
+- Before each strategy call, controls applies the pending hold requests (`apply_hold`); before
+  the first one of a turn it also runs `preventative`.
+- Commands wait until the queue is empty and every hold request is applied. Controls then
+  `permit`s or refuses each one, and judges them all again if anything it saw changed. A refusal
+  publishes a `Fact::Command`. A command for which `Chain::is_cancel` is true is not judged.
+- Outputs are facts, notices and hold requests in delivery order, then the released commands.
+
 ## Messages
 
 `Input`, `Output` and `Message` are closed enums. Values are fixed-size and hold no pointers.
@@ -89,6 +112,8 @@ is the stable name under which a code is persisted.
 
 ## Configuration
 
-`Mailbox::new(capacity)` is the most messages one turn may append, its input included (at least
-1, at most `u32::MAX`). `StateConfig` takes the timer capacity and every partition's own
-configuration. All are required. Nothing allocates after construction.
+`NodeConfig` takes `messages`, the most messages one turn may append, its input included, and
+`outputs`, the most outputs of one turn (each at least 1, at most `u32::MAX`), the
+`subscriptions` and a `StateConfig` with the timer capacity and every partition's own
+configuration. All are required. Nothing allocates after construction. `Mailbox::new` takes the
+same message capacity if you drive a mailbox yourself.

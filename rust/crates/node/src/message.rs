@@ -34,6 +34,10 @@ pub trait Chain: 'static {
     type Cleared: Debug + 'static;
     /// The execution engine's opaque order command: place, modify or cancel.
     type Command: Debug + 'static;
+
+    /// Whether a command cancels. A cancel adds no exposure, so the final controls check is not
+    /// asked about it.
+    fn is_cancel(command: &Self::Command) -> bool;
 }
 
 /// The engines, in the order a message is delivered to them.

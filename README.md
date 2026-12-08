@@ -14,7 +14,7 @@ The node is being built. What you can use today are its first building blocks:
 - `journal`: versioned durable records, turn framing, manifests and snapshots with a bounded
   JSON codec, the storage port and an in-memory store ([API and examples](rust/crates/journal/README.md));
 - `node`: the node's closed message sets, fixed-size errors, composed state and restricted
-  engine emitters; it runs no turn yet ([API and examples](rust/crates/node/README.md));
+  engine emitters, and the turn with both controls barriers ([API and examples](rust/crates/node/README.md));
 - `money`: exact fixed-point prices and quantities, decimal cash, and checked arithmetic;
 - `instruments`: venue tick, lot and minimum-notional rules, plus the immutable startup set
   ([API and examples](rust/crates/instruments/README.md));
@@ -242,9 +242,8 @@ each individual record has a fixed 16 KiB ceiling. There are no defaults. The in
 `MemoryStore` also takes a required `Capacity` (turns, bytes, obligations). Durable stores
 implement the crate's [storage port](rust/crates/journal/README.md#storage-port).
 
-**node** takes its mailbox capacity, the most messages one turn may append, through
-`Mailbox::new(capacity)`, and the timer capacity and each engine partition's configuration
-through `StateConfig`. All are required ([details](rust/crates/node/README.md#configuration)).
+**node** takes its message and output capacities and its subscriptions through `NodeConfig`, which
+also holds a `StateConfig` with the timer capacity and each engine partition's configuration. All are required ([details](rust/crates/node/README.md#configuration)).
 
 **portfolio** takes required `Limits` through `Book::new`: positions, open lots per position and
 cash currencies, each at least 1. Their memory is reserved there. There is no default
