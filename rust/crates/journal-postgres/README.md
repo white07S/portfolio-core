@@ -1,19 +1,19 @@
 # journal-postgres
 
-PostgreSQL implementation of `journal::Journal` and `journal::Snapshots`: durable manifests,
-atomic append with inbox receipts, identical retry detection, redelivery results, and bounded
+PostgreSQL implementation of `journal::Journal`, `journal::Snapshots` and `journal::Deliveries`:
+durable manifests, atomic append with inbox receipts and delivery obligations, identical retry detection, redelivery results, and bounded
 reads of whole turns.
-Snapshot publication is atomic and retains earlier snapshots for recovery. Nonempty delivery
-obligations are rejected; this crate neither publishes nor inserts outbox rows.
+Snapshot publication is atomic and retains earlier snapshots for recovery. Records can be
+projected into the `outbox` table in the append's transaction; this crate itself sends nothing.
 
 ## Open and append
 
 Apply `inbox::MIGRATION` and then `journal_postgres::MIGRATION`, each atomically through your
-migration runner, followed by `journal_postgres::SNAPSHOT_MIGRATION`. Existing installations
-apply only the new snapshot migration. It adds `journal_snapshot` without rewriting existing
-turns, manifests or receipts and advances the database schema to version 2. Stop the previous
-adapter before migrating: version-1 binaries refuse the upgraded schema, and this adapter
-refuses version 1. Grant the runtime role SELECT and INSERT on `journal_snapshot`.
+migration runner, followed by `journal_postgres::SNAPSHOT_MIGRATION` and
+`journal_postgres::DELIVERY_MIGRATION`. If you publish, also apply `outbox::MIGRATION` in the same
+schema. Existing installations apply only the migrations they lack. None rewrites existing turns,
+manifests or receipts; the database schema is now version 3. Stop the previous adapter before
+migrating: older binaries refuse the upgraded schema, and this adapter refuses an older one.
 
 Supply an owned `sqlx::PgConnection`, a `journal::Codec` with validated limits, and the immutable
 manifest to `PostgresJournal::open`. The connection must remain on one PostgreSQL session
@@ -76,6 +76,53 @@ frame capacity. They validate journal framing, stream/manifest and contiguous se
 gaps, corrupt framing and unknown versions stop recovery. The caller decodes the domain payload
 with its strict DTO schema. Historical rows and receipts must never be edited or pruned.
 
+## Delivery
+
+An append's obligations say which records are owed to which destination. They commit with their
+turns; a `Retried` append must name the same ones and adds nothing. Destinations take one of two
+paths, and never both:
+
+- **Published:** the one destination you give `PostgresJournal::open_publishing`. Each of its
+  records becomes a `contracts::Envelope`, written with `outbox::insert` in the append's
+  transaction. Run `outbox::Relay` to publish them, with its ordering, retries, parking and alert
+  hook. The relay owns their progress: they are never `pending` here and cannot be settled.
+- **All others** (for example order commands): read them with `Deliveries::pending` and record
+  `Acknowledged` or `Suppressed` with `Deliveries::settle`. Each destination progresses on its
+  own, so a record waiting here holds back neither another destination nor the relay.
+
+```rust,no_run
+use contracts::{Event, GatewayLoginChanged, LoginState, Source, Subject};
+use journal::{Destination, StoreError};
+use journal_postgres::Publication;
+
+# fn example() -> Result<Publication, Box<dyn std::error::Error>> {
+let subject = Subject::new("events.example.gateway")?;
+let publication = Publication::new(Destination(1), Source::new("example-node")?, move |record| {
+    // Decode with your strict schema. Records you cannot name are `None`.
+    let state: LoginState = serde_json::from_value(record.payload().clone()).ok()?;
+    let event = Event::GatewayLoginChanged(GatewayLoginChanged { state });
+    Some((subject.clone(), event))
+});
+# Ok(publication)
+# }
+```
+
+The function receives the stored record, input or output, and must depend on it alone. `None`
+refuses the whole append with `InvalidObligations`, so owe the published destination only what
+the function can name. Events are those of the `contracts` crate. The envelope's time is the
+record's processing time, and its id is `event_id(stream, seq)`: the stream as 32 hexadecimal
+characters, `-`, and the position. A record has at most one outbox row.
+
+A crash between a send and its mark sends the same record again, under the same identity.
+Receivers must deduplicate by that id in the transaction that applies the effect; the broker's
+duplicate window is limited in time.
+
+The published destination, or having none, is fixed by the first open of a stream (for an
+existing stream, the first open after the migration). A different choice later is
+`PublicationChanged`. Record the same selection in the manifest's configuration. The relay orders
+rows by insertion, which follows journal order for one stream; streams sharing an outbox table
+have no order between them, and a parked row holds back every stream behind it.
+
 ## Snapshots
 
 `Snapshots::store_snapshot` publishes a complete `Snapshot<S>` at a committed turn end in the
@@ -119,7 +166,9 @@ connection settings are introduced.
 
 Use separate migration and runtime roles. The runtime must be a non-owner, non-superuser without
 BYPASSRLS. Grant SELECT on journal tables, INSERT on `journal_stream`/`journal_turn`/`journal_snapshot`,
-UPDATE(`committed_end`) on `journal_stream`, and USAGE on `journal_stream_writer_key_seq`.
+UPDATE(`committed_end`, `publication`) on `journal_stream`, and USAGE on
+`journal_stream_writer_key_seq`. Grant SELECT/INSERT and UPDATE(`acknowledged`, `suppressed_by`) on
+`journal_obligation`, and, when publishing, INSERT on `outbox` (the relay's role has its own grants).
 Grant SELECT/INSERT on `inbox_receipt` as the inbox migration documents. No UPDATE/DELETE on
 turns, manifests, snapshots or receipts. The adapter sets transaction-local RLS markers; these guard
 accidental access and are not authorization. Migrate into a trusted schema and configure the
@@ -127,7 +176,7 @@ connection's search path to it. Do not mix independent consuming services in one
 
 ## Tests
 
-The shared journal append/read/snapshot contracts run against memory and this adapter. Database
+The shared journal append/read/snapshot/delivery contracts run against memory and this adapter. Database
 tests are ignored by default, like the outbox integration tests. Point at a disposable PostgreSQL database
 using a role that can create schemas and test roles, then run:
 
@@ -139,5 +188,6 @@ JOURNAL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres \
 Tests create isolated schemas, apply the migrations, and exercise a restricted runtime role.
 They cover reopen, competing writers, receipt retry/redelivery/conflict, rollback, cancellation
 after receipt insertion, lost-result recovery, snapshot atomicity, invalid-snapshot fallback,
-failed snapshot writes and upgrade from schema version 1. They do not prove physical power-loss durability or storage
+failed snapshot writes, upgrade from schema version 1, projection rollback and stable ids, and
+crashes between a publish and its mark, with fake destinations in place of a broker and a venue. They do not prove physical power-loss durability or storage
 hardware behavior.

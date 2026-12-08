@@ -127,9 +127,10 @@ precedence: an earlier conflicting receipt must not hide a later framing gap.
 
 The `test-support` feature is disabled by default and is for tests of store implementations
 only. Enable it as a dev-dependency to use `test_support::append_and_read`,
-`test_support::snapshots` and `test_support::framing_before_receipts`. These suites run against
+`test_support::snapshots`, `test_support::framing_before_receipts` and
+`test_support::deliveries`. These suites run against
 `MemoryStore` and `journal-postgres`; the latter callback lets adapters attach original transport receipts.
-The remaining memory and delivery checks are in `tests/contract/mod.rs`.
+The remaining memory checks are in `tests/contract/mod.rs`.
 
 ## Codec contract and limits
 

@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `journal-postgres`: delivery obligations are now stored with their turns. The destination given
+  to `PostgresJournal::open_publishing` is projected through `outbox::insert` in the append's
+  transaction, under the stable id `event_id(stream, seq)`; every other destination is read and
+  settled through `journal::Deliveries`. New public `Error` variants `PublicationChanged` and
+  `Outbox`. **Migration:** stop the old adapter and apply `journal_postgres::DELIVERY_MIGRATION`
+  after the snapshot migration (schema version 3), plus `outbox::MIGRATION` if you publish. Grant
+  the runtime role SELECT, INSERT and UPDATE(`acknowledged`, `suppressed_by`) on
+  `journal_obligation`, UPDATE(`publication`) on `journal_stream` and INSERT on `outbox`. The
+  first open of each stream fixes its published destination, or none.
+- `journal`: shared `test_support::deliveries` contract and `test_support::pending` helper.
 - `journal-postgres`: atomic durable snapshot publication through `journal::Snapshots`, identical
   retries, and recovery from invalid snapshots using retained earlier publications. Snapshots
   never prune journal history. **Migration:** stop the old adapter, apply the new

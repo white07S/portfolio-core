@@ -1,5 +1,5 @@
-//! Shared append/read/snapshot contracts and fixtures for journal implementations. Requires an empty
-//! store for `manifest()`. Delivery contracts remain separate.
+//! Shared append/read/snapshot/delivery contracts and fixtures for journal implementations. Requires an empty
+//! store for `manifest()`.
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -233,4 +233,56 @@ pub async fn snapshots(mut store: impl Journal + Snapshots) {
     let latest = store.latest_snapshot(&mut out).await.unwrap().unwrap();
     let decoded: Snapshot<u32> = codec().decode_snapshot(&out[..latest.len]).unwrap();
     assert_eq!((latest.at, decoded), (seq(4), snapshot(4, 40)));
+}
+
+/// Progress is kept per destination, for an empty store. Neither destination may be one the store
+/// publishes by itself.
+pub async fn deliveries(mut store: impl Journal + Deliveries) {
+    let turns = [turn(1, None, "a", "b")];
+    let obligations = [owed(1, PUBLISH), owed(2, PUBLISH), owed(2, ORDERS)];
+    append(&mut store, 0, &turns, &obligations).await.unwrap();
+    assert_eq!(pending(&mut store, PUBLISH).await, [seq(1), seq(2)]);
+    assert_eq!(pending(&mut store, ORDERS).await, [seq(2)]);
+
+    let by = |at| Progress::Suppressed {
+        by: TurnId::new(seq(at)).unwrap(),
+    };
+    // Not committed yet, then the record's own turn.
+    for at in [3, 1] {
+        assert!(matches!(
+            store.settle(owed(2, ORDERS), by(at)).await,
+            Err(StoreError::InvalidSuppression)
+        ));
+    }
+    append(&mut store, 2, &[turn(3, None, "check", "suppress")], &[])
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        store.settle(owed(2, ORDERS), by(3)).await.unwrap();
+        store
+            .settle(owed(1, PUBLISH), Progress::Acknowledged)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        store.settle(owed(2, ORDERS), Progress::Acknowledged).await,
+        Err(StoreError::ProgressConflict)
+    ));
+    assert!(matches!(
+        store.settle(owed(1, ORDERS), Progress::Acknowledged).await,
+        Err(StoreError::UnknownObligation)
+    ));
+    assert_eq!(pending(&mut store, PUBLISH).await, [seq(2)]);
+    assert_eq!(pending(&mut store, ORDERS).await, []);
+    assert_eq!(read(&mut store, 0).await.0[0], turns[0]);
+}
+
+/// The unsettled records of `destination`, at most 8.
+pub async fn pending<S: Deliveries>(store: &mut S, destination: Destination) -> Vec<RecordSeq> {
+    let mut out = [RecordSeq::BEFORE_FIRST; 8];
+    let count = store
+        .pending(destination, RecordSeq::BEFORE_FIRST, &mut out)
+        .await
+        .unwrap();
+    out[..count].to_vec()
 }

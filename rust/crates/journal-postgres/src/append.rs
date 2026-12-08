@@ -3,11 +3,13 @@ use journal::{Append, Appended, StoreError};
 use serde::Serialize;
 use sqlx::Connection;
 
+use crate::delivery::{record_obligations, same_obligations};
 use crate::receipt::{Receipts, ResultRef};
 use crate::{Error, InputReceipt, PostgresJournal, configure, position, source_key, sql_position};
 
 impl PostgresJournal {
-    /// Atomically append complete turns, their exact transport receipts and the new end.
+    /// Atomically append complete turns, their exact transport receipts, delivery obligations,
+    /// outbox rows and the new end.
     /// Success means synchronous durable commit. A commit error is `UnknownOutcome`: read or
     /// retry the same append, never acknowledge it as failed or successful without resolution.
     /// A duplicate/conflict rolls back the entire candidate batch, including new receipts.
@@ -19,9 +21,6 @@ impl PostgresJournal {
         receipts: &[InputReceipt<'_>],
     ) -> Result<Appended, Error> {
         let end = append.validate(self.stream, self.manifest_id)?;
-        if !append.obligations.is_empty() {
-            return Err(StoreError::InvalidObligations.into());
-        }
         validate_receipts(&append, receipts)?;
         let mut documents = Vec::with_capacity(append.turns.len());
         for turn in append.turns {
@@ -99,6 +98,9 @@ impl PostgresJournal {
                         break;
                     }
                 }
+                identical = identical
+                    && same_obligations(&mut tx, self.stream, append.expected_end, end, append.obligations)
+                        .await?;
                 return if identical {
                     Ok(Appended::Retried { end })
                 } else {
@@ -122,6 +124,15 @@ impl PostgresJournal {
                 .execute(&mut *tx)
                 .await?;
             }
+            record_obligations(
+                self.codec,
+                self.stream,
+                self.publication.as_ref(),
+                &mut tx,
+                &append,
+                &documents,
+            )
+            .await?;
             let changed = sqlx::query(
                 "UPDATE journal_stream SET committed_end = $1 WHERE stream_id = $2 AND committed_end = $3",
             )
