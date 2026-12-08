@@ -1,17 +1,17 @@
-use std::collections::VecDeque;
-
 /// A first-in, first-out queue for the messages of one turn.
 ///
 /// The capacity bounds how many messages can be appended between two calls of [`Queue::clear`],
 /// not how many wait at once: taking a message out frees no room. Handlers that keep answering
 /// each other therefore reach [`QueueFull`] instead of running for ever.
 ///
-/// All memory is reserved by [`Queue::new`]; no other method allocates or releases it.
+/// The storage is an array with a read cursor and a write cursor. It is allocated by
+/// [`Queue::new`]; no other method allocates or releases it.
 #[derive(Debug)]
 pub struct Queue<M> {
-    waiting: VecDeque<M>,
-    capacity: usize,
-    appended: usize,
+    /// One slot per message of capacity; those from `read` up to `write` are waiting.
+    slots: Vec<Option<M>>,
+    read: usize,
+    write: usize,
 }
 
 impl<M> Queue<M> {
@@ -24,14 +24,15 @@ impl<M> Queue<M> {
         if capacity == 0 {
             return Err(InvalidCapacity::Zero);
         }
-        let mut waiting = VecDeque::new();
-        waiting
+        let mut slots = Vec::new();
+        slots
             .try_reserve_exact(capacity)
             .map_err(|_| InvalidCapacity::TooLarge { capacity })?;
+        slots.resize_with(capacity, || None);
         Ok(Self {
-            waiting,
-            capacity,
-            appended: 0,
+            slots,
+            read: 0,
+            write: 0,
         })
     }
 
@@ -43,13 +44,11 @@ impl<M> Queue<M> {
     /// refused message is dropped and the waiting ones are unchanged; abandon the turn.
     pub fn push(&mut self, message: M) -> Result<(), QueueFull> {
         let full = QueueFull {
-            capacity: self.capacity,
+            capacity: self.slots.len(),
         };
-        if self.appended >= self.capacity {
-            return Err(full);
-        }
-        self.appended = self.appended.checked_add(1).ok_or(full)?;
-        self.waiting.push_back(message);
+        let slot = self.slots.get_mut(self.write).ok_or(full)?;
+        self.write = self.write.checked_add(1).ok_or(full)?;
+        *slot = Some(message);
         Ok(())
     }
 
@@ -58,14 +57,20 @@ impl<M> Queue<M> {
     ///
     /// The message is moved out, so a handler can read it while it appends to this queue.
     pub fn pop(&mut self) -> Option<(usize, M)> {
-        let index = self.appended.checked_sub(self.waiting.len())?;
-        self.waiting.pop_front().map(|message| (index, message))
+        let index = self.read;
+        // A slot at or past the write cursor is empty, so this also detects a drained queue.
+        let message = self.slots.get_mut(index)?.take()?;
+        self.read = index.checked_add(1)?;
+        Some((index, message))
     }
 
     /// Drop any waiting messages and make the whole capacity available again.
     pub fn clear(&mut self) {
-        self.waiting.clear();
-        self.appended = 0;
+        for slot in self.slots.iter_mut().take(self.write).skip(self.read) {
+            *slot = None;
+        }
+        self.read = 0;
+        self.write = 0;
     }
 }
 

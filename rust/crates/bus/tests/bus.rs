@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use bus::{
     InvalidCapacity, Queue, QueueFull, Subscriber, SubscriberSet, Subscriptions, SubscriptionsBuilder,
     UnknownTag,
@@ -63,6 +65,18 @@ fn only_clearing_frees_room() {
     queue.push(4).unwrap();
     queue.clear();
     assert_eq!(queue.pop(), None);
+}
+
+#[test]
+fn clearing_drops_the_waiting_messages() {
+    let message = Rc::new(());
+    let mut queue = Queue::new(3).unwrap();
+    for _ in 0..3 {
+        queue.push(Rc::clone(&message)).unwrap();
+    }
+    drop(queue.pop());
+    queue.clear();
+    assert_eq!(Rc::strong_count(&message), 1);
 }
 
 #[test]
