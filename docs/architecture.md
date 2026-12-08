@@ -785,10 +785,10 @@ own downstream engines. These views do not keep another mutable copy of the owne
 |---|---|---|---|---|
 | `data-engine` | Instrument revisions, latest observations, stream cursors and quality | Typed feed observations, continuity/recovery facts, freshness timers | Accepted/refused data, quality changes, hold/notice requests | None; an observation is not order authority |
 | `strategy-engine` | Bounded strategy state and pending disposition callbacks | Accepted data, owned timer firings, its order/accounting facts | Order intents, timer requests, hold/notice requests | None |
-| `risk-engine` | Reservations, scoped usage counters, attributed position totals | Intents, booked-fill and resolved-order facts, read views of market/book/order state | Passed orders, rule refusals/breaches, reservation changes, hold requests | Move-only `PassedOrder` |
+| `risk-engine` | Reservations, scoped usage counters, attributed position totals | Intents, accounting and resolved-order facts, read views of market/book/order state | Passed orders, rule refusals/breaches, reservation changes, hold requests | Move-only `PassedOrder` |
 | `controls-engine` | Register status, findings, holds, approvals and reconciliation status | Passed orders, status changes, detector events/timers, authenticated decisions | Cleared orders, approval requests/dispositions, findings/evidence, hold/state changes | Move-only `ClearedOrder` |
 | `execution-engine` | Orders, execution ledger, command identities/outcomes, reconciliation progress | Cleared orders, cancels, approval-wait bookkeeping, venue facts | Staged opaque commands, order/fill dispositions, reconciliation facts | Opaque command; never an unrestricted `orders::Command` on an output |
-| `portfolio-engine` | Books, bounded report staging and reconciliation status | Borrowed booking witness, report rows/end, read-only ledger | Position/cash/accounting and reconciliation facts | Uses `orders::Booking`; creates no second fill proof |
+| `portfolio-engine` | Books including accounting-input identities/totals, bounded report staging and reconciliation status | Borrowed booking witness, evidenced fees/cash movements, report rows/end, read-only ledger | Position/cash/accounting and reconciliation facts | Uses `orders::Booking`; creates no second fill proof |
 
 All partitions implement the existing `cache::State` bounded copy contract, including removal
 of entries absent from the source bank. Configuration and immutable tables are shared read-only;
@@ -818,10 +818,14 @@ These are named additions to the Node input vocabulary, not changes to market-da
 
 The source tag is bound by the ingress handle, not trusted from a freely supplied payload.
 The adapter supplies source event time and stamps receive time using the runner's clock
-boundary; `now` remains the turn time. A native sequence must be preserved. Sources without
-one use an adapter continuity counter and carry `UnverifiedContinuity`; this does not assert
-that the upstream delivered every observation. Sequence/generation metadata and quality are
-journalled so a stored-data reader does not invent a different ordering policy.
+boundary; `now` remains the turn time. Continuity is a declared stream property, `Native` or
+`IngressCounter`, not a quality defect. Native sequences are preserved. For an unsequenced
+source the adapter assigns an ingress counter before enqueueing each observation; it proves
+no loss only between that adapter boundary and the node. It cannot prove delivery of every
+upstream observation, detect upstream loss, or establish upstream ordering beyond the supplied
+event times. Both modes can supply eligible references: losing an earlier quote does not make
+the latest quote wrong. The mode, sequence/generation metadata and quality are journalled and
+visible to strategies, so a stored-data reader does not invent a different continuity claim.
 
 Validators run in the following fixed order. They do not sort, repair, round or interpolate
 observations: those operations would hide a feed defect and make live and replay differ.
@@ -833,23 +837,54 @@ observations: those operations would hide a feed defect and make live and replay
 | Sequence and duplicates | Same generation/sequence and identical contents as the last accepted record is `DuplicateData`, with no cache update or strategy callback. Changed contents at that identity is `DuplicateConflict` and a halt. A lower sequence is `OutOfOrder`, refused with a continuity hold. A higher-than-next sequence is accepted with `Gap`, records the missing range and requests a hold |
 | Event-time order | Within a stream, event time cannot decrease even with an increasing sequence (`TimeRegression`, refused with a hold). Equal time with a new sequence is allowed, since trades can share a timestamp. Repeated bar close time is refused as `BarRevisionUnsupported`; corrections need a later explicit design |
 | Time bounds | Receive time cannot exceed `now`; event time beyond receive time plus configured skew is refused as `FutureData`. Both request a quality hold. Event time slightly ahead within the skew is accepted with `ClockSkew`, never used as a trusted reference |
-| Staleness | A well-formed newer observation older than `max_age` is accepted with `Stale`, visible to strategies for state continuity, but ineligible as a price reference; request a freshness hold |
+| Calendar freshness | During an open quote/trade session, event-time age **at or above** `max_age` is accepted with `Stale` and requests a freshness hold. Outside the session it is `Closed`, not stale; closure alone produces no hold or finding. Bars follow expected closes and grace deadlines below, not wall-time age |
 
 Refused observations never advance the accepted cursor or overwrite the last accepted value.
 Duplicates also never refresh its timestamp. The last accepted contents are retained for exact
 duplicate comparison; older identities are refused as out of order, not silently deduplicated
 from an unbounded history. A new generation is accepted only through an explicit recovery input
 with a complete baseline and continuity evidence. A subsequent good tick cannot by itself
-clear `Gap`, `UnverifiedContinuity` or a conflict hold. Missing continuity evidence leaves that
-source unsuitable for trading references; there is no configuration switch to call it trusted.
+clear `Gap` or a conflict hold. Recovery evidence is relative to the declared continuity mode:
+an ingress baseline establishes adapter-to-node continuity without claiming upstream coverage.
+Known gaps, conflicts and out-of-order data remain defects with holds in either mode.
 
-Each cache entry keeps event time, receive time, sequence, revision, flags and last quality
-change. Freshness is computed from event time and the supplied `now`, with equality at the age
-limit already stale. A kernel timer at the earliest expiry emits a quality change even in a
-silent market; controls also recomputes age at both barriers and at dispatch. A configured
-reference stream must be complete, gap-free, unflagged and fresh. One-sided quotes may still be
-shown to a strategy but do not qualify for the first implementation's two-sided reference.
-Source selection is explicit; there is no implicit fallback to another feed.
+Each cache entry keeps event time, receive time, continuity mode/sequence, revision, defects,
+session status and last quality change. Reference eligibility is separate from continuity:
+the observation must come from the bound source, be well formed, in order, complete in the
+fields/sides the reference uses, fresh under its calendar rule, and free of unresolved defects
+such as gaps, conflicts or clock skew. `IngressCounter` alone never disqualifies it. One-sided
+quotes remain visible to strategies but cannot supply the two-sided midpoint. That midpoint
+must be exactly representable in `Price`; it need not lie on the instrument's tick grid.
+Order limit prices still obey the tick grid. Source selection is explicit, without fallback.
+
+Reuse the existing calendar component, currently `timers::Calendar`/`Schedule` in
+`rust/crates/timers/src/calendar.rs` (there is no separate `calendars` crate in this workspace).
+Its validated UTC intervals, versioned coverage, `Open`/`Closed`/`Unknown` status and boundary
+lookups are authoritative. Extend this component with bounded, prevalidated expected bar
+intervals and previous/next expected-close lookup; do not infer weekdays or holidays in an
+engine. Bar schedules bind a stream interval to its session calendar, including short sessions.
+Missing calendar coverage is unknown and holds; it is never interpreted as a closed holiday.
+
+Quotes/trades use `now - event_time < max_age` only while their configured session is open.
+At closure the age condition is inactive, so closure alone neither creates nor retains an
+ordinary freshness hold; the session control blocks orders in a closed phase. At reopening recompute age before
+any proposal can pass. A closed quote/trade stream supplies no current trading reference.
+For bars, the latest expected close whose grace deadline has been reached must have arrived;
+a newer completed expected bar can become the reference during its grace window. Until that
+deadline the preceding expected bar remains current. No expected bar yet means unknown, not
+an invented reference. At `now >= close + bar_grace`, an absent bar is `MissingExpectedBar`, a
+gap with a hold, even if a later bar arrives. Eligibility uses admitted observations; at an
+equal timestamp the Node's recorded input/timer ordering decides whether the bar is present.
+A late arrival can support explicit gap recovery but cannot erase the recorded miss. Bar freshness does not
+age through a night, weekend or holiday: the previous session's daily close remains current
+on the next morning until the next expected close/grace deadline. A closed bar stream may
+therefore retain an eligible completed-bar reference for an open order phase; session permission
+is checked separately. Closure alone has no finding, but a missing expected bar remains a defect.
+
+Owned kernel timers cover session boundaries, open-session age expiry and expected-bar grace
+deadlines. Data updates quality even in silence; both controls barriers and dispatch recompute
+the same calendar predicates from the supplied time. This also handles a late timer without
+allowing a stale reference through.
 
 History, simulation and live input use exactly this admission path. A simulation supplies
 historical processing times through `SimulatedClock`; importing history into a live node uses
@@ -858,7 +893,9 @@ times and verifies outputs, rather than injecting recorded accepted-data facts a
 
 **Tests:** table-driven boundary tests for every row, exact duplicates versus conflicts, equal
 timestamps with distinct sequences, source spoofing, a gap followed by a good tick, silence
-past expiry, recovery generations and identical history/live traces at identical times. Pin
+past expiry, unsequenced-source reference eligibility, recovery generations, open/close/reopen,
+weekends/holidays/short sessions, grace equality, a missing/late bar, coverage exhaustion,
+off-tick representable midpoints and identical history/live traces at identical times. Pin
 record sizes; test zero allocations, full stream capacity and complete partition copying.
 
 ### Strategy: restricted, deterministic callbacks
@@ -870,7 +907,7 @@ There is no dynamic code loading or plugin discovery in a turn. Registration ord
 strategy tag, fixed in the manifest, so two listeners cannot race for the same limit.
 
 A callback receives a borrowed context: `now`, its tag and immutable parameters; read-only
-accepted market data with quality flags; its own order facts and risk attribution; and the
+accepted market data with quality flags and declared continuity mode; its own order facts and risk attribution; and the
 account book read view for its permitted scopes. It receives only its own mutable state and
 its restricted emitter. It has no clock, storage, network, random generator, other strategy's
 state, bank operations or engine proof constructors. Book data can inform a decision without
@@ -884,10 +921,14 @@ are refused before risk; under reduce-only, risk must classify them and controls
 classification. Cancels use a separate intent variant and require no exposure proof.
 
 The emitter accepts place/modify/cancel intents, one-shot timer schedule/cancel requests,
-requests for a hold, and coded notices. Intents identify account, instrument, side, quantity,
-optional limit price and deadline; ownership is the registered strategy tag, not a tag supplied
-by the strategy. First implementation supports limit orders only, because an unbounded market
-price cannot satisfy the reservation and collar contract. Timer ids are allocated within a
+requests for a hold, and coded notices. Place/modify proposals identify account, instrument, side, quantity,
+required limit price, execution phase and deadline; ownership is the registered strategy tag,
+not a tag supplied by the strategy. First implementation supports limit orders only, because
+an unbounded market price cannot satisfy the reservation and collar contract. The closed
+`ExecutionPhase` field is `Continuous` or `ClosingAuction`; a closing-auction limit order may
+execute only in that auction. The proposal also identifies the calendar session occurrence so
+an approval/retry cannot slip into a later day's auction. Phase/session identity travels unchanged
+through `PassedOrder`, `ClearedOrder` and the command. Timer ids are allocated within a
 strategy's namespace; it cannot cancel another owner's timer. Timer validation reuses `timers`
 (future deadlines, generations and checked arithmetic). A strategy may request a stricter
 hold, never release one or approve itself.
@@ -929,12 +970,12 @@ price change, evaluate the complete proposed order, not just its delta.
 
 | Rule | Calculation | Refusal |
 |---|---|---|
-| Instrument and order kind | Configured membership and limit-order kind; definition/revision matches; reuse instrument price, lot, tick and minimum-notional validation | `InstrumentNotAllowed`, `OrderTypeNotAllowed`, `InstrumentRule` |
+| Instrument and order kind | Configured membership, limit-order kind and allowed execution phase; definition/revision matches; reuse instrument price, lot, tick and minimum-notional validation | `InstrumentNotAllowed`, `OrderTypeNotAllowed`, `PhaseNotAllowed`, `InstrumentRule` |
 | Position policy | `LongOnly` requires the worst possible position after all open sells to remain nonnegative; `LongShort` still obeys absolute position/exposure caps | `PositionRule` |
 | No borrowing | Available cash per currency minus reserved worst-case cash debits must cover this order's debit; do not credit unsettled proceeds of another working order | `CashLimit` |
 | Per-order quantity and notional | Quantity and absolute price-times-quantity are at most each applicable cap | `OrderSize` |
 | Per-period size | Exact rolling window `(now - window, now]` of previously risk-admitted quantities per instrument and absolute notionals per currency, plus this admission | `PeriodSize` |
-| Price collar | Required reference is fresh and trusted. Limit price must lie in `[reference - distance, reference + distance]`, with checked arithmetic; absolute distance works for zero or negative prices | `ReferenceUnavailable`, `PriceCollar` |
+| Price collar | Required reference satisfies data's eligibility predicate, independently of continuity mode. Limit price must lie in `[reference - distance, reference + distance]`, with checked arithmetic; absolute distance works for zero or negative prices | `ReferenceUnavailable`, `PriceCollar` |
 | Order rate | Count risk admissions in the same explicitly configured rolling-window convention, including modifications | `OrderRate` |
 | Exposure | Include filled positions and all outstanding reservations, including pending approval, unsent, unknown and cancel-pending orders; compare the worst case with every applicable cap | `ExposureLimit` |
 
@@ -944,8 +985,19 @@ opposite working orders do not net. Position exposure is the larger absolute end
 Currency gross exposure sums each instrument's worst absolute endpoint times a conservative
 valuation price: the largest absolute reference or outstanding limit price for that instrument.
 It does not add mutually exclusive fills together or credit another instrument's offset. Every
-held or working instrument in an aggregate needs a fresh reference, not just the new order's
-instrument. Missing marks refuse new exposure and request a hold. Cash debit is
+held or working instrument in an aggregate needs an eligible reference to compute the total,
+not just the new order's instrument. A missing mark makes that aggregate unknown and refuses
+new exposure. Halt the unmarked instrument and request **reduce-only** for affected aggregate
+scopes. A proven reduction in a different, freshly marked instrument can still pass: its own
+worst-case contribution cannot increase, and all unknown contributions must remain unchanged.
+Do not substitute zero or a stale mark, or claim a known total. If the proposal changes an
+unknown contribution or cannot prove non-increase, refuse `ReferenceUnavailable`. Unknown
+positions, reservations or corrupt accounting state still halt; they cannot support a proof
+of reduction. A stream being closed is not a missing-mark defect and must not itself trigger
+these holds or findings. If another instrument is still trading while that closed stream's
+quote/trade reference is unavailable, risk refuses aggregate increases and permits only the
+same proven non-increasing reductions, without inventing a closure finding or using an old
+quote as a current reference. Cash debit is
 `max(0, signed price × quantity)`, positive for buys and negative for sells, so negative prices
 do not incorrectly create spending capacity. All operations use checked `money` arithmetic.
 
@@ -964,12 +1016,14 @@ other buys. Apply the same rule to account and attributable strategy positions w
 Flat, unknown or ambiguous cases are false. This conservatism prevents two individually
 reducing orders from jointly opening the opposite position. Reduction does not waive size,
 price, cash or rate checks. When already above an exposure/position cap, only a proven reduction
-that does not worsen that breached measure may pass that cap; other rules still apply.
+that does not worsen that breached measure may pass that cap; other rules still apply. The
+same non-increase proof permits reduction of a known contribution in an unknown aggregate
+as described above; the order's own reference and all position quantities must be known.
 
 `PassedOrder` privately owns the normalized proposal, reservation id/generation, matched rule
-version, reference revision, decision turn and reduction result. It is move-only, not
-deserializable and not a permanent approval. A reservation is made before it exists. Rechecking
-an existing reservation is a distinct operation: exclude its previous contribution, verify the
+version, reference revision, execution phase/session, decision turn and reduction result. It is
+move-only, not deserializable and not a permanent approval. A reservation is made before it
+exists. Rechecking an existing reservation is a distinct operation: exclude its previous contribution, verify the
 replacement atomically and issue a new proof without double charging that admission's rate.
 Actual strategy modifications are new admissions; approval and final-barrier rechecks are not.
 
@@ -987,14 +1041,19 @@ Rolling-window usage charges successful risk admissions, even if controls later 
 it is not refunded by cancellation or rejection. Modifications charge their complete proposed
 size, a deliberately conservative policy that cannot be evaded by repeated replacement.
 Window entries expire by recorded `now`, never by an unrecorded timer or early eviction. New
-market marks and fills also revalue existing exposure; an existing breach emits a report and
-requests a reduce-only hold, or a halt when valuation/state is unknown. A breach report names
+market marks, fills, fees and cash movements also refresh exposure and available cash; an
+existing breach emits a report and requests reduce-only. Unknown valuation uses the scoped
+restriction above; unknown accounting/order state halts. Book actual fees and withdrawals even
+when they breach a limit, then restrict trading; never refuse an evidenced cash debit to keep
+the risk projection within a cap. A breach report names
 rule id, scope, measured value, cap, unit, reference and cause. An ordinary refused proposal
 emits the same evidence without imposing a hold on otherwise valid trading.
 
 **Tests:** each boundary at/above/below its cap; all matching scopes; no mutation on refusal;
 two intents competing for the last capacity; opposite orders and two reducing orders; signed
-prices; missing currency/reference; rolling-window endpoints; partial/duplicate/late fills;
+prices; missing currency/reference; a held instrument without a mark alongside a proven
+reduction in another instrument; refusal to increase an unknown aggregate; fee/withdrawal
+cash breaches; rolling-window endpoints; partial/duplicate/late fills;
 modify uncertainty and reservation retention; approval recheck without double charging;
 copy/restore and compile-fail proof construction. Arithmetic, capacity and unpriced exposure
 fail closed, with zero venue calls and whole-turn rollback where required.
@@ -1015,7 +1074,7 @@ not invent a passing test from a configuration boolean. Risk's pre-trade rules h
 entries whose evidence is the risk decision record.
 
 Mandatory preventative controls cover startup reconciliation, current session/calendar,
-trusted fresh data, effective holds, approval validity and command deadline. They run before
+eligible reference data, effective holds, approval validity and command deadline. They run before
 strategy and again at finalization. Detective controls consume committed-equivalent candidate
 facts within the turn: execution contradictions, overfills, reconciliation differences,
 exposure breaches, delivery uncertainty and timer lateness. Their emitted findings are drained
@@ -1023,6 +1082,52 @@ before final clearance. Periodic detectors use owned kernel timers; no polling t
 mutable engine state. A finding records control id, scope, severity, reason, cause, observed
 values and evidence references, then requests the specified hold. Repeated findings update
 the same active `(control, scope, reason)` hold while retaining every occurrence in the journal.
+
+**Detector interface.** `controls-engine` defines a statically composed detector trait; the
+application registers implementations by stable id/version, permitted scopes, fact subscriptions,
+timer cadence, immutable parameters and state schema version. Calls occur in ascending detector
+id order. Inputs are a closed set of typed data, accounting, order and control facts and that
+detector's own timer firings. Context contains `now`, parameters and borrowed read-only views
+within its scopes; it has no engine write handle, proof constructor, port, clock or strategy
+emitter. Its only output is a bounded **finding**, including the requested restriction and
+evidence. Controls validates its registered scope/restriction/release policy and owns the hold;
+a detector cannot place/release a hold or submit an order itself. A finding's reevaluation
+outcome may be `ConditionCleared`, providing evidence for controls' release rule rather than
+permission to release an operator hold. Controls schedules the registered owned timers.
+
+Detector state is preallocated, bounded, versioned and supports allocation-free `copy_from`
+and deterministic restore, including pending comparison keys and last evaluation. The same
+determinism, dependency review and contract tests as strategies apply; a trait is not a Rust
+sandbox. Callback/state/output failure follows `NotApplied`, never a silently skipped control.
+
+The built-in **cross-source price comparison** detector binds two distinct configured sources
+for the same instrument, price field and calendar bar interval. It compares, for example,
+their bar closes at the same expected close time, not two unrelated latest values. On either
+arrival and at `expected_close + comparison_grace`, it evaluates the pair. Two usable values
+with absolute difference **greater than** the configured threshold produce `SourceDivergence`;
+equality passes. If either usable value is missing at the deadline, produce `SourceMissing`.
+Evidence records both source ids, comparison key, both values (explicit `Missing` where absent),
+quality, threshold and deadline, and requests the configured `ReduceOnly` or `Halted` hold.
+No bar is expected on a calendar holiday, so that alone cannot produce a missing-source finding.
+Successful reevaluation emits condition-cleared evidence; the configured release rule still
+applies. Pending pairs have a fixed capacity, and overflow faults instead of dropping a comparison.
+
+**Phase-aware sessions.** Extend the existing calendar component with per-listing/session
+occurrence phase records: execution interval, order-entry interval and venue submission cut-off.
+Both intervals are half-open UTC intervals. A closing auction's order-entry interval includes
+its collection period before auction execution; a continuous phase uses its continuous session.
+Controls checks the proposal's `ExecutionPhase` and exact session occurrence against this
+record, requiring `now` in its order-entry interval and strictly before the cut-off. The
+command deadline is the earliest of intent deadline, proposal time plus command TTL,
+entry-interval end and venue cut-off. Execution eligibility remains confined to the named phase's execution interval;
+the entry deadline is not a request to cancel a resting auction order at the cut-off.
+Unknown phase coverage or an unsupported venue phase refuses, without falling back to continuous.
+The first barrier reports permission per phase; final clearance and dispatch repeat the check,
+including after approval waits. One closed phase must not hide an open auction-entry phase.
+Calendar construction validates interval ordering, occurrence identity and
+`entry_start < cut_off <= entry_end`, and records the version for replay. `orders` must carry phase/session in place,
+modify and order-state values and their versioned wire mappings; modifications preserve them
+initially (`PhaseChangeUnsupported` otherwise). Cancels retain their separate path.
 
 | Hold property | Contract |
 |---|---|
@@ -1032,8 +1137,10 @@ the same active `(control, scope, reason)` hold while retaining every occurrence
 | Release | `ConditionClears` requires evidence from that control's successful reevaluation; `OperatorRelease` requires an authorized, current, journalled release decision and satisfied recovery prerequisites |
 | Lifetime | No implicit expiry, restart clearing or approval side effect. A release names the exact hold id/generation; it cannot clear unrelated holds |
 
-Ordinary freshness/session holds can clear automatically only on fresh complete data and an
-affirmatively open session. Conflicts, gaps without recovery evidence, unknown commands and
+Session closure is a permission check, not by itself a finding or hold. Ordinary freshness
+holds clear on eligible data or on a recorded reevaluation establishing that their open-session
+age condition is inactive while closed; closing does not
+clear any gap/conflict hold. Conflicts, gaps without recovery evidence, unknown commands and
 reconciliation differences require explicit recovery evidence and operator release. A strategy
 hold request defaults to operator release. The start-up hold is node-scoped, halted and
 operator-released only after complete order/position/cash reconciliation, usable data/session
@@ -1079,9 +1186,9 @@ claims success from merely enqueueing cancels. This retains `venue-access`'s con
 a read-only connection has no write or cancel operation.
 
 At finalization, controls alone creates `ClearedOrder` by consuming a fresh `PassedOrder`,
-checking current holds, session, freshness, approval and deadline. It binds the immutable
-proposal and reservation generation to permission/market/order-state revisions. Execution can
-stage an opaque command from it; a final barrier rejection creates a disposition instead.
+checking current holds, phase/session and cut-off, calendar freshness, approval and deadline.
+It binds the immutable proposal and reservation generation to permission/market/order-state
+revisions. Execution can stage an opaque command from it; a final barrier rejection creates a disposition instead.
 Only the runtime can later create a committed dispatch capability. Evidence records for pass,
 refusal, finding, approval and release contain control/rule id, version, phase, scope, cause,
 evaluated state revisions and decision code. They use bounded typed fields; rendering and
@@ -1089,11 +1196,14 @@ external audit publication happen after commit.
 
 **Refusals:** `Held`, `SessionUnavailable`, `CalendarUnavailable`, `DataUnusable`,
 `ApprovalRequired` (waiting, not terminal rejection), `ApprovalDenied`, `ApprovalExpired`,
-`ApprovalStale`, `PrincipalNotAllowed`, `ReleasePrerequisite`, `CommandExpired` and
-`ControlUntested`. **Tests:** strictest overlapping hold; both barriers; late detector finding
+`ApprovalStale`, `PrincipalNotAllowed`, `ReleasePrerequisite`, `CommandExpired`,
+`ControlUntested`, `PhaseUnavailable`, `PhaseChangeUnsupported`, `AuctionCutoff`,
+`SourceDivergence` and `SourceMissing`. **Tests:** strictest overlapping hold; both barriers; late detector finding
 invalidates earlier staging; exact hold release; start/restart/fault recovery; all approval
 policies, duplicates, conflicts, changed proposals and expiry; kill sweeps beyond one turn;
-cancel during halt; private proof and emitter compile-fail tests; evidence replay equivalence.
+cancel during halt; continuous versus auction entry, exact cut-off and approval past cut-off;
+detector read-only/emitter compile-fail contracts, timer ownership, missing/mismatched source
+pairs, threshold equality, condition-cleared evidence and bounded copy/restore; evidence replay equivalence.
 
 ### Execution: lifecycle and dispatch
 
@@ -1107,8 +1217,8 @@ keeps it working until the venue confirms. Document public enum additions as API
 
 Deterministic client order and command ids are fixed before staging, included in the turn and
 never regenerated for a retry. The execution partition records each command's proposal
-revision, deadline, reservation, delivery state and correlated venue outcome. Existing
-`CommandUnknown`, `CommandConfirmed` and `CommandRefused` transitions settle modify/cancel
+revision, execution phase/session, deadline, reservation, delivery state and correlated venue
+outcome. Existing `CommandUnknown`, `CommandConfirmed` and `CommandRefused` transitions settle modify/cancel
 commands by id, not merely by receiving an uncorrelated status event. Initial place delivery
 also keeps its unknown status explicitly in the command table. Venue acceptance of delivery
 does not prove acceptance of the order or execution of a fill.
@@ -1140,7 +1250,8 @@ commands, never silently frees a possibly live reservation.
 command, current committed views, sampled send time and the runner's stop latch. It returns
 `Eligible` or `NeedsDisposition(code, command_id)`. For place/modify, eligibility requires the
 same reservation/proposal and clearance revisions, valid permission/approval, fresh required
-references, open session/calendar and unexpired deadline. Any relevant book, risk, data or
+references under their calendar rules, open entry interval for the named phase/session,
+time strictly before its venue cut-off and unexpired deadline. Any relevant book, risk, data or
 permission revision change makes clearance stale, even if it might pass again. It must return
 as a new input for risk and controls to recheck; the guard cannot repair or create clearance.
 For cancels, check commit, identity, deadline and transport/access availability only.
@@ -1152,7 +1263,7 @@ as inputs. The guard writes no state and emits no uncommitted business fact.
 **Reconciliation** stages bounded order rows and an end marker for one request/scope/cutoff,
 including an explicit completeness assertion. Missing/incomplete reports keep state unknown.
 Compare both directions: unexpected venue orders, missing local working orders, mismatched
-quantities and unresolved commands all produce findings. Absence from a list alone is not a
+quantities/phase/session and unresolved commands all produce findings. Absence from a list alone is not a
 cancel; query the order/command and missing executions. Record every row and disposition, and
 clear uncertainty only through authoritative correlated facts. Startup reconciles before
 releasing its hold. Incremental comparison uses a fixed cursor and pauses activation until
@@ -1181,8 +1292,68 @@ and failure before/after commit with no uncommitted send or double booking.
 scope, inside the node banks. The book remains the sole owner of FIFO lots, signed quantities,
 cash and realized profit. Opening cash and initial holdings are explicit manifest/replayed
 accounting inputs, never inferred from an absent report. Initial holdings are adopted through
-recorded fills and orders as the current book API requires. Unsupported fees, transfers,
-corporate actions, multipliers and settlement conventions are not silently approximated.
+recorded fills and orders as the current book API requires. Extend `portfolio` for fees and
+cash movements in the first model; the current fill-only API does not yet support them.
+Corporate actions, multipliers and settlement conventions are not silently approximated.
+
+**One accounting path.** `portfolio` owns typed fee and cash-movement application alongside
+its existing fill booking. Extract the fill path's checked cash/currency updates into one
+private primitive shared by all three. `portfolio-engine` validates evidence/scope and calls
+the book, never calculates a second balance.
+The closed Node input vocabulary and versioned journal mappings add:
+
+- `ExecutionFee`: bound venue/account, its own canonical fee id, execution id, currency,
+  nonnegative exact fee amount, effective time and bounded evidence reference. A fill's fee
+  may be a separate later input; more than one distinct fee may name the same execution.
+  Verify the execution association through the execution ledger's read view, in the same scope.
+  Beyond its retention horizon, execution can supply a journalled read-only association
+  confirmation from retained execution evidence, binding execution, order and scope without
+  reapplying a fill or resetting deduplication. No fee-age limit is inferred from ledger retention.
+  The fee never reapplies the fill or changes its quantity, FIFO lots or gross trading profit.
+  An unavailable execution is `FeeExecutionUnknown`: retain the unapplied input through
+  `NotApplied`, including the kernel halt, until history/evidence establishes the association and explicit reconciliation retries
+  it. This covers fee-before-fill and a fee beyond retained execution history without guessing.
+- `CashMovement`: bound venue/account, canonical movement id, kind (`Deposit`, `Withdrawal`,
+  `Interest`, `Dividend`, `Charge`), signed exact amount, currency, effective time and bounded
+  evidence reference. Deposits/dividends credit, withdrawals/charges debit; interest may have
+  either sign. Zero or a sign inconsistent with the kind is refused. Evidence is a source
+  transaction/report reference or an authorized recorded adjustment, never a cash difference
+  used as authority. A transfer across accounts requires an evidenced movement in each book;
+  it cannot mutate two account books implicitly.
+
+Deduplication keys are `(venue, account, Fee | Movement, own id)`, independent of execution ids
+and movement category; changing a deposit into a withdrawal at the same id is a conflict.
+Check this table before resolving a fee's execution association, so a duplicate remains a
+duplicate even after the execution ledger prunes its fill. Identical repeated fees/movements
+commit a duplicate disposition and change no balance or
+totals. Different contents at the same identity produce `AccountingConflict` and a halt,
+without applying either a second debit or a replacement. `portfolio::Book` retains the accepted
+identities and canonical contents in a bounded table, atomically with cash and category totals.
+It does not evict entries to admit new ones: exhaustion uses `NotApplied` and requires explicit
+halted capacity migration. This avoids applying an old redelivery twice. Snapshot/copy/restore
+includes the table; fill deduplication remains solely in `ExecutionLedger`.
+
+Every input, duplicate/conflict disposition and resulting accounting fact is journalled in the
+same turn as its state. Arithmetic, currency, identity or capacity failure leaves cash, totals
+and deduplication unchanged; unbookable evidenced inputs follow `NotApplied` and recovery.
+Future-effective inputs are refused as `AccountingNotEffective`; they cannot credit cash
+before their effective time and must be submitted again when effective.
+There is no rounding in the book and no rejection of a real fee/withdrawal merely because it
+makes cash negative. Risk responds to that new fact. In each currency the extended identity is:
+
+```text
+cash - opening_cash = gross_realized_trading_profit - signed_open_cost_basis
+                      - execution_fees + net_cash_movements
+net_cash_movements = deposits - withdrawals + interest + dividends - other_charges
+net_realized_income = gross_realized_trading_profit - execution_fees
+                      + interest + dividends - other_charges
+```
+
+Deposits/withdrawals are capital flows, not profit. Fees are separate from gross FIFO profit,
+including when their fill still has an open lot, so later delivery changes net income/cash
+without rewriting fill history. In these identities deposits, withdrawals, fees, dividends and
+charges are nonnegative category totals; interest and net movements are signed. Currency totals
+are exact; no implicit FX conversion.
 
 After successful booking, emit bounded accounting facts for the affected order/instrument and
 currency: execution identity, filled quantity/price, resulting position, cash, realized profit
@@ -1190,22 +1361,33 @@ and book revision. Values come from the book, not a duplicate calculation. These
 risk's projection before any dependent intent is evaluated. Strategy sees its execution fact
 and updated book only after booking succeeds. Reconciliation emits row differences plus a
 summary, never a vector of arbitrary length on the bus.
+Fee/movement facts additionally carry their own id, kind, execution association when present,
+evidence, cash delta, resulting cash/category totals, net income and book revision. Risk sees
+every relevant cash change before the next intent; the execution's owning strategy receives
+its fee fact and strategies subscribed to the permitted account receive cash-movement facts.
+No synthetic fill or invented strategy ownership is needed for an account deposit.
 
 The venue report is authoritative evidence of external positions and cash; disagreement means
 the local book is not reconciled, not that the report should be overwritten with local values.
-It also does not authorize an unexplained write to the book. Keep a halt, obtain missing order/
-execution history and replay it through the normal booking path. If current accounting cannot
-represent the difference, require an explicit halted, versioned accounting migration; do not
-invent a fill or a cash adjustment. A successful comparison never mutates balances.
+It also does not authorize an unexplained write to the book. Keep a halt, obtain missing order,
+execution, fee or cash-movement history and replay it through the single accounting path.
+Cash comparison includes all accepted fees and movements at the aligned cutoff. A late fee
+can therefore resolve a cash difference through normal accounting and a new comparison,
+without a migration. If current accounting cannot represent the difference, require an explicit
+halted, versioned accounting migration; do not invent a fill or a cash adjustment. A successful
+comparison never mutates balances.
 
 Reuse `Report::Missing`, `Incomplete`, `Complete`, `Reconciliation` and the comparison rules
 in `portfolio`. A report session has request id, exact scope, as-of cutoff, revision, bounded
 rows and separate completion of positions, cash and execution window. Missing is unknown;
 omission means zero **only** in a complete report. Compare both directions, including venue-only
 holdings/currencies; reject duplicate rows, inconsistent currency scales and foreign scopes.
-Align the report to a captured book/ledger revision at the cutoff. If intervening facts make
-alignment unprovable, mark `ReportUnaligned` and request a fresh report; do not compare different
-times and call the difference resolved. A reconciled result expires at the configured maximum
+Align the report to a captured book/ledger revision at the cutoff, including fee/movement
+effective times and completeness of their evidenced input history. A late input effective at
+or before that cutoff invalidates the comparison and requires reevaluation, never retroactive
+editing of a committed turn. If intervening facts make alignment unprovable, mark
+`ReportUnaligned` and request a fresh report; do not compare different times and call the
+difference resolved. A reconciled result expires at the configured maximum
 report age and its timer requests a hold.
 
 Current `Book::reconcile` builds allocating reports. Extend `portfolio` with a bounded visitor
@@ -1220,10 +1402,17 @@ hook cannot suppress position/cash differences, conflict ids or apply fills outs
 
 **Refusals/findings:** map `ApplyError` and `SnapshotError` to scope/currency, arithmetic,
 capacity and conflicting-report codes; additionally `ReportMissing`, `ReportIncomplete`,
-`ReportUnaligned`, `ReportStale`, `PositionMismatch`, `CashMismatch`, `ForeignExecution`.
+`ReportUnaligned`, `ReportStale`, `PositionMismatch`, `CashMismatch`, `ForeignExecution`,
+`FeeExecutionUnknown`, `AccountingEvidenceMissing`, `AccountingNotEffective`, `AccountingConflict`,
+`InvalidCashMovement` and `DuplicateAccounting` (an idempotent disposition).
 **Tests:** reuse accounting invariants; test bounded comparison parity with `reconcile`,
 missing/incomplete/complete-empty reports, both-direction differences, cutoff races, foreign
 policy evidence, report expiry, failed booking rollback and snapshot/replay equivalence.
+Add identity tests after partial/late fills and fees, multiple fees per execution, duplicate
+and conflicting fees/movements, fee-before-fill recovery, every movement kind/sign, negative
+cash after evidenced debit, exact multi-currency totals, deduplication capacity, late-fee
+cutoff invalidation, late fees and duplicates beyond execution retention, and reconciliation
+that resolves after the missing cash input arrives.
 
 ### Exact turn order and failure propagation
 
@@ -1233,23 +1422,32 @@ callbacks registered by an adapter. Work produced in a phase drains before the n
 
 1. **Admit/reset:** record one input and `now`; reset the working bank. Validate input identity
    and route it to its owner. Data validates and updates its cache; execution applies venue
-   facts and books fills directly; portfolio processes report work; controls processes
-   authenticated decisions/status; the kernel validates timer ownership/generation.
+   facts and books fills directly; portfolio applies evidenced fees/cash movements through the
+   same book and processes report work; controls processes authenticated decisions/status;
+   the kernel validates timer ownership/generation. Data timers reevaluate calendar status,
+   open-session age or expected-bar grace; detector timers route only to their registered owner.
 2. **Update safety state:** consume accounting/order/data facts into risk reservations and
-   valuations, controls detectors and pending holds. Publish facts in deterministic bus order.
+   valuations/cash availability, controls detectors and pending holds. Continuity mode is
+   visible independently of reference eligibility. Missing marks restrict the unmarked
+   instrument and aggregate as specified above. Detectors compare matching source observations
+   or deadline-driven missing values. Publish facts in deterministic bus order.
    A strategy callback for such a fact is deferred until these owning updates finish.
 3. **First controls barrier:** apply pending holds and check startup, session, calendar,
-   freshness and activation permission for affected scopes. Invoke subscribed strategies in
+   calendar freshness and activation permission per phase/session for affected scopes.
+   Closed sessions alone produce no finding. Invoke subscribed strategies in
    fixed order with this permission and current views. Held strategies may update their state,
    request holds/notices and cancel, but cannot obtain exposure authority by emitting an intent.
 4. **Intent chain:** process intents in emission order. Risk checks/reserves; controls either
    refuses, creates an approval wait, or passes a fresh proof through clearance to execution
-   for provisional staging. Execution generates stable ids and staged commands; nothing is
+   for provisional staging, preserving limit price and execution phase/session in both proofs.
+   Controls bounds the command deadline by phase entry and venue cut-off. Execution generates
+   stable ids and staged commands; nothing is
    externally deliverable yet. Drain resulting facts, detectors and hold requests. Any newly
    eligible strategy callback again passes phase 3 before it runs; output limits bound this work.
 5. **Final controls barrier:** with the ordinary queue drained, apply every pending hold.
    In stage order, revalidate risk classifications/reservations against the final candidate
-   state, then controls rechecks each proposed command, including approval and freshness.
+   state (including cash inputs), then controls rechecks each proposed command, including
+   approval, phase/session cut-off and calendar reference eligibility.
    Replace ephemeral proofs; refuse stale/invalid candidates and resolve never-sent state.
    Reservations for other staged commands remain counted during each recheck. Finalization
    facts/detectors drain before output authorization; if they change safety state, repeat
@@ -1275,12 +1473,12 @@ venue/accounting facts run through phases 2–4 in their current turn.
 
 | Failure owner | Ordinary committed outcome | When to hold or roll back |
 |---|---|---|
-| Data | Refusal/duplicate or flagged acceptance; never fabricate clean data | Untrusted continuity/time/reference requests hold; storage exhaustion uses `NotApplied` |
+| Data | Refusal/duplicate or flagged acceptance; continuity mode is separate from eligibility | Known gaps/conflicts/time defects or an unusable required reference request hold; closure alone does not; storage exhaustion uses `NotApplied` |
 | Strategy | Invalid intent/timer disposition; no proof | Callback fault or exhausted output/state budget rolls back and raises kernel halt |
-| Risk | Rule-named refusal with no new reservation | Existing breach requests reduce-only; unknown valuation requests halt; state arithmetic/capacity faults roll back |
+| Risk | Rule-named refusal with no new reservation | Existing breach requests reduce-only; defective/missing open-session mark halts its instrument and makes aggregates reduce-only; closure alone raises no hold/finding; unknown state halts; arithmetic/capacity faults roll back |
 | Controls | Wait/refusal/finding/release refusal with evidence | Holds are applied before final clearance; inability to record safety state uses reserved kernel halt |
 | Execution | Definitive command rejection or idempotent duplicate | Unknown/contradictory outcome holds with reservations retained; failed fill uses `NotApplied` |
-| Portfolio | Reconciliation result without altering accounting | Missing/different reports hold; unbookable fill or exhausted staging rolls back |
+| Portfolio | Idempotent accounting disposition or reconciliation result without balance repair | Missing/different reports and conflicting accounting ids hold; unbookable fill/fee/movement or exhausted storage rolls back |
 | Runtime | Durable delivery disposition becomes a new input | Unknown commit stops admission/sending; unavailable journal cannot claim a committed hold |
 
 ### Engine configuration reference
@@ -1293,16 +1491,19 @@ only where shown; empty does not bypass a mandatory control. No trading limits a
 
 | Option | Type and meaning | Default |
 |---|---|---|
-| `data.streams` | Nonempty list: source tag, instrument/revision, event kind/bar interval, sequence mode (`Native` or `IngressCounter`), initial generation and baseline sequence | Required |
-| `data.streams[].max_age` | Positive duration; oldest eligible event-time age, exclusive upper bound | Required |
+| `data.streams` | Nonempty list: source tag, instrument/revision, event kind/bar interval, continuity mode (`Native` or `IngressCounter`), initial generation and baseline sequence; ingress mode asserts only adapter-to-node continuity and is eligible for references | Required |
+| `data.streams[].session` | Calendar version and session id binding for freshness; bars also bind an expected-interval schedule in the same calendar | Required |
+| `data.streams[].max_age` | Positive duration; exclusive event-time age bound for quotes/trades while open; inactive while closed, not applicable to bars | Required for quotes/trades; refused for bars |
+| `data.streams[].bar_grace` | Nonnegative duration after each expected close; at the deadline a missing expected bar is a gap; no elapsed-age expiry for bars | Required for bars; refused for quotes/trades |
 | `data.streams[].max_clock_skew` | Nonnegative duration; maximum future skew accepted with a flag | `0` |
 | `data.streams[].bounds` | Inclusive price interval and maximum quantity/volume; must fit the instrument's representation | Required |
-| `data.references` | Map instrument → one configured quote/trade/bar stream and field (two-sided quote midpoint, trade price or bar close); midpoint must be exactly representable or is unusable | Required for every risk-valued instrument |
+| `data.references` | Map instrument → one configured quote/trade/bar stream and field (two-sided quote midpoint, trade price or bar close); midpoint must be exactly representable in `Price`, without a tick-grid requirement, or is unusable | Required for every risk-valued instrument |
 | `data.capacity` | Positive counts for instruments, revisions and streams/latest values | Required |
-| `strategy.registrations` | List of tag, implementation/version, permitted account/instruments, data subscriptions, immutable implementation parameters and state schema version | Required; explicit empty list permits observation-only operation |
+| `strategy.registrations` | List of tag, implementation/version, permitted account/instruments, data/account-fact subscriptions, immutable implementation parameters and state schema version | Required; explicit empty list permits observation-only operation |
 | `strategy.capacity` | Per-strategy positive state bytes/entries, pending disposition entries, owned timers and maximum emissions per callback; includes copy/restore storage and one notification timer | Required for each registration |
 | `risk.policies` | Nonempty list of rule id, scope and covered account/instrument universe; every active pair has baseline coverage | Required for trading |
 | `risk.policies[].allowed_order_types` | Set of supported order kinds, initially only `Limit`; empty denies all orders | Required |
+| `risk.policies[].allowed_phases` | Set of `Continuous`/`ClosingAuction`; empty denies all orders; both still require a limit price | Required |
 | `risk.policies[].position_rule` | `LongOnly` or `LongShort`; borrowing remains forbidden in the initial model | Required |
 | `risk.policies[].max_position` | Nonnegative absolute quantity per instrument | Required |
 | `risk.policies[].max_order_quantity`, `max_order_notional` | Nonnegative per-instrument quantity and per-currency absolute notional caps | Required |
@@ -1312,19 +1513,24 @@ only where shown; empty does not bypass a mandatory control. No trading limits a
 | `risk.policies[].max_exposure` | Nonnegative worst-position quantity per instrument and gross notional per currency | Required |
 | `risk.capacity` | Positive reservations, attributed positions and rolling usage entries per scope/window; full unexpired history cannot be evicted | Required |
 | `controls.register` | Complete mandatory-control/risk-rule records with owner, trigger, evidence schema and last-test evidence; additional detectors with thresholds | Required |
-| `controls.detectors` | List of additional registered detector ids, scopes, thresholds, cadence, restriction and release rule | `[]`; mandatory detectors still run |
+| `controls.detectors` | Static registrations: id, implementation/version, scopes, typed fact subscriptions, owned timer cadence, immutable parameters, state schema version, restriction and release rule | `[]`; mandatory detectors still run |
+| `controls.detectors[].capacity` | Positive state entries/bytes, pending comparisons, owned timers and maximum findings per callback; includes copy/restore storage | Required for every registration |
+| `controls.detectors[].price_comparison` | Built-in parameters: two distinct source stream ids, same instrument/field/bar interval, nonnegative exact price-distance threshold and nonnegative comparison grace from expected close; missing usable values also find | Required for the cross-source implementation; refused for others |
 | `controls.approval_policy` | Scoped `EachOrder`, `EachActivation` or `None` | `EachOrder` |
 | `controls.approval_ttl` | Positive duration for order requests/activation grants | Required when approval is enabled |
-| `controls.principals` | Authenticated principal tags → scopes and roles (approve order, activate, release hold, halt/cancel); no unauthenticated fallback | Required, including recovery release authority |
+| `controls.principals` | Authenticated principal tags → scopes and roles (approve order, activate, release hold, halt/cancel, attest accounting evidence); no unauthenticated fallback | Required, including recovery release authority |
 | `controls.timer_lateness` | Nonnegative allowed lateness for mandatory control timers; excess requests halt | Required |
 | `controls.capacity` | Positive findings, ordinary holds, approval requests and detector state; kernel reserve is additional | Required |
 | `execution.scopes` | List of venue/account scopes and associated registered strategies/instruments | Required |
+| `execution.phase_calendars` | Per listing/session occurrence: supported phase enum, calendar version, execution/entry intervals and venue submission cut-off; consumes the existing calendar component with phase extensions | Required for every enabled phase; unsupported/missing coverage refuses |
 | `execution.id_namespace` | Validated deterministic id namespace compatible with the port's maximum id lengths | Required |
 | `execution.command_ttl` | Positive maximum command lifetime; intent deadline may shorten it | Required |
 | `execution.reconcile_interval`, `reconcile_timeout` | Positive durations for periodic reconciliation and incomplete-report/query timeout | Required |
 | `execution.capacity` | Positive orders, command records, staged commands, report rows and rows/cancels per continuation turn | Required |
 | `execution.ledger` | Required existing ledger capacity and positive retention horizon | Required |
-| `portfolio.books` | Scope, explicit opening cash, initial replay history and existing `Limits` (positions, lots per position, currencies) | Required; empty cash/history must be explicit |
+| `portfolio.books` | Scope, explicit opening cash, initial fill/fee/movement replay history and existing `Limits` (positions, lots per position, currencies) | Required; empty cash/history must be explicit |
+| `portfolio.accounting_sources` | Bound input source tags and permitted scopes/kinds for fee/movement evidence; adjustment principal roles are checked through `controls.principals` | Required for each book; no unauthenticated input |
+| `portfolio.accounting_capacity` | Positive retained fee/movement identity records per book, with canonical contents and category totals; no automatic eviction | Required |
 | `portfolio.report_max_age` | Positive duration measured from authoritative report cutoff | Required |
 | `portfolio.capacity` | Positive report rows, frozen comparison-view capacity and comparisons per continuation turn | Required |
 | `portfolio.foreign_policy` | Registered evidence-based classification hook, subject to existing `ForeignPolicy` restrictions | Every unknown execution is `Foreign` |
@@ -1334,61 +1540,82 @@ settings; this section does not introduce alternatives to them. Validate cross-c
 for two state banks, reconciliation views, fault reserve and bounded continuation outputs at
 startup. Policy sets may deny all activity with zero limits, but cannot remove required checks.
 Reference fields and allowed order kinds are closed enums, not expressions evaluated at runtime.
+Phase calendars extend the same immutable calendar manifest, not an engine-owned alternative
+calendar. Validate expected-bar schedule coverage, comparison-source alignment and phase/cut-off
+coverage at startup. Accounting source permissions cannot waive evidence or idempotence.
 
 **Not configurable:** check-and-reserve atomicity; inclusion of pending/unknown working orders;
 checked arithmetic; exclusive partition writes; proof construction; both controls barriers;
 source binding; refusal of unknown freshness/completeness; startup and kernel fault holds;
-record-before-send; id-preserving recovery; single ledger/book fill path; and cancellation's
+record-before-send; id-preserving recovery; single ledger/book fill path and exact fee/movement
+accounting with own-id deduplication; unknown-mark reduction proofs; and cancellation's
 separate safety path. Deployments choose values, additional detectors, owners and approvers;
-they cannot disable these rules. Behavior hooks supply strategies or evidenced classifications,
-never direct cache mutation or an alternative route to the orders port.
+they cannot disable these rules. Behavior hooks supply strategies, read-only finding detectors
+or evidenced classifications, never direct cache mutation or an alternative route to the orders port.
 
 ### Open engine questions
 
 These extensions remain open; the choices above define behavior until a later design settles
 them. None is permission for an implementation to guess an accounting or safety policy.
 
-- How should fees, settlement, transfers, corporate actions and contract multipliers enter the
-  book and valuation? Initially unsupported differences halt; no synthetic adjustments.
+- How should settlement timing, corporate actions and contract multipliers enter the book and
+  valuation? Fees and evidenced cash movements are included above; other unsupported differences
+  halt, with no synthetic adjustments. Safe archival of fee/movement identities also needs a
+  later replay/deduplication contract; initially retain them and halt on capacity exhaustion.
 - Which margin models, FX sources and offsets can safely support cross-currency or derivative
   risk? Initially no borrowing, cross-currency netting or offsets.
 - What bounded price guarantee makes market/stop/pegged orders and non-atomic cancel/replace
-  reservable? Initially limit orders and proven atomic same-order modifications only.
+  reservable? Initially continuous/closing-auction limit orders and proven atomic same-order
+  modifications only; phase/session changes require a new order after resolving the old one.
 - How should corrected historical bars/trades and genuine source sequence resets be represented
   without rewriting accepted history? Initially refuse corrections and require explicit recovery.
+  Unsequenced sources already work through declared ingress continuity; this is not an open
+  question or a claim that upstream loss is detectable.
 - Which venue report cutoffs and query guarantees can establish completeness during concurrent
   trading? Initially unprovable alignment/absence stays unknown and held.
 - Which evidence schema supports adoption of externally opened positions without their fill
   history? Initially require normal history replay or a separately designed halted migration.
-- How should dynamic strategy/configuration changes and richer approval delegation work?
-  Initially fixed registrations/roles and validated halted manifest migration, as Node specifies.
+- How should dynamic strategy/detector/configuration changes and richer approval delegation
+  work? Initially fixed registrations/roles and validated halted manifest migration, as Node
+  specifies. Calendar-based freshness and static finding-only detectors are settled above;
+  further detector algorithms need their own bounded input/evidence contracts.
 
 ### Engine implementation slices
 
 Each row is intended for one pull request with fake ports, no adapter implementation. Extend
-the existing Node vocabulary/composition work rather than create another bus or state bank.
+the Node vocabulary/composition contracts rather than create another bus or state bank.
 All engine slices include size, allocation, copy/restore and relevant compile-fail tests;
 implementation must add the documented configuration/schema and stable code mappings together.
+Each slice adding settings updates the **README configuration reference** with type, meaning,
+default/required and an example, and adds CI coverage checking that reference against the schema.
+The engine design itself does not depend on unmerged composition code; implementation wiring
+slices depend on the corresponding Node vocabulary, composition and timer slices being available.
 
 | Slice | Crates | One-PR result and dependencies |
 |---|---|---|
-| E1: data admission | Create `data-engine`; extend `node` input mapping | Stream metadata, pure validators, bounded cache and exact refusal/flag tests; uses `market-data`, `instruments`, `cache` |
-| E2: data quality lifecycle | `data-engine`, `node` | Expiry timers, continuity recovery and common history/live/replay contract suite; after E1 and kernel timers |
+| E1: data admission | Create `data-engine`; extend `node` input mapping | Separate declared native/ingress continuity from reference eligibility; pure validators, bounded cache, representable off-tick midpoint and exact refusal/defect tests; uses `market-data`, `instruments`, `cache` |
+| E2: data quality lifecycle | `data-engine`, `node` | Calendar-aware quote/trade age, closed status, expected-bar grace/gap timers, continuity recovery and common history/live/replay tests; after E1/E18 and kernel timers |
 | E3: strategy interface | Create `strategy-engine`; wire `node` emitter | Restricted callback/context, bounded state and registration contract, owned timers and a deterministic test strategy; after E1 |
 | E4: risk reservation storage | Create `risk-engine` | Bounded scoped reservations, usage windows and fill/order transitions with rollback tests; uses existing order/book values |
-| E5: risk checks and proof | `risk-engine` | Ordered rule evaluation, conservative exposure/reduction and private `PassedOrder`; after E3/E4 |
+| E5: risk checks and proof | `risk-engine` | Ordered checks, phase-bearing `PassedOrder`, conservative exposure/reduction including unknown aggregate with unchanged unmarked contributions; after E3/E4/E19 |
 | E6: controls register and holds | Create `controls-engine` | Register validation, evidence, scoped hold lattice, startup/kernel hold release prerequisites; uses E5 proof type |
-| E7: controls detectors | `controls-engine`, `node` | Event/timer findings, mandatory freshness/session/reconciliation checks and both barrier interfaces; after E2/E6 |
+| E7: controls detectors | `controls-engine`, `node` | Static read-only finding-only trait, bounded state/timers, mandatory calendar freshness/phase/reconciliation checks and both barriers; after E2/E6/E19 |
 | E8: local order states | `orders` | Waiting approval and definitely-unsent transitions, preserving working modifications and late-fill rules; version/migration note and lifecycle tests |
-| E9: execution staging and fills | Create `execution-engine`, `portfolio-engine`; wire `node` bridge | Opaque staged commands, existing ledger/apply/book path and accounting facts; after E5–E8; no external sends |
+| E9: execution staging and fills | Create `execution-engine`, `portfolio-engine`; wire `node` bridge | Phase/session-bearing opaque commands and cut-off deadlines, existing ledger/apply/book path and accounting facts; after E5–E8/E19; no external sends |
 | E10: approvals | `controls-engine`, `execution-engine`, `node` | Three policies, durable requests/expiry, current-state risk recheck and terminal wait dispositions; after E9 |
 | E11: bounded reconciliation primitive | `portfolio` | Extract current comparison into bounded cursor/visitor; convenience API parity and no-allocation tests |
-| E12: portfolio report lifecycle | `portfolio-engine`, `node` | Bounded report staging, cutoff alignment, expiry, differences and evidence-based foreign policy; after E9/E11 |
+| E12: portfolio report lifecycle | `portfolio-engine`, `node` | Bounded report staging, fee/movement-inclusive cutoff alignment, late-input invalidation, expiry, differences and evidence-based foreign policy; after E9/E11/E23 |
 | E13: execution recovery | `execution-engine`, `node` | Correlated command outcomes, read-query obligations, order reports and safe unchanged-id retry decision tests; after E9 |
 | E14: kill and cancel | `controls-engine`, `execution-engine`, `node` | Committed halt and resumable bounded cancellation sweep, unknown/transport-failure tests; after E13 |
-| E15: production chain barriers | `node` | Wire six engines, deferred dispositions, finalization fixed point and fault rollback; after E10/E12/E14 and kernel turn slices |
-| E16: guarded delivery | `node`, `node-runtime` | Read-only guard, committed dispatch capability and stale/reconciled command inputs; after E15 and kernel commit runner, fake orders port only |
-| E17: engine replay acceptance | `node`, `node-runtime` tests/benchmarks | Genesis/snapshot trace with approval, late finding, partial/duplicate fill, unknown send and reconciliation; crash/restore and full-turn allocation checks |
+| E15: production chain barriers | `node` | Wire six engines, accounting/quality before detectors/intents, deferred dispositions, finalization fixed point and fault rollback; after E10/E12/E14/E20 and kernel turn slices |
+| E16: guarded delivery | `node`, `node-runtime` | Read-only guard rechecks calendar freshness and phase cut-off, committed dispatch capability and stale/reconciled command inputs; after E15 and kernel commit runner, fake orders port only |
+| E17: engine replay acceptance | `node`, `node-runtime` tests/benchmarks | After E16: genesis/snapshot traces with unsequenced data, weekend/bar gap, auction cut-off, source divergence, late/duplicate fee and movement, unknown aggregate reduction, approval, fill, unknown send and reconciliation; crash/restore and full-turn allocation checks |
+| E18: expected-bar calendars | `timers` calendar component | Reuse `Calendar`/`Schedule`; prevalidated bar intervals, previous/next expected closes, grace/coverage boundary tests including holidays and short sessions; no provider or second calendar implementation |
+| E19: execution phases | `orders`, `timers` calendar component | Closed phase/session fields in order proposals/state/commands and versioned mappings; calendar entry/execution intervals and cut-offs, no implicit phase change; migration and boundary tests |
+| E20: cross-source detector | `controls-engine` | Built-in same-key bar-price comparison, threshold and missing-source findings with both values, configured holds and bounded pending pairs; after E7 |
+| E21: fee accounting | `portfolio` | Extend the existing book cash primitive, own-id fee deduplication, execution association, fee/category totals and identity; late/duplicate/conflicting fee, capacity and rollback tests; preserve sole fill path |
+| E22: cash-movement accounting | `portfolio` | Extend E21's same accounting identity table/path for explicit evidenced movement kinds, exact cash/category totals and replay; deposit/withdrawal/income/charge sign and duplicate/conflict tests |
+| E23: accounting input integration | `portfolio-engine`, `execution-engine`, `risk-engine`, `strategy-engine`, `node` | Map authenticated fee/movement inputs and journal versions, apply before risk/strategy facts, read-only execution association confirmation, evidence validation and explicit retry of unbookable inputs; after E9/E21/E22 |
 
 This design changes no code, released API or storage schema. The listed tests are requirements
 for those implementation slices, not tests claimed to exist or pass for these engines today.
