@@ -1,12 +1,13 @@
 //! The bus, private to this crate, and one restricted emitter per producing engine.
 
 use bus::{InvalidCapacity, Queue, QueueFull};
+use clock::Timestamp;
 use journal::TurnId;
 
 use crate::{
     Chain, Code, Correlation, DataFact, Delivery, Engine, Fact, HoldChange, HoldRequest, Input,
     MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, PortfolioChange, Reason,
-    Restriction, Scope, Severity, TurnError,
+    Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, strategy_timer,
 };
 
 /// Where emitters write.
@@ -140,7 +141,40 @@ impl<C: Chain> Mailbox<C> {
     pub(crate) fn kernel_fact(&mut self, fact: Fact) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(fact))
     }
+
+    /// Append a notice the kernel itself gives.
+    pub(crate) fn kernel_notice(&mut self, notice: Notice) -> Result<(), QueueFull> {
+        self.queue.push(Message::Notice(notice))
+    }
+
+    /// Ask controls for a hold in the kernel's name.
+    pub(crate) fn kernel_hold(&mut self, request: HoldRequest) -> Result<(), QueueFull> {
+        self.queue.push_hold(request)
+    }
 }
+
+/// Declares an emitter's timer methods, over the ids that engine owns.
+macro_rules! timer_methods {
+    ($emitter:ident, $id:ident) => {
+        impl<C: Chain> $emitter<'_, C> {
+            /// Arm the engine's timer `local` to fire at `deadline`, replacing an earlier deadline.
+            pub fn schedule_timer(&mut self, local: u32, deadline: Timestamp) -> Result<(), QueueFull> {
+                let id = $id(local);
+                self.queue
+                    .push(Message::Timer(TimerRequest::Schedule { id, deadline }))
+            }
+
+            /// Cancel the engine's timer `local`, if it is armed.
+            pub fn cancel_timer(&mut self, local: u32) -> Result<(), QueueFull> {
+                let id = $id(local);
+                self.queue.push(Message::Timer(TimerRequest::Cancel { id }))
+            }
+        }
+    };
+}
+
+timer_methods!(StrategyEmitter, strategy_timer);
+timer_methods!(ControlsEmitter, controls_timer);
 
 /// Declares an emitter with what every engine may do: ask for a hold and give notice.
 macro_rules! emitter {
@@ -193,7 +227,7 @@ emitter!(
     DataEmitter, Data
 );
 emitter!(
-    /// Order intents. No proof, command or fact can be emitted through this.
+    /// Order intents and its own timers. No proof, command or fact can be emitted through this.
     StrategyEmitter, Strategy
 );
 emitter!(
@@ -201,7 +235,7 @@ emitter!(
     RiskEmitter, Risk
 );
 emitter!(
-    /// Cleared orders, hold changes and refusals.
+    /// Cleared orders, hold changes, refusals and its own timers.
     ControlsEmitter, Controls
 );
 emitter!(

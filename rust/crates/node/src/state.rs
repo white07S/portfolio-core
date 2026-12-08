@@ -1,12 +1,14 @@
 //! The node's state, composed from partitions, and the only place write handles come from.
 
 use std::error::Error;
+use std::sync::Arc;
 
 use cache::{Read, State, Write};
 use clock::Timestamp;
 use journal::RecordSeq;
-use timers::{CapacityTooLarge, Timers};
+use timers::{Calendar, CapacityTooLarge, TimerError, Timers};
 
+use crate::schedule::arm_coverage;
 use crate::{Code, Engine, HoldChange};
 
 /// What the node requires of controls' partition: a place for the fault hold.
@@ -45,7 +47,10 @@ pub trait Partitions: 'static {
 
 /// The required capacities of every partition. There are no defaults.
 pub struct StateConfig<P: Partitions> {
+    /// The most timers held at once, the one per calendar included.
     pub timers: usize,
+    /// The trading calendars, in an order that stays the same for a journal. May be empty.
+    pub calendars: Arc<[Calendar]>,
     pub data: <P::Data as State>::Config,
     pub strategy: <P::Strategy as State>::Config,
     pub risk: <P::Risk as State>::Config,
@@ -59,6 +64,8 @@ pub struct StateConfig<P: Partitions> {
 pub enum StateError {
     #[error(transparent)]
     Timers(#[from] CapacityTooLarge),
+    #[error("cannot arm the coverage timer of calendar {calendar}")]
+    Coverage { calendar: usize, source: TimerError },
     #[error("cannot build the {engine:?} partition")]
     Partition {
         engine: Engine,
@@ -70,6 +77,10 @@ pub enum StateError {
 #[derive(Debug)]
 pub struct Kernel {
     pub timers: Timers,
+    /// The calendars the node started with. They do not change.
+    pub calendars: Arc<[Calendar]>,
+    /// The timer turns since the last external input.
+    pub timer_burst: u32,
     /// The last journal position this state includes.
     pub position: RecordSeq,
 }
@@ -115,9 +126,14 @@ impl<P: Partitions> State for NodeState<P> {
     type Error = StateError;
 
     fn try_new(config: &StateConfig<P>) -> Result<Self, StateError> {
+        let mut timers = Timers::try_new(config.timers)?;
+        arm_coverage(&mut timers, &config.calendars)
+            .map_err(|(calendar, source)| StateError::Coverage { calendar, source })?;
         Ok(Self {
             kernel: Kernel {
-                timers: Timers::try_new(config.timers)?,
+                timers,
+                calendars: Arc::clone(&config.calendars),
+                timer_burst: 0,
                 position: RecordSeq::BEFORE_FIRST,
             },
             data: partition(Engine::Data, &config.data)?,
@@ -131,6 +147,7 @@ impl<P: Partitions> State for NodeState<P> {
 
     fn copy_from(&mut self, source: &Self) {
         self.kernel.timers.copy_from(&source.kernel.timers);
+        self.kernel.timer_burst = source.kernel.timer_burst;
         self.kernel.position = source.kernel.position;
         self.data.copy_from(&source.data);
         self.strategy.copy_from(&source.strategy);

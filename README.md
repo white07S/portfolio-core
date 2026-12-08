@@ -243,7 +243,10 @@ each individual record has a fixed 16 KiB ceiling. There are no defaults. The in
 implement the crate's [storage port](rust/crates/journal/README.md#storage-port).
 
 **node** takes its message and output capacities and its subscriptions through `NodeConfig`, which
-also holds a `StateConfig` with the timer capacity and each engine partition's configuration. All are required ([details](rust/crates/node/README.md#configuration)).
+the lateness after which a timer firing is warned about and a timer burst limit (64 unless set).
+It also holds a `StateConfig` with the timer capacity, your trading calendars and each engine
+partition's configuration. All but the burst limit are required
+([details](rust/crates/node/README.md#configuration)).
 
 **portfolio** takes required `Limits` through `Book::new`: positions, open lots per position and
 cash currencies, each at least 1. Their memory is reserved there. There is no default

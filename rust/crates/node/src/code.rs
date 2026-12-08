@@ -17,11 +17,13 @@ pub enum Code {
     CalendarUnavailable,
     DeliveryUnknown,
     InvariantViolation,
+    /// A timer fired later than the configured limit after its deadline.
+    TimerLate,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -33,6 +35,7 @@ impl Code {
         Self::CalendarUnavailable,
         Self::DeliveryUnknown,
         Self::InvariantViolation,
+        Self::TimerLate,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -50,6 +53,7 @@ impl Code {
             Self::CalendarUnavailable => "calendar_unavailable",
             Self::DeliveryUnknown => "delivery_unknown",
             Self::InvariantViolation => "invariant_violation",
+            Self::TimerLate => "timer_late",
         }
     }
 }
