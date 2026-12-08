@@ -11,7 +11,8 @@ pub(crate) const ID_COMPARISON: u64 = 9936; // measured: 9462
 // With the turn workloads in the same benchmark binary, the three counts above are unchanged:
 // https://github.com/white07S/portfolio-core/actions/runs/48099951601 (id_comparison: 9462,
 // the same as without them: https://github.com/white07S/portfolio-core/actions/runs/48095730451).
-// Whole turns, measured with the same toolchain and Valgrind. Every run gives the same counts.
-pub(crate) const TURN_APPLIED: u64 = 27_284; // measured: 25_984
-pub(crate) const TURN_FAILED: u64 = 43_764; // measured: 41_680
-pub(crate) const STATE_COPY: u64 = 17_038; // measured: 16_226
+// Whole turns, measured on the same runner image and Valgrind, equal in three runs:
+// https://github.com/white07S/portfolio-core/actions/runs/48110480406
+pub(crate) const TURN_APPLIED: u64 = 27_265; // measured: 25_966
+pub(crate) const TURN_FAILED: u64 = 43_727; // measured: 41_644
+pub(crate) const STATE_COPY: u64 = 17_042; // measured: 16_230
