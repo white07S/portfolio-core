@@ -39,6 +39,8 @@ class TrackedFilesTests(unittest.TestCase):
     def test_source_files_up_to_the_limit_pass(self):
         self.write("src/lib.rs")
         self.write("data/at-limit.bin", MAX_BYTES)
+        self.write("src/target.rs")
+        self.write("target_weights.rs")
         self.assertEqual(self.check("."), (0, ""))
 
     def test_tracked_build_output_is_named(self):

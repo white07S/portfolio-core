@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_BYTES = 5_000_000
-OUTPUT_COMPONENTS = ("target*", "node_modules")
+OUTPUT_FOLDERS = ("target*", "node_modules")
 OUTPUT_FILES = ("*.o", "*.rlib", "*.rmeta")
 
 
@@ -28,7 +28,7 @@ def tracked(root):
 def problems(files):
     for path, size in files:
         parts = path.split("/")
-        if any(fnmatchcase(part, pattern) for part in parts for pattern in OUTPUT_COMPONENTS) \
+        if any(fnmatchcase(part, pattern) for part in parts[:-1] for pattern in OUTPUT_FOLDERS) \
                 or any(fnmatchcase(parts[-1], pattern) for pattern in OUTPUT_FILES):
             yield f"build output: {path!r}"
         if size is not None and size > MAX_BYTES:

@@ -559,9 +559,10 @@ repository is built and tested with. `session-uds` needs a Unix platform and Tok
 ## Contributing
 
 How to build, test and propose a change is in [`CONTRIBUTING.md`](CONTRIBUTING.md). CI also
-fails, on pull requests and on `main`, when git tracks build output (a path with a component
+fails, on pull requests and on `main`, when git tracks build output (anything inside a folder
 named `target*` or `node_modules`, or an `*.o`, `*.rlib` or `*.rmeta` file) or a file larger
-than 5 MB. It names the paths; run `python3 scripts/check_tracked_files.py` to check locally.
+than 5 MB. It names the paths; run `just tracked-files` to run the check and its tests
+locally.
 
 ## Stability
 
