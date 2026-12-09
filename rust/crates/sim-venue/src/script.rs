@@ -14,6 +14,8 @@ use orders::Command;
 pub enum Match {
     /// The `n`th command the venue takes, counted from 1, whatever it is.
     Command(u64),
+    /// The `n`th place command the venue takes, counted from 1, whatever came between.
+    Place(u64),
     /// The first command for this order, whatever it is.
     Order(ClientOrderId),
 }
@@ -75,10 +77,12 @@ impl Script {
         self.entries.extend(other.entries);
     }
 
-    /// The action for command number `n`, which is then spent.
-    pub(crate) fn take(&mut self, n: u64, command: &Command) -> Option<Action> {
+    /// The action for command number `n`, which is then spent. `place` is the command's number
+    /// among the place commands, if it is one.
+    pub(crate) fn take(&mut self, n: u64, place: Option<u64>, command: &Command) -> Option<Action> {
         let at = self.entries.iter().position(|(when, _)| match when {
             Match::Command(want) => *want == n,
+            Match::Place(want) => place == Some(*want),
             Match::Order(id) => id == command.client_order_id(),
         })?;
         Some(self.entries.remove(at).1)

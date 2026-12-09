@@ -113,6 +113,7 @@ venue.script(script);
 ```
 
 `Match::Command(n)` is the `n`th command the venue takes (from 1, counting every command);
+`Match::Place(n)` is the `n`th place command, whatever came between;
 `Match::Order(id)` is the first command naming that client order id. Each entry fires once; a
 command triggers at most one entry, the earliest in the script. `Action` is `non_exhaustive`.
 

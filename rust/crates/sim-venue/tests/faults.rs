@@ -21,7 +21,7 @@ use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
 use market_data::{Bar, Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity, Size};
-use orders::{CancelOrder, Command, CommandOutcome, OrderEvent, PlaceOrder, Scope};
+use orders::{CancelOrder, Command, CommandOutcome, ModifyOrder, OrderEvent, PlaceOrder, Scope};
 use rust_decimal::Decimal;
 use sim_venue::{Action, Config, FeeSchedule, FeeTiming, Match, Report, Script, SimVenue, Timed};
 /// A schedule that charges nothing, for tests that are not about fees.
@@ -387,4 +387,80 @@ fn cancel_race_fills_the_order_at_its_limit_and_refuses_the_cancel() {
         .on_command(t(1), place(1, Sell, "3", "25.50", continuous(), 3_600))
         .unwrap();
     assert_eq!(quantities(&reply.reports), Vec::<String>::new());
+}
+
+fn requote(n: u32, order: u32, limit: &str) -> Command {
+    Command::Modify(
+        ModifyOrder::new(
+            CommandId::new(format!("cmd-{n}")).unwrap(),
+            id(order),
+            None,
+            Some(px(limit)),
+            continuous(),
+            t(3_600).unix_millis(),
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn a_disconnect_takes_back_reports_already_handed_out_for_later() {
+    let script = Script::new()
+        .on(Match::Command(1), Action::Delay(secs(5)))
+        .on(Match::Command(2), Action::Disconnect(secs(10)));
+    let mut venue = scripted(script);
+    let first = venue
+        .on_command(t(1), place(1, Buy, "1", "25.00", continuous(), 3_600))
+        .unwrap();
+    assert!(first.reports.iter().any(|r| is_ack(&r.report) && r.at == t(6)));
+    venue
+        .on_command(t(1), place(2, Buy, "1", "25.00", continuous(), 3_600))
+        .unwrap();
+    assert!(venue.lost().iter().any(|r| is_ack(&r.report) && r.at == t(6)));
+}
+
+#[test]
+fn unknown_records_that_a_refused_command_did_not_take_effect() {
+    let mut venue = scripted(Script::new().on(Match::Command(1), Action::Unknown { applied: true }));
+    // The deadline has passed, so no order is made.
+    let reply = venue
+        .on_command(t(5), place(1, Buy, "1", "25.00", continuous(), 1))
+        .unwrap();
+    assert_eq!(reply.outcome, CommandOutcome::Unknown);
+    assert_eq!(venue.applied(&CommandId::new("cmd-1").unwrap()), Some(false));
+}
+
+#[test]
+fn a_later_action_keeps_the_fill_fault_armed_earlier() {
+    let script = Script::new()
+        .on(Match::Command(2), Action::Duplicate(secs(5)))
+        .on(Match::Command(3), Action::Delay(secs(1)));
+    let mut venue = scripted(script);
+    venue
+        .on_command(t(1), place(1, Buy, "2", "25.00", continuous(), 3_600))
+        .unwrap();
+    venue.on_command(t(2), requote(2, 1, "25.00")).unwrap();
+    venue.on_command(t(3), requote(3, 1, "25.00")).unwrap();
+    let fills = venue.on_quote(t(4), &quote(None, Some(("25.00", "10")))).unwrap();
+    assert_eq!(executions(&fills).len(), 2);
+}
+
+#[test]
+fn a_place_is_matched_by_its_number_among_places() {
+    let script = Script::new().on(Match::Place(2), Action::Reject(RejectCode::Other));
+    let mut venue = scripted(script);
+    venue
+        .on_command(t(1), place(1, Buy, "1", "25.00", continuous(), 3_600))
+        .unwrap();
+    let between = venue.on_command(t(1), cancel(2, 1)).unwrap();
+    assert_eq!(between.outcome, CommandOutcome::Success);
+    let second = venue
+        .on_command(t(1), place(3, Buy, "1", "25.00", continuous(), 3_600))
+        .unwrap();
+    assert_eq!(
+        second.outcome,
+        CommandOutcome::Refused {
+            code: RejectCode::Other
+        }
+    );
 }

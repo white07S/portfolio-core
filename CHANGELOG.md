@@ -7,7 +7,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 ## [Unreleased]
 
 - `sim-venue`, `venue-contract`: scripted faults. `Script` is a list of `(Match, Action)` entries
-  (`Match::Command(n)`, `Match::Order(id)`) added with `SimVenue::script` or `SimOrders::script`;
+  (`Match::Command(n)`, `Match::Place(n)`, `Match::Order(id)`) added with `SimVenue::script` or `SimOrders::script`;
   the actions are `Reject`, `Unknown { applied }`, `Delay`, `PartialFills`, `Duplicate`,
   `Conflict`, `FeeBeforeFill`, `Disconnect` and `CancelRace`. `venue-contract` gains
   `VenueHarness::inject(Fault)` (default: `Unsupported`), `run_faults` with one check per fault, and

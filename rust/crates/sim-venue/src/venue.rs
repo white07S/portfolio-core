@@ -146,12 +146,15 @@ pub struct SimVenue {
     session: Option<SessionId>,
     script: Script,
     commands: u64,
+    places: u64,
     /// Commands answered `Unknown`, and whether each took effect.
     unknowns: Vec<(CommandId, bool)>,
     /// While the link is down: when it comes back.
     down_until: Option<Timestamp>,
     /// What the link being down kept from being reported.
     lost: Vec<Timed>,
+    /// Reports handed out that are not visible yet; a dropped link takes them back.
+    in_flight: Vec<Timed>,
 }
 
 impl SimVenue {
@@ -165,9 +168,11 @@ impl SimVenue {
             session: None,
             script: Script::new(),
             commands: 0,
+            places: 0,
             unknowns: Vec::new(),
             down_until: None,
             lost: Vec::new(),
+            in_flight: Vec::new(),
         }
     }
 
@@ -199,6 +204,12 @@ impl SimVenue {
             .map(|(_, applied)| *applied)
     }
 
+    /// When the link comes back, while it is down.
+    #[must_use]
+    pub fn down_until(&self) -> Option<Timestamp> {
+        self.down_until
+    }
+
     /// What a dropped link kept from being reported, in the order it happened.
     #[must_use]
     pub fn lost(&self) -> &[Timed] {
@@ -210,7 +221,11 @@ impl SimVenue {
         let mut reports = Vec::new();
         self.expire(now, &mut reports);
         self.commands = self.commands.saturating_add(1);
-        let action = self.script.take(self.commands, &command);
+        let place = matches!(command, Command::Place(_)).then(|| {
+            self.places = self.places.saturating_add(1);
+            self.places
+        });
+        let action = self.script.take(self.commands, place, &command);
         let command_id = *command.command_id();
         let mut caused = Vec::new();
         let outcome = match &action {
@@ -222,7 +237,9 @@ impl SimVenue {
             _ => {
                 let outcome = self.take_command(now, command, action.as_ref(), &mut caused)?;
                 if matches!(action, Some(Action::Unknown { .. })) {
-                    self.unknowns.push((command_id, true));
+                    // Only a taken command took effect; a refused one did not.
+                    self.unknowns
+                        .push((command_id, outcome == CommandOutcome::Success));
                     CommandOutcome::Unknown
                 } else {
                     outcome
@@ -236,7 +253,9 @@ impl SimVenue {
         }
         reports.append(&mut caused);
         if let Some(Action::Disconnect(by)) = action {
-            self.down_until = Some(now.plus(by));
+            let back = now.plus(by);
+            self.down_until = Some(back);
+            self.drop_in_flight(now, back);
             reports = self.deliver(now, reports);
             reports.push(session_report(now, false));
             reports.push(session_report(now.plus(by), true));
@@ -349,27 +368,30 @@ impl SimVenue {
         if let (Some(Action::CancelRace), Command::Cancel(cancel)) = (action, &command) {
             self.race(now, cancel, out)?;
         }
-        let quirks = action.map(|action| {
-            let mut quirks = Quirks::default();
-            quirks.arm(action);
-            quirks
-        });
         match command {
-            Command::Place(place) => self.place(now, place, quirks, out),
+            Command::Place(place) => {
+                let mut quirks = Quirks::default();
+                if let Some(action) = action {
+                    quirks.arm(action);
+                }
+                self.place(now, place, quirks, out)
+            }
             Command::Modify(modify) => {
-                self.arm(&modify.client_order_id, quirks);
+                self.arm(&modify.client_order_id, action);
                 self.modify(now, modify, out)
             }
             Command::Cancel(cancel) => {
-                self.arm(&cancel.client_order_id, quirks);
+                self.arm(&cancel.client_order_id, action);
                 Ok(self.cancel(now, &cancel, out))
             }
         }
     }
 
-    fn arm(&mut self, id: &ClientOrderId, quirks: Option<Quirks>) {
-        if let (Some(quirks), Some(entry)) = (quirks, self.orders.iter_mut().find(|e| e.id == *id)) {
-            entry.quirks = quirks;
+    /// Adds what `action` asks for to the order's armed faults; one it does not ask for is
+    /// left as it was.
+    fn arm(&mut self, id: &ClientOrderId, action: Option<&Action>) {
+        if let (Some(action), Some(entry)) = (action, self.orders.iter_mut().find(|e| e.id == *id)) {
+            entry.quirks.arm(action);
         }
     }
 
@@ -391,12 +413,35 @@ impl SimVenue {
         if self.down_until.is_some_and(|back| now >= back) {
             self.down_until = None;
         }
-        let Some(back) = self.down_until else {
-            return oldest_first(reports);
+        let kept = match self.down_until {
+            None => reports,
+            Some(back) => {
+                let (kept, lost): (Vec<_>, Vec<_>) = reports.into_iter().partition(|timed| timed.at >= back);
+                self.lose(lost);
+                kept
+            }
         };
-        let (kept, lost): (Vec<_>, Vec<_>) = reports.into_iter().partition(|timed| timed.at >= back);
-        self.lost.extend(lost);
+        self.in_flight.retain(|timed| timed.at > now);
+        self.in_flight
+            .extend(kept.iter().filter(|timed| timed.at > now).cloned());
         oldest_first(kept)
+    }
+
+    /// The link drops at `now` and returns at `back`: reports handed out earlier that would
+    /// become visible in between are lost with it.
+    fn drop_in_flight(&mut self, now: Timestamp, back: Timestamp) {
+        self.in_flight.retain(|timed| timed.at > now);
+        let (gone, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.in_flight)
+            .into_iter()
+            .partition(|timed| timed.at < back);
+        self.in_flight = rest;
+        self.lose(gone);
+    }
+
+    /// Keeps what the link being down lost, in the order it would have been seen.
+    fn lose(&mut self, lost: Vec<Timed>) {
+        self.lost.extend(lost);
+        self.lost.sort_by_key(|timed| timed.at);
     }
 
     fn expire(&mut self, now: Timestamp, out: &mut Vec<Timed>) {
@@ -412,7 +457,7 @@ impl SimVenue {
         &mut self,
         now: Timestamp,
         place: PlaceOrder,
-        quirks: Option<Quirks>,
+        quirks: Quirks,
         out: &mut Vec<Timed>,
     ) -> Result<CommandOutcome, SimError> {
         if self.orders.iter().any(|e| e.id == place.client_order_id) {
@@ -441,7 +486,7 @@ impl SimVenue {
             filled: Decimal::ZERO,
             filled_notional: Decimal::ZERO,
             charged: Decimal::ZERO,
-            quirks: quirks.unwrap_or_default(),
+            quirks,
         });
         if let Some(entry) = self.orders.last_mut() {
             fill_from_touch(
