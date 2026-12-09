@@ -21,18 +21,20 @@ mod common;
 use std::time::Duration;
 
 use cache::{Read, Write};
-use common::{acme, at, config, quote};
+use clock::{Clock, SimulatedClock, Timestamp};
+use common::{acme, at, bar, config, quote};
 use data_engine::{
     DataState, Defects, Freshness, Observation, Refusal, admit, check, recover, select_revision,
 };
-use journal::{Codec, Limits, MAX_MESSAGE_BYTES, ManifestId, RecordSeq, StreamId, TurnId};
+use journal::{Codec, CodecError, Limits, MAX_MESSAGE_BYTES, ManifestId, RecordSeq, StreamId, TurnId};
 use market_data::SourceTag;
 use node::{
     Chain, Code, ControlsEmitter, ControlsState, ControlsViews, DataEmitter, DataFact, DataViews, Durable,
     Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, HoldChange, HoldRequest, Input,
-    MarketData, Node, NodeConfig, Output, Partitions, Persist, Reason, ReceivedInput, Recorder, Restriction,
-    RiskEmitter, RiskViews, Scope, StateConfig, StateRefused, StrategyEmitter, StrategyViews, Subscriptions,
-    Tag, TurnError, Verdict, decode_snapshot, decode_turn,
+    LifecycleInput, MarketData, Node, NodeConfig, Output, Partitions, Persist, Reason, ReceivedInput,
+    Recorder, RestoreError, Restriction, RiskEmitter, RiskViews, Scope, Selection, StateConfig, StateRefused,
+    StrategyEmitter, StrategyViews, Subscriptions, Tag, TurnError, Verdict, data_timer, decode_snapshot,
+    decode_turn, received_input,
 };
 
 const STREAM: StreamId = StreamId::new([1; 16]);
@@ -127,7 +129,9 @@ impl Engines<Data> for Composition {
             Event::Input(Input::Market(MarketData::InstrumentRevision { instrument, revision })) => {
                 select_revision(state, received.source, *instrument, *revision, &mut out)
             }
-            Event::Input(Input::Timer(_)) => check(state, received.now, &mut out),
+            Event::Input(Input::Timer(_) | Input::Lifecycle(LifecycleInput::Start)) => {
+                check(state, received.now, &mut out)
+            }
             _ => Ok(()),
         };
         result.unwrap();
@@ -219,6 +223,7 @@ fn node() -> Node<Data> {
     for (tag, engine) in [
         (Tag::MarketInput, Engine::Data),
         (Tag::TimerInput, Engine::Data),
+        (Tag::LifecycleInput, Engine::Data),
         (Tag::DataFact, Engine::Strategy),
     ] {
         subscriptions.subscribe(tag, engine).unwrap();
@@ -410,7 +415,6 @@ fn admission_turns_and_snapshots_do_not_allocate() {
 #[test]
 fn silence_is_noticed_through_the_nodes_timer_and_recovery_clears_a_gap() {
     use data_engine::{StreamKey, StreamKind};
-    use node::{Selection, data_timer};
 
     let mut node = node();
     let mut engines = Composition::default();
@@ -431,7 +435,8 @@ fn silence_is_noticed_through_the_nodes_timer_and_recovery_clears_a_gap() {
         facts
     };
 
-    // The first record arms the engine's timer at its expiry, 1010.
+    // The first record arms the engine's timer. The bar stream has delivered nothing, and its
+    // next expected bar falls due at 102, before the quote expires at 1010.
     let facts_in = play(
         &mut node,
         &mut engines,
@@ -439,7 +444,15 @@ fn silence_is_noticed_through_the_nodes_timer_and_recovery_clears_a_gap() {
     );
     assert!(facts_in.iter().any(|fact| matches!(
         fact,
-        Fact::TimerScheduled(fired) if fired.timer_id == data_timer(0) && fired.scheduled_at == at(1010)
+        Fact::TimerScheduled(fired) if fired.timer_id == data_timer(0) && fired.scheduled_at == at(102)
+    )));
+    let Selection::Timer(fired) = node.select(at(102), false) else {
+        panic!("the data timer is due")
+    };
+    let facts_missed = play(&mut node, &mut engines, at_time(2, 102, Input::Timer(fired)));
+    assert!(facts_missed.iter().any(|fact| matches!(
+        fact,
+        Fact::Data(DataFact::Quality(change)) if change.defects == Defects::MISSING_BAR
     )));
     assert_eq!(node.select(at(1009), false), Selection::Idle);
     let Selection::Timer(fired) = node.select(at(1010), false) else {
@@ -449,7 +462,7 @@ fn silence_is_noticed_through_the_nodes_timer_and_recovery_clears_a_gap() {
 
     // Its firing is a turn like any other: the stale quote is reported and held, and the timer
     // moves to the close of the session.
-    let facts_out = play(&mut node, &mut engines, at_time(2, 1010, Input::Timer(fired)));
+    let facts_out = play(&mut node, &mut engines, at_time(3, 1010, Input::Timer(fired)));
     assert!(facts_out.iter().any(|fact| matches!(
         fact,
         Fact::Data(DataFact::Quality(change)) if change.freshness == Freshness::Stale
@@ -468,7 +481,7 @@ fn silence_is_noticed_through_the_nodes_timer_and_recovery_clears_a_gap() {
         &mut node,
         &mut engines,
         at_time(
-            3,
+            4,
             1020,
             Input::Market(MarketData::Observation(quote(104, 1020, "10", "10.02"))),
         ),
@@ -478,7 +491,7 @@ fn silence_is_noticed_through_the_nodes_timer_and_recovery_clears_a_gap() {
     let facts_out = play(
         &mut node,
         &mut engines,
-        at_time(4, 1030, Input::Market(MarketData::Recovery(baseline))),
+        at_time(5, 1030, Input::Market(MarketData::Recovery(baseline))),
     );
     let key = StreamKey {
         source: SourceTag::new(1),
@@ -492,4 +505,198 @@ fn silence_is_noticed_through_the_nodes_timer_and_recovery_clears_a_gap() {
     )));
     let entry = node.read(|state| *state.get().views().data.get().stream(&key).unwrap().entry);
     assert_eq!((entry.generation, entry.defects), (8, Defects::NONE));
+}
+
+/// An external input and the time and source it arrives with.
+type Arrival = (i64, u16, Input);
+
+/// A start, a gap, a late bar, and then silence across a closed session.
+fn script() -> [Arrival; 5] {
+    let market = |observation| Input::Market(MarketData::Observation(observation));
+    let prices = ["10", "10.01", "10", "10.01"];
+    [
+        (0, 9, Input::Lifecycle(LifecycleInput::Start)),
+        (10, 1, market(quote(101, 10, "10", "10.02"))),
+        (10, 2, market(bar(1, 0, 10, prices))),
+        (20, 1, market(quote(103, 20, "10", "10.02"))),
+        (25, 2, market(bar(2, 10, 20, prices))),
+    ]
+}
+
+/// A node with the journal of the turns it has run.
+struct Run {
+    node: Node<Data>,
+    engines: Composition,
+    recorder: Recorder<Data>,
+    journal: Vec<Vec<u8>>,
+}
+
+impl Run {
+    fn new() -> Self {
+        let node = node();
+        let recorder = Recorder::try_new(&node, STREAM, MANIFEST, SourceTag::new(9)).unwrap();
+        Self {
+            node,
+            engines: Composition::default(),
+            recorder,
+            journal: Vec::new(),
+        }
+    }
+
+    fn turn(&mut self, now: Timestamp, source: u16, input: Input) {
+        let position = self.node.read(|state| state.get().views().kernel.get().position);
+        let received = ReceivedInput {
+            turn: TurnId::new(position.next().unwrap()).unwrap(),
+            now,
+            source: SourceTag::new(source),
+            source_key: None,
+            input,
+        };
+        let candidate = self.node.step(&received, &mut self.engines);
+        assert_eq!(candidate.fault(), None);
+        let record = self.recorder.record(&candidate).unwrap();
+        let mut bytes = vec![0; MAX_MESSAGE_BYTES];
+        let len = codec().encode_turn(&record, &mut bytes).unwrap();
+        bytes.truncate(len);
+        self.journal.push(bytes);
+        self.recorder.recycle(record);
+        candidate.commit();
+    }
+
+    fn deadline(&self) -> Option<Timestamp> {
+        self.node
+            .read(|state| state.get().views().kernel.get().timers.next_deadline())
+    }
+
+    fn fire_due(&mut self, now: Timestamp) {
+        while let Selection::Timer(fired) = self.node.select(now, false) {
+            self.turn(now, 9, Input::Timer(fired));
+        }
+    }
+
+    fn entries(&self) -> Vec<data_engine::Entry> {
+        self.node.read(|state| {
+            let data = state.get().views().data;
+            data.get().streams().map(|stream| *stream.entry).collect()
+        })
+    }
+}
+
+const END: i64 = 200_001;
+
+/// History: the simulated clock jumps to each recorded time and each deadline between them.
+fn history() -> Run {
+    let mut run = Run::new();
+    let mut clock = SimulatedClock::new(at(0));
+    let advance = |run: &mut Run, clock: &mut SimulatedClock, until: Timestamp| {
+        while let Some(deadline) = run.deadline().filter(|deadline| *deadline < until) {
+            clock.advance_to(deadline).unwrap();
+            run.fire_due(clock.now());
+        }
+        clock.advance_to(until).unwrap();
+    };
+    for (now, source, input) in script() {
+        advance(&mut run, &mut clock, at(now));
+        run.turn(clock.now(), source, input);
+    }
+    advance(&mut run, &mut clock, at(END));
+    run
+}
+
+/// Live: the clock passes through every instant, and the node is asked each time what is due.
+fn live() -> Run {
+    let mut run = Run::new();
+    let mut arrivals = script().into_iter().peekable();
+    for instant in 0..END {
+        while let Some((now, source, input)) = arrivals.next_if(|arrival| arrival.0 == instant) {
+            run.turn(at(now), source, input);
+        }
+        run.fire_due(at(instant));
+    }
+    run
+}
+
+/// Step a new node with the journal's inputs and times, and compare every regenerated turn.
+/// Returns the position of the first turn that differs.
+fn replay(journal: &[Vec<u8>]) -> Result<Run, usize> {
+    let mut run = Run::new();
+    let mut clock = SimulatedClock::new(at(0));
+    let mut scratch = vec![0; MAX_MESSAGE_BYTES];
+    for (index, bytes) in journal.iter().enumerate() {
+        let stored = decode_turn::<()>(codec(), bytes, &mut scratch).unwrap();
+        let received = received_input(stored.input()).unwrap();
+        clock.advance_to(received.now).unwrap();
+        let candidate = run.node.step(&received, &mut run.engines);
+        let regenerated = run.recorder.record(&candidate).unwrap();
+        if regenerated != stored {
+            return Err(index);
+        }
+        run.recorder.recycle(regenerated);
+        candidate.commit();
+    }
+    Ok(run)
+}
+
+#[test]
+fn history_live_and_replay_see_identical_traces_at_identical_times() {
+    let history = history();
+    let live = live();
+    assert_eq!(history.journal, live.journal);
+    assert_eq!(history.entries(), live.entries());
+
+    let replayed = replay(&history.journal).unwrap();
+    assert_eq!(replayed.entries(), history.entries());
+
+    // The trace reaches expiry, a missed bar and the closed session, and a replay notices a
+    // verdict that differs from the recorded one.
+    let text: Vec<&str> = history
+        .journal
+        .iter()
+        .map(|bytes| std::str::from_utf8(bytes).unwrap())
+        .collect();
+    for verdict in ["stale", "closed", "current"] {
+        let found = format!("\"freshness\":\"{verdict}\"");
+        assert!(text.iter().any(|turn| turn.contains(&found)), "{verdict}");
+    }
+    let (index, turn) = text
+        .iter()
+        .enumerate()
+        .find(|(_, turn)| turn.contains("\"freshness\":\"stale\""))
+        .unwrap();
+    let mut altered = history.journal.clone();
+    altered[index] = turn
+        .replacen("\"freshness\":\"stale\"", "\"freshness\":\"closed\"", 1)
+        .into_bytes();
+    assert_eq!(replay(&altered).err(), Some(index));
+}
+
+#[test]
+fn a_record_or_snapshot_without_freshness_is_refused_by_the_codec() {
+    let mut run = Run::new();
+    run.turn(
+        at(10),
+        1,
+        Input::Market(MarketData::Observation(quote(101, 10, "10", "10.02"))),
+    );
+    let mut data = run.node.empty_data();
+    let snapshot = run.node.snapshot(STREAM, MANIFEST, &mut data).unwrap();
+    let mut saved = vec![0; 64 * 1024];
+    let len = codec().encode_snapshot(&snapshot, &mut saved).unwrap();
+    let saved = std::str::from_utf8(&saved[..len]).unwrap();
+    let turn = std::str::from_utf8(&run.journal[0]).unwrap();
+
+    let mut scratch = vec![0; MAX_MESSAGE_BYTES];
+    let field = ",\"freshness\":\"current\"";
+    let earlier = turn.replacen(field, "", 1);
+    assert_ne!(earlier, turn);
+    assert!(matches!(
+        decode_turn::<()>(codec(), earlier.as_bytes(), &mut scratch),
+        Err(RestoreError::Codec(CodecError::Json(_)))
+    ));
+    let earlier = saved.replacen(field, "", 1);
+    assert_ne!(earlier, saved);
+    assert!(matches!(
+        decode_snapshot::<node::NodeData<Data>>(codec(), earlier.as_bytes(), &mut scratch),
+        Err(RestoreError::Codec(CodecError::Json(_)))
+    ));
 }

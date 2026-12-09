@@ -262,7 +262,9 @@ A later generation of a stream starts with `MarketData::Recovery`, passed to `da
 it publishes `DataFact::Recovered`. Time moves quality without a record: the data emitter's
 `Output::timer` arms or cancels the engine's one timer, `data_timer(0)`, only when its deadline
 changes. Call `data_engine::check` with `ReceivedInput::now` for every `Input::Timer` the data
-engine receives (subscribe it to `Tag::TimerInput`) and once at start. It publishes
+engine receives (subscribe it to `Tag::TimerInput`), and once at start, for
+`LifecycleInput::Start` (subscribe it to `Tag::LifecycleInput`): until then a stream that never
+delivers arms no timer. It publishes
 `DataFact::Quality` for closure, expiry, a missed bar or an uncovered time, and asks for holds
 with `Code::StaleData`, `Code::CalendarUnavailable` or `Code::IngressGap`. The snapshot keeps
 each stream's last verdict and the armed deadline.

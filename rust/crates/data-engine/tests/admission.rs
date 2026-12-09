@@ -354,7 +354,7 @@ fn an_ingress_counter_stream_supplies_a_reference_like_a_native_one() {
         (
             "bar_close",
             Some(1),
-            bar(1, 5, 10, ["10", "10.01", "10", "10.01"]),
+            bar(1, 0, 10, ["10", "10.01", "10", "10.01"]),
             2,
         ),
     ] {
@@ -365,7 +365,7 @@ fn an_ingress_counter_stream_supplies_a_reference_like_a_native_one() {
         .unwrap();
         let mut state = DataState::try_new(&config_of(settings)).unwrap();
         admitted(&feed(&mut state, bound, 10, observation));
-        // A bar is current once its grace deadline has been reached and the bar has arrived.
+        // An expected bar that has arrived is current.
         assert_eq!(state.reference(&acme(), at(12)), Ok(price("10.01")));
     }
 }

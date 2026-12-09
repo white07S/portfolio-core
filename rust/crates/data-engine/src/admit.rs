@@ -10,7 +10,7 @@ use instruments::Instrument;
 use market_data::SourceTag;
 use money::{Price, Quantity, Size};
 
-use crate::fresh::{bar_missed, evaluate};
+use crate::fresh::{bar_missed, bar_skipped, evaluate};
 use crate::settings::{FreshnessRule, StreamRule};
 use crate::state::UNRESOLVED;
 use crate::{
@@ -89,6 +89,11 @@ pub fn admit<O: Output>(
             if verdict.gap.is_some() {
                 defects = defects.with(Defects::GAP);
             }
+            let skipped = !defects.contains(Defects::MISSING_BAR)
+                && bar_skipped(rule, &state.tables.calendar, entry, observation);
+            if skipped {
+                defects = defects.with(Defects::MISSING_BAR);
+            }
             entry.sequence = observation.sequence;
             entry.latest = Some(*observation);
             let freshness = evaluate(rule, &state.tables.calendar, entry, now);
@@ -104,6 +109,9 @@ pub fn admit<O: Output>(
             })?;
             if verdict.gap.is_some() {
                 out.hold(Some(instrument), Cause::Gap)?;
+            }
+            if skipped {
+                out.hold(Some(instrument), Cause::MissingBar)?;
             }
             if let Some(cause) = freshness_cause(freshness, age_rule) {
                 out.hold(Some(instrument), cause)?;

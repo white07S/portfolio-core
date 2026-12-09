@@ -47,14 +47,20 @@ holiday. Each verdict is a `Freshness`:
 | Stream | `Current` | `Stale` | `Closed` | `Unknown` | `NoData` |
 |---|---|---|---|---|---|
 | quote, trade | session open and age below `max_age` | session open and age at or above `max_age` | the stream's session is closed | the time is outside the calendar's coverage | no observation |
-| bar | the latest expected bar whose grace deadline has been reached has arrived | it has not | never: a closed session keeps the last completed bar | outside the coverage | no bar yet, or no expected bar has fallen due |
+| bar | the latest bar is an expected one, and no expected bar that closes later has reached its grace deadline | otherwise, once an expected bar has fallen due | never: a closed session keeps the last completed bar | outside the coverage | no bar yet, or an unexpected one before any expected bar has fallen due |
 
 Closure alone is neither stale nor a defect, and asks for no hold; at reopening the age is
 computed again. A quote or trade stream gives no reference while closed, a bar stream does.
 `Stale` quotes and trades, `Unknown` and a missed bar each ask for a hold (`Cause::Stale`,
-`Cause::CalendarUnavailable`, `Cause::MissingBar`). A bar that is not there by its close plus
-`bar_grace` is `MISSING_BAR` once the stream has delivered its first bar, even if the bar comes
-later. A bar that arrives at the very time of its deadline counts as present if its input is
+`Cause::CalendarUnavailable`, `Cause::MissingBar`).
+
+An expected bar is the calendar's interval: the same open and close time. A stream owes every
+expected bar of its schedule, also before its first one. A bar that is not there by its close
+plus `bar_grace` is `MISSING_BAR`, even if it comes later; so is one that a later bar overtakes,
+because close times only move forward. A bar the calendar does not expect is admitted but is
+never current. A stream that starts part-way through the calendar's coverage therefore reports a
+miss at its first check; start it with a [recovery](#recovery) once you have a complete baseline.
+A bar that arrives at the very time of its deadline counts as present if its input is
 processed before the timer, as the node's recorded order decides.
 
 Silence is noticed through one timer. `admit`, `recover` and `check` ask for it with

@@ -10,8 +10,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   `timers::Calendar`: a quote or trade is `Stale` once its age reaches `max_age` in an open
   session and `Closed`, with no hold, outside one; a bar stream must deliver each expected bar by
   its close plus `bar_grace`, or it carries the new `MISSING_BAR` defect (a late bar does not
-  erase it) and a hold, and keeps its last completed bar as the reference through a closed
-  session; a time outside the coverage is `Unknown` and holds. `check` re-judges every stream
+  erase it) and a hold, also before its first bar, and keeps its last completed bar as the
+  reference through a closed session; a time outside the coverage is `Unknown` and holds. `check` re-judges every stream
   at a time you pass and keeps the engine's one timer (`Output::timer`, `node::data_timer(0)`)
   at the next change, so silence is noticed; `recover` starts a later generation from a baseline
   and clears `GAP`, `CONFLICT`, `OUT_OF_ORDER` and `MISSING_BAR`. New facts `DataFact::Quality`
@@ -23,8 +23,9 @@ no stable API: a minor version may change any public item, and the entry says ho
   instead of a `Freshness` verdict, and `Freshness` gains `Closed` and `NoData`;
   `DataState::restore` takes the armed deadline; `Output` has three new methods; `Admitted`
   and `Entry` have a `freshness` field and `Defects::ALL` grows. The journal and snapshot forms
-  of `Admitted` and the data partition add `freshness` (and `armed`), so a journal written before
-  must be replayed with the build that wrote it.
+  of `Admitted` and the data partition add `freshness` (and `armed`). They are amended in place,
+  as no release has carried them yet: a record in the earlier form is refused, so a journal
+  written before must be replayed with the build that wrote it.
 
 - `controls-engine`: new crate, the controls partition. `Register::new` validates the control
   register (unique ids, owners, enforcers, the six mandatory controls each once, and passing test

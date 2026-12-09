@@ -1,5 +1,5 @@
-//! The quality lifecycle: calendar-aware age, closed status, expected-bar deadlines, recovery, and
-//! the same inputs through history, live and replay.
+//! The quality lifecycle: calendar-aware age, closed status, expected-bar deadlines and recovery.
+//! History, live and replay are compared through the node, in its tests.
 
 #![allow(
     clippy::unwrap_used,
@@ -52,6 +52,13 @@ fn heal(state: &mut DataState, bound: u16, now: i64, baseline: &Observation) -> 
         &mut sink,
     );
     sink.0
+}
+
+/// Only the quote and trade streams, for tests of age: a configured bar stream owes its bars.
+fn age_state() -> DataState {
+    let mut settings = settings();
+    settings.streams.truncate(2);
+    DataState::try_new(&config_of(settings)).unwrap()
 }
 
 fn key(source: u16, kind: StreamKind) -> StreamKey {
@@ -119,7 +126,7 @@ fn a_quote_is_stale_at_exactly_max_age_in_an_open_session() {
 
 #[test]
 fn closure_is_not_staleness_and_reopening_recomputes_the_age() {
-    let mut state = state();
+    let mut state = age_state();
     // Fresh near the close.
     let outputs = feed(&mut state, 1, 99_500, &quote(101, 99_500, "10", "10.02"));
     assert_eq!(freshness(&outputs), Freshness::Current);
@@ -149,7 +156,7 @@ fn closure_is_not_staleness_and_reopening_recomputes_the_age() {
     assert!(reopened.contains(&Out::Hold(Some(acme()), Cause::Stale)));
 
     // A record admitted while closed is `Closed`, however old its event.
-    let mut other = DataState::try_new(&config()).unwrap();
+    let mut other = age_state();
     let outputs = feed(&mut other, 1, 150_000, &quote(101, 100, "10", "10.02"));
     assert_eq!(freshness(&outputs), Freshness::Closed);
     assert!(!outputs.iter().any(|out| matches!(out, Out::Hold(..))));
@@ -157,7 +164,7 @@ fn closure_is_not_staleness_and_reopening_recomputes_the_age() {
 
 #[test]
 fn silence_past_expiry_is_noticed_by_the_timer_once() {
-    let mut state = state();
+    let mut state = age_state();
     let outputs = feed(&mut state, 1, 10, &quote(101, 10, "10", "10.02"));
     // The next change is the expiry; the engine asks for exactly that timer.
     assert_eq!(timer(&outputs), Some(Some(at(1010))));
@@ -180,7 +187,7 @@ fn silence_past_expiry_is_noticed_by_the_timer_once() {
 }
 
 fn state_with_quote() -> DataState {
-    let mut state = state();
+    let mut state = age_state();
     feed(&mut state, 1, 10, &quote(101, 10, "10", "10.02"));
     state
 }
@@ -204,17 +211,17 @@ fn expected_bars_have_a_grace_deadline() {
     let mut state = state();
     let first = bar(1, 0, 10, ["10", "10.01", "10", "10.01"]);
     let outputs = feed(&mut state, 2, 10, &first);
-    // Not yet due: the first expected close plus grace is 12.
-    assert_eq!(freshness(&outputs), Freshness::NoData);
+    // A completed expected bar is the reference at once, within its grace window.
+    assert_eq!(freshness(&outputs), Freshness::Current);
     assert_eq!(timer(&outputs), Some(Some(at(12))));
     assert_eq!(
         state.reference_stream(&acme()).map(|s| s.key),
         Some(quote_stream())
     );
 
-    // Equal to the deadline, the bar is present.
+    // Equal to the deadline, the bar is present: only the timer moves.
     let fired = tick(&mut state, 12);
-    assert_eq!(freshness(&fired), Freshness::Current);
+    assert_eq!(without_timers(fired.clone()), []);
     assert_eq!(state.freshness(&bar_stream(), at(12)), Some(Freshness::Current));
     assert_eq!(timer(&fired), Some(Some(at(22))));
 
@@ -239,6 +246,69 @@ fn expected_bars_have_a_grace_deadline() {
         state.stream(&bar_stream()).unwrap().entry.defects,
         Defects::MISSING_BAR
     );
+}
+
+fn bar_entry(state: &DataState) -> data_engine::Entry {
+    *state.stream(&bar_stream()).unwrap().entry
+}
+
+const PRICES: [&str; 4] = ["10", "10.01", "10", "10.01"];
+
+#[test]
+fn a_stream_that_never_starts_misses_its_first_expected_bar() {
+    let mut state = state();
+    assert_eq!(timer(&tick(&mut state, 0)), Some(Some(at(12))));
+    assert_eq!(without_timers(tick(&mut state, 11)), []);
+
+    let missed = tick(&mut state, 12);
+    assert!(missed.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+    assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
+    assert_eq!(bar_entry(&state).freshness, Freshness::NoData);
+
+    // A later bar does not hide the miss.
+    feed(&mut state, 2, 20, &bar(1, 10, 20, PRICES));
+    assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
+}
+
+#[test]
+fn a_bar_that_skips_an_expected_one_records_the_miss() {
+    // The first record, and one after a delivered bar, with no check in between.
+    for earlier in [false, true] {
+        let mut state = state();
+        let mut sequence = 1;
+        if earlier {
+            feed(&mut state, 2, 10, &bar(sequence, 0, 10, PRICES));
+            sequence += 1;
+        }
+        let (open, close) = if earlier { (20, 30) } else { (10, 20) };
+        let outputs = feed(&mut state, 2, close, &bar(sequence, open, close, PRICES));
+        assert!(outputs.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+        assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
+    }
+}
+
+#[test]
+fn a_bar_off_the_calendar_does_not_stand_in_for_an_expected_one() {
+    // It closes after the expected bar `[0, 10]`, which can then no longer arrive.
+    let mut state = state();
+    let outputs = feed(&mut state, 2, 11, &bar(1, 1, 11, PRICES));
+    assert!(outputs.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+    tick(&mut state, 12);
+    assert_eq!(bar_entry(&state).freshness, Freshness::Stale);
+
+    // The same close with another open time is not the expected bar either.
+    let mut other = DataState::try_new(&config()).unwrap();
+    feed(&mut other, 2, 10, &bar(1, 1, 10, PRICES));
+    assert_eq!(bar_entry(&other).defects, Defects::MISSING_BAR);
+    assert_ne!(bar_entry(&other).freshness, Freshness::Current);
+
+    // One closing before the expected bar leaves it owed, and is never current.
+    let mut early = DataState::try_new(&config()).unwrap();
+    feed(&mut early, 2, 9, &bar(1, 1, 9, PRICES));
+    assert_eq!(bar_entry(&early).freshness, Freshness::NoData);
+    assert_eq!(bar_entry(&early).defects, Defects::NONE);
+    let missed = tick(&mut early, 12);
+    assert!(missed.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
 }
 
 #[test]
@@ -393,59 +463,6 @@ fn recovery_clears_a_missed_bar_and_checks_the_baseline_like_any_record() {
         Out::Recovered(recovered) if recovered.cleared == Defects::MISSING_BAR
     )));
     assert_eq!(state.stream(&bar_stream()).unwrap().entry.defects, Defects::NONE);
-}
-
-#[test]
-fn history_live_and_replay_see_identical_traces_at_identical_times() {
-    // One script of inputs and timer checks at fixed times.
-    enum Step {
-        Record(u16, i64, Observation),
-        Check(i64),
-    }
-    let script = [
-        Step::Record(1, 10, quote(101, 10, "10", "10.02")),
-        Step::Record(2, 10, bar(1, 0, 10, ["10", "10.01", "10", "10.01"])),
-        Step::Check(12),
-        Step::Record(1, 20, quote(103, 20, "10", "10.02")),
-        Step::Check(1020),
-        Step::Check(22),
-        Step::Record(2, 25, bar(2, 10, 20, ["10", "10.01", "10", "10.01"])),
-        Step::Check(150_000),
-        Step::Check(200_000),
-        Step::Check(450_000),
-    ];
-    let mut sorted: Vec<&Step> = script.iter().collect();
-    // Times only move forward in a run; the script lists them in order but the checks above
-    // include a deliberately later one, so order by time.
-    sorted.sort_by_key(|step| match step {
-        Step::Record(_, now, _) | Step::Check(now) => *now,
-    });
-    let run = |snapshot_after: Option<usize>| {
-        let mut state = state();
-        let mut trace = Vec::new();
-        for (index, step) in sorted.iter().enumerate() {
-            match step {
-                Step::Record(bound, now, observation) => {
-                    trace.extend(feed(&mut state, *bound, *now, observation))
-                }
-                Step::Check(now) => trace.extend(tick(&mut state, *now)),
-            }
-            if snapshot_after == Some(index) {
-                // A restored copy continues exactly as the original would.
-                let mut copy = DataState::try_new(&config()).unwrap();
-                copy.copy_from(&state);
-                state = copy;
-            }
-        }
-        let entries: Vec<_> = state.streams().map(|stream| *stream.entry).collect();
-        (trace, entries, state.armed())
-    };
-    let history = run(None);
-    let live = run(None);
-    let replay = run(Some(3));
-    assert_eq!(history, live);
-    assert_eq!(history, replay);
-    assert!(history.0.iter().any(|out| matches!(out, Out::Quality(_))));
 }
 
 #[test]
