@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use ids::{ClientOrderId, CommandId, ExecutionId, ExecutionPhase};
+use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InstrumentId, VenueId};
 
 /// The sequence numbers at the moment of a session change: the last number sent and the last
 /// number received on the connection, `0` while none has been. (The `session` crate numbers
@@ -91,12 +91,16 @@ pub enum OrderSide {
 // values and writes it without trailing zeros; these records retain the received text.
 
 /// `order.place`: a command to place an order. `limit_price` is `null` for a market order.
+/// `venue`, `account` and `instrument` say what the order is for.
 /// `session` and `occurrence` name the one session occurrence whose `phase` the order is for.
 /// `deadline_ms` (Unix epoch, UTC) is when the command stops being worth sending.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderPlace {
     pub command_id: CommandId,
     pub client_order_id: ClientOrderId,
+    pub venue: VenueId,
+    pub account: AccountId,
+    pub instrument: InstrumentId,
     pub side: OrderSide,
     pub quantity: String,
     pub limit_price: Option<String>,

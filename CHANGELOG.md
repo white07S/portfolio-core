@@ -12,9 +12,50 @@ no stable API: a minor version may change any public item, and the entry says ho
   `NotSent`, success, refused or unknown. With the `test-support` feature it has an in-process
   fake connector. Adds the `orders_client.*` settings (README configuration reference).
   `connector-wire`: adds the order interface (`orders` module: `CommandRequest`,
-  `CommandAccepted`, `CommandError`, `AccessReport`) and now depends on `contracts`. `node`: adds
+  `CommandAccepted`, `CommandError`, `AccessReport`; a place carries the venue, account and
+  instrument of its command) and now depends on `contracts`. `node`: adds
   `Code::VenueUnreachable` (`venue_unreachable`). **Migration:** an exhaustive match on `Code`
   needs an arm; a journal holding the new code is not readable by an earlier version.
+
+- `orders`, `contracts`: a place command and its order carry the venue, account and instrument
+  they are for. `PlaceOrder` has `scope` and `instrument`, `Order` exposes `scope()` and
+  `instrument()`, and a fill for another venue, account or instrument is refused
+  (`InvalidReason::OtherScope`, `OtherInstrument`) without changing the order, book or ledger.
+  `contracts` re-exports `VenueId`, `AccountId` and `InstrumentId`. `sim-venue` refuses a place
+  that is not for its own scope (`NotPermitted`) or instrument (`UnknownInstrument`), and
+  `venue-contract` checks that every venue refuses such a place (`foreign_place_is_refused`, part
+  of `run_all`). **Migration:** `PlaceOrder::new` takes the scope and the instrument after the
+  client order id, and a match on `InvalidReason` needs the two new arms. `order.place` requires
+  `venue`, `account` and `instrument`. Its version 2 is amended in place, as no release has
+  carried it: a record in the earlier form is refused, never read with a default, so upgrade
+  publishers and readers together, with no earlier place still waiting to be read.
+
+- Repository: build output (`target*/`, `node_modules/`, object and Rust library files) is
+  ignored at any level, and CI fails when git tracks it or a file larger than 5 MB.
+
+- `data-engine`, `node`: the data quality lifecycle. Each stream is judged against a
+  `timers::Calendar`: a quote or trade is `Stale` once its age reaches `max_age` in an open
+  session and `Closed`, with no hold, outside one; a bar stream must deliver each expected bar by
+  its close plus `bar_grace`, or it carries the new `MISSING_BAR` defect (a late bar does not
+  erase it) and a hold, also before its first bar, and keeps its last completed bar as the
+  reference through a closed session; a bar that is not one of the calendar's expected bars is
+  refused as `UnexpectedBar`; a time outside the coverage is `Unknown` and holds. `check`
+  re-judges every stream at a time you pass and keeps the engine's one timer (`Output::timer`, `node::data_timer(0)`)
+  at the next change, so silence is noticed; `recover` starts a later generation from a baseline
+  and clears `GAP`, `CONFLICT`, `OUT_OF_ORDER` and `MISSING_BAR`. New facts `DataFact::Quality`
+  and `DataFact::Recovered`, input `MarketData::Recovery`, refusals `StaleGeneration` and
+  `UnexpectedBar`, causes `Stale`, `CalendarUnavailable` and `MissingBar` (mapped to `StaleData`, `CalendarUnavailable`
+  and `IngressGap`). New `data.streams[].venue`, `max_age`, `bar_schedule` and `bar_grace`
+  settings. **Migration:** `DataConfig` has a `calendar` field; every stream needs `venue` and
+  `max_age` (quotes, trades) or `bar_schedule` (bars); `DataState::reference` takes the time
+  instead of a `Freshness` verdict, and `Freshness` gains `Closed` and `NoData`;
+  `DataState::restore` takes the armed deadline; `Output` has three new methods; `Admitted`
+  and `Entry` have a `freshness` field, `Entry` has `overtaken`, and `Defects::ALL` grows. The journal and
+  snapshot forms of `Admitted` and the data partition add `freshness` (and `armed` and
+  `overtaken`). They are amended in place,
+  as no release has carried them yet: a record in the earlier form is refused, so a journal
+  written before must be replayed with the build that wrote it.
+
 - `controls-engine`: new crate, the controls partition. `Register::new` validates the control
   register (unique ids, owners, enforcers, the six mandatory controls each once, and passing test
   evidence for the configured version of every required control). `ControlsState` keeps holds
@@ -27,6 +68,15 @@ no stable API: a minor version may change any public item, and the entry says ho
   `risk_engine::PassedOrder` against the holds. Adds the `controls.*` settings (README
   configuration reference). `ids`: adds `PrincipalTag`, which `node` re-exports unchanged.
   `risk-engine`: exports `scope_of`. **Migration:** none.
+- `sim-venue`, `venue-contract`: scripted faults. `Script` is a list of `(Match, Action)` entries
+  (`Match::Command(n)`, `Match::Place(n)`, `Match::Order(id)`) added with `SimVenue::script` or `SimOrders::script`;
+  the actions are `Reject`, `Unknown { applied }`, `Delay`, `PartialFills`, `Duplicate`,
+  `Conflict`, `FeeBeforeFill`, `Disconnect` and `CancelRace`. `venue-contract` gains
+  `VenueHarness::inject(Fault)` (default: `Unsupported`), `run_faults` with one check per fault, and
+  skipped checks are named in `Faults::skipped`. **Migration:** `sim_venue::Report` has a new
+  variant `Session`, and `venue_contract::Fact` (now `non_exhaustive`) has `Fee` and `Session`;
+  an exhaustive match on either needs arms. A harness that does not override `inject` needs no
+  change.
 - `connector-wire`: new crate, the serde types of a broker connector's two HTTP interfaces under
   the `v1` path: execution (positions, account, open orders, executions, order lookup, errors)
   and data (daily bars, contract details, trading hours, errors). Amounts, prices and quantities
@@ -34,6 +84,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   fields, and golden fixtures of made-up data pin the wire form. It does no I/O and is listed
   as an adapter in the dependency policy. Adds the workspace dependency `jiff` (time stamps and
   dates) and the `serde-str` feature of `rust_decimal` for this crate only. **Migration:** none.
+- CI and `just database-tests` also run the ignored database tests of `projections-postgres`,
+  against the same PostgreSQL as the journal and outbox tests. No migration needed.
 - `sim-venue`: a fee schedule, required by `Config::new(scope, instrument, spec, participation,
   fees)`. An order owes an amount per unit filled plus a rate of the notional filled, at least a
   minimum per order; each execution is charged what that grows by, reported as

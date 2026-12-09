@@ -31,7 +31,7 @@ The node is being built. What you can use today are its first building blocks:
   processes on one machine;
 - `ids`: fixed-size identifiers, one type per kind, that never allocate;
 - `data-engine`: market-data admission: validators in a fixed order, a bounded cache of the latest
-  observations and eligible reference prices ([API and rules](rust/crates/data-engine/README.md));
+  observations, calendar-aware freshness, recovery and eligible reference prices ([API and rules](rust/crates/data-engine/README.md));
 - `strategy-engine`: restricted strategy callbacks: a bounded state per registered strategy, owned
   timers and a coded emitter that refuses what a strategy may not ask for
   ([API and rules](rust/crates/strategy-engine/README.md));
@@ -159,7 +159,7 @@ job against service containers. To run them locally, with Docker and [`just`](ht
 just database-tests
 ```
 
-It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox
+It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox -p projections-postgres
 --locked -- --ignored --test-threads=1` against them and stops them.
 
 ## How it works
@@ -329,7 +329,8 @@ increments and tier edges must fit the price/quantity range with at most nine de
 (trailing zeros do not count).
 
 **data-engine** takes `DataConfig`: the `data` settings below, read with serde (unknown keys are
-refused), and the instrument definitions of each revision
+refused), the instrument definitions of each revision and the resolved `timers::Calendar` whose
+sessions, listings and expected bars judge each stream's age
 ([rules](rust/crates/data-engine/README.md)). A script compares this table with the settings'
 schema in CI.
 
@@ -374,6 +375,10 @@ implementations; the settings only register them.
 | `data.streams[].generation` | integer | initial stream generation | required | `1` |
 | `data.streams[].baseline_sequence` | integer | sequence number already seen; the next record is one above | required | `0` |
 | `data.streams[].max_clock_skew` | integer | nanoseconds an event time may be ahead of its receive time, flagged | `0` | `1000000` |
+| `data.streams[].venue` | string | venue whose session calendar governs a quote or trade stream, with the instrument's listing; refused for bars; required for quotes and trades | none | `XNAS` |
+| `data.streams[].max_age` | integer | nanoseconds: a quote or trade this old or older in an open session is stale (positive); refused for bars; required for quotes and trades | none | `1000000000` |
+| `data.streams[].bar_schedule` | integer | id of the calendar's expected-bar schedule of a bar stream; refused for quotes and trades; required for bars | none | `1` |
+| `data.streams[].bar_grace` | integer | nanoseconds after an expected bar's close by which it must have arrived; bars only | `0` | `2000000000` |
 | `data.streams[].bounds` | object | inclusive limits of an acceptable record | required | see below |
 | `data.streams[].bounds.min_price` | string | lowest price, exact decimal | required | `1` |
 | `data.streams[].bounds.max_price` | string | highest price, exact decimal | required | `1000` |
@@ -497,6 +502,7 @@ An example of the whole `data` section:
   "streams": [
     {"source": 1, "instrument": "ACME", "revision": 1, "kind": "quote",
      "continuity": "native", "generation": 1, "baseline_sequence": 0,
+     "venue": "XNAS", "max_age": 1000000000,
      "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}}
   ],
   "references": [{"instrument": "ACME", "source": 1, "field": "midpoint"}]
@@ -564,6 +570,14 @@ These are libraries: there is nothing to deploy. A program depends on them at a 
 by release tag or by `rev` as in the quick start, and commits its `Cargo.lock`. The minimum supported
 Rust version is 1.97 (edition 2024); `rust/rust-toolchain.toml` pins the toolchain this
 repository is built and tested with. `session-uds` needs a Unix platform and Tokio.
+
+## Contributing
+
+How to build, test and propose a change is in [`CONTRIBUTING.md`](CONTRIBUTING.md). CI also
+fails, on pull requests and on `main`, when git tracks build output (anything inside a folder
+named `target*` or `node_modules`, or an `*.o`, `*.rlib` or `*.rmeta` file) or a file larger
+than 5 MB. It names the paths; run `just tracked-files` to run the check and its tests
+locally.
 
 ## Stability
 

@@ -3,7 +3,7 @@
 use std::fmt::Debug;
 
 use clock::Timestamp;
-use data_engine::{Admitted, Observation, Rejection};
+use data_engine::{Admitted, Observation, QualityChange, Recovered, Rejection};
 use ids::{ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
 use journal::{RecordSeq, SourceKey, TurnId};
 use market_data::{Bar, Quote, SourceTag, Trade};
@@ -65,6 +65,8 @@ pub use ids::PrincipalTag;
 pub enum MarketData {
     /// A record for the data engine: a value with its revision and stream metadata.
     Observation(Observation),
+    /// A complete baseline that starts a later generation of its stream.
+    Recovery(Observation),
     Bar(Bar),
     Quote(Quote),
     Trade(Trade),
@@ -275,6 +277,10 @@ pub enum DataFact {
     Admitted(Admitted),
     /// A record or revision selection the data engine refused.
     Refused(Rejection),
+    /// A stream's quality changed with time: closure, expiry, a missed bar or the calendar.
+    Quality(QualityChange),
+    /// A stream started a later generation and cleared its defects.
+    Recovered(Recovered),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

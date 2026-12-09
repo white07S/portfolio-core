@@ -18,7 +18,7 @@ use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use money::{Currency, Price, Quantity};
 use orders::{Command, CommandOutcome, Execution, Fill, OrderEvent, Scope};
 use rust_decimal::Decimal;
-use venue_contract::{Behaviour, DuplicateSend, Fact, Setup, VenueHarness, run_all};
+use venue_contract::{Behaviour, DuplicateSend, Fact, Setup, VenueHarness, run_all, run_faults};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flaw {
@@ -39,6 +39,8 @@ enum Flaw {
     ConfirmsWrongCommand,
     /// A place below the lot is refused, yet the order is kept working.
     KeepsRefusedPlace,
+    /// A place for another venue, account or instrument is taken as the fake's own.
+    TakesForeignPlace,
 }
 
 struct Order {
@@ -175,6 +177,12 @@ impl VenueHarness for Fake {
                         code: RejectCode::Other,
                     };
                 }
+                let foreign = place.scope != self.setup.scope || place.instrument != self.setup.instrument;
+                if foreign && self.flaw != Flaw::TakesForeignPlace {
+                    return CommandOutcome::Refused {
+                        code: RejectCode::NotPermitted,
+                    };
+                }
                 if place.quantity < self.setup.lot || place.phase != self.setup.phase {
                     if self.flaw == Flaw::KeepsRefusedPlace {
                         self.place(place);
@@ -277,6 +285,7 @@ flawed_harness! {
     6 => Flaw::RepeatsExecution,
     7 => Flaw::ConfirmsWrongCommand,
     8 => Flaw::KeepsRefusedPlace,
+    9 => Flaw::TakesForeignPlace,
 }
 
 fn failed_checks<H: VenueHarness>() -> Vec<&'static str> {
@@ -336,6 +345,11 @@ fn a_refused_place_left_working_fails_the_refusal_check() {
     assert!(failed.contains(&"refusal_is_definitive"), "{failed:?}");
 }
 
+#[test]
+fn a_venue_that_takes_a_foreign_place_fails_that_check_only() {
+    assert_eq!(failed_checks::<Flawed<9>>(), ["foreign_place_is_refused"]);
+}
+
 /// With the smallest lot the setup accepts, half a lot may not be writable; the refusal check
 /// must still exercise a place refusal, through the foreign-session place.
 #[test]
@@ -348,4 +362,12 @@ fn the_refusal_check_exercises_a_place_refusal_with_the_smallest_lot() {
         .map(|v| v.check)
         .collect();
     assert!(failed.contains(&"refusal_is_definitive"), "{failed:?}");
+}
+
+#[test]
+fn a_venue_that_cannot_be_scripted_skips_every_fault_check_and_names_them() {
+    let faults = run_faults::<Fake>(&setup_with_lot(Decimal::ONE));
+    assert_eq!(faults.violations, []);
+    assert_eq!(faults.skipped.len(), 9, "{:?}", faults.skipped);
+    assert!(faults.skipped.contains(&"scripted_cancel_race"));
 }

@@ -35,7 +35,9 @@ pub use message::{
     OperatorInput, OrderChange, Output, OutputEnvelope, PortfolioChange, PrincipalTag, Reason, ReceivedInput,
     ReconciliationResult, ReconciliationRow, Restriction, Severity, TimerRequest, TradingState, VenueFact,
 };
-pub use schedule::{DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, strategy_timer};
+pub use schedule::{
+    DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, data_timer, strategy_timer,
+};
 pub use state::{
     ControlsState, ControlsViews, DataViews, ExecutionViews, Kernel, NodeState, Partitions, PortfolioViews,
     RiskViews, StateConfig, StateError, StrategyViews, Views,

@@ -318,6 +318,8 @@ pub fn risk() -> Risk {
     let place = PlaceOrder::new(
         CommandId::new("place-1").unwrap(),
         order,
+        account(),
+        instrument("ACME"),
         OrderSide::Buy,
         qty("100"),
         None,

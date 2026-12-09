@@ -7,46 +7,14 @@
 
 mod common;
 
-use std::convert::Infallible;
-
 use cache::{State, Write};
 use common::*;
 use data_engine::{
-    Admitted, Cause, DataState, Defects, Freshness, MissingRange, Observation, Output, Refusal, Rejection,
+    Admitted, Cause, DataState, Defects, Freshness, MissingRange, Observation, Refusal, Rejection,
     SettingsError, StreamKey, StreamKind, Unusable, Value, admit, select_revision,
 };
 use ids::InstrumentId;
 use market_data::{Quote, SourceTag};
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Out {
-    Admitted(Admitted),
-    Revision(u32),
-    Refused(Rejection),
-    Hold(Option<InstrumentId>, Cause),
-}
-
-struct Sink(Vec<Out>);
-
-impl Output for Sink {
-    type Error = Infallible;
-    fn admitted(&mut self, admitted: Admitted) -> Result<(), Infallible> {
-        self.0.push(Out::Admitted(admitted));
-        Ok(())
-    }
-    fn revision_selected(&mut self, _: InstrumentId, revision: u32) -> Result<(), Infallible> {
-        self.0.push(Out::Revision(revision));
-        Ok(())
-    }
-    fn refused(&mut self, rejection: Rejection) -> Result<(), Infallible> {
-        self.0.push(Out::Refused(rejection));
-        Ok(())
-    }
-    fn hold(&mut self, instrument: Option<InstrumentId>, cause: Cause) -> Result<(), Infallible> {
-        self.0.push(Out::Hold(instrument, cause));
-        Ok(())
-    }
-}
 
 fn state() -> DataState {
     DataState::try_new(&config()).unwrap()
@@ -61,6 +29,8 @@ fn feed(state: &mut DataState, bound: u16, now: i64, observation: Observation) -
         &observation,
         &mut sink,
     );
+    // The timer asks are tested with the quality lifecycle.
+    sink.0.retain(|out| !matches!(out, Out::Timer(_)));
     sink.0
 }
 
@@ -180,7 +150,7 @@ fn shape_grid_and_bounds_are_refused_without_a_hold() {
         let outputs = feed(&mut state(), 2, 10, bar(1, open_time, 10, prices));
         assert_eq!(refusal(&outputs), (Refusal::InvalidShape, false));
     }
-    admitted(&feed(&mut state(), 2, 10, bar(1, 5, 10, ["10", "11", "9", "11"])));
+    admitted(&feed(&mut state(), 2, 10, bar(1, 0, 10, ["10", "11", "9", "11"])));
 }
 
 #[test]
@@ -212,7 +182,7 @@ fn a_duplicate_changes_nothing_and_a_conflict_stays() {
     let next = admitted(&feed(&mut state, 1, 40, quote(102, 40, "10", "10.02")));
     assert_eq!(next.defects, Defects::CONFLICT);
     assert_eq!(
-        state.reference(&acme(), Freshness::Current),
+        state.reference(&acme(), at(10)),
         Err(Unusable::Defective(Defects::CONFLICT))
     );
 }
@@ -246,7 +216,7 @@ fn a_gap_is_accepted_flagged_and_not_cleared_by_a_good_record() {
         })
     );
     assert_eq!(
-        state.reference(&acme(), Freshness::Current),
+        state.reference(&acme(), at(10)),
         Err(Unusable::Defective(Defects::GAP))
     );
 }
@@ -286,9 +256,9 @@ fn event_time_may_repeat_for_trades_but_never_go_back() {
     );
 
     let prices = ["10", "10", "10", "10"];
-    admitted(&feed(&mut state, 2, 10, bar(1, 5, 10, prices)));
+    admitted(&feed(&mut state, 2, 10, bar(1, 0, 10, prices)));
     assert_eq!(
-        refusal(&feed(&mut state, 2, 11, bar(2, 5, 10, prices))),
+        refusal(&feed(&mut state, 2, 11, bar(2, 0, 10, prices))),
         (Refusal::BarRevisionUnsupported, false)
     );
 }
@@ -319,7 +289,7 @@ fn time_bounds_are_exact() {
         Defects::CLOCK_SKEW
     );
     assert_eq!(
-        skewed.reference(&acme(), Freshness::Current),
+        skewed.reference(&acme(), at(10)),
         Err(Unusable::Defective(Defects::CLOCK_SKEW))
     );
     // The flag belongs to the observation, so the next one replaces it.
@@ -342,15 +312,17 @@ fn time_bounds_are_exact() {
 #[test]
 fn the_reference_is_an_exact_midpoint_off_the_grid_and_only_when_eligible() {
     let mut state = state();
-    assert_eq!(
-        state.reference(&acme(), Freshness::Current),
-        Err(Unusable::NoObservation)
-    );
+    assert_eq!(state.reference(&acme(), at(10)), Err(Unusable::NoObservation));
     admitted(&feed(&mut state, 1, 10, quote(101, 10, "10", "10.01")));
-    assert_eq!(state.reference(&acme(), Freshness::Current), Ok(price("10.005")));
-    for freshness in [Freshness::Stale, Freshness::Unknown] {
+    assert_eq!(state.reference(&acme(), at(10)), Ok(price("10.005")));
+    // Age reaches `max_age`; the session is closed; the calendar does not cover the time.
+    for (now, freshness) in [
+        (1010, Freshness::Stale),
+        (150_000, Freshness::Closed),
+        (500_000, Freshness::Unknown),
+    ] {
         assert_eq!(
-            state.reference(&acme(), freshness),
+            state.reference(&acme(), at(now)),
             Err(Unusable::NotFresh(freshness))
         );
     }
@@ -364,19 +336,13 @@ fn the_reference_is_an_exact_midpoint_off_the_grid_and_only_when_eligible() {
         admitted(&feed(&mut state, 1, 20, one_sided)).defects,
         Defects::ONE_SIDED
     );
-    assert_eq!(
-        state.reference(&acme(), Freshness::Current),
-        Err(Unusable::OneSided)
-    );
+    assert_eq!(state.reference(&acme(), at(10)), Err(Unusable::OneSided));
 
     admitted(&feed(&mut state, 1, 30, quote(103, 30, "10", "10.02")));
     assert_eq!(select(&mut state, 1, "ACME", 2), [Out::Revision(2)]);
+    assert_eq!(state.reference(&acme(), at(10)), Err(Unusable::OldRevision));
     assert_eq!(
-        state.reference(&acme(), Freshness::Current),
-        Err(Unusable::OldRevision)
-    );
-    assert_eq!(
-        state.reference(&InstrumentId::new("OTHER").unwrap(), Freshness::Current),
+        state.reference(&InstrumentId::new("OTHER").unwrap(), at(10)),
         Err(Unusable::NotConfigured)
     );
 }
@@ -388,7 +354,7 @@ fn an_ingress_counter_stream_supplies_a_reference_like_a_native_one() {
         (
             "bar_close",
             Some(1),
-            bar(1, 5, 10, ["10", "10.01", "10", "10.01"]),
+            bar(1, 0, 10, ["10", "10.01", "10", "10.01"]),
             2,
         ),
     ] {
@@ -399,7 +365,8 @@ fn an_ingress_counter_stream_supplies_a_reference_like_a_native_one() {
         .unwrap();
         let mut state = DataState::try_new(&config_of(settings)).unwrap();
         admitted(&feed(&mut state, bound, 10, observation));
-        assert_eq!(state.reference(&acme(), Freshness::Current), Ok(price("10.01")));
+        // An expected bar that has arrived is current.
+        assert_eq!(state.reference(&acme(), at(12)), Ok(price("10.01")));
     }
 }
 
@@ -486,7 +453,7 @@ fn copying_and_admitting_do_not_allocate_with_every_stream_filled() {
     let prices = ["10", "10", "10", "10"];
     admitted(&feed(&mut source, 1, 10, quote(105, 10, "10", "10.02")));
     admitted(&feed(&mut source, 1, 10, trade(1, 10, "10")));
-    admitted(&feed(&mut source, 2, 10, bar(1, 5, 10, prices)));
+    admitted(&feed(&mut source, 2, 10, bar(1, 0, 10, prices)));
     select(&mut source, 1, "ACME", 2);
     let mut target = state();
     let mut sink = Sink(Vec::with_capacity(8));
@@ -502,7 +469,7 @@ fn copying_and_admitting_do_not_allocate_with_every_stream_filled() {
             &mut sink,
         );
         target.copy_from(&source);
-        let _ = target.reference(&acme(), Freshness::Current);
+        let _ = target.reference(&acme(), at(10));
     });
     assert_eq!(info.count_total, 0);
     assert_eq!(target.revision(&acme()), source.revision(&acme()));
@@ -517,5 +484,5 @@ fn sizes_are_pinned() {
     assert_eq!(size_of::<Observation>(), 128);
     assert_eq!(size_of::<Admitted>(), 160);
     assert_eq!(size_of::<Rejection>(), 64);
-    assert_eq!(size_of::<data_engine::Entry>(), 184);
+    assert_eq!(size_of::<data_engine::Entry>(), 200);
 }
