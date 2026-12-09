@@ -808,3 +808,41 @@ fn a_refused_snapshot_changes_nothing() {
     ));
     assert_eq!(document(&target), before);
 }
+
+#[test]
+fn a_booked_fact_in_the_earlier_form_is_refused() {
+    // The fact as it was before it named the order and what the fill did.
+    let earlier = r#"{"fact":{"portfolio":{"scope":{"venue":"XNAS","account":"ACC-0001"},"instrument":"ACME","execution_id":"execution-1","quantity":"1"}}}"#;
+    assert!(serde_json::from_str::<OutputData<u32>>(earlier).is_err());
+
+    // No field that was added since is read with a default.
+    let added = [
+        ("client_order_id", serde_json::json!("order-1")),
+        ("side", serde_json::json!("buy")),
+        ("filled", serde_json::json!("1")),
+        ("price", serde_json::json!("10")),
+        (
+            "cash",
+            serde_json::json!({"amount": "990", "currency": {"code": "USD", "scale": 2}}),
+        ),
+        (
+            "realized",
+            serde_json::json!({"amount": "0", "currency": {"code": "USD", "scale": 2}}),
+        ),
+        ("revision", serde_json::json!(1)),
+    ];
+    let mut whole: serde_json::Value = serde_json::from_str(earlier).unwrap();
+    for (name, value) in &added {
+        whole["fact"]["portfolio"][*name] = value.clone();
+    }
+    // Read from text, as stored records are.
+    let read =
+        |fact: &serde_json::Value| serde_json::from_str::<OutputData<u32>>(&fact.to_string()).map(drop);
+    read(&whole).unwrap();
+    for (name, _) in added {
+        let mut without = whole.clone();
+        without["fact"]["portfolio"].as_object_mut().unwrap().remove(name);
+        let refused = read(&without).unwrap_err();
+        assert!(refused.to_string().contains(name), "{name}: {refused}");
+    }
+}
