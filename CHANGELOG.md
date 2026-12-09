@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `sim-venue`, `venue-contract`: scripted faults. `Script` is a list of `(Match, Action)` entries
+  (`Match::Command(n)`, `Match::Order(id)`) added with `SimVenue::script` or `SimOrders::script`;
+  the actions are `Reject`, `Unknown { applied }`, `Delay`, `PartialFills`, `Duplicate`,
+  `Conflict`, `FeeBeforeFill`, `Disconnect` and `CancelRace`. `venue-contract` gains
+  `VenueHarness::inject(Fault)` (default: `Unsupported`), `run_faults` with one check per fault, and
+  skipped checks are named in `Faults::skipped`. **Migration:** `sim_venue::Report` has a new
+  variant `Session`, and `venue_contract::Fact` (now `non_exhaustive`) has `Fee` and `Session`;
+  an exhaustive match on either needs arms. A harness that does not override `inject` needs no
+  change.
 - `sim-venue`: a fee schedule, required by `Config::new(scope, instrument, spec, participation,
   fees)`. An order owes an amount per unit filled plus a rate of the notional filled, at least a
   minimum per order; each execution is charged what that grows by, reported as

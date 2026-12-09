@@ -5,8 +5,8 @@ runtime. It takes commands and recorded market events, each with the simulated t
 returns the facts a venue would report, each with the time it becomes visible. Nothing here
 reads a clock, a file or a random source, so a run is repeatable.
 
-This is the matching core, its adapter to the node's orders port, and a fee schedule. Scripted
-faults are a separate step and are not part of it yet.
+This is the matching core, its adapter to the node's orders port, a fee schedule and scripted
+faults.
 
 ## Use
 
@@ -97,3 +97,38 @@ Only limit orders are accepted; a market order is refused with `NotPermitted`.
 - **Modify and cancel.** A cancel of a working order reports `Cancelled` then `CommandConfirmed`;
   of an order that is done, `TooLate`; of an unknown one, `UnknownOrder`. A modify may change the
   quantity (total, above what has filled), the limit and the deadline, not the phase.
+
+## Scripted faults
+
+A venue that never misbehaves proves little, so faults come from an explicit `Script`: a list of
+`(Match, Action)` entries, evaluated in command order. There is no random fault injection; a
+script can be reviewed, and a failing test names the command that triggered it. A script is empty
+unless you add one (`SimVenue::script`, `SimOrders::script`, which append).
+
+```rust,ignore
+let script = sim_venue::Script::new()
+    .on(Match::Command(3), Action::Unknown { applied: true })   // the third command
+    .on(Match::Order(order_id), Action::Delay(Duration::from_secs(5)));
+venue.script(script);
+```
+
+`Match::Command(n)` is the `n`th command the venue takes (from 1, counting every command);
+`Match::Order(id)` is the first command naming that client order id. Each entry fires once; a
+command triggers at most one entry, the earliest in the script. `Action` is `non_exhaustive`.
+
+| Action | What the venue does |
+|---|---|
+| `Reject(code)` | Refuses the command at delivery with `code`; nothing is taken. |
+| `Unknown { applied }` | Answers `Unknown`. With `applied` the command took effect; without, it did not. `SimVenue::applied(command_id)` tells which, for a later query. |
+| `Delay(d)` | Makes the reports this command causes visible `d` later, so later facts overtake them. |
+| `PartialFills(sizes)` | Cuts the order's fills into these sizes, in order; a size larger than a fill carries over to the next; the last piece of a fill is what remains. |
+| `Duplicate(d)` | Repeats the order's next execution, identical, `d` later. Its fee is not repeated. |
+| `Conflict(d)` | Repeats the order's next execution `d` later under the same execution id but one lot more. |
+| `FeeBeforeFill(lead)` | Makes the order's next execution visible `lead` after its fee (`lead` above zero). |
+| `Disconnect(d)` | Reports the session lost (`VenueFact::SessionStatus`, `connected: false`) and recovered `d` later. Reports that would become visible in between are not delivered; `SimVenue::lost` keeps them for a reconciliation answer. |
+| `CancelRace` | For a cancel of a working order: the order fills in full at its limit first and the cancel is refused as `TooLate`. Any other command is unaffected. |
+
+`PartialFills`, `Duplicate`, `Conflict` and `FeeBeforeFill` arm the order the command names (a
+place, modify or cancel) for its next fills. A `Delay` applies to the facts of the command, not
+to the outcome the adapter returns, which is immediate. The `venue-contract` crate has one check per
+action (`run_faults`), driven through `VenueHarness::inject`.

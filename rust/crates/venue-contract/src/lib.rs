@@ -19,6 +19,15 @@
 //! another and a failure names its check. The first checks cover acknowledgement and duplicate
 //! sends, ids, fills against quantity, limit prices, cancel and refusal.
 //!
+//! # Faults
+//!
+//! A harness that can make its venue misbehave overrides [`VenueHarness::inject`]: it arms one
+//! [`Fault`] for the next command sent. [`run_faults`] then runs one check per fault (reject,
+//! unknown outcome, delay, partial fills, duplicate, conflicting execution, fee before fill,
+//! disconnect, cancel race). A venue that cannot be scripted, such as a real adapter's test
+//! account, keeps the default, which answers [`Unsupported`]; every fault check is then skipped
+//! and [`Faults::skipped`] names each one, so a skip is visible in the output.
+//!
 //! # Declared behaviour
 //!
 //! Venues differ legitimately. A venue's [`Behaviour`] says which guarantees it makes; the
@@ -27,6 +36,7 @@
 //! when an adapter needs them.
 
 mod checks;
+mod faults;
 mod harness;
 mod track;
 
@@ -34,7 +44,11 @@ pub use checks::{
     cancel_working_order, fills_sum_to_quantity, ids_round_trip, limit_price_respected,
     partial_fill_then_cancel, place_acknowledged_once, refusal_is_definitive, run_all,
 };
-pub use harness::{Behaviour, DuplicateSend, Fact, InvalidSetup, Setup, VenueHarness};
+pub use faults::{
+    Faults, Ran, run_faults, scripted_cancel_race, scripted_conflict, scripted_delay, scripted_disconnect,
+    scripted_duplicate, scripted_fee_before_fill, scripted_partial_fills, scripted_reject, scripted_unknown,
+};
+pub use harness::{Behaviour, DuplicateSend, Fact, Fault, InvalidSetup, Setup, Unsupported, VenueHarness};
 
 /// A venue broke the contract: which check, and what it saw.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

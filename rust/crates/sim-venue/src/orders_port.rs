@@ -12,7 +12,7 @@ use node_runtime::{CommandIdentity, Dispatch, OrdersPort, SendResult, Transport}
 use orders::{Command, CommandOutcome};
 use portfolio::ExecutionFee;
 
-use crate::{Report, SimError, SimVenue, Timed, TimedFacts};
+use crate::{Report, Script, SimError, SimVenue, Timed, TimedFacts};
 
 /// A [`SimVenue`] that takes the node's commands and reports what it does as
 /// [`VenueFact`]s, each queued for the time it becomes visible.
@@ -45,6 +45,11 @@ impl SimOrders {
             results: VecDeque::new(),
             broken: None,
         }
+    }
+
+    /// Adds scripted faults; see [`SimVenue::script`].
+    pub fn script(&mut self, script: Script) {
+        self.venue.script(script);
     }
 
     /// Names the session new orders are taken for; see [`SimVenue::set_session`].
@@ -146,6 +151,10 @@ impl SimOrders {
                     event,
                 },
                 Report::Execution(execution) => VenueFact::Execution(execution),
+                Report::Session { connected } => VenueFact::SessionStatus {
+                    venue: scope.venue(),
+                    connected,
+                },
                 Report::Fee(fee) => {
                     self.fees.push(at, fee);
                     continue;

@@ -13,16 +13,16 @@ use crate::track::Tracker;
 use crate::{DuplicateSend, Fact, Setup, VenueHarness, Violation};
 
 /// A venue under test and the suite's clock, ids and the order being followed.
-struct Run<'a, H> {
-    check: &'static str,
-    setup: &'a Setup,
-    venue: H,
-    now: Timestamp,
+pub(crate) struct Run<'a, H> {
+    pub(crate) check: &'static str,
+    pub(crate) setup: &'a Setup,
+    pub(crate) venue: H,
+    pub(crate) now: Timestamp,
     counter: u32,
 }
 
 impl<'a, H: VenueHarness> Run<'a, H> {
-    fn new(check: &'static str, setup: &'a Setup) -> Self {
+    pub(crate) fn new(check: &'static str, setup: &'a Setup) -> Self {
         Self {
             check,
             setup,
@@ -32,26 +32,31 @@ impl<'a, H: VenueHarness> Run<'a, H> {
         }
     }
 
-    fn fail(&self, detail: impl Into<String>) -> Violation {
+    pub(crate) fn fail(&self, detail: impl Into<String>) -> Violation {
         Violation::new(self.check, detail.into())
     }
 
-    fn next(&mut self) -> u32 {
+    pub(crate) fn next(&mut self) -> u32 {
         self.counter = self.counter.saturating_add(1);
         self.counter
     }
 
-    fn deadline_ms(&self) -> i64 {
+    pub(crate) fn deadline_ms(&self) -> i64 {
         self.now.plus(Duration::from_secs(3_600)).unix_millis()
     }
 
     /// Moves time on by one second and gives the venue the chance to act on it.
-    fn tick(&mut self) {
+    pub(crate) fn tick(&mut self) {
         self.now = self.now.plus(Duration::from_secs(1));
         self.venue.advance(self.now);
     }
 
-    fn place(&mut self, side: OrderSide, quantity: Quantity, limit: Price) -> Result<PlaceOrder, Violation> {
+    pub(crate) fn place(
+        &mut self,
+        side: OrderSide,
+        quantity: Quantity,
+        limit: Price,
+    ) -> Result<PlaceOrder, Violation> {
         let n = self.next();
         let command_id =
             CommandId::new(format!("cmd-{n}")).map_err(|e| self.fail(format!("suite bug: {e}")))?;
@@ -68,7 +73,7 @@ impl<'a, H: VenueHarness> Run<'a, H> {
         ))
     }
 
-    fn cancel_of(&mut self, place: &PlaceOrder) -> Result<CancelOrder, Violation> {
+    pub(crate) fn cancel_of(&mut self, place: &PlaceOrder) -> Result<CancelOrder, Violation> {
         let n = self.next();
         let command_id =
             CommandId::new(format!("cmd-{n}")).map_err(|e| self.fail(format!("suite bug: {e}")))?;
@@ -80,7 +85,7 @@ impl<'a, H: VenueHarness> Run<'a, H> {
     }
 
     /// Sends a place that the venue must take, lets time pass and follows its facts.
-    fn placed(&mut self, place: &PlaceOrder) -> Result<Tracker<'a>, Violation> {
+    pub(crate) fn placed(&mut self, place: &PlaceOrder) -> Result<Tracker<'a>, Violation> {
         let mut tracker = Tracker::new(self.check, self.setup, place)?;
         let outcome = self.venue.send(Command::Place(place.clone()));
         if outcome != CommandOutcome::Success {
@@ -94,7 +99,11 @@ impl<'a, H: VenueHarness> Run<'a, H> {
 
 impl<'a, H: VenueHarness> Run<'a, H> {
     /// Cancels `place`, which must be working, and follows the facts to a cancelled order.
-    fn cancelled(&mut self, place: &PlaceOrder, tracker: &mut Tracker<'a>) -> Result<(), Violation> {
+    pub(crate) fn cancelled(
+        &mut self,
+        place: &PlaceOrder,
+        tracker: &mut Tracker<'a>,
+    ) -> Result<(), Violation> {
         let cancel = self.cancel_of(place)?;
         let cancel_id = cancel.command_id;
         tracker.sent(cancel_id);

@@ -31,13 +31,15 @@ use node_runtime::{SendResult, Transport};
 use orders::{Command, CommandOutcome, OrderEvent, PlaceOrder, Scope};
 use rust_decimal::Decimal;
 
-use crate::{Config, FeeSchedule, FeeTiming, SimOrders, SimVenue};
+use crate::{Action, Config, FeeSchedule, FeeTiming, Match, Script, SimOrders, SimVenue};
 /// A schedule that charges nothing, for tests that are not about fees.
 fn no_fees() -> FeeSchedule {
     FeeSchedule::new(Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, FeeTiming::WithFill).unwrap()
 }
 
-use venue_contract::{Behaviour, DuplicateSend, Fact, Setup, VenueHarness, run_all};
+use venue_contract::{
+    Behaviour, DuplicateSend, Fact, Fault, Setup, Unsupported, VenueHarness, run_all, run_faults,
+};
 
 const T0_MS: i64 = 1_700_000_000_000;
 
@@ -90,6 +92,8 @@ fn adapter(setup: &Setup) -> SimOrders {
 struct Harness {
     orders: SimOrders,
     now: Timestamp,
+    /// Commands sent so far, to number the next one for the script.
+    sent: u64,
 }
 
 impl VenueHarness for Harness {
@@ -97,6 +101,7 @@ impl VenueHarness for Harness {
         Self {
             orders: adapter(setup),
             now: setup.start,
+            sent: 0,
         }
     }
 
@@ -105,6 +110,7 @@ impl VenueHarness for Harness {
     }
 
     fn send(&mut self, command: Command) -> CommandOutcome {
+        self.sent += 1;
         let record = RecordSeq::FIRST;
         self.orders.take(record, command);
         let mut context = Context::from_waker(Waker::noop());
@@ -129,7 +135,26 @@ impl VenueHarness for Harness {
 
     fn drain(&mut self) -> Vec<Fact> {
         let mut out = Vec::new();
-        while let Some((_, fact)) = self.orders.facts().pop_due(self.now) {
+        // A fee is its own queue; it is taken first at equal times only when it leads its fill,
+        // so merge by visible time, a fact before a fee.
+        loop {
+            let fact_at = self.orders.facts().next_at().filter(|at| *at <= self.now);
+            let fee_at = self.orders.fees().next_at().filter(|at| *at <= self.now);
+            let take_fee = match (fact_at, fee_at) {
+                (_, None) => false,
+                (None, Some(_)) => true,
+                (Some(fact), Some(fee)) => fee < fact,
+            };
+            if take_fee {
+                let (_, fee) = self.orders.fees().pop_due(self.now).unwrap();
+                out.push(Fact::Fee {
+                    execution: fee.execution(),
+                });
+                continue;
+            }
+            let Some((_, fact)) = self.orders.facts().pop_due(self.now) else {
+                break;
+            };
             out.push(match fact {
                 VenueFact::Order {
                     client_order_id,
@@ -140,10 +165,29 @@ impl VenueHarness for Harness {
                     event,
                 },
                 VenueFact::Execution(execution) => Fact::Execution(execution),
+                VenueFact::SessionStatus { connected, .. } => Fact::Session { connected },
                 other => panic!("the venue reported {other:?}"),
             });
         }
         out
+    }
+
+    fn inject(&mut self, fault: Fault) -> Result<(), Unsupported> {
+        let action = match fault {
+            Fault::Reject(code) => Action::Reject(code),
+            Fault::Unknown { applied } => Action::Unknown { applied },
+            Fault::Delay(by) => Action::Delay(by),
+            Fault::PartialFills(sizes) => Action::PartialFills(sizes),
+            Fault::Duplicate(after) => Action::Duplicate(after),
+            Fault::Conflict(after) => Action::Conflict(after),
+            Fault::FeeBeforeFill(lead) => Action::FeeBeforeFill(lead),
+            Fault::Disconnect(by) => Action::Disconnect(by),
+            Fault::CancelRace => Action::CancelRace,
+            _ => return Err(Unsupported),
+        };
+        self.orders
+            .script(Script::new().on(Match::Command(self.sent + 1), action));
+        Ok(())
     }
 }
 
@@ -165,6 +209,15 @@ fn setup(lot: Decimal) -> Setup {
 fn the_venue_passes_the_contract_suite() {
     let violations = run_all::<Harness>(&setup(Decimal::ONE));
     assert!(violations.is_empty(), "{violations:#?}");
+}
+
+#[test]
+fn the_venue_passes_the_fault_checks() {
+    for lot in [Decimal::ONE, Decimal::new(1, 9)] {
+        let faults = run_faults::<Harness>(&setup(lot));
+        assert!(faults.violations.is_empty(), "{:#?}", faults.violations);
+        assert!(faults.skipped.is_empty(), "{:?}", faults.skipped);
+    }
 }
 
 #[test]
@@ -264,4 +317,52 @@ fn a_send_queues_its_result_under_its_record_and_a_stopped_venue_answers_not_sen
         panic!("no result");
     };
     assert!(matches!(result.transport, Transport::NotSent(_)));
+}
+
+/// A venue that says it was scripted and then behaves normally: every fault check must catch it.
+struct Deaf(Harness);
+
+impl VenueHarness for Deaf {
+    fn start(setup: &Setup) -> Self {
+        Self(Harness::start(setup))
+    }
+    fn behaviour(&self) -> Behaviour {
+        self.0.behaviour()
+    }
+    fn send(&mut self, command: Command) -> CommandOutcome {
+        self.0.send(command)
+    }
+    fn advance(&mut self, to: Timestamp) {
+        self.0.advance(to);
+    }
+    fn drain(&mut self) -> Vec<Fact> {
+        self.0.drain()
+    }
+    fn inject(&mut self, _: Fault) -> Result<(), Unsupported> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_venue_that_ignores_its_script_fails_every_fault_check() {
+    let faults = run_faults::<Deaf>(&setup(Decimal::ONE));
+    let failed: Vec<_> = faults.violations.iter().map(|v| v.check).collect();
+    // `CancelRace` and the unscripted halves of other checks may pass by chance, but each fault
+    // that changes what is reported must show.
+    for check in [
+        "scripted_reject",
+        "scripted_unknown",
+        "scripted_delay",
+        "scripted_partial_fills",
+        "scripted_duplicate",
+        "scripted_conflict",
+        "scripted_fee_before_fill",
+        "scripted_disconnect",
+        "scripted_cancel_race",
+    ] {
+        assert!(
+            failed.contains(&check),
+            "{check} passed a venue that ignored it: {failed:?}"
+        );
+    }
 }
