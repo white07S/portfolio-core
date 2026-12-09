@@ -407,6 +407,10 @@ implementations; the settings only register them.
 | `risk.policies[].max_exposure.notional[].currency` | string | currency code | required | `USD` |
 | `risk.policies[].max_exposure.notional[].scale` | integer | decimal places the currency settles in | required | `2` |
 | `risk.policies[].max_exposure.notional[].amount` | string | decimal number, zero or above: gross value cap | required | `"50000"` |
+| `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
+| `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
+| `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
+| `notify.token_file` | string | path of a file holding the bearer token the receiver expects, read once at start | none | `/run/secrets/notify-token` |
 
 An example of the whole `data` section:
 

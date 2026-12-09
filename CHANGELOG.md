@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `notify-http`: new crate, the notifier destination. `Notifier::post` sends one JSON document
+  per notice to `notify.url`, with the notice's stable id (`notice_id`, from its stream and
+  journal position) in the body and in an `Idempotency-Key` header, so a repeat is safe and the
+  receiver deduplicates. The document holds a fixed list of fields (id, severity, source engine,
+  code, scope kind and its strategy or instrument id, correlation ids); an account scope names
+  only its kind. `notify.token_file` names a file whose token is sent as a bearer
+  credential. Notices below `notify.min_severity` are not sent; a failure is returned with
+  its status or kind and never retried inside the crate. The configuration reference gains the
+  `notify` keys, with a schema. **Migration:** none.
 - `venue-contract`: new crate, the contract suite for venue adapters. Implement `VenueHarness`
   for your venue, declare its `Behaviour` (so far: how a repeated send of one command id is
   answered), and call `run_all` from a test. The first checks cover acknowledgement and duplicate

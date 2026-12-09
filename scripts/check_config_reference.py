@@ -1,7 +1,8 @@
 """Compare the README's configuration reference with the configuration schemas.
 
 A crate with settings commits `rust/crates/<name>/config-schema.json`, which its own test keeps
-equal to the types it reads. The options of `<name>-engine` are listed under `<name>.`.
+equal to the types it reads. The options of `<name>-engine` and `<name>-http` are listed
+under `<name>.`.
 An example cell holds a string as it is and any other value as JSON. An object or array may say
 "see below" instead; the section's JSON blocks must then satisfy a schema.
 """
@@ -134,7 +135,7 @@ def differences(readme, schemas):
 
 def main():
     schemas = {
-        path.parent.name.removesuffix("-engine"): json.loads(path.read_text())
+        path.parent.name.removesuffix("-engine").removesuffix("-http"): json.loads(path.read_text())
         for path in sorted(ROOT.glob("rust/crates/*/config-schema.json"))
     }
     if not schemas:
