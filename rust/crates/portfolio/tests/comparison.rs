@@ -227,9 +227,10 @@ fn a_turn_visits_no_more_rows_than_its_budget() {
             break;
         }
     }
-    // 2 + 4 book/venue positions, 2 + 2 cash rows and 5 executions: 15 rows, two a turn,
-    // and one turn more to see that nothing is left.
-    assert_eq!(turns, 8);
+    // 2 + 4 book/venue positions, 2 book cash rows, 3 comparisons for the 2 reported cash rows
+    // (one matches the first balance, one is held by neither) and 5 executions: 16 steps, two a
+    // turn, and one turn more to see that nothing is left.
+    assert_eq!(turns, 9);
     // A finished cursor visits nothing more.
     let mut more = 0;
     assert_eq!(
@@ -318,6 +319,64 @@ fn a_wide_cash_report_gives_the_same_findings_on_every_budget() {
     }
 }
 
+/// Turns a comparison takes with `budget` steps each, and the most findings in any of them.
+fn turns_and_peak(book: &Book, snapshot: &Snapshot, budget: usize) -> (usize, usize) {
+    let ledger = ExecutionLedger::new(100, Duration::from_secs(60)).unwrap();
+    let mut cursor = Comparison::new();
+    let (mut turns, mut peak) = (0_usize, 0_usize);
+    loop {
+        let mut findings = 0_usize;
+        let progress = cursor
+            .advance(book, &ledger, snapshot, budget, policy, |_| {
+                findings = findings.saturating_add(1)
+            })
+            .unwrap();
+        turns = turns.saturating_add(1);
+        peak = peak.max(findings);
+        if progress == Progress::Done {
+            return (turns, peak);
+        }
+    }
+}
+
+fn currency(n: usize) -> Currency {
+    Currency::new(&format!("X{n:03}"), 2).unwrap()
+}
+
+#[test]
+fn a_call_takes_at_most_its_budget_in_steps_in_each_direction() {
+    const WIDE: usize = 300;
+    const BUDGET: usize = 5;
+    let wide: Vec<Balance> = (0..WIDE).map(|n| Balance::new(dec("1"), currency(n))).collect();
+    let limits = Limits {
+        currencies: WIDE,
+        ..LIMITS
+    };
+    let book = Book::new(scope(), limits, wide.clone()).unwrap();
+
+    // Book much larger than the budget, one reported row held by nobody: the reverse pass
+    // compares it with every balance, WIDE steps, and the forward pass looks up WIDE rows.
+    let report = Snapshot::new(
+        scope(),
+        vec![],
+        vec![Balance::new(dec("1"), currency(WIDE + 1))],
+        vec![],
+    )
+    .unwrap();
+    let steps = 2 * WIDE;
+    let (turns, peak) = turns_and_peak(&book, &report, BUDGET);
+    // Every turn but the last spends its whole budget; the last finishes the comparison.
+    assert_eq!(turns, steps.div_euclid(BUDGET) + 1);
+    // The unmatched balances and the unmatched reported row are each found once.
+    assert!(peak <= 2 * BUDGET);
+
+    // Reported rows all held by the book, the last of them found after WIDE comparisons.
+    let held = Snapshot::new(scope(), vec![], wide.clone(), vec![]).unwrap();
+    let reverse = WIDE * (WIDE + 1) / 2;
+    let (turns, _) = turns_and_peak(&book, &held, BUDGET);
+    assert_eq!(turns, (WIDE + reverse).div_euclid(BUDGET) + 1);
+}
+
 #[test]
 fn cursor_and_finding_sizes_are_pinned() {
     assert_eq!(size_of::<Comparison>(), SIZE_COMPARISON);
@@ -327,5 +386,5 @@ fn cursor_and_finding_sizes_are_pinned() {
     plain::<Finding<'static>>();
 }
 
-const SIZE_COMPARISON: usize = 48;
+const SIZE_COMPARISON: usize = 56;
 const SIZE_FINDING: usize = 72;

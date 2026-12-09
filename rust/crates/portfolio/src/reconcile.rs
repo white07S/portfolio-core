@@ -237,8 +237,8 @@ enum Stage {
 }
 
 /// A resumable comparison of a book with a complete report. It owns only its place, so it is
-/// `Copy`, and `advance` allocates nothing: a turn visits at most a chosen number of rows, each
-/// costing a bounded lookup and never a scan of the report, and a later turn continues from
+/// `Copy`, and `advance` allocates nothing: a call takes at most a chosen number of steps, each
+/// costing a bounded lookup or one comparison and never a scan of the report or the book, and a later turn continues from
 /// where it stopped.
 ///
 /// The book, ledger and report must not change between calls; the caller freezes them (for
@@ -252,6 +252,10 @@ pub struct Comparison {
     index: usize,
     /// The last venue-only position visited; the next one is the first key after it.
     after: Option<InstrumentId>,
+    /// Book balances already compared with the reported cash row at `index`.
+    scanned: usize,
+    /// Whether one of those balances is in the reported row's currency.
+    held: bool,
 }
 
 impl Default for Comparison {
@@ -266,6 +270,8 @@ impl Comparison {
             stage: Stage::BookPositions,
             index: 0,
             after: None,
+            scanned: 0,
+            held: false,
         }
     }
 
@@ -273,22 +279,23 @@ impl Comparison {
         self.stage == Stage::Done
     }
 
-    /// Visit the next at most `max_rows` rows (book positions, reported positions, cash rows of
-    /// either side, reported executions), calling `visit` for each finding. One row yields at
-    /// most two findings. `policy` is called only for otherwise foreign executions.
+    /// Take at most `max_steps` steps, calling `visit` for each finding. A step is one book
+    /// position, reported position, book cash balance or reported execution, one reported cash
+    /// row looked up in the book, or one book balance compared with a reported cash row. A step
+    /// yields at most two findings. `policy` is called only for otherwise foreign executions.
     pub fn advance(
         &mut self,
         book: &Book,
         ledger: &ExecutionLedger,
         snapshot: &Snapshot,
-        max_rows: usize,
+        max_steps: usize,
         policy: impl Fn(&Execution) -> ForeignPolicy,
         mut visit: impl FnMut(Finding<'_>),
     ) -> Result<Progress, SnapshotError> {
         if snapshot.scope != book.scope {
             return Err(SnapshotError::ScopeMismatch);
         }
-        let mut budget = max_rows;
+        let mut budget = max_steps;
         while budget > 0 && self.stage != Stage::Done {
             if self.visit_row(book, ledger, snapshot, &policy, &mut visit) {
                 budget = budget.saturating_sub(1);
@@ -297,6 +304,8 @@ impl Comparison {
                 self.stage = self.next_stage();
                 self.index = 0;
                 self.after = None;
+                self.scanned = 0;
+                self.held = false;
             }
         }
         Ok(if self.stage == Stage::Done {
@@ -392,21 +401,27 @@ impl Comparison {
                 let Some(row) = snapshot.cash.get(self.index) else {
                     return false;
                 };
-                self.index = self.index.saturating_add(1);
-                // The book holds at most `Limits::currencies` cash rows, a fixed bound, so
-                // this scan does not grow with the report.
-                if !book
+                // The book keeps no index of its cash, so the row is compared with one book
+                // balance a step, and the budget counts each comparison.
+                let currency = row.currency();
+                self.held |= book
                     .cash
-                    .iter()
-                    .any(|b| b.currency().code() == row.currency().code())
-                    && !row.amount().is_zero()
-                {
+                    .get(self.scanned)
+                    .is_some_and(|b| b.currency().code() == currency.code());
+                self.scanned = self.scanned.saturating_add(1);
+                if !self.held && self.scanned < book.cash.len() {
+                    return true;
+                }
+                if !self.held && !row.amount().is_zero() {
                     visit(Finding::Cash {
                         currency: row.currency(),
                         book: Decimal::ZERO,
                         venue: row.amount(),
                     });
                 }
+                self.index = self.index.saturating_add(1);
+                self.scanned = 0;
+                self.held = false;
             }
             Stage::Executions => {
                 let Some(execution) = snapshot.executions.get(self.index) else {
