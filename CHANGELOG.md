@@ -64,6 +64,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   fields, and golden fixtures of made-up data pin the wire form. It does no I/O and is listed
   as an adapter in the dependency policy. Adds the workspace dependency `jiff` (time stamps and
   dates) and the `serde-str` feature of `rust_decimal` for this crate only. **Migration:** none.
+- CI and `just database-tests` also run the ignored database tests of `projections-postgres`,
+  against the same PostgreSQL as the journal and outbox tests. No migration needed.
 - `sim-venue`: a fee schedule, required by `Config::new(scope, instrument, spec, participation,
   fees)`. An order owes an amount per unit filled plus a rate of the notional filled, at least a
   minimum per order; each execution is charged what that grows by, reported as

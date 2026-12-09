@@ -157,7 +157,7 @@ job against service containers. To run them locally, with Docker and [`just`](ht
 just database-tests
 ```
 
-It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox
+It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox -p projections-postgres
 --locked -- --ignored --test-threads=1` against them and stops them.
 
 ## How it works
