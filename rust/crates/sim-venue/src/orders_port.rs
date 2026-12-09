@@ -1,0 +1,165 @@
+//! The simulated venue behind the node's orders port.
+
+use std::collections::VecDeque;
+use std::task::{Context, Poll};
+
+use clock::Timestamp;
+use ids::SessionId;
+use journal::RecordSeq;
+use market_data::{Bar, Quote};
+use node::{Code, VenueFact};
+use node_runtime::{CommandIdentity, Dispatch, OrdersPort, SendResult, Transport};
+use orders::{Command, CommandOutcome};
+
+use crate::{Report, SimError, SimVenue, Timed, TimedFacts};
+
+/// A [`SimVenue`] that takes the node's commands and reports what it does as
+/// [`VenueFact`]s, each queued for the time it becomes visible.
+///
+/// Time moves only when the caller says so: [`SimOrders::advance`] sets the `now` that
+/// commands are taken at, and the market methods take their own. The caller reads
+/// [`SimOrders::facts`] and delivers each fact as an external input when its time comes.
+///
+/// A [`SimError`] means the simulator's own arithmetic failed. The adapter stops: this and every
+/// later command is answered as not sent, and [`SimOrders::broken`] holds the error.
+#[derive(Debug)]
+pub struct SimOrders {
+    venue: SimVenue,
+    now: Timestamp,
+    facts: TimedFacts,
+    results: VecDeque<SendResult>,
+    broken: Option<SimError>,
+}
+
+impl SimOrders {
+    /// The venue starts at simulated time `start`.
+    #[must_use]
+    pub fn new(venue: SimVenue, start: Timestamp) -> Self {
+        Self {
+            venue,
+            now: start,
+            facts: TimedFacts::new(),
+            results: VecDeque::new(),
+            broken: None,
+        }
+    }
+
+    /// Names the session new orders are taken for; see [`SimVenue::set_session`].
+    pub fn set_session(&mut self, session: Option<SessionId>) {
+        self.venue.set_session(session);
+    }
+
+    /// The facts the venue has reported and not yet handed out.
+    pub fn facts(&mut self) -> &mut TimedFacts {
+        &mut self.facts
+    }
+
+    /// The error that stopped the venue, if one did.
+    #[must_use]
+    pub fn broken(&self) -> Option<&SimError> {
+        self.broken.as_ref()
+    }
+
+    /// Takes one command at the current time and returns its outcome. The reports it causes
+    /// are queued as facts. [`OrdersPort::send`] does this and queues the outcome as a result.
+    pub fn submit(&mut self, command: Command) -> Result<CommandOutcome, SimError> {
+        if let Some(error) = &self.broken {
+            return Err(error.clone());
+        }
+        let reply = self.venue.on_command(self.now, command);
+        let reply = self.keep(reply)?;
+        self.queue(reply.reports);
+        Ok(reply.outcome)
+    }
+
+    /// Moves time forward to `to`, never back; working orders whose deadline has come are
+    /// cancelled.
+    pub fn advance(&mut self, to: Timestamp) {
+        if to > self.now {
+            self.now = to;
+        }
+        if self.broken.is_none() {
+            let reports = self.venue.poll(self.now);
+            self.queue(reports);
+        }
+    }
+
+    /// A recorded quote at `now`. Time moves to it.
+    pub fn on_quote(&mut self, now: Timestamp, quote: &Quote) -> Result<(), SimError> {
+        self.stop_if_broken()?;
+        self.now = self.now.max(now);
+        let reports = self.venue.on_quote(now, quote);
+        let reports = self.keep(reports)?;
+        self.queue(reports);
+        Ok(())
+    }
+
+    /// A closed bar at `now`; `closes` names the session it is the closing bar of. Time moves
+    /// to it.
+    pub fn on_bar(&mut self, now: Timestamp, bar: &Bar, closes: Option<SessionId>) -> Result<(), SimError> {
+        self.stop_if_broken()?;
+        self.now = self.now.max(now);
+        let reports = self.venue.on_bar(now, bar, closes);
+        let reports = self.keep(reports)?;
+        self.queue(reports);
+        Ok(())
+    }
+
+    /// The body of [`OrdersPort::send`]: takes the command and queues its result.
+    fn take(&mut self, record: RecordSeq, command: Command) {
+        let transport = match self.submit(command) {
+            Ok(outcome) => Transport::Called(outcome),
+            Err(_) => Transport::NotSent(Code::InvariantViolation),
+        };
+        self.results.push_back(SendResult { record, transport });
+    }
+
+    fn stop_if_broken(&self) -> Result<(), SimError> {
+        self.broken.as_ref().map_or(Ok(()), |error| Err(error.clone()))
+    }
+
+    fn keep<T>(&mut self, result: Result<T, SimError>) -> Result<T, SimError> {
+        result.inspect_err(|error| self.broken = Some(error.clone()))
+    }
+
+    fn queue(&mut self, reports: Vec<Timed>) {
+        let scope = self.venue.scope();
+        for Timed { at, report } in reports {
+            let fact = match report {
+                Report::Order {
+                    client_order_id,
+                    event,
+                } => VenueFact::Order {
+                    scope,
+                    client_order_id,
+                    event,
+                },
+                Report::Execution(execution) => VenueFact::Execution(execution),
+            };
+            self.facts.push(at, fact);
+        }
+    }
+}
+
+/// The node's command data is plain serialisable data, not [`Command`] itself; any type that
+/// converts to a [`Command`] can be sent.
+impl<C: Clone + Into<Command>> OrdersPort<C> for SimOrders {
+    fn identity(&self, command: &C) -> CommandIdentity {
+        let command: Command = command.clone().into();
+        CommandIdentity {
+            command_id: *command.command_id(),
+            client_order_id: *command.client_order_id(),
+        }
+    }
+
+    fn send(&mut self, dispatch: Dispatch<C>) {
+        self.take(dispatch.record(), dispatch.command().clone().into());
+    }
+
+    fn poll_result(&mut self, _: &mut Context<'_>) -> Poll<SendResult> {
+        self.results.pop_front().map_or(Poll::Pending, Poll::Ready)
+    }
+}
+
+#[cfg(test)]
+mod tests;

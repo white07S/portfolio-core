@@ -107,6 +107,20 @@ impl RiskState {
         Ok(generation)
     }
 
+    /// Reserve an order and charge its admission to every covering window, or do neither.
+    pub(crate) fn commit(&mut self, new: &NewReservation, now: Timestamp) -> Result<u64, Refusal> {
+        let before = self.next_generation;
+        let generation = self.reserve(new)?;
+        if let Err(refusal) =
+            self.record_admission(&new.owner, now, new.limit_price, new.quantity, new.currency)
+        {
+            self.reservations.pop();
+            self.next_generation = before;
+            return Err(refusal);
+        }
+        Ok(generation)
+    }
+
     /// Book a fill the execution ledger accepted, and shrink the reservation by it.
     pub fn apply_fill(&mut self, order: ClientOrderId, quantity: Quantity) -> Result<FillOutcome, Refusal> {
         let Some(at) = self.find(order) else {

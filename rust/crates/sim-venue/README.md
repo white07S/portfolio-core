@@ -5,8 +5,8 @@ runtime. It takes commands and recorded market events, each with the simulated t
 returns the facts a venue would report, each with the time it becomes visible. Nothing here
 reads a clock, a file or a random source, so a run is repeatable.
 
-This is the matching core. Adapters to the node's orders port, fees and scripted faults are
-separate steps and are not part of it yet.
+This is the matching core and its adapter to the node's orders port. Fees and scripted faults
+are separate steps and are not part of it yet.
 
 ## Use
 
@@ -19,6 +19,30 @@ let reports = venue.on_quote(now, &quote)?;       // fills of resting orders
 let reports = venue.on_bar(now, &bar, closes)?;   // bar fills, closing auction
 let reports = venue.poll(now);                    // deadlines
 ```
+
+## The orders port
+
+`SimOrders` wraps a `SimVenue` and implements `node_runtime::OrdersPort<orders::Command>`. A
+command sent through the port is taken at the adapter's current time; its outcome comes back
+from `poll_result` as `Transport::Called`. What the venue reports (order events and executions)
+is queued as `node::VenueFact`s in `TimedFacts`, each for the time it becomes visible. The
+caller owns time and delivery:
+
+```rust,ignore
+let mut orders = sim_venue::SimOrders::new(venue, start);
+orders.set_session(Some(session));               // new orders are taken for this session
+orders.on_quote(now, &quote)?;                   // or on_bar; time moves to `now`
+orders.advance(now);                             // deadlines
+while let Some((at, fact)) = orders.facts().pop_due(now) { /* deliver as an input */ }
+```
+
+`facts().next_at()` is when the earliest queued fact becomes visible, for a driver that merges
+sources by time. A `SimError` stops the adapter (`broken()` holds it): later commands are
+answered as not sent. The adapter passes the `venue-contract` suite.
+
+`set_session` names the session the venue takes new orders for; a place for another session is
+refused with `NotPermitted`. With none named (the default of a new venue) every session is
+accepted.
 
 ## Configuration
 

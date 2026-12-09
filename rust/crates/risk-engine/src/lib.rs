@@ -1,6 +1,33 @@
-//! The risk engine's state: what is reserved, what each window has admitted and what each
-//! strategy has bought and sold. It holds no rules yet; the checks that decide an order and
-//! build its proof come later, on top of this storage.
+//! The risk engine: what is reserved, what each window has admitted and what each strategy has
+//! bought and sold, and the checks that decide a new order on top of that state.
+//!
+//! # Deciding an order
+//!
+//! [`RiskState::admit`] runs the [`Check`]s in their fixed order against every [`Policy`] that
+//! covers the order and returns the first failure with its rule number, or reserves the order's
+//! worst case, charges its admission and returns a [`PassedOrder`], in one step. Only that
+//! function builds a `PassedOrder`; it carries the proposal with its execution phase and session,
+//! the reservation generation, the rule version, the reference revision, the decision time and
+//! whether the order is proved to only reduce exposure.
+//!
+//! Exposure is the worst case: with booked position `p`, outstanding buys `b` and sells `s` in
+//! a scope, the position can end anywhere in `[p - s, p + b]` and opposite orders do not net.
+//! A gross value counts each instrument's larger absolute endpoint at the largest absolute of its
+//! reference and its outstanding limit prices. If any instrument held or working in the scope has
+//! no eligible reference, the total is unknown: the order is refused `reference_unavailable`
+//! (naming that instrument so the caller can halt it and request reduce-only) unless it is a
+//! proven reduction whose own contribution does not grow; the unmarked contributions are then
+//! unchanged because they belong to other instruments.
+//!
+//! An order reduces exposure only if, for both its account and its strategy, it moves a position
+//! toward zero and cannot cross zero however the other outstanding orders fill, and it increases
+//! no applicable worst-case measure. A strategy sees only positions its own fills built, so a
+//! strategy with no attributed position never reduces. Everything else is false. A measure that
+//! is already above its cap admits only a proven reduction that does not make it worse.
+//!
+//! Not part of this step: modifications and rechecks of an existing reservation, which build on
+//! the reservation operations below, and the coverage check that every enabled account and
+//! instrument has a rule, which needs the node's composition.
 //!
 //! [`RiskState`] is a [`cache::State`] partition. Everything is sized by [`Config`] when it is
 //! built, nothing grows afterwards, and [`cache::State::copy_from`] replaces all of it without
@@ -43,14 +70,23 @@
 //! }
 //! ```
 
+mod check;
 mod config;
+mod passed;
+mod policy;
 mod refusal;
 mod reservation;
 mod state;
 mod usage;
 
+pub use check::{Check, Denial, Mark, RuleRefusal, View};
 pub use config::{
-    CapacitySettings, Config, InvalidConfig, ScopeKind, Settings, WindowConfig, WindowSettings,
+    CapacitySettings, Config, InvalidConfig, InvalidPolicy, PolicyError, PolicySettings, ScopeKind, Settings,
+    WindowConfig, WindowSettings,
+};
+pub use passed::PassedOrder;
+pub use policy::{
+    CurrencyCaps, ExposureCaps, OrderKind, Period, Policies, Policy, PositionRule, Rate, RuleId,
 };
 pub use refusal::Refusal;
 pub use reservation::{Exposure, NewReservation, Owner, Released, Reservation, RiskScope};

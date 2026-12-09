@@ -1956,12 +1956,15 @@ dependencies = [
  "clock",
  "contracts",
  "ids",
+ "instruments",
  "money",
  "orders",
+ "portfolio",
  "rust_decimal",
  "schemars",
  "serde",
  "serde_json",
+ "strategy-engine",
  "thiserror",
 ]
 
@@ -2306,15 +2309,21 @@ dependencies = [
 name = "sim-venue"
 version = "0.1.0"
 dependencies = [
+ "cache",
  "clock",
  "contracts",
  "ids",
  "instruments",
+ "journal",
  "market-data",
  "money",
+ "node",
+ "node-runtime",
  "orders",
  "rust_decimal",
+ "serde",
  "thiserror",
+ "venue-contract",
 ]
 
 [[package]]
