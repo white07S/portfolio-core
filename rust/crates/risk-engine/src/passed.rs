@@ -1,5 +1,5 @@
 use clock::Timestamp;
-use ids::{ExecutionPhase, PhaseId, StrategyTag};
+use ids::{ExecutionPhase, InstrumentId, PhaseId, StrategyTag};
 use strategy_engine::Proposal;
 
 /// An order that risk has accepted: every check passed and its exposure is reserved.
@@ -10,8 +10,21 @@ use strategy_engine::Proposal;
 /// reservation it names does.
 ///
 /// ```compile_fail,E0451
-/// fn forge(proposal: strategy_engine::Proposal) -> risk_engine::PassedOrder {
-///     risk_engine::PassedOrder { proposal }
+/// fn forge(
+///     proposal: strategy_engine::Proposal,
+///     strategy: ids::StrategyTag,
+///     decided_at: clock::Timestamp,
+/// ) -> risk_engine::PassedOrder {
+///     risk_engine::PassedOrder {
+///         proposal,
+///         strategy,
+///         generation: 0,
+///         rule_version: 0,
+///         reference_revision: 0,
+///         decided_at,
+///         reduces_exposure: true,
+///         unmarked: None,
+///     }
 /// }
 /// ```
 ///
@@ -36,6 +49,7 @@ pub struct PassedOrder {
     reference_revision: u32,
     decided_at: Timestamp,
     reduces_exposure: bool,
+    unmarked: Option<InstrumentId>,
 }
 
 /// What the decision records beside the proposal.
@@ -46,6 +60,7 @@ pub(crate) struct Decision {
     pub(crate) reference_revision: u32,
     pub(crate) decided_at: Timestamp,
     pub(crate) reduces_exposure: bool,
+    pub(crate) unmarked: Option<InstrumentId>,
 }
 
 impl PassedOrder {
@@ -58,6 +73,7 @@ impl PassedOrder {
             reference_revision: decision.reference_revision,
             decided_at: decision.decided_at,
             reduces_exposure: decision.reduces_exposure,
+            unmarked: decision.unmarked,
         }
     }
 
@@ -104,5 +120,12 @@ impl PassedOrder {
     #[must_use]
     pub fn reduces_exposure(&self) -> bool {
         self.reduces_exposure
+    }
+    /// An instrument whose missing reference this reduction passed without. The caller halts it
+    /// and requests reduce-only for the scopes it is in. None when nothing was unmarked or only
+    /// a closed stream was.
+    #[must_use]
+    pub fn unmarked(&self) -> Option<InstrumentId> {
+        self.unmarked
     }
 }

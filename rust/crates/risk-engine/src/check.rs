@@ -28,6 +28,9 @@ pub struct Mark {
     /// `None` when data has no eligible reference: absent, defective, stale or not exact. Never
     /// substitute zero or an old price.
     pub reference: Option<Price>,
+    /// Set with `reference: None` when the stream is closed: that is no defect, so it asks for no
+    /// halt. A closed stream still leaves the aggregate unknown.
+    pub closed: bool,
 }
 
 /// What risk reads for one decision. Nothing in it can be changed by the check.
@@ -153,7 +156,9 @@ enum Gross {
     },
     /// Another instrument has no eligible reference. The order's own contribution is known.
     Unknown {
-        unmarked: InstrumentId,
+        /// The first instrument whose missing reference is a defect; none when every gap is a
+        /// closed stream.
+        unmarked: Option<InstrumentId>,
         own_before: Notional,
         own_after: Notional,
     },
@@ -294,7 +299,8 @@ impl Scene<'_> {
         let own_before = self.contribution(scope, &own, reference, false)?;
         let own_after = self.contribution(scope, &own, reference, true)?;
         let mut others = Notional::ZERO;
-        let mut unmarked = self.first_without_mark(scope);
+        let mut defect = self.first_without_mark(scope);
+        let mut unknown = defect.is_some();
         for mark in self.view.marks {
             if mark.currency != self.currency
                 || mark.instrument == own
@@ -308,20 +314,24 @@ impl Scene<'_> {
                         others.checked_add(self.contribution(scope, &mark.instrument, price, false)?)?;
                 }
                 None => {
-                    unmarked.get_or_insert(mark.instrument);
+                    unknown = true;
+                    if !mark.closed && defect.is_none() {
+                        defect = Some(mark.instrument);
+                    }
                 }
             }
         }
-        Ok(match unmarked {
-            Some(unmarked) => Gross::Unknown {
-                unmarked,
+        Ok(if unknown {
+            Gross::Unknown {
+                unmarked: defect,
                 own_before,
                 own_after,
-            },
-            None => Gross::Known {
+            }
+        } else {
+            Gross::Known {
                 before: others.checked_add(own_before)?,
                 after: others.checked_add(own_after)?,
-            },
+            }
         })
     }
 
@@ -365,8 +375,9 @@ impl Scene<'_> {
         Ok(true)
     }
 
-    /// All checks, in order. Returns whether the order reduces exposure.
-    fn run(&self, policies: &Policies) -> Result<bool, Denial> {
+    /// All checks, in order. Returns whether the order reduces exposure and any instrument whose
+    /// missing reference a passing reduction went around.
+    fn run(&self, policies: &Policies) -> Result<(bool, Option<InstrumentId>), Denial> {
         let proposal = self.proposal;
         let covering = || policies.covering(&self.owner);
         if covering().next().is_none() {
@@ -397,8 +408,8 @@ impl Scene<'_> {
         self.periods(policies)?;
         self.collar(policies)?;
         self.rates(policies)?;
-        self.exposure(policies, reduces)?;
-        Ok(reduces)
+        let unmarked = self.exposure(policies, reduces)?;
+        Ok((reduces, unmarked))
     }
 
     fn positions(&self, policies: &Policies, reduces: bool) -> Result<(), Denial> {
@@ -430,7 +441,15 @@ impl Scene<'_> {
                 let signed = money::notional(self.proposal.limit, self.proposal.quantity);
                 signed.max(Notional::ZERO).to_decimal()?
             }
-            contracts::OrderSide::Sell => Decimal::ZERO,
+            // A sell at a negative limit pays to sell: a full fill debits the magnitude.
+            contracts::OrderSide::Sell => {
+                let signed = money::notional(self.proposal.limit, self.proposal.quantity);
+                if signed < Notional::ZERO {
+                    Notional::ZERO.checked_sub(signed)?.to_decimal()?
+                } else {
+                    Decimal::ZERO
+                }
+            }
         };
         let book = self.book(self.owner.account)?;
         let booked = book
@@ -534,7 +553,9 @@ impl Scene<'_> {
         Ok(())
     }
 
-    fn exposure(&self, policies: &Policies, reduces: bool) -> Result<(), Denial> {
+    /// Returns the instrument a passed reduction left unmarked, for the caller to halt.
+    fn exposure(&self, policies: &Policies, reduces: bool) -> Result<Option<InstrumentId>, Denial> {
+        let mut passed_unmarked = None;
         let instrument = self.owner.instrument;
         let Some(reference) = self.own_reference() else {
             return refuse(Check::ReferenceUnavailable, None);
@@ -565,13 +586,14 @@ impl Scene<'_> {
                         return Err(Denial::Rule(RuleRefusal {
                             check: Check::ReferenceUnavailable,
                             rule: Some(policy.rule),
-                            unmarked: Some(unmarked),
+                            unmarked,
                         }));
                     }
+                    passed_unmarked = passed_unmarked.or(unmarked);
                 }
             }
         }
-        Ok(())
+        Ok(passed_unmarked)
     }
 }
 
@@ -602,7 +624,7 @@ impl RiskState {
             proposal,
             currency,
         };
-        let reduces = scene.run(policies)?;
+        let (reduces, unmarked) = scene.run(policies)?;
         let reference_revision = scene
             .mark(&proposal.instrument)
             .map_or(view.spec_revision, |mark| mark.revision);
@@ -626,6 +648,7 @@ impl RiskState {
                 reference_revision,
                 decided_at: view.now,
                 reduces_exposure: reduces,
+                unmarked,
             },
         ))
     }

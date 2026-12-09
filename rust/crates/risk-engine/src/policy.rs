@@ -119,14 +119,17 @@ impl Policies {
         if rules.is_empty() {
             return Err(InvalidPolicy::Empty);
         }
-        rules.sort_by_key(|policy| (rank(policy.scope), policy.rule));
-        for pair in rules.windows(2) {
+        // A rule id names one rule across every scope, so refusals and proofs are unambiguous.
+        let mut ids: Vec<RuleId> = rules.iter().map(|policy| policy.rule).collect();
+        ids.sort();
+        for pair in ids.windows(2) {
             if let [first, second] = pair
-                && first.rule == second.rule
+                && first == second
             {
-                return Err(InvalidPolicy::DuplicateRule { rule: second.rule.0 });
+                return Err(InvalidPolicy::DuplicateRule { rule: second.0 });
             }
         }
+        rules.sort_by_key(|policy| (rank(policy.scope), policy.rule));
         for policy in &rules {
             let kept = |window: Duration| {
                 config

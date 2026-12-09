@@ -123,6 +123,7 @@ fn fixture_with(policy: Policy) -> Fixture {
         currency: usd(),
         revision: 1,
         reference: Some(price(reference)),
+        closed: false,
     };
     Fixture {
         state: RiskState::try_new(&config()).unwrap(),
@@ -514,6 +515,8 @@ fn an_unknown_aggregate_refuses_increases_and_admits_only_an_unchanged_reduction
         .admit(1, &proposal("down", "ACME", OrderSide::Sell, "30", "100"))
         .unwrap();
     assert!(down.reduces_exposure());
+    // The proof tells the caller which instrument to halt.
+    assert_eq!(down.unmarked(), Some(instrument("OTHER")));
     // An order in the unmarked instrument itself has no reference at all.
     assert_eq!(
         check_of(f.admit(1, &proposal("self", "OTHER", OrderSide::Sell, "5", "50"))),
@@ -716,5 +719,64 @@ fn the_check_codes_are_stable() {
 #[test]
 fn the_proof_has_a_pinned_size() {
     // A proof is a fixed-size value, so it can travel in a bounded message.
-    assert_eq!(std::mem::size_of::<risk_engine::PassedOrder>(), 224);
+    assert_eq!(std::mem::size_of::<risk_engine::PassedOrder>(), 256);
+}
+
+#[test]
+fn a_closed_stream_leaves_the_aggregate_unknown_but_asks_for_no_halt() {
+    let mut f = fixture();
+    f.hold("ACME", OrderSide::Buy, "100", "100");
+    f.hold("OTHER", OrderSide::Buy, "10", "50");
+    f.unmark("OTHER");
+    f.marks[1].closed = true;
+    let (check, _, unmarked) = refused(f.admit(1, &proposal("up", "ACME", OrderSide::Buy, "1", "100")));
+    assert_eq!((check, unmarked), (Check::ReferenceUnavailable, None));
+    let down = f
+        .admit(1, &proposal("down", "ACME", OrderSide::Sell, "30", "100"))
+        .unwrap();
+    assert_eq!(down.unmarked(), None);
+}
+
+#[test]
+fn a_sell_at_a_negative_price_needs_and_reserves_its_debit() {
+    let mut f = fixture();
+    f.sign = PriceSign::Any;
+    f.marks[0].reference = Some(price("-5"));
+    f.book = Book::new(
+        account(),
+        Limits {
+            positions: 4,
+            lots_per_position: 8,
+            currencies: 2,
+            fee_identities: 4,
+            waiting_fees: 2,
+        },
+        vec![Balance::new(dec("60"), usd())],
+    )
+    .unwrap();
+    // Selling 10 at -5 pays 50. Cash of 60 covers one such order, not two.
+    f.pass(1, &proposal("a", "ACME", OrderSide::Sell, "10", "-5"));
+    assert_eq!(
+        check_of(f.admit(1, &proposal("b", "ACME", OrderSide::Sell, "10", "-5"))),
+        Check::CashLimit
+    );
+}
+
+#[test]
+fn a_rule_id_is_unique_across_scopes() {
+    let node = policy();
+    let mut other = policy();
+    other.rule = RuleId(2);
+    let mut account_rule = policy();
+    account_rule.scope = RiskScope::Account(account());
+    let mut config = config();
+    config.windows.push(WindowConfig {
+        scope: RiskScope::Account(account()),
+        retention: Duration::from_secs(100),
+        entries: NonZeroUsize::new(32).unwrap(),
+    });
+    assert_eq!(
+        Policies::new(1, vec![node, other, account_rule], &config),
+        Err(risk_engine::InvalidPolicy::DuplicateRule { rule: 1 })
+    );
 }
