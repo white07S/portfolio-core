@@ -132,8 +132,8 @@ impl From<LinkError> for StartError {
 ///
 /// The connector numbers nothing, so the streams are `IngressCounter`: the client numbers each
 /// observation before it queues it. A bar it cannot get takes no number; it is reported as one
-/// [`DataFault`] and not asked again. Bars that closed before the client started are not asked
-/// for. Dropping the client stops the reads.
+/// [`DataFault`] and not asked again. A bar whose time to be asked, its close plus the delay,
+/// passed before the client started is not asked for. Dropping the client stops the reads.
 #[derive(Debug)]
 pub struct DataClient {
     inputs: mpsc::Receiver<External>,
@@ -266,15 +266,18 @@ impl Stream {
             .iter()
             .find(|position| position.stream == key)
             .ok_or(StartError::NoPosition(index))?;
-        let after = position.last_close.map_or(started, |close| close.max(started));
-        dated.retain(|(bar, _)| bar.end > after);
+        let delay = Duration::from_millis(setting.delay);
+        // A bar is skipped if the node has it, or if the time to ask for it has passed.
+        dated.retain(|(bar, _)| {
+            bar.end.plus(delay) > started && position.last_close.is_none_or(|close| bar.end > close)
+        });
         Ok(Self {
             key,
             interval,
             revision: setting.revision,
             generation: position.generation,
             sequence: position.sequence,
-            delay: Duration::from_millis(setting.delay),
+            delay,
             expected: Expected::new(setting, spec),
             bars: dated,
         })

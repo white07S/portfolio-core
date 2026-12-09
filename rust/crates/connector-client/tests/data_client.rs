@@ -30,11 +30,13 @@ const TOKEN: &str = "made-up-token";
 const CONID: i32 = 1001;
 const SOURCE: SourceTag = SourceTag::new(7);
 
-/// Real time, shifted to start just before a UTC midnight, so that two bars a few milliseconds
+/// Real time, shifted to start close to a UTC midnight, so that two bars a few milliseconds
 /// apart fall on two dates.
 struct Shifted {
     real: RealClock,
     started: Timestamp,
+    /// The time shown at the start, in milliseconds from midnight.
+    from: i64,
 }
 
 const MIDNIGHT: &str = "2026-03-03T00:00:00Z";
@@ -51,14 +53,14 @@ fn millis_from_midnight(millis: i64) -> Timestamp {
 
 impl Clock for Shifted {
     fn now(&self) -> Timestamp {
-        millis_from_midnight(-100).plus(self.real.now().since(self.started))
+        millis_from_midnight(self.from).plus(self.real.now().since(self.started))
     }
 }
 
-fn clock() -> Arc<Shifted> {
+fn clock(from: i64) -> Arc<Shifted> {
     let real = RealClock::new();
     let started = real.now();
-    Arc::new(Shifted { real, started })
+    Arc::new(Shifted { real, started, from })
 }
 
 /// The open and close of the two bars, in milliseconds from midnight: one closes before it and
@@ -222,13 +224,21 @@ fn start(
     settings: &DataClientSettings,
     position: Position,
 ) -> Result<(DataClient, mpsc::Receiver<DataFault>), StartError> {
+    start_at(-100, settings, position)
+}
+
+fn start_at(
+    from: i64,
+    settings: &DataClientSettings,
+    position: Position,
+) -> Result<(DataClient, mpsc::Receiver<DataFault>), StartError> {
     let (revisions, calendar) = (revisions(), calendar());
     DataClient::start(
         settings,
         DataSources {
             revisions: &revisions,
             calendar: &calendar,
-            clock: clock(),
+            clock: clock(from),
             positions: &[position],
         },
     )
@@ -413,6 +423,24 @@ async fn a_restart_resumes_the_schedule_after_the_last_bar_the_node_took() {
         asked.iter().all(|(_, body)| !body.contains("2026-03-02")),
         "{asked:?}"
     );
+}
+
+#[tokio::test]
+async fn a_bar_still_within_its_delay_at_the_start_is_asked_for() {
+    let connector = connector().await;
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(&connector, &dir);
+    settings.streams[0].delay = 200;
+    // The first bar closed 30 ms ago and is due in 170 ms.
+    let (mut client, _faults) = start_at(-20, &settings, position(0, None)).unwrap();
+    let first = next(&mut client).await;
+    assert_eq!(first, expected(&first, 0, 1, "10.07"));
+    assert!(received_time(&first) >= close(0).plus(Duration::from_millis(200)));
+    // With the delay over, it is left out.
+    settings.streams[0].delay = 10;
+    let (mut client, _faults) = start_at(-20, &settings, position(0, None)).unwrap();
+    let second = next(&mut client).await;
+    assert_eq!(second, expected(&second, 1, 1, "10.08"));
 }
 
 #[tokio::test]

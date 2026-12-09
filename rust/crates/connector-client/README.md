@@ -58,8 +58,9 @@ observations itself.
 - A bar that cannot be delivered gives one `DataFault` on the receiver `start` returns, takes
   no sequence number and is not asked again. The node's expected-bar schedule reports it
   missing. Take the faults: a stream waits while the channel is full.
-- Bars that closed before the client started are not asked for, nor is any bar at or before
-  `last_close`.
+- A bar whose time to be asked, its close plus `delay`, passed before the client started is
+  not asked for, nor is any bar at or before `last_close`. A bar that closed before the start
+  and is still within its delay is asked for.
 
 Pass a clock that agrees with the runner's: it stamps each bar's receive time, and the data
 engine refuses a bar received after the turn's time. Only daily bars exist on the data
