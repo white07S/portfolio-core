@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "The `facts` settings. Unknown keys are refused.",
+  "type": "object",
+  "properties": {
+    "ack_wait": {
+      "description": "Milliseconds before an unacknowledged delivery returns.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "consumer": {
+      "description": "The durable consumer's name. It is created, or its settings updated, on connect.",
+      "type": "string"
+    },
+    "max_deliveries": {
+      "description": "Failed attempts before a delivery is parked.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 5,
+      "minimum": 0
+    },
+    "publishers": {
+      "description": "Who may publish, and on which subject.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Publisher"
+      }
+    },
+    "secret_file": {
+      "description": "A file holding the password of `user`, or the token. It is read once, on connect, must\nbe readable by its owner only, and surrounding whitespace is dropped.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stream": {
+      "description": "The JetStream stream the publishers write to. It must exist.",
+      "type": "string"
+    },
+    "unknown_source_tag": {
+      "description": "The source tag of a delivery on a subject no publisher has.",
+      "type": "integer",
+      "format": "uint16",
+      "default": 0,
+      "maximum": 65535,
+      "minimum": 0
+    },
+    "urls": {
+      "description": "The message broker's addresses.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "user": {
+      "description": "The user name; without it the secret is used as a token.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "urls",
+    "stream",
+    "consumer",
+    "publishers",
+    "ack_wait"
+  ],
+  "$defs": {
+    "Publisher": {
+      "description": "One publisher the broker authenticates. Give its broker account the right to publish on its\nown `subject` and the subjects below it, and no other account that right.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The name its envelopes carry as `source`.",
+          "type": "string"
+        },
+        "source_tag": {
+          "description": "The node's tag for it.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "subject": {
+          "description": "The subject it publishes on, itself or any subject below it. No wildcards.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "subject",
+        "source_tag"
+      ]
+    }
+  }
+}

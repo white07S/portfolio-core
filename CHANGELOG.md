@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `facts-nats`: new crate. `FactsInbound` implements the node bridge's `Inbound` over a `Broker`:
+  a delivery's publisher comes from its subject, never from its payload, and an unknown publisher,
+  a malformed envelope or one naming another publisher is parked. `NatsBroker` is the JetStream
+  consumer (one delivery at a time, in stream order; a dropped link is a gap; TLS required off
+  loopback). You supply the translation from an envelope to a node input. Adds the `facts.*`
+  settings (README configuration reference). **Migration:** none.
 - `controls-engine`: new crate, the controls partition. `Register::new` validates the control
   register (unique ids, owners, enforcers, the six mandatory controls each once, and passing test
   evidence for the configured version of every required control). `ControlsState` keeps holds

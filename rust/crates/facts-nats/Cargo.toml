@@ -1,0 +1,35 @@
+[package]
+name = "facts-nats"
+description = "A connector's facts from NATS JetStream into the node's inbox bridge."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+contracts.workspace = true
+inbox = { path = "../inbox" }
+node = { path = "../node" }
+node-runtime = { path = "../node-runtime" }
+async-nats = "0.53"
+futures-util = { version = "0.3", default-features = false }
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+url = "2"
+
+[dev-dependencies]
+orders.workspace = true
+async-nats = "0.53"
+cache.workspace = true
+clock.workspace = true
+ids.workspace = true
+journal.workspace = true
+schemars = "1"
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
+
+[lints]
+workspace = true
