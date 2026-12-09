@@ -48,6 +48,8 @@ fn order_for(execution: &Execution) -> Order {
     Order::new(&PlaceOrder::new(
         CommandId::new("place-1").unwrap(),
         execution.client_order_id,
+        execution.scope,
+        execution.instrument,
         execution.side,
         execution.fill.quantity,
         None,
@@ -265,6 +267,8 @@ fn late_and_overfilled_orders_still_contribute_every_execution() {
     let place = PlaceOrder::new(
         CommandId::new("place-1").unwrap(),
         first.client_order_id,
+        scope(),
+        instrument(),
         first.side,
         spec().quantity(dec("3")).unwrap(),
         None,

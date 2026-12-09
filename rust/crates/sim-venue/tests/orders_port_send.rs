@@ -342,6 +342,8 @@ impl From<Wire> for Command {
         Command::Place(PlaceOrder::new(
             CommandId::new(format!("cmd-{n}")).unwrap(),
             ClientOrderId::new(format!("ord-{n}")).unwrap(),
+            scope(),
+            InstrumentId::new("EXAMPLE").unwrap(),
             OrderSide::Buy,
             Quantity::from_decimal(Decimal::new(5, 0)).unwrap(),
             Some(Price::from_decimal(Decimal::new(2501, 2)).unwrap()),

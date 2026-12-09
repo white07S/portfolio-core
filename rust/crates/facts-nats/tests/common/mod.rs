@@ -113,6 +113,8 @@ pub(crate) fn placed(order: &str) -> Order {
     Order::new(&PlaceOrder::new(
         CommandId::new("command-1").unwrap(),
         ClientOrderId::new(order).unwrap(),
+        scope(),
+        InstrumentId::new("EXAMPLE").unwrap(),
         OrderSide::Buy,
         spec().quantity(Decimal::new(10, 0)).unwrap(),
         None,

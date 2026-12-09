@@ -8,10 +8,11 @@
 //! Every event: its golden JSON (the wire format, fixed), its round trip, and the version rule.
 
 use contracts::{
-    ClientOrderId, CommandId, DecodeError, Envelope, Event, EventId, ExecutionId, ExecutionPhase,
-    GatewayLoginChanged, LoginState, LogoutReason, OrderAcknowledged, OrderCancel, OrderCancelled,
-    OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide, RejectCode,
-    SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged, Source, Subject,
+    AccountId, ClientOrderId, CommandId, DecodeError, Envelope, Event, EventId, ExecutionId, ExecutionPhase,
+    GatewayLoginChanged, InstrumentId, LoginState, LogoutReason, OrderAcknowledged, OrderCancel,
+    OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide,
+    RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged,
+    Source, Subject, VenueId,
 };
 
 fn cmd(raw: &str) -> CommandId {
@@ -115,6 +116,9 @@ fn cases() -> Vec<(Event, String)> {
             Event::OrderPlace(OrderPlace {
                 command_id: cmd("cmd-p1"),
                 client_order_id: order("ord-1"),
+                venue: VenueId::new("example-venue").unwrap(),
+                account: AccountId::new("ACC-0001").unwrap(),
+                instrument: InstrumentId::new("EXAMPLE").unwrap(),
                 side: OrderSide::Buy,
                 quantity: "10".into(),
                 limit_price: Some("25.01".into()),
@@ -125,7 +129,7 @@ fn cases() -> Vec<(Event, String)> {
             }),
             golden_v2(
                 "order.place",
-                r#"{"command_id":"cmd-p1","client_order_id":"ord-1","side":"buy","quantity":"10","limit_price":"25.01","phase":"closing_auction","session":1,"occurrence":7,"deadline_ms":1700000005000}"#,
+                r#"{"command_id":"cmd-p1","client_order_id":"ord-1","venue":"example-venue","account":"ACC-0001","instrument":"EXAMPLE","side":"buy","quantity":"10","limit_price":"25.01","phase":"closing_auction","session":1,"occurrence":7,"deadline_ms":1700000005000}"#,
             ),
         ),
         (
@@ -288,6 +292,35 @@ fn a_command_without_a_phase_is_refused_and_never_defaulted() {
                 Err(DecodeError::InvalidData { .. })
             ));
         }
+    }
+}
+
+#[test]
+fn a_place_without_its_scope_or_instrument_is_refused_and_never_defaulted() {
+    // The earlier version 2 form named neither.
+    let earlier = golden_v2(
+        "order.place",
+        r#"{"command_id":"cmd-p1","client_order_id":"ord-1","side":"buy","quantity":"10","limit_price":"25.01","phase":"closing_auction","session":1,"occurrence":7,"deadline_ms":1700000005000}"#,
+    );
+    assert!(matches!(
+        Envelope::decode(earlier.as_bytes()),
+        Err(DecodeError::InvalidData { .. })
+    ));
+    let (_, place) = cases()
+        .into_iter()
+        .find(|(event, _)| matches!(event, Event::OrderPlace(_)))
+        .unwrap();
+    for field in [
+        r#""venue":"example-venue","#,
+        r#""account":"ACC-0001","#,
+        r#""instrument":"EXAMPLE","#,
+    ] {
+        let missing = place.replace(field, "");
+        assert_ne!(missing, place);
+        assert!(matches!(
+            Envelope::decode(missing.as_bytes()),
+            Err(DecodeError::InvalidData { .. })
+        ));
     }
 }
 

@@ -29,6 +29,12 @@ impl Scope {
         })
     }
 
+    /// A scope of ids that are already checked.
+    #[must_use]
+    pub fn from_ids(venue: VenueId, account: AccountId) -> Self {
+        Self { venue, account }
+    }
+
     #[must_use]
     pub fn venue(&self) -> VenueId {
         self.venue

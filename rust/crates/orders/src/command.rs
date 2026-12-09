@@ -1,15 +1,25 @@
 //! The three commands that act on an order, and what can come back from sending one.
 
 use contracts::{ClientOrderId, CommandId, OrderSide, RejectCode};
-use ids::PhaseId;
+use ids::{InstrumentId, PhaseId};
 use money::{Price, Quantity};
 
+use crate::ledger::Scope;
+
 /// Place a new order. `limit_price` is `None` for a market order.
+///
+/// A venue adapter takes the account and the instrument from the place, never from its
+/// configuration alone. A modify or cancel names neither: its client order id ties it to the
+/// order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PlaceOrder {
     pub command_id: CommandId,
     pub client_order_id: ClientOrderId,
+    /// The venue and account the order is for.
+    pub scope: Scope,
+    /// The instrument the order is for.
+    pub instrument: InstrumentId,
     pub side: OrderSide,
     pub quantity: Quantity,
     pub limit_price: Option<Price>,
@@ -48,9 +58,15 @@ pub struct EmptyModify;
 
 impl PlaceOrder {
     #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one plain record; every argument has its own type but the deadline"
+    )]
     pub fn new(
         command_id: CommandId,
         client_order_id: ClientOrderId,
+        scope: Scope,
+        instrument: InstrumentId,
         side: OrderSide,
         quantity: Quantity,
         limit_price: Option<Price>,
@@ -60,6 +76,8 @@ impl PlaceOrder {
         Self {
             command_id,
             client_order_id,
+            scope,
+            instrument,
             side,
             quantity,
             limit_price,
