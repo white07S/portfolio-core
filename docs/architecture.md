@@ -1767,8 +1767,9 @@ harness like any other venue.
   claim about the order of prices inside a bar.
 - *Phases.* An order's execution phase and session (the `ExecutionPhase` of
   [Strategy](#strategy-restricted-deterministic-callbacks)) is honoured: a closing-auction
-  order fills only at the session's closing bar's close and never earlier. A deadline past
-  its time produces the venue's cancel fact.
+  order fills only at the session's closing bar's close and never earlier, and only when that
+  close satisfies its limit (a buy at or below it, a sell at or above it); otherwise it is
+  cancelled at its deadline. A deadline past its time produces the venue's cancel fact.
 - *Grids.* The simulator refuses an order that is off the instrument's
   grid with the venue's reject code, using the same `instruments` grids as risk. It cannot hide
   a bug in the node's own rounding.
@@ -1799,7 +1800,9 @@ conditions the engines claim to handle:
 | `CancelRace` | The order fills while a cancel is in flight |
 
 **Queries.** Unknown outcomes need a read-only question to the venue. Today the design
-names the obligation but no port carries it (see [interfaces](#interfaces-the-proof-needs)). The
+names the obligation but no port carries it. Ownership is split in one place, the
+[interfaces](#interfaces-the-proof-needs) below: E13 owns the engine side (asking, and taking
+the answer as facts); P6 owns the runtime port and the simulator's answers. The
 simulator answers a query by command id from its private truth, with the observation cutoff,
 and, by script, can answer "not found" while the command is still pending, to test that the
 node does not retry on that answer alone.
@@ -1813,8 +1816,9 @@ implementation runs the same functions:
 - a place is acknowledged exactly once, a duplicate send of the same command id is not a second
   order (or is refused definitively, whichever the venue's declared behaviour is);
 - ids round-trip: client order id and command id are never changed;
-- fills sum to the order's quantity, never exceed it, carry unique execution ids and are
-  attributable to one order;
+- fills never exceed the order's quantity, carry unique execution ids and are attributable to
+  one order; they sum to the full quantity only for an order that ends filled (a rejected order
+  has none, and a partially filled order that is then cancelled sums to less);
 - limit prices are never exceeded and a sell never fills below its limit;
 - a cancel of a working order is acknowledged, a cancel racing a fill ends in exactly one of
   the two states and the facts agree;
@@ -1894,7 +1898,8 @@ from any user's strategy; parameters are round made-up numbers in an `examples/`
 They pass the strategy contract suite of [Strategy](#strategy-restricted-deterministic-callbacks)
 (copy/restore equivalence, full capacity, no allocation) like any deployment's strategy.
 
-**Candidates; the maintainer chooses** (see [decisions](#maintainer-decisions)):
+**Candidates.** The maintainer agreed on 9 December 2026 to two simple public examples, A1 and
+B1; A2 and B2 stay here as alternatives that are not built (see [decisions](#maintainer-decisions)):
 
 | | Strategy | Why |
 |---|---|---|
@@ -1916,16 +1921,19 @@ the smallest that closes a gap; none is a new bus or state bank.
    cutoff*, and answers returned as the existing `VenueFact::Order`, `ReconciliationRow` and
    `ReconciliationEnd`, carrying the command id and observation cutoff
    [Execution](#execution-lifecycle-and-dispatch) requires. Today the obligation exists without
-   a way to ask. It belongs to slice E13's recovery path; the proof needs it first.
+   a way to ask. E13 owns the engine side: it asks and takes the answer as facts. P6 owns the
+   port and the simulator's answers, so P6 is blocked by E13 and the proof's venue-query
+   tests come after it. The engine replay acceptance (E17) proves recovery on recorded
+   facts and needs no port.
 2. **A fact source with a timed queue**, `TimedFacts`, in `sim-venue`, and a driver-side
    implementation of `Arrivals` in `backtest`, both ordinary adapters of existing traits.
    No `node-runtime` change: `Arrivals::poll_input` returns `Pending` until the driver advances
    the simulated clock.
 3. **A `Behaviour` record** in `venue-contract`, the declared guarantees of a venue (duplicate
    send handling, whether "not found" proves absence, cutoffs). The execution engine's retry
-   decision is allowed to read it only through a configuration value copied into the manifest,
-   so replay does not depend on a live adapter. This is the one place the proof adds a setting
-   to an engine.
+   decision reads it only through a configuration value copied into the manifest; no engine
+   reads a live adapter, so replay does not depend on one. This is the one place the proof adds
+   a setting to an engine, and slice P6a owns it.
 4. **A stable fee fact input** for the simulator to send, if E21/E23 do not already export
    one; the proof slices wait for that rather than introduce a second.
 
@@ -1945,13 +1953,14 @@ names crates.
 | P4: fees | Fee schedule and fee facts incl. fee-before-fill ordering | P3, E21 | `sim-venue` |
 | P5: scripted faults | The script and actions table, with a contract test per action | P3 | `sim-venue`, `venue-contract` |
 | P6: query port | `VenueQueries`, the simulator's answers, and the unknown-outcome and reconciliation contract tests | P5, E13 | `node-runtime`, `sim-venue`, `venue-contract` |
+| P6a: declared-behaviour setting | The engine setting that carries the declared `Behaviour` values the retry decision relies on, written into the manifest, with the replay test that the decision reads only the setting; migration note in the README | P1, E13 | `execution-engine`, `node` |
 | P7: data reader | CSV reader, recording header, refusals with row numbers, made-up fixtures | E1 | `backtest` (new) |
 | P8: driver | The merge rule, simulated clock, `Arrivals` for recorded data, a run that writes a journal over a made-up recording with a test strategy | P3, P7, N16, E15 | `backtest` |
 | P9: self-check | `--verify` replays the written journal from genesis and from a snapshot; byte-identical repeat-run test | P8, N15 | `backtest` |
 | P10: report | `orders.csv`, `fills.csv`, `book.csv`, `summary.json` with schema and hand-checked expectations | P8, E12 | `backtest` |
 | P11: bar example | The chosen bar strategy, its configuration example and an end-to-end run with expected output | P10, E3 | `example-strategies` (new) |
 | P12: tick example | The chosen quote strategy, likewise; end-to-end run exercising a partial fill | P11 | `example-strategies` |
-| P13: proof acceptance | A run per example over made-up data, the venue contract suite, the engine replay acceptance (E17) traces with fault scripts, and the README quick start | P6, P9, P12, E17 | `backtest`, docs |
+| P13: proof acceptance | A run per example over made-up data, the venue contract suite, the engine replay acceptance (E17) traces with fault scripts, and the README quick start | P6, P6a, P9, P12, E17 | `backtest`, docs |
 
 README configuration documentation for every setting and the migration notes for the query
 port are part of the slice that adds them.
@@ -1960,28 +1969,29 @@ port are part of the slice that adds them.
 
 These are the maintainer's, not an implementer's; each has a stated default so work can start.
 
-1. Which two example strategies: the table above (default: A1 and B1).
+1. Which two example strategies: A1 and B1 of the table above, as agreed on 9 December 2026
+   (A2 and B2 are alternatives that are not built).
 2. The recorded-data format: CSV first (default), or a columnar format such as Parquet later.
 3. The bar fill rule: next-bar open-or-limit with a participation cap (default), or a
    close-of-signal-bar fill, which is simpler but trades on information the order did not have.
 4. Whether fault injection stays a script (default) or gains seeded random faults, which needs
    a versioned deterministic generator inside the simulator.
-5. Whether `venue-contract` is a published crate (default, so adapters outside the repository
-   can run it) or an internal one.
+5. `venue-contract` is a public crate of this repository with a documented interface, so
+   adapters can run its suite. Publishing any crate to a registry is not decided by this design.
 6. Whether summary figures include a ratio such as a Sharpe figure, which needs a defined
    exact or fixed-point method (default: none).
 7. Whether `backtest` ships as a library with a small command-line tool (default) or a library
    only.
 8. The simulator's default settings (participation, latency, fee schedule): made-up round
    numbers in the examples, with no default in the library: the settings are required.
+9. Whether the simulator fills closing-auction orders on bars (default: at the closing bar's
+   close only when that close satisfies the limit, otherwise cancelled at the deadline) or
+   refuses them until a better rule exists.
 
 ### Open questions
 
 - What latency model is honest enough? The first version uses a fixed, configured delay between
   a send and its first fact; a distribution would need a deterministic generator (decision 4).
-- Can a bar stream give a defensible fill for a closing-auction order, or should the simulator
-  refuse auction orders on bars? The default above fills at the closing bar's close; the
-  maintainer may prefer refusal until a better rule exists.
 - How should multi-instrument backtests order simultaneous events from different sources? The
   tie rule (source tag order) is arbitrary but fixed; the manifest records it. Whether a
   user can supply a different rule is not decided.
