@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use cache::{Read, Write};
 use common::{acme, at, config, quote};
-use data_engine::{DataState, Defects, Observation, Refusal, admit, select_revision};
+use data_engine::{
+    DataState, Defects, Freshness, Observation, Refusal, admit, check, recover, select_revision,
+};
 use journal::{Codec, Limits, MAX_MESSAGE_BYTES, ManifestId, RecordSeq, StreamId, TurnId};
 use market_data::SourceTag;
 use node::{
@@ -119,9 +121,13 @@ impl Engines<Data> for Composition {
             Event::Input(Input::Market(MarketData::Observation(observation))) => {
                 admit(state, received.source, received.now, observation, &mut out)
             }
+            Event::Input(Input::Market(MarketData::Recovery(baseline))) => {
+                recover(state, received.source, received.now, baseline, &mut out)
+            }
             Event::Input(Input::Market(MarketData::InstrumentRevision { instrument, revision })) => {
                 select_revision(state, received.source, *instrument, *revision, &mut out)
             }
+            Event::Input(Input::Timer(_)) => check(state, received.now, &mut out),
             _ => Ok(()),
         };
         result.unwrap();
@@ -212,6 +218,7 @@ fn node() -> Node<Data> {
     let mut subscriptions = Subscriptions::new();
     for (tag, engine) in [
         (Tag::MarketInput, Engine::Data),
+        (Tag::TimerInput, Engine::Data),
         (Tag::DataFact, Engine::Strategy),
     ] {
         subscriptions.subscribe(tag, engine).unwrap();
@@ -244,6 +251,25 @@ fn received(turn: u64, observation: Observation) -> ReceivedInput {
         source_key: None,
         input: Input::Market(MarketData::Observation(observation)),
     }
+}
+
+fn at_time(turn: u64, now: i64, input: Input) -> ReceivedInput {
+    ReceivedInput {
+        now: at(now),
+        input,
+        ..received(turn, quote(0, 0, "1", "2"))
+    }
+}
+
+fn facts(candidate: &node::Candidate<'_, Data>) -> Vec<Fact> {
+    candidate
+        .outputs()
+        .iter()
+        .filter_map(|envelope| match envelope.output() {
+            Output::Fact(fact) => Some(*fact),
+            _ => None,
+        })
+        .collect()
 }
 
 /// An accepted record, a gap, a conflict and a time regression.
@@ -343,6 +369,9 @@ fn a_snapshot_restores_the_data_partition_and_a_wrong_one_is_refused() {
         })
     };
     assert_eq!(entries(&restored), entries(&live));
+    let armed = |node: &Node<Data>| node.read(|state| state.get().views().data.get().armed());
+    assert_eq!(armed(&restored), armed(&live));
+    assert!(armed(&live).is_some());
 
     // A cursor that no admission could have left, and a price off the grid.
     for (from, to) in [
@@ -376,4 +405,91 @@ fn admission_turns_and_snapshots_do_not_allocate() {
     let saved = decode_snapshot(codec(), &bytes[..len], &mut scratch[..len]).unwrap();
     let info = allocation_counter::measure(|| node.restore(STREAM, MANIFEST, &saved).unwrap());
     assert_eq!(info.count_total, 0);
+}
+
+#[test]
+fn silence_is_noticed_through_the_nodes_timer_and_recovery_clears_a_gap() {
+    use data_engine::{StreamKey, StreamKind};
+    use node::{Selection, data_timer};
+
+    let mut node = node();
+    let mut engines = Composition::default();
+    let mut recorder = Recorder::try_new(&node, STREAM, MANIFEST, SourceTag::new(9)).unwrap();
+    let mut bytes = vec![0; MAX_MESSAGE_BYTES];
+    let mut scratch = vec![0; MAX_MESSAGE_BYTES];
+    let mut play = |node: &mut Node<Data>, engines: &mut Composition, input: ReceivedInput| {
+        let candidate = node.step(&input, engines);
+        assert_eq!(candidate.fault(), None);
+        let facts = facts(&candidate);
+        // Every turn is journalled and read back the same.
+        let record = recorder.record(&candidate).unwrap();
+        let len = codec().encode_turn(&record, &mut bytes).unwrap();
+        let stored = decode_turn::<()>(codec(), &bytes[..len], &mut scratch[..len]).unwrap();
+        assert_eq!(stored, record);
+        recorder.recycle(record);
+        candidate.commit();
+        facts
+    };
+
+    // The first record arms the engine's timer at its expiry, 1010.
+    let facts_in = play(
+        &mut node,
+        &mut engines,
+        received(1, quote(101, 10, "10", "10.02")),
+    );
+    assert!(facts_in.iter().any(|fact| matches!(
+        fact,
+        Fact::TimerScheduled(fired) if fired.timer_id == data_timer(0) && fired.scheduled_at == at(1010)
+    )));
+    assert_eq!(node.select(at(1009), false), Selection::Idle);
+    let Selection::Timer(fired) = node.select(at(1010), false) else {
+        panic!("the data timer is due")
+    };
+    assert_eq!(fired.timer_id, data_timer(0));
+
+    // Its firing is a turn like any other: the stale quote is reported and held, and the timer
+    // moves to the close of the session.
+    let facts_out = play(&mut node, &mut engines, at_time(2, 1010, Input::Timer(fired)));
+    assert!(facts_out.iter().any(|fact| matches!(
+        fact,
+        Fact::Data(DataFact::Quality(change)) if change.freshness == Freshness::Stale
+    )));
+    assert!(facts_out.iter().any(|fact| matches!(
+        fact,
+        Fact::TimerScheduled(next) if next.scheduled_at == at(100_000)
+    )));
+    assert_eq!(
+        engines.last_hold.map(|hold| hold.reason),
+        Some(Reason::Fault(Code::StaleData))
+    );
+
+    // A gap, then a recovery of a later generation.
+    play(
+        &mut node,
+        &mut engines,
+        at_time(
+            3,
+            1020,
+            Input::Market(MarketData::Observation(quote(104, 1020, "10", "10.02"))),
+        ),
+    );
+    let mut baseline = quote(1, 1030, "10", "10.04");
+    baseline.generation = 8;
+    let facts_out = play(
+        &mut node,
+        &mut engines,
+        at_time(4, 1030, Input::Market(MarketData::Recovery(baseline))),
+    );
+    let key = StreamKey {
+        source: SourceTag::new(1),
+        instrument: acme(),
+        kind: StreamKind::Quote,
+    };
+    assert!(facts_out.iter().any(|fact| matches!(
+        fact,
+        Fact::Data(DataFact::Recovered(recovered))
+            if recovered.stream == key && recovered.generation == 8 && recovered.cleared == Defects::GAP
+    )));
+    let entry = node.read(|state| *state.get().views().data.get().stream(&key).unwrap().entry);
+    assert_eq!((entry.generation, entry.defects), (8, Defects::NONE));
 }

@@ -9,11 +9,17 @@ use money::Price;
 use rust_decimal::Decimal;
 
 use crate::admit::{represented, skew};
-use crate::settings::{StreamRule, Tables};
-use crate::{Continuity, DataConfig, Defects, MissingRange, Observation, SettingsError, StreamKey, Value};
+use crate::fresh::{evaluate, next_change};
+use crate::settings::{FreshnessRule, StreamRule, Tables};
+use crate::{
+    Continuity, DataConfig, Defects, Freshness, MissingRange, Observation, SettingsError, StreamKey, Value,
+};
 
 /// The defects that stay with a stream until a recovery.
-pub(crate) const UNRESOLVED: Defects = Defects::GAP.with(Defects::CONFLICT).with(Defects::OUT_OF_ORDER);
+pub(crate) const UNRESOLVED: Defects = Defects::GAP
+    .with(Defects::CONFLICT)
+    .with(Defects::OUT_OF_ORDER)
+    .with(Defects::MISSING_BAR);
 
 /// What the cache holds of one stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,15 +32,25 @@ pub struct Entry {
     /// The latest observation's defects and the stream's unresolved ones.
     pub defects: Defects,
     pub missing: Option<MissingRange>,
-    /// When `defects` or `missing` last changed.
+    /// How current the latest observation was when last judged: on admission, recovery or a
+    /// check.
+    pub freshness: Freshness,
+    /// When `defects`, `missing` or `freshness` last changed.
     pub changed_at: Option<Timestamp>,
 }
 
 impl Entry {
-    pub(crate) fn set_quality(&mut self, defects: Defects, missing: Option<MissingRange>, now: Timestamp) {
-        if (self.defects, self.missing) != (defects, missing) {
+    pub(crate) fn set_quality(
+        &mut self,
+        defects: Defects,
+        missing: Option<MissingRange>,
+        freshness: Freshness,
+        now: Timestamp,
+    ) {
+        if (self.defects, self.missing, self.freshness) != (defects, missing, freshness) {
             self.defects = defects;
             self.missing = missing;
+            self.freshness = freshness;
             self.changed_at = Some(now);
         }
     }
@@ -46,15 +62,6 @@ pub struct Stream<'a> {
     pub key: StreamKey,
     pub continuity: Continuity,
     pub entry: &'a Entry,
-}
-
-/// Whether an observation is current under its calendar rule. Admission does not decide it; say
-/// [`Freshness::Unknown`] when you cannot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Freshness {
-    Current,
-    Stale,
-    Unknown,
 }
 
 /// Why an instrument has no eligible reference price.
@@ -106,6 +113,8 @@ pub struct DataState {
     pub(crate) entries: Box<[Entry]>,
     /// The selected revision of each configured instrument, in the tables' order.
     pub(crate) selected: Box<[u32]>,
+    /// The deadline of the data timer the engine last asked for, if any.
+    pub(crate) armed: Option<Timestamp>,
 }
 
 fn initial(rule: &StreamRule) -> Entry {
@@ -115,6 +124,7 @@ fn initial(rule: &StreamRule) -> Entry {
         latest: None,
         defects: Defects::NONE,
         missing: None,
+        freshness: Freshness::NoData,
         changed_at: None,
     }
 }
@@ -141,6 +151,7 @@ impl cache::State for DataState {
             tables,
             entries,
             selected,
+            armed: None,
         })
     }
 
@@ -152,6 +163,7 @@ impl cache::State for DataState {
         for (into, from) in self.selected.iter_mut().zip(&source.selected) {
             *into = *from;
         }
+        self.armed = source.armed;
     }
 }
 
@@ -208,12 +220,41 @@ impl DataState {
         self.stream(&self.tables.streams.get(rule.stream)?.key)
     }
 
-    /// The instrument's reference price, if its observation is eligible. `freshness` is your
-    /// verdict on the observation of [`Self::reference_stream`] at the time you decide.
+    /// The deadline of the data timer the engine last asked for through [`crate::Output::timer`].
+    #[must_use]
+    pub fn armed(&self) -> Option<Timestamp> {
+        self.armed
+    }
+
+    /// The first time after `now` at which any stream's freshness, or a bar it expects, can
+    /// change. Derived from the entries and the calendar, so a late timer cannot hide it.
+    #[must_use]
+    pub fn next_deadline(&self, now: Timestamp) -> Option<Timestamp> {
+        let tables = &self.tables;
+        tables
+            .streams
+            .iter()
+            .zip(&self.entries)
+            .filter_map(|(rule, entry)| next_change(rule, &tables.calendar, entry, now))
+            .min()
+    }
+
+    /// How current the stream's latest observation is at `now`, computed afresh from the
+    /// calendar. `entry.freshness` is only what was last judged.
+    #[must_use]
+    pub fn freshness(&self, key: &StreamKey, now: Timestamp) -> Option<Freshness> {
+        let index = self.tables.stream(key)?;
+        let (rule, entry) = self.tables.streams.get(index).zip(self.entries.get(index))?;
+        Some(evaluate(rule, &self.tables.calendar, entry, now))
+    }
+
+    /// The instrument's reference price, if its observation is eligible and current at `now`
+    /// under its calendar rule.
     ///
     /// Eligibility does not depend on the stream's [`Continuity`]. A midpoint need not be on the
-    /// tick grid, but must be exact in a [`Price`].
-    pub fn reference(&self, instrument: &InstrumentId, freshness: Freshness) -> Result<Price, Unusable> {
+    /// tick grid, but must be exact in a [`Price`]. A closed quote or trade stream gives no price;
+    /// a bar stream keeps the close of its latest expected bar through a closed session.
+    pub fn reference(&self, instrument: &InstrumentId, now: Timestamp) -> Result<Price, Unusable> {
         let stream = self.reference_stream(instrument).ok_or(Unusable::NotConfigured)?;
         let latest = stream.entry.latest.ok_or(Unusable::NoObservation)?;
         if self.revision(instrument) != Some(latest.revision) {
@@ -233,9 +274,10 @@ impl DataState {
                 midpoint(bid, ask)?
             }
         };
-        match freshness {
-            Freshness::Current => Ok(price),
-            Freshness::Stale | Freshness::Unknown => Err(Unusable::NotFresh(freshness)),
+        match self.freshness(&stream.key, now) {
+            Some(Freshness::Current) => Ok(price),
+            Some(other) => Err(Unusable::NotFresh(other)),
+            None => Err(Unusable::NotConfigured),
         }
     }
 
@@ -245,6 +287,7 @@ impl DataState {
         &mut self,
         revisions: impl ExactSizeIterator<Item = (InstrumentId, u32)>,
         entries: impl ExactSizeIterator<Item = (StreamKey, Entry)>,
+        armed: Option<Timestamp>,
     ) -> Result<(), StateRefused> {
         if revisions.len() != self.selected.len() || entries.len() != self.entries.len() {
             return Err(StateRefused);
@@ -264,6 +307,7 @@ impl DataState {
             }
             *into = entry;
         }
+        self.armed = armed;
         Ok(())
     }
 }
@@ -271,15 +315,26 @@ impl DataState {
 /// Whether admission could have left `entry` for the stream of `rule`.
 fn fits(tables: &Tables, rule: &StreamRule, entry: &Entry) -> bool {
     let gap = entry.defects.contains(Defects::GAP);
-    if entry.generation != rule.generation
+    // A recovery starts a later generation.
+    if entry.generation < rule.generation
         || gap != entry.missing.is_some()
         || entry.missing.is_some_and(|range| range.first > range.last)
     {
         return false;
     }
     let own = entry.defects.without(UNRESOLVED);
+    let bars = matches!(rule.freshness, FreshnessRule::Bars { .. });
+    if (!bars && entry.defects.contains(Defects::MISSING_BAR))
+        || (bars && entry.freshness == Freshness::Closed)
+    {
+        return false;
+    }
     let Some(latest) = entry.latest else {
-        return entry.sequence == rule.baseline && own.is_empty() && !gap;
+        return entry.generation == rule.generation
+            && entry.sequence == rule.baseline
+            && own.is_empty()
+            && !gap
+            && matches!(entry.freshness, Freshness::NoData | Freshness::Unknown);
     };
     let header = latest.value.header();
     let expected = skew(rule, header.event_time, header.receive_time).map(|skewed| {
@@ -295,7 +350,7 @@ fn fits(tables: &Tables, rule: &StreamRule, entry: &Entry) -> bool {
     latest.stream() == rule.key
         && latest.generation == entry.generation
         && latest.sequence == entry.sequence
-        && latest.sequence > rule.baseline
+        && (entry.generation > rule.generation || latest.sequence > rule.baseline)
         && tables
             .definition(latest.revision, &rule.key.instrument)
             .is_some_and(|definition| represented(definition, rule, &latest.value).is_ok())

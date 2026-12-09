@@ -258,6 +258,15 @@ publishes `DataFact::Admitted`, `DataFact::Refused` (never given to a strategy) 
 `DataFact::Accepted` for a selected revision, and asks for holds with `hold_code`. Use
 `data_engine::DataState` as the data partition; it is `Persist`.
 
+A later generation of a stream starts with `MarketData::Recovery`, passed to `data_engine::recover`;
+it publishes `DataFact::Recovered`. Time moves quality without a record: the data emitter's
+`Output::timer` arms or cancels the engine's one timer, `data_timer(0)`, only when its deadline
+changes. Call `data_engine::check` with `ReceivedInput::now` for every `Input::Timer` the data
+engine receives (subscribe it to `Tag::TimerInput`) and once at start. It publishes
+`DataFact::Quality` for closure, expiry, a missed bar or an uncovered time, and asks for holds
+with `Code::StaleData`, `Code::CalendarUnavailable` or `Code::IngressGap`. The snapshot keeps
+each stream's last verdict and the armed deadline.
+
 ## Strategies
 
 `strategy_engine::deliver` runs one registered strategy; call it from `Engines::strategy` with

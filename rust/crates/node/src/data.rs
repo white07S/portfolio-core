@@ -4,15 +4,15 @@
 use bus::QueueFull;
 use clock::Timestamp;
 use data_engine::{
-    Admitted, Cause, DataState, Entry, MissingRange, Observation, Output, Refusal, Rejection, StreamKey,
-    StreamKind,
+    Admitted, Cause, DataState, Entry, Freshness, MissingRange, Observation, Output, QualityChange,
+    Recovered, Refusal, Rejection, StreamKey, StreamKind,
 };
 use ids::InstrumentId;
 use journal::wire::{source, timestamp};
 use market_data::SourceTag;
 use serde::{Deserialize, Serialize};
 
-use crate::wire::{ObservationDef, defects, missing};
+use crate::wire::{ObservationDef, defects, freshness, missing};
 use crate::{
     Chain, Code, DataEmitter, DataFact, MarketData, Persist, Reason, Restriction, Scope, StateRefused,
 };
@@ -21,7 +21,9 @@ use crate::{
 #[must_use]
 pub fn hold_code(cause: Cause) -> Code {
     match cause {
-        Cause::Gap | Cause::Refused(Refusal::OutOfOrder) => Code::IngressGap,
+        Cause::Gap | Cause::MissingBar | Cause::Refused(Refusal::OutOfOrder) => Code::IngressGap,
+        Cause::Stale => Code::StaleData,
+        Cause::CalendarUnavailable => Code::CalendarUnavailable,
         Cause::Refused(Refusal::UnknownInstrument) => Code::UnknownInstrument,
         Cause::Refused(Refusal::DuplicateConflict) => Code::DuplicateConflict,
         Cause::Refused(
@@ -34,7 +36,8 @@ pub fn hold_code(cause: Cause) -> Code {
             | Refusal::DuplicateData
             | Refusal::TimeRegression
             | Refusal::BarRevisionUnsupported
-            | Refusal::FutureData,
+            | Refusal::FutureData
+            | Refusal::StaleGeneration,
         ) => Code::InvalidInput,
     }
 }
@@ -61,7 +64,25 @@ impl<C: Chain> Output for DataEmitter<'_, C> {
         let scope = instrument.map_or(Scope::Node, Scope::Instrument);
         self.request_hold(scope, Reason::Fault(hold_code(cause)), Restriction::Halt)
     }
+
+    fn quality(&mut self, change: QualityChange) -> Result<(), QueueFull> {
+        self.data(DataFact::Quality(change))
+    }
+
+    fn recovered(&mut self, recovered: Recovered) -> Result<(), QueueFull> {
+        self.data(DataFact::Recovered(recovered))
+    }
+
+    fn timer(&mut self, deadline: Option<Timestamp>) -> Result<(), QueueFull> {
+        match deadline {
+            Some(deadline) => self.schedule_timer(DATA_TIMER, deadline),
+            None => self.cancel_timer(DATA_TIMER),
+        }
+    }
 }
+
+/// The local number of the data engine's one timer, as in [`crate::data_timer`].
+const DATA_TIMER: u32 = 0;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +115,8 @@ struct SavedStream {
     defects: data_engine::Defects,
     #[serde(with = "missing")]
     missing: Option<MissingRange>,
+    #[serde(with = "freshness")]
+    freshness: Freshness,
     changed_at: Option<Changed>,
 }
 
@@ -118,6 +141,7 @@ impl SavedStream {
             latest: self.latest.as_ref().map(|latest| latest.0),
             defects: self.defects,
             missing: self.missing,
+            freshness: self.freshness,
             changed_at: self.changed_at.as_ref().map(|changed| changed.0),
         }
     }
@@ -129,6 +153,8 @@ impl SavedStream {
 pub struct DataSnapshot {
     revisions: Vec<SavedRevision>,
     streams: Vec<SavedStream>,
+    /// The deadline of the data timer the engine last asked for.
+    armed: Option<Changed>,
 }
 
 impl Persist for DataState {
@@ -138,10 +164,12 @@ impl Persist for DataState {
         DataSnapshot {
             revisions: Vec::with_capacity(self.revisions().len()),
             streams: Vec::with_capacity(self.streams().len()),
+            armed: None,
         }
     }
 
     fn save(&self, data: &mut DataSnapshot) {
+        data.armed = self.armed().map(Changed);
         data.revisions.clear();
         data.revisions.extend(
             self.revisions()
@@ -163,6 +191,7 @@ impl Persist for DataState {
                 latest: entry.latest.map(Latest),
                 defects: entry.defects,
                 missing: entry.missing,
+                freshness: entry.freshness,
                 changed_at: entry.changed_at.map(Changed),
             }
         }));
@@ -183,6 +212,7 @@ impl Persist for DataState {
                 .iter()
                 .map(|saved| (saved.instrument, saved.revision)),
             data.streams.iter().map(|saved| (saved.key(), saved.entry())),
+            data.armed.as_ref().map(|armed| armed.0),
         )
         .map_err(|_| StateRefused)
     }

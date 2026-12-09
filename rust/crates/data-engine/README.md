@@ -31,31 +31,72 @@ or of the node if the instrument is not configured.
 | received after `now`, or event time beyond receive time plus `max_clock_skew` | `FutureData`; hold |
 | event time ahead within the skew | accepted with `CLOCK_SKEW` |
 | a quote with a side missing | accepted with `ONE_SIDED` |
+| a quote or trade at or past `max_age` in an open session | accepted as `Stale`; hold |
+| a quote or trade in a closed session | accepted as `Closed`; no hold |
+| a recovery that is not a later generation | `StaleGeneration` |
 
-`GAP`, `CONFLICT` and `OUT_OF_ORDER` stay with the stream: a later good record does not clear
-them. Recovery, which would clear them and start a new generation, is not built yet.
+`GAP`, `CONFLICT`, `OUT_OF_ORDER` and `MISSING_BAR` stay with the stream: a later good record does
+not clear them. Only a [recovery](#recovery) does.
+
+## Quality over time
+
+Whether an observation is current depends on a `timers::Calendar` you load at startup: its
+sessions, listings and expected bars are authoritative, and the engine infers no weekday or
+holiday. Each verdict is a `Freshness`:
+
+| Stream | `Current` | `Stale` | `Closed` | `Unknown` | `NoData` |
+|---|---|---|---|---|---|
+| quote, trade | session open and age below `max_age` | session open and age at or above `max_age` | the stream's session is closed | the time is outside the calendar's coverage | no observation |
+| bar | the latest expected bar whose grace deadline has been reached has arrived | it has not | never: a closed session keeps the last completed bar | outside the coverage | no bar yet, or no expected bar has fallen due |
+
+Closure alone is neither stale nor a defect, and asks for no hold; at reopening the age is
+computed again. A quote or trade stream gives no reference while closed, a bar stream does.
+`Stale` quotes and trades, `Unknown` and a missed bar each ask for a hold (`Cause::Stale`,
+`Cause::CalendarUnavailable`, `Cause::MissingBar`). A bar that is not there by its close plus
+`bar_grace` is `MISSING_BAR` once the stream has delivered its first bar, even if the bar comes
+later. A bar that arrives at the very time of its deadline counts as present if its input is
+processed before the timer, as the node's recorded order decides.
+
+Silence is noticed through one timer. `admit`, `recover` and `check` ask for it with
+`Output::timer`, only when its deadline changes: the first time after `now` at which an age
+expires, a session opens or closes, or a bar falls due. Call `check` when it fires, and once at
+start. It judges every stream at the time you pass, reports each change as a `QualityChange`
+and is idempotent, so a late or repeated timer cannot let a stale observation through.
+`DataState::freshness` and `reference` compute the verdict afresh from the calendar, so a
+decision never relies on the last report.
+
+## Recovery
+
+`recover` starts a later generation of a stream from a complete baseline record. The baseline
+passes the checks of any record except its sequence number: it must name a later generation than
+the stream's, and its event time must not go back. It becomes the latest observation, the cursor
+moves to its sequence and the unresolved defects are cleared and reported in `Recovered`. A
+refused recovery (`StaleGeneration`, or any other refusal) leaves the defects in place. For an
+`IngressCounter` stream the baseline establishes continuity from the adapter to the node, and
+claims nothing about the upstream feed.
 
 ## Reference prices
 
 `DataState::reference` returns the price of the one configured stream, without fallback, if its
-observation is of the selected revision, has no defect and is current. A midpoint needs both
-sides and must be exact in a `Price`; it need not be on the tick grid. Continuity does not
-matter. Calendar freshness is not built yet, so you give the verdict: `Freshness::Current`,
-`Stale` or `Unknown`; only `Current` gives a price.
+observation is of the selected revision, has no defect and is current at the time you pass. A
+midpoint needs both sides and must be exact in a `Price`; it need not be on the tick grid.
+Continuity does not matter.
 
 ```rust
 use std::sync::Arc;
 
-use data_engine::{DataConfig, DataState, Freshness, Revision, Settings, Unusable};
+use data_engine::{DataConfig, DataState, Revision, Settings, Unusable};
 use ids::InstrumentId;
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
 use money::Currency;
 use rust_decimal::Decimal;
+use timers::{Calendar, Interval};
 
 # fn settings() -> Settings {
 #     serde_json::from_str(r#"{"capacity":{"instruments":1,"revisions":1,"streams":1},
 #     "streams":[{"source":1,"instrument":"ACME","revision":1,"kind":"quote",
 #     "continuity":"native","generation":1,"baseline_sequence":0,
+#     "venue":"XTST","max_age":1000000000,
 #     "bounds":{"min_price":"1","max_price":"100","max_quantity":"10"}}],
 #     "references":[{"instrument":"ACME","source":1,"field":"midpoint"}]}"#).unwrap()
 # }
@@ -68,20 +109,33 @@ let instrument = Instrument {
     spec: InstrumentSpec::new(tick, Decimal::ONE, Decimal::ZERO, usd, PriceSign::Positive)?,
     tick_table: TickTable::flat(tick)?,
 };
+// The resolved calendar: one session stream with ACME listed at the venue `XTST`.
+let at = clock::Timestamp::from_unix_nanos;
+let session = ids::SessionId::new(1);
+let calendar = Calendar::new(
+    1,
+    Interval { start: at(0), end: at(1_000_000_000_000) },
+    vec![timers::SessionIntervals {
+        id: session,
+        intervals: vec![Interval { start: at(0), end: at(500_000_000_000) }],
+    }],
+    vec![timers::Listing { venue: ids::VenueId::new("XTST")?, instrument: id, session }],
+)?;
 let config = DataConfig {
     settings: settings(), // the `data` section of your configuration
     revisions: Arc::from([Revision {
         revision: 1,
         instruments: InstrumentSet::new(vec![instrument])?,
     }]),
+    calendar: Arc::new(calendar),
 };
 let state = <DataState as cache::State>::try_new(&config)?;
-assert_eq!(state.reference(&id, Freshness::Current), Err(Unusable::NoObservation));
+assert_eq!(state.reference(&id, at(1)), Err(Unusable::NoObservation));
 # Ok(())
 # }
 ```
 
-`admit` takes a record and `select_revision` another preloaded definition of an instrument. The
-[`node`](../node/README.md) crate implements `Output` for its data emitter and saves the
-partition in snapshots. The settings are listed in the
-[configuration reference](../../../README.md#configuration-reference).
+`admit` takes a record, `select_revision` another preloaded definition of an instrument, `check`
+a timer or the start, and `recover` a baseline. The [`node`](../node/README.md) crate implements
+`Output` for its data emitter, arms the engine's timer and saves the partition in snapshots. The
+settings are listed in the [configuration reference](../../../README.md#configuration-reference).

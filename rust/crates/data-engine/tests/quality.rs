@@ -1,0 +1,513 @@
+//! The quality lifecycle: calendar-aware age, closed status, expected-bar deadlines, recovery, and
+//! the same inputs through history, live and replay.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers fail the test by panicking"
+)]
+#![allow(dead_code, reason = "the made-up configuration is shared with other tests")]
+#![allow(clippy::indexing_slicing, reason = "an index out of range fails the test")]
+
+mod common;
+
+use cache::{State, Write};
+use clock::Timestamp;
+use common::*;
+use data_engine::{
+    Cause, DataState, Defects, Freshness, Observation, QualityChange, Refusal, SettingsError, StreamKey,
+    StreamKind, Unusable, admit, check, recover,
+};
+use market_data::SourceTag;
+
+fn state() -> DataState {
+    DataState::try_new(&config()).unwrap()
+}
+
+fn feed(state: &mut DataState, bound: u16, now: i64, observation: &Observation) -> Vec<Out> {
+    let mut sink = Sink(Vec::new());
+    let Ok(()) = admit(
+        Write::new(state),
+        SourceTag::new(bound),
+        at(now),
+        observation,
+        &mut sink,
+    );
+    sink.0
+}
+
+fn tick(state: &mut DataState, now: i64) -> Vec<Out> {
+    let mut sink = Sink(Vec::new());
+    let Ok(()) = check(Write::new(state), at(now), &mut sink);
+    sink.0
+}
+
+fn heal(state: &mut DataState, bound: u16, now: i64, baseline: &Observation) -> Vec<Out> {
+    let mut sink = Sink(Vec::new());
+    let Ok(()) = recover(
+        Write::new(state),
+        SourceTag::new(bound),
+        at(now),
+        baseline,
+        &mut sink,
+    );
+    sink.0
+}
+
+fn key(source: u16, kind: StreamKind) -> StreamKey {
+    StreamKey {
+        source: SourceTag::new(source),
+        instrument: acme(),
+        kind,
+    }
+}
+
+fn quote_stream() -> StreamKey {
+    key(1, StreamKind::Quote)
+}
+
+fn bar_stream() -> StreamKey {
+    key(2, StreamKind::Bar(data_engine::BarInterval(1)))
+}
+
+fn without_timers(outputs: Vec<Out>) -> Vec<Out> {
+    outputs
+        .into_iter()
+        .filter(|out| !matches!(out, Out::Timer(_)))
+        .collect()
+}
+
+fn timer(outputs: &[Out]) -> Option<Option<Timestamp>> {
+    outputs.iter().rev().find_map(|out| match out {
+        Out::Timer(deadline) => Some(*deadline),
+        Out::Admitted(_)
+        | Out::Revision(_)
+        | Out::Refused(_)
+        | Out::Hold(..)
+        | Out::Quality(_)
+        | Out::Recovered(_) => None,
+    })
+}
+
+fn freshness(outputs: &[Out]) -> Freshness {
+    match outputs.first() {
+        Some(Out::Admitted(admitted)) => admitted.freshness,
+        Some(Out::Quality(QualityChange { freshness, .. })) => *freshness,
+        other => panic!("no verdict: {other:?}"),
+    }
+}
+
+#[test]
+fn a_quote_is_stale_at_exactly_max_age_in_an_open_session() {
+    for (now, expected, holds) in [
+        (10 + 999, Freshness::Current, false),
+        (10 + 1000, Freshness::Stale, true),
+    ] {
+        let mut state = state();
+        let mut observation = quote(101, 10, "10", "10.02");
+        // Received later than the event, as a delayed record is.
+        observation.value = data_engine::Value::Quote(market_data::Quote::new(
+            header(1, 10, now),
+            level("10"),
+            level("10.02"),
+        ));
+        let outputs = without_timers(feed(&mut state, 1, now, &observation));
+        assert_eq!(freshness(&outputs), expected);
+        assert_eq!(outputs.contains(&Out::Hold(Some(acme()), Cause::Stale)), holds);
+    }
+}
+
+#[test]
+fn closure_is_not_staleness_and_reopening_recomputes_the_age() {
+    let mut state = state();
+    // Fresh near the close.
+    let outputs = feed(&mut state, 1, 99_500, &quote(101, 99_500, "10", "10.02"));
+    assert_eq!(freshness(&outputs), Freshness::Current);
+    assert_eq!(state.reference(&acme(), at(99_600)), Ok(price("10.01")));
+
+    // The session closes: a closed status, no hold, no price.
+    let closed = tick(&mut state, 100_000);
+    assert_eq!(freshness(&closed), Freshness::Closed);
+    assert!(
+        !closed.iter().any(|out| matches!(out, Out::Hold(..))),
+        "{closed:?}"
+    );
+    assert_eq!(
+        state.reference(&acme(), at(150_000)),
+        Err(Unusable::NotFresh(Freshness::Closed))
+    );
+    // Silence through the closure raises nothing.
+    assert_eq!(without_timers(tick(&mut state, 150_000)), []);
+
+    // At reopening the old quote is far past `max_age` before any proposal can use it.
+    assert_eq!(
+        state.reference(&acme(), at(200_000)),
+        Err(Unusable::NotFresh(Freshness::Stale))
+    );
+    let reopened = tick(&mut state, 200_000);
+    assert_eq!(freshness(&reopened), Freshness::Stale);
+    assert!(reopened.contains(&Out::Hold(Some(acme()), Cause::Stale)));
+
+    // A record admitted while closed is `Closed`, however old its event.
+    let mut other = DataState::try_new(&config()).unwrap();
+    let outputs = feed(&mut other, 1, 150_000, &quote(101, 100, "10", "10.02"));
+    assert_eq!(freshness(&outputs), Freshness::Closed);
+    assert!(!outputs.iter().any(|out| matches!(out, Out::Hold(..))));
+}
+
+#[test]
+fn silence_past_expiry_is_noticed_by_the_timer_once() {
+    let mut state = state();
+    let outputs = feed(&mut state, 1, 10, &quote(101, 10, "10", "10.02"));
+    // The next change is the expiry; the engine asks for exactly that timer.
+    assert_eq!(timer(&outputs), Some(Some(at(1010))));
+    assert_eq!(state.armed(), Some(at(1010)));
+    assert_eq!(state.next_deadline(at(10)), Some(at(1010)));
+
+    // A timer that fires early or twice changes nothing.
+    assert_eq!(tick(&mut state, 1009), []);
+
+    let fired = tick(&mut state, 1010);
+    assert_eq!(freshness(&fired), Freshness::Stale);
+    assert!(fired.contains(&Out::Hold(Some(acme()), Cause::Stale)));
+    // After the expiry the next change is the close of the session.
+    assert_eq!(timer(&fired), Some(Some(at(100_000))));
+    assert_eq!(tick(&mut state, 1010), []);
+
+    // A late timer gives the same verdict as a punctual one.
+    let mut late = state_with_quote();
+    assert_eq!(freshness(&tick(&mut late, 5000)), Freshness::Stale);
+}
+
+fn state_with_quote() -> DataState {
+    let mut state = state();
+    feed(&mut state, 1, 10, &quote(101, 10, "10", "10.02"));
+    state
+}
+
+#[test]
+fn a_time_outside_the_calendar_is_unknown_and_holds() {
+    let mut state = state_with_quote();
+    let outputs = tick(&mut state, 400_000);
+    assert_eq!(freshness(&outputs), Freshness::Unknown);
+    assert!(outputs.contains(&Out::Hold(Some(acme()), Cause::CalendarUnavailable)));
+    assert_eq!(
+        state.reference(&acme(), at(400_000)),
+        Err(Unusable::NotFresh(Freshness::Unknown))
+    );
+    // Not a closed holiday: a second look reports nothing new.
+    assert_eq!(without_timers(tick(&mut state, 400_001)), []);
+}
+
+#[test]
+fn expected_bars_have_a_grace_deadline() {
+    let mut state = state();
+    let first = bar(1, 0, 10, ["10", "10.01", "10", "10.01"]);
+    let outputs = feed(&mut state, 2, 10, &first);
+    // Not yet due: the first expected close plus grace is 12.
+    assert_eq!(freshness(&outputs), Freshness::NoData);
+    assert_eq!(timer(&outputs), Some(Some(at(12))));
+    assert_eq!(
+        state.reference_stream(&acme()).map(|s| s.key),
+        Some(quote_stream())
+    );
+
+    // Equal to the deadline, the bar is present.
+    let fired = tick(&mut state, 12);
+    assert_eq!(freshness(&fired), Freshness::Current);
+    assert_eq!(state.freshness(&bar_stream(), at(12)), Some(Freshness::Current));
+    assert_eq!(timer(&fired), Some(Some(at(22))));
+
+    // Just before the next deadline the preceding bar is still current; at it, the bar is missed.
+    assert_eq!(without_timers(tick(&mut state, 21)), []);
+    let missed = tick(&mut state, 22);
+    assert_eq!(freshness(&missed), Freshness::Stale);
+    assert!(missed.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+    let entry = state.stream(&bar_stream()).unwrap().entry;
+    assert!(entry.defects.contains(Defects::MISSING_BAR));
+    assert_eq!(entry.changed_at, Some(at(22)));
+
+    // A late arrival is accepted, but the miss stays recorded and nothing is held twice.
+    let late = bar(2, 10, 20, ["10", "10.01", "10", "10.01"]);
+    let outputs = feed(&mut state, 2, 25, &late);
+    let Some(Out::Admitted(admitted)) = outputs.first() else {
+        panic!("{outputs:?}")
+    };
+    assert!(admitted.defects.contains(Defects::MISSING_BAR));
+    assert!(!outputs.iter().any(|out| matches!(out, Out::Hold(..))));
+    assert_eq!(
+        state.stream(&bar_stream()).unwrap().entry.defects,
+        Defects::MISSING_BAR
+    );
+}
+
+#[test]
+fn a_bar_that_arrives_at_its_deadline_before_the_timer_is_present() {
+    let mut state = state();
+    feed(&mut state, 2, 10, &bar(1, 0, 10, ["10", "10.01", "10", "10.01"]));
+    tick(&mut state, 12);
+    // Input first at the equal time of 22.
+    let outputs = feed(&mut state, 2, 22, &bar(2, 10, 20, ["10", "10.01", "10", "10.01"]));
+    assert_eq!(freshness(&outputs), Freshness::Current);
+    assert_eq!(state.stream(&bar_stream()).unwrap().entry.defects, Defects::NONE);
+    assert_eq!(without_timers(tick(&mut state, 22)), []);
+
+    // The other order: the timer first records the miss, then the bar is late.
+    let mut other = DataState::try_new(&config()).unwrap();
+    feed(&mut other, 2, 10, &bar(1, 0, 10, ["10", "10.01", "10", "10.01"]));
+    tick(&mut other, 12);
+    tick(&mut other, 22);
+    feed(&mut other, 2, 22, &bar(2, 10, 20, ["10", "10.01", "10", "10.01"]));
+    assert_eq!(
+        other.stream(&bar_stream()).unwrap().entry.defects,
+        Defects::MISSING_BAR
+    );
+}
+
+#[test]
+fn a_bar_reference_survives_a_closed_session_and_ages_with_the_expected_close() {
+    let mut settings = settings();
+    settings.streams[2].bar_schedule = Some(2);
+    settings.references = serde_json::from_value(serde_json::json!([
+        {"instrument": "ACME", "source": 2, "field": "bar_close", "bar_interval": 1}
+    ]))
+    .unwrap();
+    let mut state = DataState::try_new(&config_of(settings)).unwrap();
+    let daily = bar(1, 0, 100_000, ["10", "10.01", "10", "10.01"]);
+    feed(&mut state, 2, 100_001, &daily);
+
+    // Through the night, and the closed session, the daily close stays current.
+    for now in [100_002, 150_000, 250_000, 300_001] {
+        assert_eq!(state.reference(&acme(), at(now)), Ok(price("10.01")), "{now}");
+    }
+    // The next expected close is 300000; with grace 2, its deadline is 300002.
+    assert_eq!(
+        tick(&mut state, 150_000)
+            .iter()
+            .filter(|o| matches!(o, Out::Hold(..)))
+            .count(),
+        0
+    );
+    let missed = tick(&mut state, 300_002);
+    assert!(missed.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+    assert_eq!(
+        state.reference(&acme(), at(300_002)),
+        Err(Unusable::Defective(Defects::MISSING_BAR))
+    );
+}
+
+#[test]
+fn recovery_starts_a_new_generation_and_clears_what_a_good_record_cannot() {
+    let mut state = state();
+    feed(&mut state, 1, 10, &quote(101, 10, "10", "10.02"));
+    let gap = feed(&mut state, 1, 20, &quote(104, 20, "10", "10.02"));
+    assert!(gap.contains(&Out::Hold(Some(acme()), Cause::Gap)));
+    feed(&mut state, 1, 30, &quote(105, 30, "10", "10.02"));
+    assert!(
+        state
+            .stream(&quote_stream())
+            .unwrap()
+            .entry
+            .defects
+            .contains(Defects::GAP)
+    );
+
+    // The same generation, or an earlier one, is not a recovery.
+    let mut same = quote(1, 40, "10", "10.02");
+    same.generation = 7;
+    let outputs = heal(&mut state, 1, 40, &same);
+    assert!(matches!(
+        outputs[0],
+        Out::Refused(rejection) if rejection.reason == Refusal::StaleGeneration
+    ));
+    assert!(
+        state
+            .stream(&quote_stream())
+            .unwrap()
+            .entry
+            .defects
+            .contains(Defects::GAP)
+    );
+
+    // A baseline from the past does not become the reference.
+    let mut old = quote(1, 5, "10", "10.02");
+    old.generation = 8;
+    let outputs = heal(&mut state, 1, 40, &old);
+    assert!(matches!(
+        outputs[0],
+        Out::Refused(rejection) if rejection.reason == Refusal::TimeRegression
+    ));
+
+    let mut baseline = quote(1, 40, "10", "10.04");
+    baseline.generation = 8;
+    let outputs = heal(&mut state, 1, 40, &baseline);
+    let Some(Out::Recovered(recovered)) = outputs.iter().find(|out| matches!(out, Out::Recovered(_))) else {
+        panic!("{outputs:?}")
+    };
+    assert_eq!(
+        (recovered.generation, recovered.sequence, recovered.cleared),
+        (8, 1, Defects::GAP)
+    );
+    let entry = state.stream(&quote_stream()).unwrap().entry;
+    assert_eq!(
+        (entry.generation, entry.sequence, entry.defects),
+        (8, 1, Defects::NONE)
+    );
+    assert_eq!(entry.missing, None);
+    assert_eq!(state.reference(&acme(), at(41)), Ok(price("10.02")));
+
+    // Records of the old generation are now out of order; the new one continues.
+    let mut next = quote(2, 50, "10", "10.02");
+    next.generation = 8;
+    assert!(matches!(feed(&mut state, 1, 50, &next)[0], Out::Admitted(_)));
+    assert!(matches!(
+        feed(&mut state, 1, 60, &quote(106, 60, "10", "10.02"))[0],
+        Out::Refused(rejection) if rejection.reason == Refusal::OutOfOrder
+    ));
+}
+
+#[test]
+fn recovery_clears_a_missed_bar_and_checks_the_baseline_like_any_record() {
+    let mut state = state();
+    feed(&mut state, 2, 10, &bar(1, 0, 10, ["10", "10.01", "10", "10.01"]));
+    tick(&mut state, 22);
+    assert!(
+        state
+            .stream(&bar_stream())
+            .unwrap()
+            .entry
+            .defects
+            .contains(Defects::MISSING_BAR)
+    );
+    let mut baseline = bar(1, 10, 20, ["10", "10.01", "10", "10.01"]);
+    baseline.generation = 2;
+    // Bound to another source, the baseline is refused with a halt, as any record would be.
+    let refused = heal(&mut state, 1, 23, &baseline);
+    assert!(matches!(
+        refused[0],
+        Out::Refused(rejection) if rejection.reason == Refusal::WrongSource
+    ));
+    let outputs = heal(&mut state, 2, 23, &baseline);
+    assert!(outputs.iter().any(|out| matches!(
+        out,
+        Out::Recovered(recovered) if recovered.cleared == Defects::MISSING_BAR
+    )));
+    assert_eq!(state.stream(&bar_stream()).unwrap().entry.defects, Defects::NONE);
+}
+
+#[test]
+fn history_live_and_replay_see_identical_traces_at_identical_times() {
+    // One script of inputs and timer checks at fixed times.
+    enum Step {
+        Record(u16, i64, Observation),
+        Check(i64),
+    }
+    let script = [
+        Step::Record(1, 10, quote(101, 10, "10", "10.02")),
+        Step::Record(2, 10, bar(1, 0, 10, ["10", "10.01", "10", "10.01"])),
+        Step::Check(12),
+        Step::Record(1, 20, quote(103, 20, "10", "10.02")),
+        Step::Check(1020),
+        Step::Check(22),
+        Step::Record(2, 25, bar(2, 10, 20, ["10", "10.01", "10", "10.01"])),
+        Step::Check(150_000),
+        Step::Check(200_000),
+        Step::Check(450_000),
+    ];
+    let mut sorted: Vec<&Step> = script.iter().collect();
+    // Times only move forward in a run; the script lists them in order but the checks above
+    // include a deliberately later one, so order by time.
+    sorted.sort_by_key(|step| match step {
+        Step::Record(_, now, _) | Step::Check(now) => *now,
+    });
+    let run = |snapshot_after: Option<usize>| {
+        let mut state = state();
+        let mut trace = Vec::new();
+        for (index, step) in sorted.iter().enumerate() {
+            match step {
+                Step::Record(bound, now, observation) => {
+                    trace.extend(feed(&mut state, *bound, *now, observation))
+                }
+                Step::Check(now) => trace.extend(tick(&mut state, *now)),
+            }
+            if snapshot_after == Some(index) {
+                // A restored copy continues exactly as the original would.
+                let mut copy = DataState::try_new(&config()).unwrap();
+                copy.copy_from(&state);
+                state = copy;
+            }
+        }
+        let entries: Vec<_> = state.streams().map(|stream| *stream.entry).collect();
+        (trace, entries, state.armed())
+    };
+    let history = run(None);
+    let live = run(None);
+    let replay = run(Some(3));
+    assert_eq!(history, live);
+    assert_eq!(history, replay);
+    assert!(history.0.iter().any(|out| matches!(out, Out::Quality(_))));
+}
+
+#[test]
+fn the_calendar_bindings_are_checked_at_startup() {
+    type Change = fn(&mut data_engine::Settings);
+    let cases: [(Change, SettingsError); 6] = [
+        (
+            |s| s.streams[0].venue = None,
+            SettingsError::Freshness { stream: 0 },
+        ),
+        (
+            |s| s.streams[0].max_age = Some(0),
+            SettingsError::Freshness { stream: 0 },
+        ),
+        (
+            |s| s.streams[0].bar_schedule = Some(1),
+            SettingsError::Freshness { stream: 0 },
+        ),
+        (
+            |s| s.streams[2].max_age = Some(5),
+            SettingsError::Freshness { stream: 2 },
+        ),
+        (
+            |s| s.streams[0].venue = Some(ids::VenueId::new("OTHER").unwrap()),
+            SettingsError::Calendar { stream: 0 },
+        ),
+        (
+            |s| s.streams[2].bar_schedule = Some(9),
+            SettingsError::Calendar { stream: 2 },
+        ),
+    ];
+    for (change, error) in cases {
+        let mut settings = settings();
+        change(&mut settings);
+        assert_eq!(DataState::try_new(&config_of(settings)).unwrap_err(), error);
+    }
+}
+
+#[test]
+fn checking_recovering_and_copying_do_not_allocate() {
+    let mut source = state();
+    let mut sink = Sink(Vec::with_capacity(64));
+    feed(&mut source, 1, 10, &quote(101, 10, "10", "10.02"));
+    feed(&mut source, 2, 10, &bar(1, 0, 10, ["10", "10.01", "10", "10.01"]));
+    let mut target = state();
+    let mut baseline = quote(1, 40, "10", "10.04");
+    baseline.generation = 8;
+    let info = allocation_counter::measure(|| {
+        target.copy_from(&source);
+        for now in [12, 22, 1010, 150_000, 200_000, 450_000] {
+            let Ok(()) = check(Write::new(&mut target), at(now), &mut sink);
+        }
+        let Ok(()) = recover(
+            Write::new(&mut target),
+            SourceTag::new(1),
+            at(450_000),
+            &baseline,
+            &mut sink,
+        );
+        let _ = target.next_deadline(at(450_000));
+        let _ = target.reference(&acme(), at(450_000));
+    });
+    assert_eq!(info.count_total, 0);
+    assert!(!sink.0.is_empty());
+}

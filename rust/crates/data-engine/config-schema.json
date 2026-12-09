@@ -132,6 +132,13 @@
     "StreamSettings": {
       "type": "object",
       "properties": {
+        "bar_grace": {
+          "description": "Nanoseconds after an expected bar's close by which it must have arrived. Bars only.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
         "bar_interval": {
           "type": [
             "integer",
@@ -139,6 +146,15 @@
           ],
           "format": "uint16",
           "maximum": 65535,
+          "minimum": 0
+        },
+        "bar_schedule": {
+          "description": "The calendar's expected-bar schedule of a bar stream; refused for quotes and trades.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
           "minimum": 0
         },
         "baseline_sequence": {
@@ -163,6 +179,15 @@
         "kind": {
           "$ref": "#/$defs/KindSetting"
         },
+        "max_age": {
+          "description": "Nanoseconds: a quote or trade this old or older in an open session is stale. Required,\nand positive, for quotes and trades; refused for bars.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "max_clock_skew": {
           "description": "Nanoseconds.",
           "type": "integer",
@@ -180,6 +205,13 @@
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0
+        },
+        "venue": {
+          "description": "The venue whose session calendar governs a quote or trade stream; refused for bars.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

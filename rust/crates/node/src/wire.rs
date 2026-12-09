@@ -8,7 +8,8 @@
 use clock::Timestamp;
 use contracts::OrderSide;
 use data_engine::{
-    Admitted, BarInterval, Continuity, Defects, MissingRange, Observation, Refusal, Rejection, Value,
+    Admitted, BarInterval, Continuity, Defects, Freshness, MissingRange, Observation, QualityChange,
+    Recovered, Refusal, Rejection, StreamKey, StreamKind, Value,
 };
 use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
 use journal::RecordSeq;
@@ -390,6 +391,69 @@ struct AdmittedDef {
     defects: Defects,
     #[serde(with = "missing")]
     missing: Option<MissingRange>,
+    #[serde(with = "freshness")]
+    freshness: Freshness,
+}
+
+/// A [`Freshness`] as its [`Freshness::wire_name`].
+pub(crate) mod freshness {
+    use super::*;
+
+    pub(crate) fn serialize<S: Serializer>(value: &Freshness, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.wire_name())
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Freshness, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Freshness::ALL
+            .into_iter()
+            .find(|state| state.wire_name() == name)
+            .ok_or_else(|| de::Error::custom("unknown freshness"))
+    }
+}
+
+/// The version-1 form of a [`StreamKey`]: the source, the instrument and the kind, a bar naming
+/// its interval.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "StreamKey", deny_unknown_fields)]
+struct StreamKeyDef {
+    #[serde(with = "source")]
+    source: SourceTag,
+    instrument: InstrumentId,
+    #[serde(with = "StreamKindDef")]
+    kind: StreamKind,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "StreamKind", rename_all = "snake_case")]
+enum StreamKindDef {
+    Quote,
+    Trade,
+    Bar(#[serde(with = "BarIntervalDef")] BarInterval),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "QualityChange", deny_unknown_fields)]
+struct QualityChangeDef {
+    #[serde(with = "StreamKeyDef")]
+    stream: StreamKey,
+    #[serde(with = "freshness")]
+    freshness: Freshness,
+    #[serde(with = "defects")]
+    defects: Defects,
+    #[serde(with = "missing")]
+    missing: Option<MissingRange>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Recovered", deny_unknown_fields)]
+struct RecoveredDef {
+    #[serde(with = "StreamKeyDef")]
+    stream: StreamKey,
+    generation: u32,
+    sequence: u64,
+    #[serde(with = "defects")]
+    cleared: Defects,
 }
 
 /// A [`Refusal`] as its [`Refusal::wire_name`].
@@ -425,6 +489,7 @@ struct RejectionDef {
 #[serde(remote = "MarketData", rename_all = "snake_case", deny_unknown_fields)]
 enum MarketDataDef {
     Observation(#[serde(with = "ObservationDef")] Observation),
+    Recovery(#[serde(with = "ObservationDef")] Observation),
     Bar(#[serde(with = "bar")] Bar),
     Quote(#[serde(with = "quote")] Quote),
     Trade(#[serde(with = "trade")] Trade),
@@ -817,6 +882,8 @@ enum DataFactDef {
     Rejected(#[serde(with = "TurnErrorDef")] TurnError),
     Admitted(#[serde(with = "AdmittedDef")] Admitted),
     Refused(#[serde(with = "RejectionDef")] Rejection),
+    Quality(#[serde(with = "QualityChangeDef")] QualityChange),
+    Recovered(#[serde(with = "RecoveredDef")] Recovered),
 }
 
 #[derive(Serialize, Deserialize)]
