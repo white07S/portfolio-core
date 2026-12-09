@@ -18,7 +18,7 @@ use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use money::{Currency, Price, Quantity};
 use orders::{Command, CommandOutcome, Execution, Fill, OrderEvent, Scope};
 use rust_decimal::Decimal;
-use venue_contract::{Behaviour, DuplicateSend, Fact, Setup, VenueHarness, run_all};
+use venue_contract::{Behaviour, DuplicateSend, Fact, Setup, VenueHarness, run_all, run_faults};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flaw {
@@ -348,4 +348,12 @@ fn the_refusal_check_exercises_a_place_refusal_with_the_smallest_lot() {
         .map(|v| v.check)
         .collect();
     assert!(failed.contains(&"refusal_is_definitive"), "{failed:?}");
+}
+
+#[test]
+fn a_venue_that_cannot_be_scripted_skips_every_fault_check_and_names_them() {
+    let faults = run_faults::<Fake>(&setup_with_lot(Decimal::ONE));
+    assert_eq!(faults.violations, []);
+    assert_eq!(faults.skipped.len(), 9, "{:?}", faults.skipped);
+    assert!(faults.skipped.contains(&"scripted_cancel_race"));
 }

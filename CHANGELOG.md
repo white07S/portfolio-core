@@ -24,6 +24,15 @@ no stable API: a minor version may change any public item, and the entry says ho
   `risk_engine::PassedOrder` against the holds. Adds the `controls.*` settings (README
   configuration reference). `ids`: adds `PrincipalTag`, which `node` re-exports unchanged.
   `risk-engine`: exports `scope_of`. **Migration:** none.
+- `sim-venue`, `venue-contract`: scripted faults. `Script` is a list of `(Match, Action)` entries
+  (`Match::Command(n)`, `Match::Place(n)`, `Match::Order(id)`) added with `SimVenue::script` or `SimOrders::script`;
+  the actions are `Reject`, `Unknown { applied }`, `Delay`, `PartialFills`, `Duplicate`,
+  `Conflict`, `FeeBeforeFill`, `Disconnect` and `CancelRace`. `venue-contract` gains
+  `VenueHarness::inject(Fault)` (default: `Unsupported`), `run_faults` with one check per fault, and
+  skipped checks are named in `Faults::skipped`. **Migration:** `sim_venue::Report` has a new
+  variant `Session`, and `venue_contract::Fact` (now `non_exhaustive`) has `Fee` and `Session`;
+  an exhaustive match on either needs arms. A harness that does not override `inject` needs no
+  change.
 - `connector-wire`: new crate, the serde types of a broker connector's two HTTP interfaces under
   the `v1` path: execution (positions, account, open orders, executions, order lookup, errors)
   and data (daily bars, contract details, trading hours, errors). Amounts, prices and quantities

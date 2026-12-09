@@ -42,6 +42,19 @@ impl<T> TimedFacts<T> {
         self.queue.pop_first().map(|((at, _), fact)| (at, fact))
     }
 
+    /// Removes and returns the facts visible after `after` and before `before`.
+    pub(crate) fn take_between(&mut self, after: Timestamp, before: Timestamp) -> Vec<(Timestamp, T)> {
+        let keys: Vec<_> = self
+            .queue
+            .keys()
+            .filter(|(at, _)| *at > after && *at < before)
+            .copied()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| self.queue.remove(&key).map(|fact| (key.0, fact)))
+            .collect()
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.queue.len()
