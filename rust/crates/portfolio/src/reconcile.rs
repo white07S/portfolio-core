@@ -25,6 +25,8 @@ pub struct Snapshot {
     scope: Scope,
     positions: BTreeMap<InstrumentId, ReportedPosition>,
     cash: Vec<Balance>,
+    /// Index into `cash` by currency code, so that finding a row costs a lookup, not a scan.
+    cash_by_code: BTreeMap<String, usize>,
     executions: Vec<Execution>,
 }
 
@@ -69,9 +71,12 @@ impl Snapshot {
                 return Err(SnapshotError::DuplicatePosition);
             }
         }
-        let mut codes = HashSet::new();
-        for balance in &cash {
-            if !codes.insert(balance.currency().code().to_owned()) {
+        let mut cash_by_code = BTreeMap::new();
+        for (index, balance) in cash.iter().enumerate() {
+            if cash_by_code
+                .insert(balance.currency().code().to_owned(), index)
+                .is_some()
+            {
                 return Err(SnapshotError::DuplicateCurrency);
             }
             record_currency(balance.currency())?;
@@ -90,8 +95,16 @@ impl Snapshot {
             scope,
             positions: rows,
             cash,
+            cash_by_code,
             executions,
         })
+    }
+
+    /// The reported cash row for a currency code: one lookup, however many rows are reported.
+    fn cash_row(&self, code: &str) -> Option<&Balance> {
+        self.cash_by_code
+            .get(code)
+            .and_then(|&index| self.cash.get(index))
     }
 }
 
@@ -224,8 +237,9 @@ enum Stage {
 }
 
 /// A resumable comparison of a book with a complete report. It owns only its place, so it is
-/// `Copy`, and `advance` allocates nothing: a turn visits at most a chosen number of rows, and
-/// a later turn continues from where it stopped.
+/// `Copy`, and `advance` allocates nothing: a turn visits at most a chosen number of rows, each
+/// costing a bounded lookup and never a scan of the report, and a later turn continues from
+/// where it stopped.
 ///
 /// The book, ledger and report must not change between calls; the caller freezes them (for
 /// example by capturing a copy of the book) for the whole comparison. Starting a new comparison
@@ -356,10 +370,7 @@ impl Comparison {
                     return false;
                 };
                 self.index = self.index.saturating_add(1);
-                let row = snapshot
-                    .cash
-                    .iter()
-                    .find(|r| r.currency().code() == balance.currency().code());
+                let row = snapshot.cash_row(balance.currency().code());
                 let venue = row.map_or(Decimal::ZERO, |r| r.amount());
                 if balance.amount() != venue {
                     visit(Finding::Cash {
@@ -382,6 +393,8 @@ impl Comparison {
                     return false;
                 };
                 self.index = self.index.saturating_add(1);
+                // The book holds at most `Limits::currencies` cash rows, a fixed bound, so
+                // this scan does not grow with the report.
                 if !book
                     .cash
                     .iter()

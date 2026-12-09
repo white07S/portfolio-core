@@ -270,3 +270,62 @@ fn comparing_allocates_nothing() {
     assert_eq!(allocated.count_total, 0);
     assert!(findings > 0);
 }
+
+#[test]
+fn a_copied_cursor_resumes_with_the_same_findings() {
+    let (book, ledger, snapshot) = fixture();
+    let rest = |mut cursor: Comparison| {
+        let mut findings = Vec::new();
+        while cursor
+            .advance(&book, &ledger, &snapshot, 2, policy, |f| {
+                findings.push(format!("{f:?}"))
+            })
+            .unwrap()
+            == Progress::More
+        {}
+        findings
+    };
+    let mut cursor = Comparison::new();
+    // Stop part-way, inside the stages walked by index and by key.
+    for turns in 1..=6 {
+        cursor
+            .advance(&book, &ledger, &snapshot, 2, policy, |_| {})
+            .unwrap();
+        let saved = cursor;
+        assert_eq!(saved, cursor);
+        assert_eq!(rest(saved), rest(cursor), "after {turns} turns");
+    }
+}
+
+#[test]
+fn a_wide_cash_report_gives_the_same_findings_on_every_budget() {
+    let (book, ledger, _) = fixture();
+    let mut cash = vec![Balance::new(dec("1000"), usd()), Balance::new(dec("5"), eur())];
+    for n in 0..200 {
+        let code = format!("X{n:03}");
+        cash.push(Balance::new(dec("1"), Currency::new(&code, 2).unwrap()));
+    }
+    let snapshot = Snapshot::new(scope(), vec![], cash, vec![]).unwrap();
+    let expected = book
+        .reconcile_with(&ledger, Report::Complete(&snapshot), policy)
+        .unwrap();
+    for rows in [1, 7, 1000] {
+        assert_eq!(
+            collect(&book, &ledger, &snapshot, rows),
+            expected,
+            "rows per turn: {rows}"
+        );
+    }
+}
+
+#[test]
+fn cursor_and_finding_sizes_are_pinned() {
+    assert_eq!(size_of::<Comparison>(), SIZE_COMPARISON);
+    assert_eq!(size_of::<Finding<'static>>(), SIZE_FINDING);
+    fn plain<T: Copy + Send + Sync>() {}
+    plain::<Comparison>();
+    plain::<Finding<'static>>();
+}
+
+const SIZE_COMPARISON: usize = 48;
+const SIZE_FINDING: usize = 72;
