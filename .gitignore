@@ -1,2 +1,7 @@
-/rust/target/
+# Build output, at any level.
+target*/
+node_modules/
 __pycache__/
+*.o
+*.rlib
+*.rmeta

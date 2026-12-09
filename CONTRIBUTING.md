@@ -35,6 +35,13 @@ Tests include the doc-tests, so the README's example is run too. CI also builds 
 PROPTEST_CASES=20000 cargo test -p session-uds --locked --lib -- never_panics
 ```
 
+No build output and no file larger than 5 MB may be tracked. CI checks this, and so can you,
+from the repository root:
+
+```sh
+python3 scripts/check_tracked_files.py
+```
+
 Add or update tests for the behaviour you change. Floats do not hold amounts: clippy denies
 `f32` and `f64` in the workspace.
 

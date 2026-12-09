@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Repository: build output (`target*/`, `node_modules/`, object and Rust library files) is
+  ignored at any level, and CI fails when git tracks it or a file larger than 5 MB.
+
 - `data-engine`, `node`: the data quality lifecycle. Each stream is judged against a
   `timers::Calendar`: a quote or trade is `Stale` once its age reaches `max_age` in an open
   session and `Closed`, with no hold, outside one; a bar stream must deliver each expected bar by

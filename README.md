@@ -556,6 +556,13 @@ by release tag or by `rev` as in the quick start, and commits its `Cargo.lock`. 
 Rust version is 1.97 (edition 2024); `rust/rust-toolchain.toml` pins the toolchain this
 repository is built and tested with. `session-uds` needs a Unix platform and Tokio.
 
+## Contributing
+
+How to build, test and propose a change is in [`CONTRIBUTING.md`](CONTRIBUTING.md). CI also
+fails, on pull requests and on `main`, when git tracks build output (a path with a component
+named `target*` or `node_modules`, or an `*.o`, `*.rlib` or `*.rmeta` file) or a file larger
+than 5 MB. It names the paths; run `python3 scripts/check_tracked_files.py` to check locally.
+
 ## Stability
 
 Until 1.0 there is no stable API: a minor version may change any public item, and the

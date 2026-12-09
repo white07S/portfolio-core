@@ -1,7 +1,7 @@
 # What every pull request and every release must pass: formatting, clippy with warnings as
 # errors, the tests (doc-tests included, so the README's example runs), the fuzz target's build
 # and the decoder's never-panics properties with more cases, dependency boundaries and
-# instruction ceilings. Wall-clock timings are informational. The toolchain is the one
+# instruction ceilings; and no tracked build output or very large file. Wall-clock timings are informational. The toolchain is the one
 # rust/rust-toolchain.toml names.
 name: ci
 
@@ -15,6 +15,14 @@ permissions:
   contents: read
 
 jobs:
+  tracked-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: No build output or very large file is tracked
+        run: python3 scripts/check_tracked_files.py
+
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
