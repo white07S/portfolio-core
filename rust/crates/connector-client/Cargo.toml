@@ -1,0 +1,42 @@
+[package]
+name = "connector-client"
+description = "The node's clients of a broker connector: the orders port over HTTP."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# An in-process fake connector, for tests of this crate and of connectors' users.
+test-support = ["dep:http-body-util", "dep:hyper", "dep:hyper-util"]
+
+[dependencies]
+connector-wire = { path = "../connector-wire" }
+contracts.workspace = true
+journal.workspace = true
+node = { path = "../node" }
+node-runtime = { path = "../node-runtime" }
+orders.workspace = true
+venue-access = { path = "../venue-access" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
+url = "2"
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+
+[dev-dependencies]
+connector-client = { path = ".", features = ["test-support"] }
+ids.workspace = true
+money.workspace = true
+rust_decimal.workspace = true
+schemars = "1"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "net", "time", "io-util", "sync"] }
+
+[lints]
+workspace = true

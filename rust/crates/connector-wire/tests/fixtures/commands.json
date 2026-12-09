@@ -1,0 +1,5 @@
+[
+  {"type": "place", "command_id": "CMD-1", "client_order_id": "ORD-1", "side": "buy", "quantity": "10", "limit_price": "25.50", "phase": "continuous", "session": 1, "occurrence": 20000, "deadline_ms": 1000000},
+  {"type": "modify", "command_id": "CMD-2", "client_order_id": "ORD-1", "quantity": "8", "limit_price": null, "phase": "closing_auction", "session": 1, "occurrence": 20000, "deadline_ms": 1000000},
+  {"type": "cancel", "command_id": "CMD-3", "client_order_id": "ORD-1", "deadline_ms": 1000000}
+]

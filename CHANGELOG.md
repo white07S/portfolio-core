@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `connector-client`: new crate. `OrdersClient` is the node runtime's `OrdersPort` over HTTP to a
+  broker connector: bearer token from a file, a start-up check of the connector's access, one
+  write per command with the command id as idempotency key, and the mapping of what was seen to
+  `NotSent`, success, refused or unknown. With the `test-support` feature it has an in-process
+  fake connector. Adds the `orders_client.*` settings (README configuration reference).
+  `connector-wire`: adds the order interface (`orders` module: `CommandRequest`,
+  `CommandAccepted`, `CommandError`, `AccessReport`) and now depends on `contracts`. `node`: adds
+  `Code::VenueUnreachable` (`venue_unreachable`). **Migration:** an exhaustive match on `Code`
+  needs an arm; a journal holding the new code is not readable by an earlier version.
 - `controls-engine`: new crate, the controls partition. `Register::new` validates the control
   register (unique ids, owners, enforcers, the six mandatory controls each once, and passing test
   evidence for the configured version of every required control). `ControlsState` keeps holds

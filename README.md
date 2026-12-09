@@ -61,8 +61,12 @@ The node is being built. What you can use today are its first building blocks:
 - `venue-contract`: the contract suite a venue adapter runs in its own tests: a `VenueHarness` to
   implement, a declared `Behaviour`, and checks for ids, fills, limit prices, cancel and refusal
   ([API and example](rust/crates/venue-contract/README.md));
-- `connector-wire`: the message types of a broker connector's two HTTP interfaces (read-only
-  execution and market data), with exact decimals, `deny_unknown_fields` and a version path;
+- `connector-wire`: the message types of a broker connector's HTTP interfaces (orders,
+  read-only execution and market data), with exact decimals, `deny_unknown_fields` and a version
+  path;
+- `connector-client`: the orders port over HTTP to a broker connector, with the result mapping
+  that decides what is unknown, and a fake connector for tests
+  ([contract](rust/crates/connector-client/README.md));
 - `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
   rules, partial fills, closing auctions and deadlines ([rules](rust/crates/sim-venue/README.md)).
 
@@ -333,6 +337,11 @@ schema in CI.
 refused); `Settings::config` builds the partition's capacities and `Settings::policies` the rules; both reject what cannot work. A
 script compares this table with the settings' schema in CI.
 
+**connector-client** takes the `orders_client` settings below as `ConnectorClientSettings` (read
+with serde, unknown keys are refused); `OrdersClient::connect` takes its `orders_client` section
+and refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
+compares this table with the settings' schema in CI.
+
 **controls-engine** takes the `controls` settings below (register, principals and hold capacity),
 read with serde (unknown keys are refused); `Settings::config` validates the register and the
 principals and takes the risk rules the register must cover, and a register that lacks a mandatory control, or has a required control without a
@@ -469,6 +478,12 @@ implementations; the settings only register them.
 | `controls.principals[].scopes[].account` | string | account id; for `account` | none | `A1` |
 | `controls.principals[].scopes[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
 | `controls.principals[].scopes[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `orders_client` | object | the client of the connector's order interface | required | see below |
+| `orders_client.endpoint` | string | the connector's order interface; `https`, or `http` to a loopback address | required | `http://127.0.0.1:9000` |
+| `orders_client.auth` | object | how the client authenticates | required | `{"token_file": "/srv/example/connector.token"}` |
+| `orders_client.auth.token_file` | string | file holding the bearer token, not readable by group or others; read once at start | required | `/srv/example/connector.token` |
+| `orders_client.send_timeout` | integer | milliseconds bounding one place, modify or cancel call, and the access check at start; above zero | required | `5000` |
+| `orders_client.access` | one of `read_only`, `read_write` | access the connector is expected to report; a mismatch stops startup | required | `read_write` |
 | `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
 | `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
 | `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |

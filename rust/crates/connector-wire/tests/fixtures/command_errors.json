@@ -1,0 +1,6 @@
+[
+  {"error": "refused", "command_id": "CMD-1", "code": "invalid_price"},
+  {"error": "conflict", "command_id": "CMD-1"},
+  {"error": "unknown", "command_id": "CMD-1"},
+  {"error": "unauthorised"}
+]

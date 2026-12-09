@@ -121,3 +121,15 @@ fn a_decimal_beyond_the_precision_is_refused_not_rounded() {
     );
     assert!(serde_json::from_str::<Position>(&tiny).is_err());
 }
+
+#[test]
+fn a_command_refuses_a_float_amount_and_an_unknown_field() {
+    use connector_wire::orders::{CommandError, CommandRequest};
+    let place = r#"{"type":"place","command_id":"CMD-1","client_order_id":"ORD-1","side":"buy","quantity":"1","phase":"continuous","session":1,"occurrence":1,"deadline_ms":1}"#;
+    assert!(serde_json::from_str::<CommandRequest>(place).is_ok());
+    let float = place.replace(r#""quantity":"1""#, r#""quantity":1.5"#);
+    assert!(serde_json::from_str::<CommandRequest>(&float).is_err());
+    let extra = place.replace(r#""deadline_ms":1"#, r#""deadline_ms":1,"x":1"#);
+    assert!(serde_json::from_str::<CommandRequest>(&extra).is_err());
+    assert!(serde_json::from_str::<CommandError>(r#"{"error":"unauthorised","x":1}"#).is_err());
+}
