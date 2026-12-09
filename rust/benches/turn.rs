@@ -22,7 +22,7 @@ mod booking;
 
 use std::hint::black_box;
 
-use booking::{Booker, FillsConfig, Test, execution, node, received, state_config};
+use booking::{Booker, FillsConfig, Test, execution, node, order, received, state_config};
 use cache::State;
 use clock::Timestamp;
 use journal::Disposition;
@@ -140,6 +140,10 @@ impl Failure {
                 engines,
             }
         };
+        let second_instrument = Booker {
+            order: Some(order("SECOND", 10)),
+            ..Booker::default()
+        };
         let cancelling = Booker {
             cancel: true,
             ..Booker::default()
@@ -149,7 +153,7 @@ impl Failure {
             ..Booker::default()
         };
         [
-            failure(2, 1, 8, Booker::default(), "FIRST"),
+            failure(2, 1, 8, second_instrument, "SECOND"),
             failure(1, 2, 8, Booker::default(), "FIRST"),
             // The command and the cancel are one output too many.
             failure(2, 2, 1, cancelling, "FIRST"),
