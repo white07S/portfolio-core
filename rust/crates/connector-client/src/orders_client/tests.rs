@@ -5,9 +5,9 @@ use std::future::poll_fn;
 use std::os::unix::fs::PermissionsExt as _;
 
 use contracts::{ClientOrderId, CommandId, ExecutionPhase, RejectCode};
-use ids::{PhaseId, SessionId};
+use ids::{InstrumentId, PhaseId, SessionId};
 use money::{Price, Quantity};
-use orders::{CancelOrder, ModifyOrder, PlaceOrder};
+use orders::{CancelOrder, ModifyOrder, PlaceOrder, Scope};
 use rust_decimal::Decimal;
 use tempfile::TempDir;
 
@@ -48,6 +48,8 @@ fn place(command_id: &str, quantity: i64) -> Command {
     Command::Place(PlaceOrder::new(
         CommandId::new(command_id).unwrap(),
         ClientOrderId::new("ORD-1").unwrap(),
+        Scope::new("example-venue", "ACC-0001").unwrap(),
+        InstrumentId::new("ACME").unwrap(),
         OrderSide::Buy,
         Quantity::from_decimal(Decimal::new(quantity, 0)).unwrap(),
         Some(Price::from_decimal(Decimal::new(2550, 2)).unwrap()),
@@ -99,7 +101,16 @@ async fn place_modify_and_cancel_reach_the_connector_with_their_ids_and_exact_am
         assert_eq!(send(&mut client, command).await, SUCCESS);
     }
     let expected: Vec<_> = commands.iter().map(request).collect();
-    assert_eq!(connector.accepted().await, expected);
+    let accepted = connector.accepted().await;
+    assert_eq!(accepted, expected);
+    // What the connector acts on is what the command says, spelled out here rather than derived
+    // by the client's own mapping.
+    let placed = serde_json::to_value(&accepted[0]).unwrap();
+    assert_eq!(placed["venue"], "example-venue");
+    assert_eq!(placed["account"], "ACC-0001");
+    assert_eq!(placed["instrument"], "ACME");
+    assert_eq!(placed["quantity"], "10");
+    assert_eq!(placed["limit_price"], "25.5");
 }
 
 #[tokio::test]

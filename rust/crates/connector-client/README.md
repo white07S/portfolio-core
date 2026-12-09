@@ -27,10 +27,15 @@ command's result:
 | a 4xx `refused` naming the command | `Called(Refused(code))` |
 | anything else: a timeout, a reset, a 5xx, `conflict`, `unauthorised`, an answer that does not read, is too long or names another command | `Called(Unknown)` |
 
+A place carries the venue, account and instrument of the command the node dispatches; the client
+has no setting for any of them. A modify or cancel names only the client order id of its order.
+
 A client configured `read_only` sends nothing: a command given to it is `NotSent(invalid_input)`.
 
 ## What a connector must do
 
+- A place is carried out for the venue, account and instrument it names, never for ones taken
+  from the connector's configuration alone; a place it does not serve is `refused`.
 - A write is idempotent on the command id: the same id and body returns the first answer; the
   same id with another body is refused with `conflict` and never executed.
 - A command is answered only after it is durably recorded, or answered `unknown`.

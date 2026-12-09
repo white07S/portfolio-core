@@ -183,6 +183,9 @@ fn request(command: &Command) -> CommandRequest {
         Command::Place(c) => CommandRequest::Place {
             command_id: c.command_id,
             client_order_id: c.client_order_id,
+            venue: c.scope.venue(),
+            account: c.scope.account(),
+            instrument: c.instrument,
             side: match c.side {
                 OrderSide::Buy => connector_wire::execution::Side::Buy,
                 OrderSide::Sell => connector_wire::execution::Side::Sell,

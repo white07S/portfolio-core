@@ -16,13 +16,17 @@
 
 use crate::decimal::{self, option as decimal_option};
 use crate::execution::Side;
-use contracts::{ClientOrderId, CommandId, ExecutionPhase, RejectCode};
+use contracts::{AccountId, ClientOrderId, CommandId, ExecutionPhase, InstrumentId, RejectCode, VenueId};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 /// The body of `POST /v1/commands`. `deadline_ms` (Unix epoch, UTC) is when the command stops
 /// being worth sending to the broker. `session` and `occurrence` name the one session occurrence
 /// whose `phase` the order is for.
+///
+/// A place names the venue, account and instrument it is for: a connector acts on those, never on
+/// its own configuration alone, and refuses a place for one it does not serve. A modify or cancel
+/// names none of them: its `client_order_id` ties it to the order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CommandRequest {
@@ -30,6 +34,9 @@ pub enum CommandRequest {
         command_id: CommandId,
         /// The order reference the order is given at the broker.
         client_order_id: ClientOrderId,
+        venue: VenueId,
+        account: AccountId,
+        instrument: InstrumentId,
         side: Side,
         #[serde(with = "decimal")]
         quantity: Decimal,

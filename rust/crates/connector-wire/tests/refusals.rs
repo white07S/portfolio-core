@@ -125,11 +125,32 @@ fn a_decimal_beyond_the_precision_is_refused_not_rounded() {
 #[test]
 fn a_command_refuses_a_float_amount_and_an_unknown_field() {
     use connector_wire::orders::{CommandError, CommandRequest};
-    let place = r#"{"type":"place","command_id":"CMD-1","client_order_id":"ORD-1","side":"buy","quantity":"1","phase":"continuous","session":1,"occurrence":1,"deadline_ms":1}"#;
+    let place = r#"{"type":"place","command_id":"CMD-1","client_order_id":"ORD-1","venue":"example-venue","account":"ACC-0001","instrument":"ACME","side":"buy","quantity":"1","phase":"continuous","session":1,"occurrence":1,"deadline_ms":1}"#;
     assert!(serde_json::from_str::<CommandRequest>(place).is_ok());
     let float = place.replace(r#""quantity":"1""#, r#""quantity":1.5"#);
     assert!(serde_json::from_str::<CommandRequest>(&float).is_err());
     let extra = place.replace(r#""deadline_ms":1"#, r#""deadline_ms":1,"x":1"#);
     assert!(serde_json::from_str::<CommandRequest>(&extra).is_err());
     assert!(serde_json::from_str::<CommandError>(r#"{"error":"unauthorised","x":1}"#).is_err());
+}
+
+#[test]
+fn a_place_without_its_venue_account_or_instrument_is_refused() {
+    use connector_wire::orders::CommandRequest;
+    let golden: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("fixtures/commands.json")).unwrap();
+    for field in ["venue", "account", "instrument"] {
+        for value in [None, Some(serde_json::Value::Null), Some("".into())] {
+            let mut place = golden[0].clone();
+            let fields = place.as_object_mut().unwrap();
+            match &value {
+                None => fields.remove(field),
+                Some(value) => fields.insert(field.to_owned(), value.clone()),
+            };
+            assert!(
+                serde_json::from_value::<CommandRequest>(place).is_err(),
+                "{field}: {value:?}"
+            );
+        }
+    }
 }
