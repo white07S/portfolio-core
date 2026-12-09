@@ -9,7 +9,8 @@ pub use book::{Book, Limits};
 pub use fee::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
 pub use position::Position;
 pub use reconcile::{
-    Difference, ForeignPolicy, Reconciliation, Report, ReportedPosition, Snapshot, SnapshotError,
+    Comparison, Difference, Finding, ForeignPolicy, Progress, Reconciliation, Report, ReportedPosition,
+    Snapshot, SnapshotError,
 };
 
 use money::{Currency, MoneyError};
