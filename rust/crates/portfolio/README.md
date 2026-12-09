@@ -129,8 +129,8 @@ limit, and changes nothing: nothing is evicted or merged to make room. The lot l
 what is open after the fill, so a fill that closes lots can succeed in a full position.
 
 After construction, booking a fill, admitting a fee, `expire_fees`, `confirm_execution` and `copy_from` (between two books with the same limits) do
-not allocate. `clone` does, and so do snapshots and reconciliation, which build reports outside
-the accounting storage. Replay with the same limits: smaller ones can refuse a fill that was
+not allocate. `clone` does, and so do snapshots and the allocating `reconcile`, which builds its report
+outside the accounting storage; the bounded `Comparison` below does not. Replay with the same limits: smaller ones can refuse a fill that was
 accepted before.
 
 ## Reconcile
@@ -178,5 +178,15 @@ the caller. Both are returned separately for audit. The hook cannot suppress pos
 mismatches, hide conflicting ids, or apply executions. Persist the policy decisions with the
 report for reproducible recovery. There are no deployment-specific exclusions or default
 adoptions. Trading gates, storage transactions and venue adapters belong to the caller.
+
+### Bounded comparison
+
+`reconcile` and `reconcile_with` collect the output of one `Comparison`, a resumable cursor
+that holds only its place. `Comparison::advance(&book, &ledger, &snapshot, max_rows, policy, visit)`
+visits at most `max_rows` rows (book and reported positions, book and reported cash, reported
+executions) and calls `visit` with a `Finding` borrowed from them, so it allocates nothing.
+It returns `Progress::More` until every row has been visited. A row yields at most two findings.
+The book, ledger and snapshot must stay unchanged between calls; start a new `Comparison` after
+any change. Findings come in the order `reconcile_with` lists them, so both give the same result.
 
 This crate is new in the unreleased workspace; it is not included in the `v0.1.0` tag.

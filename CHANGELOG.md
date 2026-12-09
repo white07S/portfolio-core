@@ -6,6 +6,23 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `projections-postgres`: new crate. Read-side tables of positions, orders, executions and holds
+  (`MIGRATION`, schema version 1) and a `Projector` that tails a stream's committed turns, applies
+  each batch in one transaction with its cursor, reports its lag, and rebuilds from the journal at
+  any time. It reads the journal's tables and takes no writer lock. Fees are not projected, as
+  the journal does not record them yet. **Migration:** none; apply `MIGRATION` after the journal
+  migrations to use it.
+- `portfolio`: bounded reconciliation. `Comparison` is a resumable cursor whose `advance` visits a
+  chosen number of rows and reports borrowed `Finding`s to a visitor without allocating;
+  `Book::reconcile` and `reconcile_with` now collect its output, with unchanged results.
+  Adds `Comparison`, `Finding` and `Progress`. No migration needed.
+- `sim-venue`: new crate, the matching core of the simulated venue. `SimVenue` takes commands and
+  recorded quotes and bars with the simulated time and returns timed order and execution
+  reports: quote fills at the touch, bar fills at the open or the limit capped by a
+  `participation` share of volume, partial fills, closing-auction orders filled at the
+  closing bar's close, and cancels at the order's deadline. Settings are given, never
+  defaulted (see the crate README). `instruments`: `InstrumentSpec::lot` returns the lot.
+  The orders-port adapter, fees and scripted faults are not part of it yet. **Migration:** none.
 - `notify-http`: new crate, the notifier destination. `Notifier::post` sends one JSON document
   per notice to `notify.url`, with the notice's stable id (`notice_id`, from its stream and
   journal position) in the body and in an `Idempotency-Key` header, so a repeat is safe and the
