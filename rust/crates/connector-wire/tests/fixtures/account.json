@@ -1,0 +1,5 @@
+{"values":[
+  {"account":"ACC-0001","tag":"NetLiquidation","amount":"25000.50","currency":"USD"},
+  {"account":"ACC-0001","tag":"TotalCashValue","amount":"1200000","currency":"JPY"},
+  {"account":"ACC-0001","tag":"BuyingPower","amount":"0.00","currency":"BASE"}
+]}

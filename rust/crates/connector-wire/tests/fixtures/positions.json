@@ -1,0 +1,4 @@
+{"positions":[
+  {"account":"ACC-0001","conid":1000001,"symbol":"ACME","sec_type":"STK","currency":"USD","quantity":"12","average_cost":"101.2575"},
+  {"account":"ACC-0001","conid":1000002,"symbol":"WIDG","sec_type":"STK","currency":"EUR","quantity":"-3.5","average_cost":"20.10"}
+]}
