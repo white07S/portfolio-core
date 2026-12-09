@@ -2,6 +2,7 @@ use clock::Timestamp;
 use risk_engine::{Owner, RiskScope, RuleId};
 
 use crate::register::ControlId;
+use crate::state::PlaceError;
 
 /// How much a hold restricts. Ordered from the least to the most strict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -57,20 +58,98 @@ pub enum ReleaseRule {
     Operator,
 }
 
-/// What makes a hold one hold: repeats of the same key update it.
+/// What makes a hold one hold: repeats of the same key update it. A key is read, never written
+/// outside this crate: its source is whoever built the request, through an [`Emitter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoldKey {
-    pub source: Source,
-    pub scope: RiskScope,
-    pub reason: Reason,
+    pub(crate) source: Source,
+    pub(crate) scope: RiskScope,
+    pub(crate) reason: Reason,
 }
 
-/// A request for a hold. Only controls turns it into one.
+impl HoldKey {
+    #[must_use]
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    #[must_use]
+    pub fn scope(&self) -> RiskScope {
+        self.scope
+    }
+
+    #[must_use]
+    pub fn reason(&self) -> Reason {
+        self.reason
+    }
+}
+
+/// A request for a hold. Only an [`Emitter`] builds one for a control, a limit or a strategy, so
+/// its source is the emitter's and cannot be named by the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoldRequest {
-    pub key: HoldKey,
-    pub restriction: Restriction,
-    pub release: ReleaseRule,
+    pub(crate) key: HoldKey,
+    pub(crate) restriction: Restriction,
+    pub(crate) release: ReleaseRule,
+}
+
+impl HoldRequest {
+    #[must_use]
+    pub fn key(&self) -> HoldKey {
+        self.key
+    }
+
+    #[must_use]
+    pub fn restriction(&self) -> Restriction {
+        self.restriction
+    }
+
+    #[must_use]
+    pub fn release(&self) -> ReleaseRule {
+        self.release
+    }
+}
+
+/// The right to ask for holds in the name of one control, one covered risk rule or the strategy,
+/// and to record that control's runs and ask for the release of its holds. The controls state
+/// hands one out from its register ([`ControlsState::control_emitter`](crate::ControlsState::control_emitter),
+/// [`rule_emitter`](crate::ControlsState::rule_emitter),
+/// [`strategy_emitter`](crate::ControlsState::strategy_emitter)); there is no other way to make
+/// one, so a hold's source cannot be claimed by anyone else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Emitter {
+    source: Source,
+}
+
+impl Emitter {
+    pub(crate) fn new(source: Source) -> Self {
+        Self { source }
+    }
+
+    #[must_use]
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// A request for a hold in this emitter's name.
+    #[must_use]
+    pub fn request(
+        &self,
+        scope: RiskScope,
+        reason: Reason,
+        restriction: Restriction,
+        release: ReleaseRule,
+    ) -> HoldRequest {
+        HoldRequest {
+            key: HoldKey {
+                source: self.source,
+                scope,
+                reason,
+            },
+            restriction,
+            release,
+        }
+    }
 }
 
 /// The identity of one hold, from its placement until it is released. A repeat of its key updates
@@ -134,6 +213,12 @@ pub enum InvalidSnapshot {
     #[error("two holds share an id or a key")]
     Duplicate,
 }
+
+/// A hold id or the permission epoch cannot go up without repeating a value, so nothing more can
+/// be placed. Nothing changes. It takes 2^64 restrictive changes to reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the hold id or permission epoch counter cannot advance")]
+pub struct CountersExhausted;
 
 /// Everything in the table of holds, as plain data for a durable snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +290,20 @@ impl Holds {
             floor: self.floor,
             next_id: self.next_id,
         }
+    }
+
+    /// Writes the table into `out`, which was made for a table of the same size. Nothing is
+    /// allocated.
+    pub(crate) fn snapshot_into(&self, out: &mut HoldsSnapshot) -> Result<(), InvalidSnapshot> {
+        if out.slots.len() != self.slots.len() || out.released.len() != self.released.len() {
+            return Err(InvalidSnapshot::Shape);
+        }
+        out.slots.copy_from_slice(&self.slots);
+        out.released.copy_from_slice(&self.released);
+        out.epoch = self.epoch;
+        out.floor = self.floor;
+        out.next_id = self.next_id;
+        Ok(())
     }
 
     /// Rebuilds the table with `ordinary` ordinary slots from a snapshot, checking that it could
@@ -308,7 +407,7 @@ impl Holds {
 
     /// Places `request` in an ordinary slot, or merges it into the hold with its key: the
     /// stricter restriction and release rule win, and the occurrence is counted.
-    pub(crate) fn place(&mut self, request: HoldRequest, now: Timestamp) -> Option<HoldChange> {
+    pub(crate) fn place(&mut self, request: HoldRequest, now: Timestamp) -> Result<HoldChange, PlaceError> {
         let existing = self
             .slots
             .iter()
@@ -320,36 +419,51 @@ impl Holds {
                 .iter()
                 .skip(RESERVED)
                 .position(Option::is_none)
-                .and_then(|free| free.checked_add(RESERVED))?,
+                .and_then(|free| free.checked_add(RESERVED))
+                .ok_or(PlaceError::Full)?,
         };
-        Some(self.write(at, request, now))
+        Ok(self.write(at, request, now)?)
     }
 
     /// Places or merges into the reserved slot `slot`, which cannot be full.
-    pub(crate) fn place_reserved(&mut self, slot: usize, request: HoldRequest, now: Timestamp) -> HoldChange {
+    pub(crate) fn place_reserved(
+        &mut self,
+        slot: usize,
+        request: HoldRequest,
+        now: Timestamp,
+    ) -> Result<HoldChange, CountersExhausted> {
         self.write(slot, request, now)
     }
 
-    fn write(&mut self, at: usize, request: HoldRequest, now: Timestamp) -> HoldChange {
+    /// Writes the hold, or changes nothing: a hold id is never reused, and an epoch never repeats,
+    /// so a counter that cannot go up refuses instead of saturating.
+    fn write(
+        &mut self,
+        at: usize,
+        request: HoldRequest,
+        now: Timestamp,
+    ) -> Result<HoldChange, CountersExhausted> {
         let previous = self.slots.get(at).copied().flatten();
         let stricter = previous.is_none_or(|hold| request.restriction > hold.restriction);
-        let epoch = if stricter {
-            self.epoch = self.epoch.saturating_add(1);
-            self.epoch
+        let next_epoch = if stricter {
+            self.epoch.checked_add(1).ok_or(CountersExhausted)?
         } else {
-            previous.map_or(self.epoch, |hold| hold.epoch)
+            self.epoch
         };
-        let id = match previous {
-            Some(hold) => hold.id,
-            None => {
-                if let Some(gone) = self.released.get_mut(at).and_then(Option::take) {
-                    self.floor = self.floor.max(gone.epoch);
-                }
-                let id = HoldId(self.next_id);
-                self.next_id = self.next_id.saturating_add(1);
-                id
-            }
+        let (id, next_id) = match previous {
+            Some(hold) => (hold.id, self.next_id),
+            None => (
+                HoldId(self.next_id),
+                self.next_id.checked_add(1).ok_or(CountersExhausted)?,
+            ),
         };
+        if previous.is_none()
+            && let Some(gone) = self.released.get_mut(at).and_then(Option::take)
+        {
+            self.floor = self.floor.max(gone.epoch);
+        }
+        self.epoch = next_epoch;
+        self.next_id = next_id;
         let hold = Hold {
             id,
             key: request.key,
@@ -360,12 +474,16 @@ impl Holds {
             placed_at: previous.map_or(now, |hold| hold.placed_at),
             updated_at: now,
             occurrences: previous.map_or(1, |hold| hold.occurrences.saturating_add(1)),
-            epoch,
+            epoch: if stricter {
+                next_epoch
+            } else {
+                previous.map_or(next_epoch, |hold| hold.epoch)
+            },
         };
         if let Some(slot) = self.slots.get_mut(at) {
             *slot = Some(hold);
         }
-        HoldChange {
+        Ok(HoldChange {
             hold,
             kind: if previous.is_some() {
                 ChangeKind::Updated
@@ -373,7 +491,7 @@ impl Holds {
                 ChangeKind::Placed
             },
             state: self.state_at(hold.key.scope),
-        }
+        })
     }
 
     /// Frees the hold with `id`, if there is one, remembering what it restricted.

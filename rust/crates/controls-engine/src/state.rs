@@ -4,13 +4,13 @@ use std::sync::Arc;
 use cache::State;
 use clock::Timestamp;
 use ids::PrincipalTag;
-use risk_engine::{Owner, PassedOrder, RiskScope, RuleId};
+use risk_engine::{Owner, PassedOrder, Policies, RiskScope, RuleId};
 
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
 use crate::gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
 use crate::hold::{
-    FAULT, Hold, HoldChange, HoldId, HoldKey, HoldRequest, Holds, HoldsSnapshot, InvalidSnapshot, Reason,
-    ReleaseRule, Restriction, STARTUP, Source, TradingState,
+    CountersExhausted, Emitter, FAULT, Hold, HoldChange, HoldId, HoldKey, HoldRequest, Holds, HoldsSnapshot,
+    InvalidSnapshot, Reason, ReleaseRule, Restriction, STARTUP, Source, TradingState,
 };
 use crate::principals::{Principals, Role};
 use crate::register::{ControlId, Mandatory, Register};
@@ -33,12 +33,15 @@ pub enum InvalidConfig {
     NoHoldsControl,
     #[error("risk rule {} has no entry in the register", .rule.0)]
     UncoveredRule { rule: RuleId },
+    #[error("the hold counters cannot be started")]
+    Counters,
 }
 
 impl Config {
     /// `holds` is the most ordinary holds in force at once; the startup hold and the kernel's
-    /// fault hold have slots of their own beside them. `risk_rules` are the pre-trade rules the
-    /// node's risk engine enforces: each needs a register entry.
+    /// fault hold have slots of their own beside them. `policies` are the ones the node's risk
+    /// engine is built from: every rule in them needs a register entry, so the register cannot be
+    /// checked against less than risk enforces.
     ///
     /// # Errors
     /// A register with no holds control, or the first risk rule it does not cover.
@@ -46,13 +49,13 @@ impl Config {
         register: Arc<Register>,
         principals: Arc<Principals>,
         holds: NonZeroUsize,
-        risk_rules: impl IntoIterator<Item = RuleId>,
+        policies: &Policies,
     ) -> Result<Self, InvalidConfig> {
         if register.mandatory(Mandatory::Holds).is_none() {
             return Err(InvalidConfig::NoHoldsControl);
         }
         register
-            .covers_rules(risk_rules)
+            .covers_rules(policies.rule_ids())
             .map_err(|rule| InvalidConfig::UncoveredRule { rule })?;
         Ok(Self {
             register,
@@ -116,6 +119,9 @@ pub struct OrderDecision {
 pub enum ReleaseError {
     #[error("no such hold")]
     UnknownHold,
+    /// Only the control or rule a hold belongs to asks for its condition release.
+    #[error("the hold belongs to another source")]
+    NotOwner,
     /// A condition hold is not an operator's to release, an operator hold not the condition's.
     #[error("the hold's release rule does not allow this kind of release")]
     WrongRule,
@@ -134,6 +140,7 @@ impl From<ReleaseError> for DecisionCode {
     fn from(error: ReleaseError) -> Self {
         match error {
             ReleaseError::UnknownHold => Self::ReleaseUnknownHold,
+            ReleaseError::NotOwner => Self::ReleaseNotOwner,
             ReleaseError::WrongRule => Self::ReleaseWrongRule,
             ReleaseError::NotAuthorised => Self::ReleaseNotAuthorised,
             ReleaseError::StartupNotReady(StartupPrerequisite::Reconciliation) => {
@@ -174,14 +181,17 @@ pub enum PlaceError {
     #[error("the hold table is full")]
     Full,
     /// Only the kernel places the startup and fault holds, and only through their own paths.
-    #[error("the kernel's reasons and source are not for a request")]
+    #[error("the kernel's reasons are not for a request")]
     KernelOnly,
-    /// An operator's hold is placed by [`ControlsState::place_by_operator`].
-    #[error("an operator's hold needs an authenticated principal")]
-    OperatorSource,
-    /// The control or the risk rule named as source is not in the register.
+    /// The emitter's control or risk rule is not in this partition's register.
     #[error("the source of the hold is not in the register")]
     UnknownSource,
+    /// The request was built by another emitter than the one placing it.
+    #[error("the request was not built by this emitter")]
+    ForeignRequest,
+    /// A hold id or the permission epoch cannot advance.
+    #[error(transparent)]
+    Exhausted(#[from] CountersExhausted),
     /// Only a hold of a control or a limit can have its condition clear.
     #[error("a hold of this source can only be released by an operator")]
     ReleaseRule,
@@ -245,7 +255,9 @@ impl State for ControlsState {
             .try_reserve_exact(config.register.controls().len())
             .map_err(|_| InvalidConfig::CapacityTooLarge)?;
         last_runs.resize(config.register.controls().len(), LastRun::default());
-        holds.place_reserved(STARTUP, startup_request(), Timestamp::from_unix_nanos(i64::MIN));
+        holds
+            .place_reserved(STARTUP, startup_request(), Timestamp::from_unix_nanos(i64::MIN))
+            .map_err(|_| InvalidConfig::Counters)?;
         Ok(Self {
             register: Arc::clone(&config.register),
             principals: Arc::clone(&config.principals),
@@ -290,21 +302,52 @@ impl ControlsState {
         self.holds.restricted_since(owner, epoch)
     }
 
-    /// Asks for a hold on behalf of a control, a limit or a strategy. The source must be one the
-    /// register knows (a control, or the control that enforces the rule), and only a control or
-    /// a limit may ask for a hold that its condition releases. A repeat of a hold's key updates
-    /// it and is counted.
+    /// The right to act for the register's control `control`, or none if it has no such entry.
+    #[must_use]
+    pub fn control_emitter(&self, control: ControlId) -> Option<Emitter> {
+        self.register
+            .get(control)
+            .map(|entry| Emitter::new(Source::Control(entry.id)))
+    }
+
+    /// The right to act for the risk rule `rule`, or none if the register does not cover it.
+    #[must_use]
+    pub fn rule_emitter(&self, rule: RuleId) -> Option<Emitter> {
+        self.register
+            .for_rule(rule)
+            .map(|_| Emitter::new(Source::Limit(rule)))
+    }
+
+    /// The right to ask for holds in a strategy's name. A strategy's holds are released only by
+    /// an operator.
+    #[must_use]
+    pub fn strategy_emitter(&self) -> Emitter {
+        Emitter::new(Source::Strategy)
+    }
+
+    /// Asks for a hold on behalf of a control, a limit or a strategy. `request` must have been
+    /// built by `emitter`, and the emitter's control or rule must be in this register; only a
+    /// control or a limit may ask for a hold that its condition releases. A repeat of a hold's
+    /// key updates it and is counted; a source can only update its own holds, because the source
+    /// is part of the key.
     ///
     /// # Errors
-    /// [`PlaceError`]: a kernel or operator source, a source not in the register, a release rule
-    /// the source cannot have, or no free ordinary slot. Nothing changes.
-    pub fn place(&mut self, request: HoldRequest, now: Timestamp) -> Result<HoldChange, PlaceError> {
+    /// [`PlaceError`]: a request of another emitter, a source not in the register, a reason that
+    /// is the kernel's, a release rule the source cannot have, no free ordinary slot, or a counter
+    /// that cannot advance. Nothing changes.
+    pub fn place(
+        &mut self,
+        emitter: &Emitter,
+        request: HoldRequest,
+        now: Timestamp,
+    ) -> Result<HoldChange, PlaceError> {
+        if request.key.source != emitter.source() {
+            return Err(PlaceError::ForeignRequest);
+        }
         if matches!(request.key.reason, Reason::Startup | Reason::Fault(_)) {
             return Err(PlaceError::KernelOnly);
         }
-        let conditional = match request.key.source {
-            Source::Kernel => return Err(PlaceError::KernelOnly),
-            Source::Operator => return Err(PlaceError::OperatorSource),
+        let conditional = match emitter.source() {
             Source::Control(control) => {
                 self.register.get(control).ok_or(PlaceError::UnknownSource)?;
                 true
@@ -314,11 +357,12 @@ impl ControlsState {
                 true
             }
             Source::Strategy => false,
+            Source::Operator | Source::Kernel => return Err(PlaceError::UnknownSource),
         };
         if !conditional && request.release == ReleaseRule::Condition {
             return Err(PlaceError::ReleaseRule);
         }
-        self.holds.place(request, now).ok_or(PlaceError::Full)
+        self.holds.place(request, now)
     }
 
     /// An operator's hold at `scope`, released only by an operator. The principal needs the
@@ -345,13 +389,15 @@ impl ControlsState {
             restriction,
             release: ReleaseRule::Operator,
         };
-        self.holds.place(request, now).ok_or(PlaceError::Full)
+        self.holds.place(request, now)
     }
 
     /// A turn failed with `code`: place the node-wide fault halt in its reserved slot, or update
-    /// it, and require every fault prerequisite again before it can be released. It cannot fail.
-    pub fn apply_fault_hold(&mut self, code: u16, now: Timestamp) -> HoldChange {
-        self.fault = FaultGate::default();
+    /// it, and require every fault prerequisite again before it can be released.
+    ///
+    /// # Errors
+    /// [`CountersExhausted`] when a hold id or the epoch cannot advance. Nothing changes.
+    pub fn apply_fault_hold(&mut self, code: u16, now: Timestamp) -> Result<HoldChange, CountersExhausted> {
         let request = HoldRequest {
             key: HoldKey {
                 source: Source::Kernel,
@@ -361,7 +407,9 @@ impl ControlsState {
             restriction: Restriction::Halt,
             release: ReleaseRule::Operator,
         };
-        self.holds.place_reserved(FAULT, request, now)
+        let change = self.holds.place_reserved(FAULT, request, now)?;
+        self.fault = FaultGate::default();
+        Ok(change)
     }
 
     /// The code of the fault hold, while it is in force.
@@ -404,12 +452,14 @@ impl ControlsState {
             })
     }
 
-    /// The condition of the hold `id` cleared. Only a hold whose rule is `Condition` is released,
-    /// and only when its control has since run and passed: a cleared condition is evidence for
-    /// that rule, not permission to release an operator hold.
-    pub fn release_condition(&mut self, id: HoldId, now: Timestamp) -> ReleaseDecision {
+    /// The condition of the hold `id` cleared, asked for by the control or rule the hold belongs
+    /// to. Only a hold whose rule is `Condition` is released, and only when its control has since
+    /// run and passed: a cleared condition is evidence for that rule, not permission to release
+    /// an operator hold, and another source's emitter cannot ask.
+    pub fn release_condition(&mut self, emitter: &Emitter, id: HoldId, now: Timestamp) -> ReleaseDecision {
         let result = match self.holds.find(id) {
             None => Err(ReleaseError::UnknownHold),
+            Some(hold) if hold.key.source != emitter.source() => Err(ReleaseError::NotOwner),
             Some(hold) if hold.release != ReleaseRule::Condition => Err(ReleaseError::WrongRule),
             Some(hold) if !self.condition_cleared(hold) => Err(ReleaseError::ConditionNotCleared),
             Some(_) => Ok(()),
@@ -487,7 +537,9 @@ impl ControlsState {
     }
 
     /// The logical state, to be written durably and given back to [`Self::restore`] after a
-    /// restart. Holds, epochs, last runs and the release prerequisites are all in it.
+    /// restart. Holds, epochs, last runs and the release prerequisites are all in it. This
+    /// allocates the snapshot; take it once at start-up and refresh it with
+    /// [`Self::snapshot_into`].
     #[must_use]
     pub fn snapshot(&self) -> ControlsSnapshot {
         ControlsSnapshot {
@@ -496,6 +548,22 @@ impl ControlsState {
             startup: self.startup,
             fault: self.fault,
         }
+    }
+
+    /// Writes the logical state into `out`, a snapshot of a partition of this configuration
+    /// (from [`Self::snapshot`]), without allocating.
+    ///
+    /// # Errors
+    /// [`InvalidSnapshot::Shape`] for a snapshot of another size. `out` may be half written.
+    pub fn snapshot_into(&self, out: &mut ControlsSnapshot) -> Result<(), InvalidSnapshot> {
+        self.holds.snapshot_into(&mut out.holds)?;
+        if out.last_runs.len() != self.last_runs.len() {
+            return Err(InvalidSnapshot::Shape);
+        }
+        out.last_runs.copy_from_slice(&self.last_runs);
+        out.startup = self.startup;
+        out.fault = self.fault;
+        Ok(())
     }
 
     /// Rebuilds a partition from a snapshot made under the same register and capacity.
@@ -569,11 +637,17 @@ impl ControlsState {
         }
     }
 
-    /// Records the last run of a control. Returns false for an id that is not in the register.
-    pub fn record_run(&mut self, control: ControlId, run: LastRun) -> bool {
-        match self
-            .register
-            .position(control)
+    /// Records the last run of the control `emitter` acts for: its own, or the control that
+    /// enforces its rule. Returns false for a strategy's emitter or one this register does not
+    /// know. No source can record another's pass.
+    pub fn record_run(&mut self, emitter: &Emitter, run: LastRun) -> bool {
+        let control = match emitter.source() {
+            Source::Control(control) => Some(control),
+            Source::Limit(rule) => self.register.for_rule(rule).map(|entry| entry.id),
+            Source::Operator | Source::Strategy | Source::Kernel => None,
+        };
+        match control
+            .and_then(|control| self.register.position(control))
             .and_then(|at| self.last_runs.get_mut(at))
         {
             Some(slot) => {

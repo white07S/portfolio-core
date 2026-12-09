@@ -21,6 +21,7 @@ pub enum DecisionCode {
     ReduceOnlyHeld,
     HoldReleased,
     ReleaseUnknownHold,
+    ReleaseNotOwner,
     ReleaseWrongRule,
     ReleaseNotAuthorised,
     ReleaseStartupNotReconciled,
@@ -35,12 +36,13 @@ pub enum DecisionCode {
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
         Self::HoldReleased,
         Self::ReleaseUnknownHold,
+        Self::ReleaseNotOwner,
         Self::ReleaseWrongRule,
         Self::ReleaseNotAuthorised,
         Self::ReleaseStartupNotReconciled,
@@ -62,6 +64,7 @@ impl DecisionCode {
             Self::ReduceOnlyHeld => "reduce_only_held",
             Self::HoldReleased => "hold_released",
             Self::ReleaseUnknownHold => "release_unknown_hold",
+            Self::ReleaseNotOwner => "release_not_owner",
             Self::ReleaseWrongRule => "release_wrong_rule",
             Self::ReleaseNotAuthorised => "release_not_authorised",
             Self::ReleaseStartupNotReconciled => "release_startup_not_reconciled",

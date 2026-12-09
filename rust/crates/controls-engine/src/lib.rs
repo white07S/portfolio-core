@@ -32,16 +32,22 @@
 //! responsible control ran and passed since the hold last asked for restriction. Every attempt,
 //! allowed or refused, returns [`Evidence`].
 //!
-//! Who may ask: [`ControlsState::place`] takes requests from controls, limits and strategies the
-//! register knows, never in the kernel's name; an operator's hold goes through
+//! Who may ask: [`ControlsState::place`], [`ControlsState::record_run`] and
+//! [`ControlsState::release_condition`] take the [`Emitter`] of the control, rule or strategy
+//! concerned, so a source updates only its own holds, records only its own runs and releases only
+//! its own holds, and never speaks in the kernel's name; an operator's hold goes through
 //! [`ControlsState::place_by_operator`] with the halt-and-cancel role at its scope.
+//!
+//! A hold id is never reused: a counter that cannot go up refuses the placement
+//! ([`CountersExhausted`]), and a snapshot whose next id is not above every id in it, or whose
+//! ids repeat, is refused on restore.
 //!
 //! Each placement or stricter update bumps the permission epoch and stamps the hold with it;
 //! [`ControlsState::restricted_since`] tells whether a clearance given earlier is now stale. A
 //! released hold still makes older clearances stale: the table remembers what each freed slot
 //! last restricted, and once a slot is reused every clearance older than that is stale.
 //! [`ControlsState::snapshot`] and [`ControlsState::restore`] carry the whole state across a
-//! restart.
+//! restart; [`ControlsState::snapshot_into`] refreshes a snapshot without allocating.
 //!
 //! # Orders
 //!
@@ -49,6 +55,28 @@
 //! refuses it, reduce-only refuses it unless risk proved it reduces exposure. It does not
 //! recalculate risk's rules and builds no clearance; that, the session, approval and deadline
 //! checks and the detectors are later slices.
+//!
+//! A hold's source cannot be claimed: [`HoldKey`] and [`HoldRequest`] have no public fields, and
+//! the only way to build a request is an [`Emitter`], which the state hands out for one control
+//! of the register, one covered risk rule, or the strategy.
+//!
+//! ```compile_fail,E0451
+//! use controls_engine::{HoldKey, HoldRequest, Reason, ReleaseRule, Restriction, Source};
+//! use risk_engine::RiskScope;
+//!
+//! // A request that names the kernel as its source cannot be written.
+//! fn forge() -> HoldRequest {
+//!     HoldRequest {
+//!         key: HoldKey {
+//!             source: Source::Kernel,
+//!             scope: RiskScope::Node,
+//!             reason: Reason::Operator,
+//!         },
+//!         restriction: Restriction::Halt,
+//!         release: ReleaseRule::Condition,
+//!     }
+//! }
+//! ```
 //!
 //! A register cannot be built except through its validation:
 //!
@@ -69,8 +97,8 @@ mod state;
 pub use evidence::{DecisionCode, Evidence, EvidenceKind};
 pub use gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
 pub use hold::{
-    ChangeKind, Hold, HoldChange, HoldId, HoldKey, HoldRequest, HoldsSnapshot, InvalidSnapshot, Reason,
-    ReleaseRule, Released, Restriction, Source, TradingState,
+    ChangeKind, CountersExhausted, Emitter, Hold, HoldChange, HoldId, HoldKey, HoldRequest, HoldsSnapshot,
+    InvalidSnapshot, Reason, ReleaseRule, Released, Restriction, Source, TradingState,
 };
 pub use principals::{InvalidPrincipals, Principal, Principals, Role};
 pub use register::{

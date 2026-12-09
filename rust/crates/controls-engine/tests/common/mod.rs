@@ -17,9 +17,9 @@ use cache::State;
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{
-    Config, Control, ControlId, ControlType, ControlsState, Enforcer, EvidenceSchema, HoldId, HoldKey,
+    Config, Control, ControlId, ControlType, ControlsState, Emitter, Enforcer, EvidenceSchema, HoldId,
     HoldRequest, LastRun, LastTest, Mandatory, Principal, Principals, Reason, Register, ReleaseRule,
-    Restriction, Role, RunResult, Source, StartupPrerequisite, Trigger,
+    Restriction, Role, RunResult, StartupPrerequisite, Trigger,
 };
 use ids::{ExecutionPhase, InstrumentId, PhaseId, PrincipalTag, SessionId, StrategyTag};
 use instruments::{InstrumentSpec, PriceSign};
@@ -135,7 +135,20 @@ pub fn config(holds: usize) -> Config {
         Arc::new(Register::new(controls()).unwrap()),
         Arc::new(principals()),
         NonZeroUsize::new(holds).unwrap(),
-        [RuleId(1)],
+        &policies(&[1]),
+    )
+    .unwrap()
+}
+
+/// The configuration of `config(2)` with one more control, which has an entry but enforces no rule.
+pub fn config_with_control(id: u32) -> Config {
+    let mut list = controls();
+    list.push(control(id));
+    Config::new(
+        Arc::new(Register::new(list).unwrap()),
+        Arc::new(principals()),
+        NonZeroUsize::new(2).unwrap(),
+        &policies(&[1]),
     )
     .unwrap()
 }
@@ -152,15 +165,28 @@ pub fn ready(state: &mut ControlsState) {
     }
 }
 
-/// The id of the hold in force with this key.
-pub fn id_of(state: &ControlsState, key: HoldKey) -> HoldId {
-    state.holds().find(|hold| hold.key == key).unwrap().id
+/// The id of the startup hold.
+pub fn startup_id(state: &ControlsState) -> HoldId {
+    state
+        .holds()
+        .find(|hold| hold.key.reason() == Reason::Startup)
+        .unwrap()
+        .id
+}
+
+/// The emitter of control 10, which enforces risk rule 1.
+pub fn ten() -> Emitter {
+    ControlsState::try_new(&config(1))
+        .unwrap()
+        .control_emitter(ControlId(10))
+        .unwrap()
 }
 
 /// The control ran and passed at `secs`.
 pub fn passes(state: &mut ControlsState, control: u32, secs: i64) {
+    let emitter = state.control_emitter(ControlId(control)).unwrap();
     assert!(state.record_run(
-        ControlId(control),
+        &emitter,
         LastRun {
             at: Some(at(secs)),
             result: Some(RunResult::Pass),
@@ -173,29 +199,14 @@ pub fn passes(state: &mut ControlsState, control: u32, secs: i64) {
 pub fn running(holds: usize) -> ControlsState {
     let mut state = ControlsState::try_new(&config(holds)).unwrap();
     ready(&mut state);
-    let id = id_of(&state, startup_key());
+    let id = startup_id(&state);
     assert!(state.release_by_operator(id, OPERATOR, at(1)).result.is_ok());
     state
 }
 
-pub fn startup_key() -> HoldKey {
-    HoldKey {
-        source: Source::Kernel,
-        scope: RiskScope::Node,
-        reason: Reason::Startup,
-    }
-}
-
+/// A request of control 10 for a hold with the finding code `reason`.
 pub fn request(scope: RiskScope, reason: u16, restriction: Restriction, release: ReleaseRule) -> HoldRequest {
-    HoldRequest {
-        key: HoldKey {
-            source: Source::Control(ControlId(10)),
-            scope,
-            reason: Reason::Finding(reason),
-        },
-        restriction,
-        release,
-    }
+    ten().request(scope, Reason::Finding(reason), restriction, release)
 }
 
 pub fn owner(name: &str) -> Owner {
@@ -227,9 +238,10 @@ fn risk_config() -> risk_engine::Config {
     }
 }
 
-pub fn risk() -> Risk {
-    let policy = Policy {
-        rule: RuleId(1),
+/// A rule covering the node and the instruments ACME and OTHER, numbered `rule`.
+pub fn policy(rule: u32) -> Policy {
+    Policy {
+        rule: RuleId(rule),
         scope: RiskScope::Node,
         instruments: vec![instrument("ACME"), instrument("OTHER")],
         order_kinds: vec![OrderKind::Limit],
@@ -252,7 +264,20 @@ pub fn risk() -> Risk {
             quantity: size("1000"),
             notional: CurrencyCaps(vec![(usd(), Notional::from_decimal(dec("10000000")).unwrap())]),
         },
-    };
+    }
+}
+
+/// The policies of a risk engine that enforces these rules.
+pub fn policies(rules: &[u32]) -> Policies {
+    Policies::new(
+        7,
+        rules.iter().map(|rule| policy(*rule)).collect(),
+        &risk_config(),
+    )
+    .unwrap()
+}
+
+pub fn risk() -> Risk {
     let mut book = Book::new(
         account(),
         Limits {
@@ -302,7 +327,7 @@ pub fn risk() -> Risk {
     Risk {
         state,
         book,
-        policies: Policies::new(7, vec![policy], &risk_config()).unwrap(),
+        policies: policies(&[1]),
         marks: vec![Mark {
             instrument: instrument("ACME"),
             currency: usd(),

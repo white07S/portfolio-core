@@ -11,14 +11,14 @@ mod common;
 
 use cache::{Banks, State};
 use common::{
-    DESK, OPERATOR, account, at, config, id_of, instrument, owner, passes, ready, request, risk, running,
-    startup_key,
+    DESK, OPERATOR, account, at, config, config_with_control, instrument, owner, passes, ready, request,
+    risk, running, startup_id, ten,
 };
 use contracts::OrderSide;
 use controls_engine::{
-    ChangeKind, ControlId, ControlsState, DecisionCode, EvidenceKind, FaultPrerequisite, HoldKey,
-    HoldRequest, InvalidSnapshot, LastRun, PlaceError, Reason, ReleaseError, ReleaseRule, Restriction,
-    RunResult, Source, StartupPrerequisite, TradingState,
+    ChangeKind, ControlId, ControlsState, CountersExhausted, DecisionCode, EvidenceKind, FaultPrerequisite,
+    InvalidSnapshot, LastRun, PlaceError, Reason, ReleaseError, ReleaseRule, Restriction, RunResult, Source,
+    StartupPrerequisite, TradingState,
 };
 use ids::{PrincipalTag, StrategyTag};
 use risk_engine::RiskScope;
@@ -33,7 +33,7 @@ fn the_node_starts_halted_and_only_an_authorised_ready_operator_releases_it() {
     assert_eq!(state.state_at(RiskScope::Node), TradingState::Halted);
     assert_eq!(state.state_at(acme()), TradingState::Halted);
 
-    let id = id_of(&state, startup_key());
+    let id = startup_id(&state);
     let attempt = |state: &mut ControlsState, who| state.release_by_operator(id, who, at(1));
     // Each prerequisite is needed on its own, in order, even for the recovery operator.
     for (prerequisite, code) in [
@@ -74,10 +74,10 @@ fn the_node_starts_halted_and_only_an_authorised_ready_operator_releases_it() {
         attempt(&mut state, PrincipalTag(99)).result,
         Err(ReleaseError::NotAuthorised)
     );
-    // A condition cannot release it.
+    // A control cannot release the kernel's hold, whatever its condition says.
     assert_eq!(
-        state.release_condition(id, at(1)).result,
-        Err(ReleaseError::WrongRule)
+        state.release_condition(&ten(), id, at(1)).result,
+        Err(ReleaseError::NotOwner)
     );
     assert_eq!(state.state_at(RiskScope::Node), TradingState::Halted);
 
@@ -99,14 +99,14 @@ fn the_node_starts_halted_and_only_an_authorised_ready_operator_releases_it() {
 #[test]
 fn the_fault_hold_needs_every_prerequisite_after_the_fault() {
     let mut state = running(4);
-    let first = state.apply_fault_hold(7, at(2));
+    let first = state.apply_fault_hold(7, at(2)).unwrap();
     assert_eq!(first.kind, ChangeKind::Placed);
     assert_eq!(first.state, TradingState::Halted);
     assert_eq!(state.fault_hold(), Some(7));
 
     // Prerequisites met before a later fault do not count for it.
     state.record_fault(FaultPrerequisite::Reconciliation, true);
-    let second = state.apply_fault_hold(8, at(3));
+    let second = state.apply_fault_hold(8, at(3)).unwrap();
     assert_eq!(second.kind, ChangeKind::Updated);
     assert_eq!(second.hold.occurrences, 2);
     assert_eq!(second.hold.placed_at, at(2));
@@ -130,7 +130,7 @@ fn the_fault_hold_needs_every_prerequisite_after_the_fault() {
     assert!(state.release_by_operator(id, OPERATOR, at(4)).result.is_ok());
     assert_eq!(state.fault_hold(), None);
     // The next fault needs its own prerequisites again.
-    let next = state.apply_fault_hold(9, at(5)).hold.id;
+    let next = state.apply_fault_hold(9, at(5)).unwrap().hold.id;
     assert_eq!(
         state.release_by_operator(next, OPERATOR, at(6)).result,
         Err(ReleaseError::FaultNotReady(FaultPrerequisite::Reconciliation))
@@ -143,6 +143,7 @@ fn the_strictest_hold_of_the_node_and_the_scope_applies() {
     let strategy = RiskScope::Strategy(StrategyTag(1));
     state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Condition),
             at(2),
         )
@@ -157,6 +158,7 @@ fn the_strictest_hold_of_the_node_and_the_scope_applies() {
 
     state
         .place(
+            &ten(),
             request(strategy, 2, Restriction::Halt, ReleaseRule::Operator),
             at(3),
         )
@@ -167,6 +169,7 @@ fn the_strictest_hold_of_the_node_and_the_scope_applies() {
     // A halt of the node covers every scope; releasing the narrower hold leaves it.
     let node = state
         .place(
+            &ten(),
             request(RiskScope::Node, 3, Restriction::Halt, ReleaseRule::Operator),
             at(4),
         )
@@ -174,11 +177,12 @@ fn the_strictest_hold_of_the_node_and_the_scope_applies() {
     assert_eq!(node.state, TradingState::Halted);
     assert_eq!(state.state_at(acme()), TradingState::Halted);
     passes(&mut state, 10, 5);
-    let reduce = id_of(
-        &state,
-        request(acme(), 1, Restriction::Halt, ReleaseRule::Condition).key,
-    );
-    state.release_condition(reduce, at(5)).result.unwrap();
+    let reduce = state
+        .holds()
+        .find(|hold| hold.key.scope() == acme() && hold.key.reason() == Reason::Finding(1))
+        .unwrap()
+        .id;
+    state.release_condition(&ten(), reduce, at(5)).result.unwrap();
     assert_eq!(state.state_at(acme()), TradingState::Halted);
     state
         .release_by_operator(node.hold.id, OPERATOR, at(6))
@@ -193,12 +197,14 @@ fn a_repeat_updates_the_hold_and_keeps_the_stricter_terms() {
     let mut state = running(2);
     let first = state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Condition),
             at(2),
         )
         .unwrap();
     let again = state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Condition),
             at(3),
         )
@@ -214,6 +220,7 @@ fn a_repeat_updates_the_hold_and_keeps_the_stricter_terms() {
 
     let stricter = state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
             at(4),
         )
@@ -224,6 +231,7 @@ fn a_repeat_updates_the_hold_and_keeps_the_stricter_terms() {
     // A weaker repeat never loosens it.
     let weaker = state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Condition),
             at(5),
         )
@@ -239,6 +247,7 @@ fn a_condition_clears_only_a_condition_hold_and_an_operator_only_an_operator_hol
     let mut state = running(4);
     let cond = state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::Halt, ReleaseRule::Condition),
             at(2),
         )
@@ -247,6 +256,7 @@ fn a_condition_clears_only_a_condition_hold_and_an_operator_only_an_operator_hol
         .id;
     let oper = state
         .place(
+            &ten(),
             request(acme(), 2, Restriction::Halt, ReleaseRule::Operator),
             at(2),
         )
@@ -258,7 +268,7 @@ fn a_condition_clears_only_a_condition_hold_and_an_operator_only_an_operator_hol
         state.release_by_operator(cond, OPERATOR, at(3)).result,
         Err(ReleaseError::WrongRule)
     );
-    let d = state.release_condition(oper, at(3));
+    let d = state.release_condition(&ten(), oper, at(3));
     assert_eq!(d.result, Err(ReleaseError::WrongRule));
     assert_eq!(d.evidence.decision, DecisionCode::ReleaseWrongRule);
     // The desk holds release at ACME only.
@@ -266,32 +276,33 @@ fn a_condition_clears_only_a_condition_hold_and_an_operator_only_an_operator_hol
     assert_eq!(state.state_at(acme()), TradingState::Halted);
 
     // The condition needs the responsible control to have run and passed since the hold asked.
-    let d = state.release_condition(cond, at(5));
+    let d = state.release_condition(&ten(), cond, at(5));
     assert_eq!(d.result, Err(ReleaseError::ConditionNotCleared));
     assert_eq!(d.evidence.decision, DecisionCode::ReleaseConditionNotCleared);
     passes(&mut state, 10, 2);
     assert_eq!(
-        state.release_condition(cond, at(5)).result,
+        state.release_condition(&ten(), cond, at(5)).result,
         Err(ReleaseError::ConditionNotCleared),
         "a pass no later than the request is not a reevaluation"
     );
     state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::Halt, ReleaseRule::Condition),
             at(6),
         )
         .unwrap();
     passes(&mut state, 10, 5);
     assert_eq!(
-        state.release_condition(cond, at(7)).result,
+        state.release_condition(&ten(), cond, at(7)).result,
         Err(ReleaseError::ConditionNotCleared),
         "the control found it again after that pass"
     );
     passes(&mut state, 10, 8);
-    assert!(state.release_condition(cond, at(9)).result.is_ok());
+    assert!(state.release_condition(&ten(), cond, at(9)).result.is_ok());
     assert_eq!(state.state_at(acme()), TradingState::Active);
     assert_eq!(
-        state.release_condition(cond, at(10)).result,
+        state.release_condition(&ten(), cond, at(10)).result,
         Err(ReleaseError::UnknownHold)
     );
 }
@@ -300,9 +311,9 @@ fn a_condition_clears_only_a_condition_hold_and_an_operator_only_an_operator_hol
 fn a_late_release_of_a_gone_hold_does_not_remove_its_successor() {
     let mut state = running(4);
     let hold = request(acme(), 1, Restriction::Halt, ReleaseRule::Operator);
-    let first = state.place(hold, at(2)).unwrap().hold.id;
+    let first = state.place(&ten(), hold, at(2)).unwrap().hold.id;
     assert!(state.release_by_operator(first, OPERATOR, at(3)).result.is_ok());
-    let second = state.place(hold, at(4)).unwrap();
+    let second = state.place(&ten(), hold, at(4)).unwrap();
     assert_ne!(second.hold.id, first);
     assert_eq!(
         state.release_by_operator(first, OPERATOR, at(5)).result,
@@ -320,90 +331,88 @@ fn a_late_release_of_a_gone_hold_does_not_remove_its_successor() {
 #[test]
 fn only_known_sources_ask_for_holds_and_an_operator_needs_its_role() {
     let mut state = running(4);
-    let with = |source, reason, release| HoldRequest {
-        key: HoldKey {
-            source,
-            scope: acme(),
-            reason,
-        },
-        restriction: Restriction::Halt,
-        release,
-    };
-    // The kernel's holds are the kernel's own.
-    assert_eq!(
-        state.place(
-            with(Source::Kernel, Reason::Finding(1), ReleaseRule::Operator),
-            at(2)
-        ),
-        Err(PlaceError::KernelOnly)
-    );
+    let control = ten();
+    let rule = state.rule_emitter(risk_engine::RuleId(1)).unwrap();
+    let strategy = state.strategy_emitter();
+    // The kernel's reasons are the kernel's own.
     for reason in [Reason::Startup, Reason::Fault(1)] {
         assert_eq!(
             state.place(
-                with(Source::Control(ControlId(10)), reason, ReleaseRule::Operator),
+                &control,
+                control.request(acme(), reason, Restriction::Halt, ReleaseRule::Operator),
                 at(2)
             ),
             Err(PlaceError::KernelOnly)
         );
     }
+    // A control or a rule the register does not have gets no emitter.
+    assert!(state.control_emitter(ControlId(99)).is_none());
+    assert!(state.rule_emitter(risk_engine::RuleId(9)).is_none());
+    // An emitter of another register's control is not accepted here.
+    let other = ControlsState::try_new(&config_with_control(99)).unwrap();
+    let foreign = other.control_emitter(ControlId(99)).unwrap();
     assert_eq!(
         state.place(
-            with(Source::Operator, Reason::Operator, ReleaseRule::Operator),
-            at(2)
-        ),
-        Err(PlaceError::OperatorSource)
-    );
-    // A control or a rule the register does not have.
-    assert_eq!(
-        state.place(
-            with(
-                Source::Control(ControlId(99)),
+            &foreign,
+            foreign.request(
+                acme(),
                 Reason::Finding(1),
+                Restriction::Halt,
                 ReleaseRule::Operator
             ),
             at(2)
         ),
         Err(PlaceError::UnknownSource)
     );
+    // A request is placed only by the emitter that built it.
     assert_eq!(
         state.place(
-            with(
-                Source::Limit(risk_engine::RuleId(9)),
+            &rule,
+            control.request(
+                acme(),
                 Reason::Finding(1),
+                Restriction::Halt,
                 ReleaseRule::Operator
             ),
             at(2)
         ),
-        Err(PlaceError::UnknownSource)
+        Err(PlaceError::ForeignRequest)
     );
     // A strategy cannot ask for a hold that clears itself.
     assert_eq!(
         state.place(
-            with(Source::Strategy, Reason::Strategy, ReleaseRule::Condition),
+            &strategy,
+            strategy.request(
+                acme(),
+                Reason::Strategy,
+                Restriction::Halt,
+                ReleaseRule::Condition
+            ),
             at(2)
         ),
         Err(PlaceError::ReleaseRule)
     );
-    assert!(
-        state
-            .place(
-                with(
-                    Source::Limit(risk_engine::RuleId(1)),
-                    Reason::Finding(1),
-                    ReleaseRule::Condition
-                ),
-                at(2)
-            )
-            .is_ok()
-    );
-    assert!(
-        state
-            .place(
-                with(Source::Strategy, Reason::Strategy, ReleaseRule::Operator),
-                at(2)
-            )
-            .is_ok()
-    );
+    let limit = state
+        .place(
+            &rule,
+            rule.request(
+                acme(),
+                Reason::Finding(1),
+                Restriction::Halt,
+                ReleaseRule::Condition,
+            ),
+            at(2),
+        )
+        .unwrap();
+    assert_eq!(limit.hold.key.source(), Source::Limit(risk_engine::RuleId(1)));
+    let asked = state
+        .place(
+            &strategy,
+            strategy.request(acme(), Reason::Strategy, Restriction::Halt, ReleaseRule::Operator),
+            at(2),
+        )
+        .unwrap();
+    assert_eq!(asked.hold.key.source(), Source::Strategy);
     assert_eq!(state.holds().count(), 2);
 
     // An operator's hold needs the halt-and-cancel role at its scope.
@@ -414,8 +423,72 @@ fn only_known_sources_ask_for_holds_and_an_operator_needs_its_role() {
     let placed = state
         .place_by_operator(acme(), Restriction::Halt, OPERATOR, at(3))
         .unwrap();
-    assert_eq!(placed.hold.key.source, Source::Operator);
+    assert_eq!(placed.hold.key.source(), Source::Operator);
     assert_eq!(placed.hold.release, ReleaseRule::Operator);
+}
+
+#[test]
+fn the_emitter_of_one_control_cannot_update_or_release_the_hold_of_another() {
+    let mut state = running(4);
+    let a = ten();
+    let rule = state.rule_emitter(risk_engine::RuleId(1)).unwrap();
+    let held = state
+        .place(
+            &a,
+            a.request(
+                acme(),
+                Reason::Finding(1),
+                Restriction::ReduceOnly,
+                ReleaseRule::Condition,
+            ),
+            at(2),
+        )
+        .unwrap();
+    // The same scope and reason from another source is a hold of its own, not an update.
+    let other = state
+        .place(
+            &rule,
+            rule.request(
+                acme(),
+                Reason::Finding(1),
+                Restriction::ReduceOnly,
+                ReleaseRule::Condition,
+            ),
+            at(3),
+        )
+        .unwrap();
+    assert_eq!(other.kind, ChangeKind::Placed);
+    assert_ne!(other.hold.id, held.hold.id);
+    assert_eq!(
+        state
+            .holds()
+            .find(|hold| hold.id == held.hold.id)
+            .unwrap()
+            .occurrences,
+        1
+    );
+
+    // Another source cannot ask for the release of a hold, even when its own control has passed.
+    passes(&mut state, 10, 5);
+    let d = state.release_condition(&rule, held.hold.id, at(6));
+    assert_eq!(d.result, Err(ReleaseError::NotOwner));
+    assert_eq!(d.evidence.decision, DecisionCode::ReleaseNotOwner);
+    let strategy = state.strategy_emitter();
+    assert_eq!(
+        state.release_condition(&strategy, held.hold.id, at(6)).result,
+        Err(ReleaseError::NotOwner)
+    );
+    assert!(state.holds().any(|hold| hold.id == held.hold.id));
+    assert!(state.release_condition(&a, held.hold.id, at(6)).result.is_ok());
+
+    // A control's pass is recorded for that control alone.
+    let kernel_side = state.control_emitter(ControlId(4)).unwrap();
+    assert!(state.record_run(&kernel_side, LastRun::default()));
+    assert!(!state.record_run(&strategy, LastRun::default()));
+    assert_eq!(
+        state.last_run(ControlId(10)).unwrap().result,
+        Some(RunResult::Pass)
+    );
 }
 
 #[test]
@@ -423,12 +496,14 @@ fn a_full_table_refuses_and_changes_nothing_while_the_reserved_holds_stay_availa
     let mut state = running(2);
     state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
             at(2),
         )
         .unwrap();
     state
         .place(
+            &ten(),
             request(acme(), 2, Restriction::Halt, ReleaseRule::Operator),
             at(2),
         )
@@ -436,6 +511,7 @@ fn a_full_table_refuses_and_changes_nothing_while_the_reserved_holds_stay_availa
     let before = state.epoch();
     assert!(
         state.place(
+            &ten(),
             request(acme(), 3, Restriction::Halt, ReleaseRule::Operator),
             at(3)
         ) == Err(PlaceError::Full)
@@ -446,13 +522,14 @@ fn a_full_table_refuses_and_changes_nothing_while_the_reserved_holds_stay_availa
     assert!(
         state
             .place(
+                &ten(),
                 request(acme(), 2, Restriction::Halt, ReleaseRule::Operator),
                 at(3)
             )
             .is_ok()
     );
     // The fault hold has its own slot.
-    state.apply_fault_hold(1, at(4));
+    state.apply_fault_hold(1, at(4)).unwrap();
     assert_eq!(state.holds().count(), 3);
 }
 
@@ -478,6 +555,7 @@ fn orders_are_judged_against_the_holds_with_evidence() {
     // Reduce-only at the instrument: the purchase waits, the proven reduction goes.
     let placed = state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Condition),
             at(11),
         )
@@ -495,6 +573,7 @@ fn orders_are_judged_against_the_holds_with_evidence() {
     // A halt stops the reduction too.
     state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::Halt, ReleaseRule::Condition),
             at(13),
         )
@@ -507,11 +586,16 @@ fn orders_are_judged_against_the_holds_with_evidence() {
     let other = RiskScope::Account(orders::Scope::new("V2", "A9").unwrap());
     let mut clean = running(4);
     clean
-        .place(request(other, 1, Restriction::Halt, ReleaseRule::Operator), at(1))
+        .place(
+            &ten(),
+            request(other, 1, Restriction::Halt, ReleaseRule::Operator),
+            at(1),
+        )
         .unwrap();
     assert!(clean.decide(&buy, at(15)).result.is_ok());
     let mut ours = running(4);
     ours.place(
+        &ten(),
         request(
             RiskScope::Account(account()),
             1,
@@ -530,6 +614,7 @@ fn the_permission_epoch_only_rises_and_a_release_does_not_change_it() {
     let start = state.epoch();
     let held = state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::Halt, ReleaseRule::Condition),
             at(2),
         )
@@ -537,7 +622,12 @@ fn the_permission_epoch_only_rises_and_a_release_does_not_change_it() {
     let epoch = state.epoch();
     assert!(epoch > start);
     passes(&mut state, 10, 3);
-    assert!(state.release_condition(held.hold.id, at(4)).result.is_ok());
+    assert!(
+        state
+            .release_condition(&ten(), held.hold.id, at(4))
+            .result
+            .is_ok()
+    );
     assert_eq!(state.epoch(), epoch, "a release does not lower or raise it");
     // A clearance given under the restriction or earlier stays stale after the release; one given
     // after it is current.
@@ -552,6 +642,7 @@ fn a_released_hold_stays_stale_for_old_clearances_even_when_its_slot_is_reused()
     let early = state.epoch();
     let a = state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
             at(2),
         )
@@ -568,6 +659,7 @@ fn a_released_hold_stays_stale_for_old_clearances_even_when_its_slot_is_reused()
     let other = RiskScope::Instrument(instrument("OTHER"));
     state
         .place(
+            &ten(),
             request(other, 2, Restriction::ReduceOnly, ReleaseRule::Operator),
             at(4),
         )
@@ -587,9 +679,15 @@ fn the_last_run_of_each_control_is_tracked() {
         result: Some(RunResult::Finding),
         finding: Some(controls_engine::FindingId(41)),
     };
-    assert!(state.record_run(ControlId(10), run));
+    let emitter = ten();
+    assert!(state.record_run(&emitter, run));
     assert_eq!(state.last_run(ControlId(10)), Some(run));
-    assert!(!state.record_run(ControlId(77), run));
+    assert!(!state.record_run(&state.strategy_emitter(), run));
+    // The control that enforces a risk rule records its runs under the rule too.
+    let rule = state.rule_emitter(risk_engine::RuleId(1)).unwrap();
+    assert!(state.record_run(&rule, LastRun::default()));
+    assert_eq!(state.last_run(ControlId(10)), Some(LastRun::default()));
+    assert!(state.control_emitter(ControlId(77)).is_none());
     assert_eq!(state.last_run(ControlId(77)), None);
 }
 
@@ -597,18 +695,20 @@ fn the_last_run_of_each_control_is_tracked() {
 fn copy_restores_every_value_without_allocating_even_when_full() {
     let mut full = running(2);
     full.place(
+        &ten(),
         request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
         at(2),
     )
     .unwrap();
     full.place(
+        &ten(),
         request(acme(), 2, Restriction::ReduceOnly, ReleaseRule::Condition),
         at(2),
     )
     .unwrap();
-    full.apply_fault_hold(3, at(3));
+    full.apply_fault_hold(3, at(3)).unwrap();
     full.record_run(
-        ControlId(10),
+        &ten(),
         LastRun {
             at: Some(at(4)),
             result: Some(RunResult::Pass),
@@ -624,11 +724,12 @@ fn copy_restores_every_value_without_allocating_even_when_full() {
     assert_eq!(target.last_run(ControlId(10)), full.last_run(ControlId(10)));
     assert_eq!(target.state_at(acme()), TradingState::Halted);
     // `target` started with its own startup hold; copying replaced it with `full`'s state.
-    assert!(target.holds().all(|h| h.key.reason != Reason::Startup));
+    assert!(target.holds().all(|h| h.key.reason() != Reason::Startup));
     // Full, and still full: a third ordinary hold is refused.
     assert!(
         target
             .place(
+                &ten(),
                 request(acme(), 9, Restriction::Halt, ReleaseRule::Operator),
                 at(5)
             )
@@ -642,19 +743,20 @@ fn operations_do_not_allocate() {
     let buy = risk.passed("buy-1", OrderSide::Buy);
     let mut state = running(4);
     let hold = request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Condition);
-    let held = state.place(hold, at(1)).unwrap().hold.id;
-    let fault = state.apply_fault_hold(5, at(1)).hold.id;
+    let emitter = ten();
+    let held = state.place(&ten(), hold, at(1)).unwrap().hold.id;
+    let fault = state.apply_fault_hold(5, at(1)).unwrap().hold.id;
     let allocated = allocation_counter::measure(|| {
-        state.place(hold, at(2)).unwrap();
-        state.place(hold, at(3)).unwrap();
+        state.place(&emitter, hold, at(2)).unwrap();
+        state.place(&emitter, hold, at(3)).unwrap();
         let _ = state.decide(&buy, at(4));
         let _ = state.state_at(acme());
         let _ = state.restricted_since(&owner("ACME"), 0);
-        state.apply_fault_hold(5, at(5));
+        state.apply_fault_hold(5, at(5)).unwrap();
         state.record_fault(FaultPrerequisite::Reconciliation, true);
         let _ = state.release_by_operator(fault, OPERATOR, at(6));
-        let _ = state.release_condition(held, at(7));
-        state.record_run(ControlId(10), LastRun::default());
+        let _ = state.release_condition(&emitter, held, at(7));
+        state.record_run(&emitter, LastRun::default());
     });
     assert_eq!(allocated.count_total, 0);
 }
@@ -664,9 +766,10 @@ fn banks_roll_a_failed_turn_back() {
     let mut banks = Banks::<ControlsState>::try_new(&config(4)).unwrap();
     banks.with_working(|s| {
         ready(s);
-        let id = id_of(s, startup_key());
+        let id = startup_id(s);
         s.release_by_operator(id, OPERATOR, at(1)).result.unwrap();
         s.place(
+            &ten(),
             request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
             at(2),
         )
@@ -674,7 +777,7 @@ fn banks_roll_a_failed_turn_back() {
     });
     banks.commit();
     banks.with_working(|s| {
-        s.apply_fault_hold(4, at(3));
+        s.apply_fault_hold(4, at(3)).unwrap();
         assert_eq!(s.holds().count(), 2);
     });
     // Not committed: the failed turn's changes are discarded.
@@ -714,6 +817,7 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
     let mut state = running(3);
     let gone = state
         .place(
+            &ten(),
             request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
             at(2),
         )
@@ -723,11 +827,12 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
     state.release_by_operator(gone, OPERATOR, at(3)).result.unwrap();
     state
         .place(
+            &ten(),
             request(acme(), 2, Restriction::ReduceOnly, ReleaseRule::Condition),
             at(4),
         )
         .unwrap();
-    state.apply_fault_hold(3, at(5));
+    state.apply_fault_hold(3, at(5)).unwrap();
     state.record_fault(FaultPrerequisite::Reconciliation, true);
     passes(&mut state, 10, 6);
 
@@ -747,6 +852,7 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
     let mut restored = restored;
     let next = restored
         .place(
+            &ten(),
             request(acme(), 9, Restriction::Halt, ReleaseRule::Operator),
             at(7),
         )
@@ -776,4 +882,116 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
         ControlsState::restore(&config(3), &bad).unwrap_err(),
         InvalidSnapshot::Shape
     );
+}
+
+#[test]
+fn a_snapshot_with_ids_that_could_repeat_is_refused() {
+    let mut state = running(3);
+    for code in [1, 2] {
+        state
+            .place(
+                &ten(),
+                request(acme(), code, Restriction::Halt, ReleaseRule::Operator),
+                at(2),
+            )
+            .unwrap();
+    }
+    let snapshot = state.snapshot();
+    assert!(ControlsState::restore(&config(3), &snapshot).is_ok());
+
+    // The next id must be above every id in the table, or a new hold would repeat one.
+    let mut bad = snapshot.clone();
+    bad.holds.next_id -= 1;
+    assert_eq!(
+        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        InvalidSnapshot::Counters,
+        "the highest id equals the next id"
+    );
+
+    // Two holds with one id.
+    let mut bad = snapshot;
+    let first = bad.holds.slots[2].unwrap().id;
+    bad.holds.slots[3].as_mut().unwrap().id = first;
+    assert_eq!(
+        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        InvalidSnapshot::Duplicate
+    );
+}
+
+#[test]
+fn a_counter_that_cannot_advance_refuses_instead_of_repeating_an_id_or_epoch() {
+    let mut state = running(3);
+    let held = state
+        .place(
+            &ten(),
+            request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Operator),
+            at(2),
+        )
+        .unwrap();
+
+    // The id counter is at its end: a new hold would need an id that cannot be followed.
+    let mut snapshot = state.snapshot();
+    snapshot.holds.next_id = u64::MAX;
+    let mut spent = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let before = spent.snapshot();
+    assert_eq!(
+        spent.place(
+            &ten(),
+            request(acme(), 2, Restriction::Halt, ReleaseRule::Operator),
+            at(3)
+        ),
+        Err(PlaceError::Exhausted(CountersExhausted))
+    );
+    assert_eq!(spent.apply_fault_hold(1, at(3)), Err(CountersExhausted));
+    assert_eq!(spent.snapshot(), before, "a refusal changes nothing");
+    // A hold that is already there is still updated: it keeps its id.
+    let again = spent
+        .place(
+            &ten(),
+            request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Operator),
+            at(4),
+        )
+        .unwrap();
+    assert_eq!(again.hold.id, held.hold.id);
+
+    // The epoch is at its end: no new restriction can be told from the last.
+    let mut snapshot = state.snapshot();
+    snapshot.holds.epoch = u64::MAX;
+    let mut spent = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let before = spent.snapshot();
+    assert_eq!(
+        spent.place(
+            &ten(),
+            request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
+            at(3)
+        ),
+        Err(PlaceError::Exhausted(CountersExhausted))
+    );
+    assert_eq!(spent.snapshot(), before);
+    assert_eq!(spent.epoch(), u64::MAX);
+}
+
+#[test]
+fn a_snapshot_is_refreshed_without_allocating() {
+    let mut state = running(3);
+    let mut out = state.snapshot();
+    state
+        .place(
+            &ten(),
+            request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
+            at(2),
+        )
+        .unwrap();
+    state.apply_fault_hold(3, at(3)).unwrap();
+    passes(&mut state, 10, 4);
+    let mut result = Ok(());
+    let allocated = allocation_counter::measure(|| result = state.snapshot_into(&mut out));
+    assert_eq!(result, Ok(()));
+    assert_eq!(allocated.count_total, 0);
+    assert_eq!(out, state.snapshot());
+    assert!(ControlsState::restore(&config(3), &out).is_ok());
+
+    // A snapshot of another size is refused rather than reshaped.
+    let mut small = running(2).snapshot();
+    assert_eq!(state.snapshot_into(&mut small), Err(InvalidSnapshot::Shape));
 }

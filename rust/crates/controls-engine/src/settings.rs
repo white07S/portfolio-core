@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use clock::Timestamp;
 use ids::PrincipalTag;
-use risk_engine::{RiskScope, RuleId, scope_of};
+use risk_engine::{Policies, RiskScope, RuleId, scope_of};
 use serde::Deserialize;
 
 use crate::principals::{InvalidPrincipals, Principal, Principals, Role};
@@ -259,13 +259,13 @@ impl PrincipalSettings {
 }
 
 impl Settings {
-    /// The partition's configuration, with the register and principals validated. `risk_rules`
-    /// are the pre-trade rules the node's risk engine enforces; the register must cover each.
+    /// The partition's configuration, with the register and principals validated. `policies` are
+    /// the ones the node's risk engine is built from; the register must cover each of their rules.
     ///
     /// # Errors
     /// Any problem in the register or the principals, a risk rule with no register entry, a
     /// malformed scope or period, or a hold capacity of zero.
-    pub fn config(&self, risk_rules: impl IntoIterator<Item = RuleId>) -> Result<Config, InvalidSettings> {
+    pub fn config(&self, policies: &Policies) -> Result<Config, InvalidSettings> {
         let holds = NonZeroUsize::new(self.capacity.holds).ok_or(InvalidSettings::ZeroHolds)?;
         let controls = self
             .register
@@ -281,7 +281,7 @@ impl Settings {
             Arc::new(Register::new(controls)?),
             Arc::new(Principals::new(principals)?),
             holds,
-            risk_rules,
+            policies,
         )?)
     }
 }
@@ -321,10 +321,36 @@ mod tests {
         "version": 1, "required": false, "last_test": null}"#;
     const OPERATOR: &str = r#"{"tag": 1, "roles": ["release_hold"], "scopes": [{"scope": "node"}]}"#;
 
+    /// The policies of a risk engine that enforces these rules, made from its own settings.
+    fn policies(rules: &[u32]) -> Policies {
+        let amount = r#"[{"currency": "USD", "scale": 2, "amount": "100"}]"#;
+        let rule = |number: &u32| {
+            format!(
+                r#"{{"rule": {number}, "scope": "node", "instruments": ["ACME"],
+                "allowed_order_types": ["limit"], "allowed_phases": ["continuous"],
+                "position_rule": "long_short", "max_position": "10", "max_order_quantity": "10",
+                "max_order_notional": {amount},
+                "period": {{"window": 10, "quantity": "100", "notional": {amount}}},
+                "collar_distance": "5", "rate": {{"window": 10, "max": 10}},
+                "max_exposure": {{"quantity": "10", "notional": {amount}}}}}"#
+            )
+        };
+        let rules: Vec<String> = rules.iter().map(rule).collect();
+        let risk = format!(
+            r#"{{"policy_version": 1, "policies": [{}], "capacity": {{"reservations": 1, "positions": 1,
+            "windows": [{{"scope": "node", "retention": 100, "entries": 4}}]}}}}"#,
+            rules.join(",")
+        );
+        serde_json::from_str::<risk_engine::Settings>(&risk)
+            .expect("risk settings")
+            .policies()
+            .expect("policies")
+    }
+
     fn config(text: &str) -> Result<Config, InvalidSettings> {
         serde_json::from_str::<Settings>(text)
             .expect("settings")
-            .config([RuleId(1)])
+            .config(&policies(&[1]))
     }
 
     // The committed schema is what the README's configuration reference is checked against.
@@ -388,7 +414,7 @@ mod tests {
         // A risk rule the register does not cover.
         let settings = serde_json::from_str::<Settings>(&json(RISK_RULE, OPERATOR, 8)).unwrap();
         assert_eq!(
-            settings.config([RuleId(1), RuleId(2)]).unwrap_err(),
+            settings.config(&policies(&[1, 2])).unwrap_err(),
             InvalidSettings::Config(InvalidConfig::UncoveredRule { rule: RuleId(2) })
         );
         // Nobody could recover the node.

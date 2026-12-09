@@ -225,16 +225,22 @@ fn a_mandatory_control_is_preventative_and_runs_at_both_barriers() {
 }
 
 #[test]
-fn the_configuration_needs_the_register_to_cover_risks_rules() {
+fn the_configuration_needs_the_register_to_cover_every_rule_risk_is_built_from() {
+    use common::policies;
     use controls_engine::{Config, InvalidConfig};
     use std::num::NonZeroUsize;
     use std::sync::Arc;
     let register = Arc::new(Register::new(controls()).unwrap());
     let principals = Arc::new(common::principals());
     let holds = NonZeroUsize::new(4).unwrap();
-    assert!(Config::new(register.clone(), principals.clone(), holds, [RuleId(1)]).is_ok());
+    assert!(Config::new(register.clone(), principals.clone(), holds, &policies(&[1])).is_ok());
+    // The register has an entry for rule 1 only; the policies enforce rule 2 as well.
     assert_eq!(
-        Config::new(register, principals.clone(), holds, [RuleId(1), RuleId(2)]).unwrap_err(),
+        Config::new(register.clone(), principals.clone(), holds, &policies(&[1, 2])).unwrap_err(),
+        InvalidConfig::UncoveredRule { rule: RuleId(2) }
+    );
+    assert_eq!(
+        Config::new(register, principals.clone(), holds, &policies(&[2, 1])).unwrap_err(),
         InvalidConfig::UncoveredRule { rule: RuleId(2) }
     );
     // A register with no risk-rule entry cannot be activated while risk has rules.
@@ -244,7 +250,7 @@ fn the_configuration_needs_the_register_to_cover_risks_rules() {
             Arc::new(Register::new(bare).unwrap()),
             principals,
             holds,
-            [RuleId(1)]
+            &policies(&[1])
         )
         .unwrap_err(),
         InvalidConfig::UncoveredRule { rule: RuleId(1) }
