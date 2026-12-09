@@ -1,3 +1,7 @@
+tracked-files:
+    python3 -m unittest discover -s scripts -p test_tracked_files.py
+    python3 scripts/check_tracked_files.py
+
 decision-dependencies:
     uv run --no-project python scripts/check_decision_dependencies.py
 
