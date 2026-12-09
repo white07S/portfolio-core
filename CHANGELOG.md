@@ -18,6 +18,15 @@ no stable API: a minor version may change any public item, and the entry says ho
   `risk_engine::PassedOrder` against the holds. Adds the `controls.*` settings (README
   configuration reference). `ids`: adds `PrincipalTag`, which `node` re-exports unchanged.
   `risk-engine`: exports `scope_of`. **Migration:** none.
+- `sim-venue`: a fee schedule, required by `Config::new(scope, instrument, spec, participation,
+  fees)`. An order owes an amount per unit filled plus a rate of the notional filled, at least a
+  minimum per order; each execution is charged what that grows by, reported as
+  `Report::Fee(portfolio::ExecutionFee)` and queued by `SimOrders::fees()`. `FeeTiming` places the
+  fee with, after or before its execution, to test a fee that reaches the book before its fill.
+  `Report` and `TimedFacts` change: `Report` has a new variant, so an exhaustive match needs an
+  arm, and `TimedFacts` is generic over its item (default `VenueFact`). The crate now depends on
+  `portfolio`. **Migration:** pass a `FeeSchedule` to `Config::new` (zeros charge nothing, but
+  still report a zero fee per execution); match the new `Report` variant if you match exhaustively.
 - `portfolio`: cash-movement accounting. `Book::admit_movement` applies a `CashMovement`
   (`Deposit`, `Withdrawal`, `Interest`, `Dividend`, `Charge`, with an exact signed amount, own
   `MovementId`, effective time and evidence) to cash and to per-currency category totals

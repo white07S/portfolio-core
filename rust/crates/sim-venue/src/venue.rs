@@ -2,13 +2,16 @@
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, OrderSide, RejectCode};
-use ids::{ExecutionPhase, InvalidId, PhaseId, SessionId};
+use ids::{EvidenceId, ExecutionPhase, FeeId, InvalidId, PhaseId, SessionId};
 use instruments::InstrumentError;
 use market_data::{Bar, Quote};
 use money::{MoneyError, Price, Quantity, Rounding, round_to_step};
 use orders::{CancelOrder, Command, CommandOutcome, Execution, Fill, ModifyOrder, OrderEvent, PlaceOrder};
 
-use crate::Config;
+use portfolio::{ApplyError, Balance, ExecutionFee};
+use rust_decimal::Decimal;
+
+use crate::{Config, FeeTiming};
 
 /// One thing the venue reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +21,9 @@ pub enum Report {
         event: OrderEvent,
     },
     Execution(Execution),
+    /// A charge for an execution, reported under [`crate::FeeSchedule`]. It is the input the
+    /// portfolio's book takes, with the id of the execution it names.
+    Fee(ExecutionFee),
 }
 
 /// A report and the simulated time at which it becomes visible.
@@ -43,6 +49,10 @@ pub enum SimError {
     ExecutionId(#[from] InvalidId),
     #[error("the execution counter overflowed")]
     ExecutionCounter,
+    #[error("a fee amount does not fit")]
+    FeeAmount,
+    #[error(transparent)]
+    Fee(#[from] ApplyError),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +75,10 @@ struct Entry {
     /// Bars that opened before this are not eligible for the order.
     placed_at: Timestamp,
     life: Life,
+    /// What the order has filled so far, and the fee already charged for it.
+    filled: Decimal,
+    filled_notional: Decimal,
+    charged: Decimal,
 }
 
 /// One side of the last quote, with what is left of its shown size.
@@ -133,7 +147,10 @@ impl SimVenue {
                 Command::Cancel(cancel) => self.cancel(now, &cancel, &mut reports),
             }
         };
-        Ok(Reply { outcome, reports })
+        Ok(Reply {
+            outcome,
+            reports: oldest_first(reports),
+        })
     }
 
     /// A quote replaces the last one and fills the working continuous orders it makes
@@ -164,7 +181,7 @@ impl SimVenue {
                 &mut out,
             )?;
         }
-        Ok(out)
+        Ok(oldest_first(out))
     }
 
     /// A closed bar. `closes` names the session this bar is the closing bar of, if it is one:
@@ -214,7 +231,7 @@ impl SimVenue {
                 &mut out,
             )?;
         }
-        Ok(out)
+        Ok(oldest_first(out))
     }
 
     /// Lets time pass: working orders whose deadline has come are cancelled.
@@ -262,6 +279,9 @@ impl SimVenue {
             deadline_ms: place.deadline_ms,
             placed_at: now,
             life: Life::Open(place.quantity),
+            filled: Decimal::ZERO,
+            filled_notional: Decimal::ZERO,
+            charged: Decimal::ZERO,
         });
         if let Some(entry) = self.orders.last_mut() {
             fill_from_touch(
@@ -375,6 +395,13 @@ fn check_grid(config: &Config, limit: Price, quantity: Quantity) -> Result<(), R
 
 fn refused(code: RejectCode) -> CommandOutcome {
     CommandOutcome::Refused { code }
+}
+
+/// Orders reports by time. The sort is stable, so reports at one time keep the order they were
+/// made in (an execution before its fee); a fee that leads its fill comes first.
+fn oldest_first(mut reports: Vec<Timed>) -> Vec<Timed> {
+    reports.sort_by_key(|timed| timed.at);
+    reports
 }
 
 fn order_report(at: Timestamp, client_order_id: ClientOrderId, event: OrderEvent) -> Timed {
@@ -493,21 +520,72 @@ fn fill(
         Life::Open(left.checked_sub(qty)?)
     };
     *counter = counter.checked_add(1).ok_or(SimError::ExecutionCounter)?;
+    let execution_id = ExecutionId::new(format!("sim-{counter}"))?;
+    let fee = fee_for(config, entry, *counter, execution_id, qty, price, now)?;
+    let (fee_at, fill_at) = match config.fees.timing {
+        FeeTiming::WithFill => (now, now),
+        FeeTiming::After(delay) => (now.plus(delay), now),
+        FeeTiming::Before(lead) => (now, now.plus(lead)),
+    };
+    let execution = Report::Execution(Execution {
+        scope: config.scope,
+        instrument: config.instrument,
+        client_order_id: entry.id,
+        side: entry.side,
+        fill: Fill {
+            execution_id,
+            quantity: qty,
+            price,
+            executed_at: now,
+        },
+        currency: config.spec.settlement(),
+    });
+    // The execution is listed before its fee, so equal times keep that order.
     out.push(Timed {
-        at: now,
-        report: Report::Execution(Execution {
-            scope: config.scope,
-            instrument: config.instrument,
-            client_order_id: entry.id,
-            side: entry.side,
-            fill: Fill {
-                execution_id: ExecutionId::new(format!("sim-{counter}"))?,
-                quantity: qty,
-                price,
-                executed_at: now,
-            },
-            currency: config.spec.settlement(),
-        }),
+        at: fill_at,
+        report: execution,
+    });
+    out.push(Timed {
+        at: fee_at,
+        report: Report::Fee(fee),
     });
     Ok(())
+}
+
+/// What this execution adds to the order's fee under the schedule. Fee ids and evidence ids
+/// are numbered with the execution.
+fn fee_for(
+    config: &Config,
+    entry: &mut Entry,
+    counter: u64,
+    execution: ExecutionId,
+    qty: Quantity,
+    price: Price,
+    now: Timestamp,
+) -> Result<ExecutionFee, SimError> {
+    let notional: Decimal = money::notional(price, qty).to_decimal()?;
+    let filled = entry
+        .filled
+        .checked_add(qty.to_decimal())
+        .ok_or(SimError::FeeAmount)?;
+    let filled_notional = entry
+        .filled_notional
+        .checked_add(notional)
+        .ok_or(SimError::FeeAmount)?;
+    let owed = config
+        .fees
+        .owed(filled, filled_notional)
+        .ok_or(SimError::FeeAmount)?;
+    let amount = owed.checked_sub(entry.charged).ok_or(SimError::FeeAmount)?;
+    entry.filled = filled;
+    entry.filled_notional = filled_notional;
+    entry.charged = owed;
+    Ok(ExecutionFee::new(
+        config.scope,
+        FeeId::new(format!("sim-fee-{counter}"))?,
+        execution,
+        Balance::new(amount, config.spec.settlement()),
+        now,
+        EvidenceId::new(format!("sim-{counter}"))?,
+    )?)
 }
