@@ -13,9 +13,9 @@
 //! order reference the caller gave the order when it placed it; the broker's own ids come along
 //! for the log.
 
+use crate::decimal::{self, option as decimal_option};
 use jiff::Timestamp;
 use rust_decimal::Decimal;
-use rust_decimal::serde::{str as decimal, str_option as decimal_option};
 use serde::{Deserialize, Serialize};
 
 /// One holding of the account.

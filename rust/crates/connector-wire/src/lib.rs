@@ -13,10 +13,11 @@
 //!   crate version first. Changing or removing a field is a new path (`/v2/...`).
 //! * Amounts, prices, quantities and sizes are exact decimals ([`rust_decimal::Decimal`]) written
 //!   as JSON text, such as `"1000.50"`. A JSON number in such a field is refused, so no float can
-//!   carry a price.
+//!   carry a price. A value with more digits than a `Decimal` holds is refused, never rounded.
 //! * A failure is an error value with a stable body and an HTTP status.
 
 pub mod data;
+mod decimal;
 pub mod execution;
 
 /// The path prefix of the interfaces in this crate.

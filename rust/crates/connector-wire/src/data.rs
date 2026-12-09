@@ -9,10 +9,10 @@
 //!
 //! A failure is an [`ApiError`] with the matching HTTP status.
 
+use crate::decimal;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
-use rust_decimal::serde::str as decimal;
 use serde::{Deserialize, Serialize};
 
 /// What a daily bar reports.

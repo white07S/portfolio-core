@@ -112,3 +112,12 @@ fn a_timeout_names_its_stage_only_when_it_has_one() {
 fn the_paths_carry_the_version() {
     assert_eq!(connector_wire::VERSION, "v1");
 }
+
+#[test]
+fn a_decimal_beyond_the_precision_is_refused_not_rounded() {
+    let tiny = POSITION.replace(
+        r#""quantity":"1""#,
+        r#""quantity":"0.00000000000000000000000000001""#,
+    );
+    assert!(serde_json::from_str::<Position>(&tiny).is_err());
+}
