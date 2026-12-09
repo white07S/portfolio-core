@@ -10,6 +10,13 @@ no stable API: a minor version may change any public item, and the entry says ho
   chosen number of rows and reports borrowed `Finding`s to a visitor without allocating;
   `Book::reconcile` and `reconcile_with` now collect its output, with unchanged results.
   Adds `Comparison`, `Finding` and `Progress`. No migration needed.
+- `risk-engine`: new crate, the risk engine's state partition. `RiskState` implements
+  `cache::State` and holds bounded scoped reservations (made, filled, modified with the worse
+  exposure held until settled, released once), usage windows that charge an admission to every
+  covering scope or none and expire by recorded time, and per-strategy booked totals. No checks
+  or proof yet. A fill after a release is booked with `book_unreserved_fill`. `ids`: new
+  `StrategyTag`, the registration number of a strategy. The configuration reference gains the
+  `risk.capacity` keys, with a schema. **Migration:** none.
 - `portfolio`: fee accounting. `Book::admit_fee` applies a fee through the same cash path as a
   fill when its execution is confirmed, and otherwise holds it in a fixed-capacity waiting table
   with a deadline; booking the fill applies the waiting fees in the same all-or-nothing step.
