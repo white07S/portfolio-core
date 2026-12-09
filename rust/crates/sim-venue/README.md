@@ -11,7 +11,7 @@ separate steps and are not part of it yet.
 ## Use
 
 ```rust,ignore
-let config = sim_venue::Config::new(scope, instrument, spec, participation)?;
+let config = sim_venue::Config::new(scope, instrument, spec, lot, participation)?;
 let mut venue = sim_venue::SimVenue::new(config);
 
 let reply = venue.on_command(now, command)?;      // outcome and reports
@@ -29,7 +29,8 @@ There are no defaults; every setting is given.
 | `scope` | The venue and account named on every execution. |
 | `instrument` | The one instrument the venue trades; events for others are ignored. |
 | `spec` | The instrument's `InstrumentSpec`: tick, lot and minimum notional. Orders off its grids are refused. |
-| `participation` | Share of a bar's volume, in `(0, 1]`, that orders may fill in total on one bar (rounded down to the lot). |
+| `lot` | The quantity step of `spec`; a bar's volume budget is rounded down to it. |
+| `participation` | Share of a bar's volume, in `(0, 1]`, that orders filling on an ordinary bar may take in total (rounded down to the lot). Closing-auction fills do not use it. |
 
 ## Fill rules
 
@@ -42,7 +43,7 @@ Only limit orders are accepted; a market order is refused with `NotPermitted`.
   There is no price improvement, queue position or market impact. Trades are not used.
 - **Bars.** An order is eligible for bars that opened at or after its placement. A buy fills when
   the bar's low reaches its limit, at the open if the open is at or below the limit and otherwise
-  at the limit; a sell is symmetric on the high. Together the orders fill at most
+  at the limit; a sell is symmetric on the high. Together the orders filled this way take at most
   `participation` of the bar's volume, oldest order first, so large orders fill over several bars.
 - **Phases.** A closing-auction order is not filled by quotes or ordinary bars. On the bar the
   caller names as its session's closing bar it fills in full at the close if the close satisfies

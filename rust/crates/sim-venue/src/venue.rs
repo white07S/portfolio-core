@@ -449,7 +449,7 @@ fn bar_budget(config: &Config, bar: &Bar) -> Result<Option<Quantity>, MoneyError
         .to_decimal()
         .checked_mul(config.participation)
         .ok_or(MoneyError::Overflow)?;
-    let share = round_to_step(share, config.spec.lot(), Rounding::Down)?;
+    let share = round_to_step(share, config.lot, Rounding::Down)?;
     if share.is_zero() {
         Ok(None)
     } else {

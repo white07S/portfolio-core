@@ -68,7 +68,7 @@ fn venue() -> SimVenue {
     )
     .unwrap();
     let scope = Scope::new("example-venue", "ACC-0001").unwrap();
-    SimVenue::new(Config::new(scope, instrument(), spec, d("0.5")).unwrap())
+    SimVenue::new(Config::new(scope, instrument(), spec, d("1"), d("0.5")).unwrap())
 }
 
 fn header() -> Header {
@@ -653,4 +653,27 @@ fn execution_ids_are_unique_and_the_run_is_repeatable() {
     // Volume 10 allows 5 a bar: 5 fill on the first bar, the 4 left on the second, none after.
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn a_config_refuses_a_bad_participation_or_lot() {
+    let spec = || {
+        InstrumentSpec::new(
+            d("0.01"),
+            d("1"),
+            d("0"),
+            Currency::new("USD", 2).unwrap(),
+            PriceSign::Positive,
+        )
+        .unwrap()
+    };
+    let scope = || Scope::new("example-venue", "ACC-0001").unwrap();
+    for p in ["0", "2", "-0.5"] {
+        let r = Config::new(scope(), instrument(), spec(), d("1"), d(p));
+        assert_eq!(r.unwrap_err(), sim_venue::InvalidConfig::Participation);
+    }
+    for lot in ["0", "0.5"] {
+        let r = Config::new(scope(), instrument(), spec(), d(lot), d("0.5"));
+        assert_eq!(r.unwrap_err(), sim_venue::InvalidConfig::Lot);
+    }
 }

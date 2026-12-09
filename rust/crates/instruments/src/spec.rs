@@ -47,12 +47,6 @@ impl InstrumentSpec {
         })
     }
 
-    /// The quantity step: every order and fill quantity is a multiple of it.
-    #[must_use]
-    pub fn lot(&self) -> Decimal {
-        self.lot
-    }
-
     #[must_use]
     pub fn settlement(&self) -> Currency {
         self.settlement
