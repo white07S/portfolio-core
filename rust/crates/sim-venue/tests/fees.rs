@@ -215,7 +215,7 @@ fn book() -> Book {
         positions: 2,
         lots_per_position: 8,
         currencies: 2,
-        fee_identities: 4,
+        accounting_identities: 4,
         waiting_fees: 4,
     };
     Book::new(scope(), limits, vec![Balance::new(d("1000"), usd())]).unwrap()

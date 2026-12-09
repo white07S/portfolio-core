@@ -45,7 +45,7 @@ impl State for Fills {
             positions: 1,
             lots_per_position: config.lots,
             currencies: 1,
-            fee_identities: 4,
+            accounting_identities: 4,
             waiting_fees: 2,
         };
         let place = PlaceOrder::new(

@@ -307,8 +307,8 @@ delivery ports ([replay](rust/crates/node-runtime/README.md#replay)).
 
 **portfolio** takes required `Limits` through `Book::new`: positions, open lots per position,
 cash currencies, fee identities and waiting fees, each a `usize` of at least 1 (`waiting_fees` at
-most `fee_identities`). Their memory is reserved there. There is no default. Example:
-`Limits { positions: 16, lots_per_position: 64, currencies: 4, fee_identities: 64, waiting_fees: 16 }`
+most `accounting_identities`). Their memory is reserved there. There is no default. Example:
+`Limits { positions: 16, lots_per_position: 64, currencies: 4, accounting_identities: 64, waiting_fees: 16 }`
 ([details](rust/crates/portfolio/README.md#capacity)).
 
 **money** has no settings: the program supplies its currencies (`Currency::new(code, scale)`:

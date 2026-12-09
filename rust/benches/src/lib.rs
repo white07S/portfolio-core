@@ -562,7 +562,7 @@ mod tests {
             positions: 3,
             lots_per_position: 4,
             currencies: 2,
-            fee_identities: 4,
+            accounting_identities: 4,
             waiting_fees: 2,
         };
         let mut committed = Book::new(scope, limits, Vec::new()).unwrap();

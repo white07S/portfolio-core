@@ -2,11 +2,13 @@
 
 mod book;
 mod fee;
+mod movement;
 mod position;
 mod reconcile;
 
 pub use book::{Book, Limits};
 pub use fee::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
+pub use movement::{CashMovement, MovementDisposition, MovementKind, MovementTotals};
 pub use position::Position;
 pub use reconcile::{
     Comparison, Difference, Finding, ForeignPolicy, Progress, Reconciliation, Report, ReportedPosition,
@@ -53,8 +55,8 @@ pub enum Capacity {
     Positions,
     Lots,
     Currencies,
-    /// Fees remembered: [`Limits::fee_identities`].
-    FeeIdentities,
+    /// Fees and movements remembered: [`Limits::accounting_identities`].
+    AccountingIdentities,
     /// Fees waiting for their execution: [`Limits::waiting_fees`].
     WaitingFees,
 }
@@ -71,6 +73,8 @@ pub enum ApplyError {
     DuplicateCurrency,
     #[error("a fee amount must not be negative")]
     InvalidFee,
+    #[error("a cash movement is zero or its sign does not fit its kind")]
+    InvalidCashMovement,
     /// The input is dated after `now`. Submit it again once it is effective.
     #[error("the input is not yet effective")]
     NotEffective,
