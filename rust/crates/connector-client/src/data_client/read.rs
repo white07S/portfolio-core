@@ -189,14 +189,17 @@ impl Link {
     }
 }
 
-/// The wait after the `attempts`th failure: `min_backoff` doubled each time, capped, then taken
-/// between half and all of itself so that streams do not return together.
+/// The wait after the `attempts`th failure: at random between the `min_backoff` doubled
+/// `attempts - 1` times and twice that, so that streams do not return together. Both ends are
+/// held within the two bounds.
 fn backoff(retry: RetrySettings, attempts: u32, random: u64) -> Duration {
-    let doubled = 2_u64.saturating_pow(attempts.saturating_sub(1));
-    let ceiling = retry.min_backoff.saturating_mul(doubled).min(retry.max_backoff);
-    let half = ceiling / 2;
-    let spread = ceiling.saturating_sub(half).saturating_add(1);
-    Duration::from_millis(half.saturating_add(random.checked_rem(spread).unwrap_or(0)))
+    let ceiling = retry
+        .min_backoff
+        .saturating_mul(2_u64.saturating_pow(attempts))
+        .min(retry.max_backoff);
+    let floor = (ceiling / 2).max(retry.min_backoff);
+    let spread = ceiling.saturating_sub(floor).saturating_add(1);
+    Duration::from_millis(floor.saturating_add(random.checked_rem(spread).unwrap_or(0)))
 }
 
 fn random() -> u64 {
@@ -208,16 +211,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backoff_doubles_up_to_its_bound_and_is_jittered_below_it() {
+    fn backoff_doubles_and_is_jittered_within_its_bounds() {
         let retry = RetrySettings {
             max_attempts: 9,
             min_backoff: 1000,
             max_backoff: 30_000,
         };
         let millis = Duration::from_millis;
-        for (attempts, ceiling) in [(1, 1000), (2, 2000), (3, 4000), (9, 30_000), (200, 30_000)] {
-            assert_eq!(backoff(retry, attempts, 0), millis(ceiling / 2));
-            assert_eq!(backoff(retry, attempts, ceiling / 2), millis(ceiling));
+        for (attempts, floor, ceiling) in [
+            (1, 1000, 2000),
+            (2, 2000, 4000),
+            (3, 4000, 8000),
+            (9, 15_000, 30_000),
+            (200, 15_000, 30_000),
+        ] {
+            assert_eq!(backoff(retry, attempts, 0), millis(floor));
+            assert_eq!(backoff(retry, attempts, ceiling - floor), millis(ceiling));
         }
+        // A bound below twice the minimum still never goes under it.
+        let narrow = RetrySettings {
+            max_backoff: 1500,
+            ..retry
+        };
+        assert_eq!(backoff(narrow, 1, 0), millis(1000));
+        assert_eq!(backoff(narrow, 9, 500), millis(1500));
     }
 }

@@ -59,7 +59,7 @@ pub struct DataClientSettings {
 pub struct RetrySettings {
     /// Calls of one read, the first included.
     pub max_attempts: u32,
-    /// The longest wait before the second attempt; it doubles from then on.
+    /// No backoff is shorter than this; the backoff doubles from it, with jitter.
     pub min_backoff: u64,
     /// No backoff is longer than this.
     pub max_backoff: u64,

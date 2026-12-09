@@ -503,7 +503,7 @@ implementations; the settings only register them.
 | `data_client.deadline` | integer | milliseconds bounding everything done for one bar of one stream, waits included; above zero | required | `300000` |
 | `data_client.retry` | object | how a failed read is tried again | {"max_attempts": 3, "max_backoff": 30000, "min_backoff": 1000} | `{}` |
 | `data_client.retry.max_attempts` | integer | calls of one read, the first included; `busy` answers are not counted; above zero | 3 | `3` |
-| `data_client.retry.min_backoff` | integer | milliseconds of the first backoff, doubled each time, and the shortest `busy` wait; above zero | 1000 | `1000` |
+| `data_client.retry.min_backoff` | integer | milliseconds no backoff or `busy` wait is shorter than; the backoff doubles from it, with jitter; above zero | 1000 | `1000` |
 | `data_client.retry.max_backoff` | integer | milliseconds no backoff exceeds; at least `min_backoff` | 30000 | `30000` |
 | `data_client.streams` | array | the bar streams to ask for; at least one | required | see below |
 | `data_client.streams[].source` | integer | source tag the bars carry | required | `1` |
