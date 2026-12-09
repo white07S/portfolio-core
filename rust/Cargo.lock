@@ -2375,6 +2375,7 @@ dependencies = [
  "node",
  "node-runtime",
  "orders",
+ "portfolio",
  "rust_decimal",
  "serde",
  "thiserror",

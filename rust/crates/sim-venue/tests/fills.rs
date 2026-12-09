@@ -21,7 +21,11 @@ use market_data::{Bar, Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity, Size};
 use orders::{CancelOrder, Command, CommandOutcome, ModifyOrder, OrderEvent, PlaceOrder, Scope};
 use rust_decimal::Decimal;
-use sim_venue::{Config, Report, SimVenue, Timed};
+use sim_venue::{Config, FeeSchedule, FeeTiming, Report, SimVenue, Timed};
+/// A schedule that charges nothing, for tests that are not about fees.
+fn no_fees() -> FeeSchedule {
+    FeeSchedule::new(Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, FeeTiming::WithFill).unwrap()
+}
 
 use OrderSide::{Buy, Sell};
 
@@ -68,7 +72,7 @@ fn venue() -> SimVenue {
     )
     .unwrap();
     let scope = Scope::new("example-venue", "ACC-0001").unwrap();
-    SimVenue::new(Config::new(scope, instrument(), spec, d("0.5")).unwrap())
+    SimVenue::new(Config::new(scope, instrument(), spec, d("0.5"), no_fees()).unwrap())
 }
 
 fn header() -> Header {
@@ -121,7 +125,7 @@ fn fills(reports: &[Timed]) -> Vec<(String, String, String)> {
                 e.fill.quantity.to_decimal().to_string(),
                 e.fill.price.to_decimal().to_string(),
             )),
-            Report::Order { .. } => None,
+            Report::Order { .. } | Report::Fee(_) => None,
         })
         .collect()
 }
@@ -146,7 +150,7 @@ fn events(reports: &[Timed]) -> Vec<(String, OrderEvent)> {
                 client_order_id,
                 event,
             } => Some((client_order_id.as_str().to_string(), event.clone())),
-            Report::Execution(_) => None,
+            Report::Execution(_) | Report::Fee(_) => None,
         })
         .collect()
 }
@@ -647,7 +651,7 @@ fn execution_ids_are_unique_and_the_run_is_repeatable() {
         .iter()
         .filter_map(|r| match &r.report {
             Report::Execution(e) => Some(e.fill.execution_id),
-            Report::Order { .. } => None,
+            Report::Order { .. } | Report::Fee(_) => None,
         })
         .collect();
     // Volume 10 allows 5 a bar: 5 fill on the first bar, the 4 left on the second, none after.
@@ -669,7 +673,7 @@ fn a_config_refuses_a_bad_participation_or_lot() {
     };
     let scope = || Scope::new("example-venue", "ACC-0001").unwrap();
     for p in ["0", "2", "-0.5"] {
-        let r = Config::new(scope(), instrument(), spec(), d(p));
+        let r = Config::new(scope(), instrument(), spec(), d(p), no_fees());
         assert_eq!(r.unwrap_err(), sim_venue::InvalidConfig::Participation);
     }
 }

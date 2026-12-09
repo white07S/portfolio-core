@@ -31,7 +31,12 @@ use node_runtime::{SendResult, Transport};
 use orders::{Command, CommandOutcome, OrderEvent, PlaceOrder, Scope};
 use rust_decimal::Decimal;
 
-use crate::{Config, SimOrders, SimVenue};
+use crate::{Config, FeeSchedule, FeeTiming, SimOrders, SimVenue};
+/// A schedule that charges nothing, for tests that are not about fees.
+fn no_fees() -> FeeSchedule {
+    FeeSchedule::new(Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, FeeTiming::WithFill).unwrap()
+}
+
 use venue_contract::{Behaviour, DuplicateSend, Fact, Setup, VenueHarness, run_all};
 
 const T0_MS: i64 = 1_700_000_000_000;
@@ -69,7 +74,7 @@ fn adapter(setup: &Setup) -> SimOrders {
         PriceSign::Positive,
     )
     .unwrap();
-    let config = Config::new(setup.scope, setup.instrument, spec, Decimal::ONE).unwrap();
+    let config = Config::new(setup.scope, setup.instrument, spec, Decimal::ONE, no_fees()).unwrap();
     let mut orders = SimOrders::new(SimVenue::new(config), setup.start);
     let header = Header::new(setup.instrument, SourceTag::new(1), setup.start, setup.start);
     let quote = Quote::new(

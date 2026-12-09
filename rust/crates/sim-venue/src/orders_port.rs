@@ -10,6 +10,7 @@ use market_data::{Bar, Quote};
 use node::{Code, VenueFact};
 use node_runtime::{CommandIdentity, Dispatch, OrdersPort, SendResult, Transport};
 use orders::{Command, CommandOutcome};
+use portfolio::ExecutionFee;
 
 use crate::{Report, SimError, SimVenue, Timed, TimedFacts};
 
@@ -27,6 +28,7 @@ pub struct SimOrders {
     venue: SimVenue,
     now: Timestamp,
     facts: TimedFacts,
+    fees: TimedFacts<ExecutionFee>,
     results: VecDeque<SendResult>,
     broken: Option<SimError>,
 }
@@ -39,6 +41,7 @@ impl SimOrders {
             venue,
             now: start,
             facts: TimedFacts::new(),
+            fees: TimedFacts::new(),
             results: VecDeque::new(),
             broken: None,
         }
@@ -52,6 +55,14 @@ impl SimOrders {
     /// The facts the venue has reported and not yet handed out.
     pub fn facts(&mut self) -> &mut TimedFacts {
         &mut self.facts
+    }
+
+    /// The fees the venue has reported and not yet handed out, as the book takes them. A fee
+    /// is its own queue: a driver merges it with [`SimOrders::facts`] by visible time, taking
+    /// a fact before a fee when the times are equal, which is the order of an execution and
+    /// its fee under [`crate::FeeTiming::WithFill`].
+    pub fn fees(&mut self) -> &mut TimedFacts<ExecutionFee> {
+        &mut self.fees
     }
 
     /// The error that stopped the venue, if one did.
@@ -135,6 +146,10 @@ impl SimOrders {
                     event,
                 },
                 Report::Execution(execution) => VenueFact::Execution(execution),
+                Report::Fee(fee) => {
+                    self.fees.push(at, fee);
+                    continue;
+                }
             };
             self.facts.push(at, fact);
         }
