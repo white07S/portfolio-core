@@ -1,0 +1,22 @@
+# notify-http
+
+A destination of the journal's delivery projection that posts one JSON document per notice to a
+configured URL. The node never waits for it: the delivery projection keeps each obligation, so
+a failing receiver delays only its own progress.
+
+- **Stable id.** `notice_id(stream, seq)` names a notice by its stream and journal position. A
+  repeat of the same record has the same id, in the body (`id`) and in the `Idempotency-Key`
+  header. Delivery is at least once; the receiver deduplicates by that id.
+- **Allow-listed document.** `id`, `severity`, `source`, `code`, `scope` (`kind`, plus the
+  strategy number or instrument id), and `correlation` (command, client order and execution
+  ids). An account scope names only its kind. Nothing else is posted.
+- **Failure.** `Notifier::post` returns `PostError::Status`, `Timeout` or `Transport` and never
+  retries; the caller keeps the obligation and posts again with the same id. A redirect is a
+  failure, not followed. Errors carry no body, header or URL.
+- **Minimum severity.** A notice below `notify.min_severity` is not sent and returns
+  `Posted::BelowMinimum`.
+- **Transport.** `https`, or `http` only to a loopback address; anything else is refused when the
+  `Notifier` is built.
+
+Settings are in the root README's configuration reference (`notify.url`, `notify.timeout`,
+`notify.min_severity`). The crate is an adapter: no node crate depends on it.

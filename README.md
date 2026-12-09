@@ -346,6 +346,9 @@ script compares this table with the settings' schema in CI.
 | `risk.capacity.windows[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
 | `risk.capacity.windows[].retention` | integer | nanoseconds an admission stays; the longest window that can be asked about (positive) | required | `60000000000` |
 | `risk.capacity.windows[].entries` | integer | most unexpired admissions; a full window refuses, nothing is evicted (positive) | required | `10000` |
+| `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
+| `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
+| `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
 
 
 An example of the whole `data` section:
