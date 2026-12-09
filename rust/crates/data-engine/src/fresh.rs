@@ -2,7 +2,7 @@
 //! next changes. Pure functions of the rule, the calendar, the entry and the time.
 
 use clock::Timestamp;
-use timers::{BarSchedule, Calendar, Status};
+use timers::{Calendar, Status};
 
 use crate::settings::{FreshnessRule, StreamRule};
 use crate::{Entry, Freshness, Observation, Value};
@@ -15,8 +15,8 @@ fn event_time(value: &Value) -> Timestamp {
 /// Whether `entry`'s latest observation is current under the rule of its stream at `now`.
 ///
 /// A quote or trade is current only while its session is open and it is younger than `max_age`;
-/// when the session is closed its age is not judged. A bar is current if it is one of the
-/// calendar's expected bars and none that closes later has reached its grace deadline, however
+/// when the session is closed its age is not judged. A bar, always an expected one (see
+/// [`expected`]), is current if none that closes later has reached its grace deadline, however
 /// long ago it closed, so the previous session's close stays current across a night.
 pub(crate) fn evaluate(rule: &StreamRule, calendar: &Calendar, entry: &Entry, now: Timestamp) -> Freshness {
     match rule.freshness {
@@ -48,21 +48,22 @@ pub(crate) fn evaluate(rule: &StreamRule, calendar: &Calendar, entry: &Entry, no
                 return Freshness::NoData;
             };
             let due = bars.last_due(now, grace);
-            if is_expected(bars, &latest.value) && due.is_none_or(|due| event_time(&latest.value) >= due.end)
-            {
+            if due.is_none_or(|due| event_time(&latest.value) >= due.end) {
                 Freshness::Current
-            } else if due.is_some() {
-                Freshness::Stale
             } else {
-                Freshness::NoData
+                Freshness::Stale
             }
         }
     }
 }
 
-/// Whether `value` is one of the schedule's expected bars: the same open and close time.
-fn is_expected(bars: &BarSchedule, value: &Value) -> bool {
-    let Value::Bar(bar, _) = value else {
+/// Whether the stream's rule admits `value`: a bar stream takes only the calendar's expected
+/// bars, with the same open and close time.
+pub(crate) fn expected(rule: &StreamRule, calendar: &Calendar, value: &Value) -> bool {
+    let FreshnessRule::Bars { schedule, .. } = rule.freshness else {
+        return true;
+    };
+    let (Some(bars), Value::Bar(bar, _)) = (calendar.bar_schedule(schedule), value) else {
         return false;
     };
     // Expected bars do not overlap, so their close times are strictly increasing.
@@ -73,8 +74,9 @@ fn is_expected(bars: &BarSchedule, value: &Value) -> bool {
         .is_some_and(|expected| expected.start == bar.open_time)
 }
 
-/// Whether a bar stream lacks, at `now`, the latest expected bar whose grace deadline has been
-/// reached. A stream owes every expected bar of the calendar, also before its first one.
+/// Whether a bar stream lacks, at `now`, an expected bar whose grace deadline has been reached:
+/// the latest such bar, or one that a later bar overtook. A stream owes every expected bar of the
+/// calendar, also before its first one.
 pub(crate) fn bar_missed(rule: &StreamRule, calendar: &Calendar, entry: &Entry, now: Timestamp) -> bool {
     let FreshnessRule::Bars { schedule, grace } = rule.freshness else {
         return false;
@@ -82,33 +84,43 @@ pub(crate) fn bar_missed(rule: &StreamRule, calendar: &Calendar, entry: &Entry, 
     let Some(bars) = calendar.bar_schedule(schedule) else {
         return false;
     };
-    bars.last_due(now, grace).is_some_and(|due| {
-        entry.latest.as_ref().is_none_or(|latest| {
-            let close = event_time(&latest.value);
-            close < due.end || (close == due.end && !is_expected(bars, &latest.value))
+    overtaken_due(rule, entry, now)
+        || bars.last_due(now, grace).is_some_and(|due| {
+            entry
+                .latest
+                .as_ref()
+                .is_none_or(|latest| event_time(&latest.value) < due.end)
         })
-    })
 }
 
-/// Whether accepting `next` after the stream's latest bar leaves an expected bar behind: one that
-/// closes after the latest bar, no later than `next`, and is not `next`. Close times only move
-/// forward, so it can no longer be admitted.
-pub(crate) fn bar_skipped(rule: &StreamRule, calendar: &Calendar, entry: &Entry, next: &Observation) -> bool {
+/// Whether the expected bar that a later one overtook has reached its grace deadline.
+pub(crate) fn overtaken_due(rule: &StreamRule, entry: &Entry, now: Timestamp) -> bool {
+    let FreshnessRule::Bars { grace, .. } = rule.freshness else {
+        return false;
+    };
+    entry.overtaken.is_some_and(|close| close.plus(grace) <= now)
+}
+
+/// The close of the first expected bar that accepting `next` after the stream's latest bar leaves
+/// behind. Close times only move forward, so it can no longer be admitted.
+pub(crate) fn overtakes(
+    rule: &StreamRule,
+    calendar: &Calendar,
+    entry: &Entry,
+    next: &Observation,
+) -> Option<Timestamp> {
     let FreshnessRule::Bars { schedule, .. } = rule.freshness else {
-        return false;
+        return None;
     };
-    let Some(bars) = calendar.bar_schedule(schedule) else {
-        return false;
-    };
+    let bars = calendar.bar_schedule(schedule)?;
     let last = entry.latest.as_ref().map(|latest| event_time(&latest.value));
     let owed = bars
         .intervals()
         .partition_point(|expected| last.is_some_and(|last| expected.end <= last));
-    // The first one owed: if it is `next`, no other closes before `next` does.
-    bars.intervals().get(owed).is_some_and(|expected| {
-        expected.end <= event_time(&next.value)
-            && !(expected.end == event_time(&next.value) && is_expected(bars, &next.value))
-    })
+    bars.intervals()
+        .get(owed)
+        .map(|owed| owed.end)
+        .filter(|close| *close < event_time(&next.value))
 }
 
 /// The first time after `now` at which the stream's freshness or missed bars can change, if the
@@ -135,8 +147,15 @@ pub(crate) fn next_change(
             }
         }
         FreshnessRule::Bars { schedule, grace } => {
-            let bar = calendar.bar_schedule(schedule)?.next_due(now, grace)?;
-            Some(bar.end.plus(grace))
+            let due = calendar
+                .bar_schedule(schedule)?
+                .next_due(now, grace)
+                .map(|bar| bar.end.plus(grace));
+            let overtaken = entry
+                .overtaken
+                .map(|close| close.plus(grace))
+                .filter(|at| *at > now);
+            due.into_iter().chain(overtaken).min()
         }
     }
 }

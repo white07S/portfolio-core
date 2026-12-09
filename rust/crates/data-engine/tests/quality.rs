@@ -288,27 +288,101 @@ fn a_bar_that_skips_an_expected_one_records_the_miss() {
 }
 
 #[test]
-fn a_bar_off_the_calendar_does_not_stand_in_for_an_expected_one() {
-    // It closes after the expected bar `[0, 10]`, which can then no longer arrive.
+fn a_bar_off_the_calendar_is_refused_and_keeps_the_expected_one() {
     let mut state = state();
-    let outputs = feed(&mut state, 2, 11, &bar(1, 1, 11, PRICES));
-    assert!(outputs.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
-    tick(&mut state, 12);
-    assert_eq!(bar_entry(&state).freshness, Freshness::Stale);
+    feed(&mut state, 2, 10, &bar(1, 0, 10, PRICES));
+    let kept = bar_entry(&state);
 
-    // The same close with another open time is not the expected bar either.
-    let mut other = DataState::try_new(&config()).unwrap();
-    feed(&mut other, 2, 10, &bar(1, 1, 10, PRICES));
-    assert_eq!(bar_entry(&other).defects, Defects::MISSING_BAR);
-    assert_ne!(bar_entry(&other).freshness, Freshness::Current);
-
-    // One closing before the expected bar leaves it owed, and is never current.
-    let mut early = DataState::try_new(&config()).unwrap();
-    feed(&mut early, 2, 9, &bar(1, 1, 9, PRICES));
-    assert_eq!(bar_entry(&early).freshness, Freshness::NoData);
-    assert_eq!(bar_entry(&early).defects, Defects::NONE);
-    let missed = tick(&mut early, 12);
+    // Another interval, and the expected close with another open time.
+    for (open, close) in [(10, 19), (11, 20)] {
+        let outputs = feed(&mut state, 2, close, &bar(2, open, close, PRICES));
+        assert!(matches!(
+            outputs[..],
+            [Out::Refused(rejection)] if rejection.reason == Refusal::UnexpectedBar
+        ));
+        assert_eq!(bar_entry(&state), kept);
+    }
+    // The preceding expected bar stays current until the next one's deadline.
+    assert_eq!(without_timers(tick(&mut state, 21)), []);
+    assert_eq!(state.freshness(&bar_stream(), at(21)), Some(Freshness::Current));
+    let missed = tick(&mut state, 22);
     assert!(missed.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+
+    // A recovery takes only an expected bar too.
+    let mut baseline = bar(1, 11, 20, PRICES);
+    baseline.generation = 2;
+    assert!(matches!(
+        heal(&mut state, 2, 23, &baseline)[0],
+        Out::Refused(rejection) if rejection.reason == Refusal::UnexpectedBar
+    ));
+}
+
+/// A grace longer than a bar, so that a later bar can arrive before an earlier one is due.
+fn long_grace() -> DataState {
+    let mut settings = settings();
+    settings.streams[2].bar_grace = 15;
+    settings.references = serde_json::from_value(serde_json::json!([
+        {"instrument": "ACME", "source": 2, "field": "bar_close", "bar_interval": 1}
+    ]))
+    .unwrap();
+    DataState::try_new(&config_of(settings)).unwrap()
+}
+
+#[test]
+fn an_overtaken_bar_is_missed_at_its_deadline_not_before() {
+    let mut state = long_grace();
+    // `[0, 10]` is due at 25; `[10, 20]` overtakes it at 20.
+    let outputs = feed(&mut state, 2, 20, &bar(1, 10, 20, PRICES));
+    assert!(!outputs.iter().any(|out| matches!(out, Out::Hold(..))));
+    assert_eq!(timer(&outputs), Some(Some(at(25))));
+    assert_eq!(bar_entry(&state).defects, Defects::NONE);
+    assert_eq!(without_timers(tick(&mut state, 24)), []);
+    assert_eq!(state.reference(&acme(), at(24)), Ok(price("10.01")));
+    // Even before the timer is processed.
+    assert_eq!(
+        state.reference(&acme(), at(25)),
+        Err(Unusable::Defective(Defects::MISSING_BAR))
+    );
+
+    let mut copy = long_grace();
+    copy.copy_from(&state);
+    let mut restored = long_grace();
+    restored
+        .restore(
+            state.revisions(),
+            state
+                .streams()
+                .map(|stream| (stream.key, *stream.entry))
+                .collect::<Vec<_>>()
+                .into_iter(),
+            state.armed(),
+        )
+        .unwrap();
+    assert_eq!(bar_entry(&restored), bar_entry(&state));
+    let missed = tick(&mut copy, 25);
+    assert!(missed.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+    assert_eq!(bar_entry(&copy).defects, Defects::MISSING_BAR);
+    assert_eq!(bar_entry(&copy).overtaken, None);
+
+    // The next record at the deadline records it as well.
+    let outputs = feed(&mut state, 2, 30, &bar(2, 20, 30, PRICES));
+    assert!(outputs.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+    assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
+}
+
+#[test]
+fn a_recovery_forgets_an_overtaken_bar() {
+    let mut settings = settings();
+    // `[0, 10]` is due at 35.
+    settings.streams[2].bar_grace = 25;
+    let mut state = DataState::try_new(&config_of(settings)).unwrap();
+    feed(&mut state, 2, 20, &bar(1, 10, 20, PRICES));
+    let mut baseline = bar(1, 20, 30, PRICES);
+    baseline.generation = 2;
+    heal(&mut state, 2, 30, &baseline);
+    assert_eq!(bar_entry(&state).overtaken, None);
+    tick(&mut state, 35);
+    assert_eq!(bar_entry(&state).defects, Defects::NONE);
 }
 
 #[test]

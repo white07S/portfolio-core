@@ -10,7 +10,7 @@ use instruments::Instrument;
 use market_data::SourceTag;
 use money::{Price, Quantity, Size};
 
-use crate::fresh::{bar_missed, bar_skipped, evaluate};
+use crate::fresh::{bar_missed, evaluate, expected, overtaken_due, overtakes};
 use crate::settings::{FreshnessRule, StreamRule};
 use crate::state::UNRESOLVED;
 use crate::{
@@ -89,10 +89,16 @@ pub fn admit<O: Output>(
             if verdict.gap.is_some() {
                 defects = defects.with(Defects::GAP);
             }
-            let skipped = !defects.contains(Defects::MISSING_BAR)
-                && bar_skipped(rule, &state.tables.calendar, entry, observation);
-            if skipped {
+            // An expected bar this one leaves behind is missed at its own deadline, not before.
+            if !defects.contains(Defects::MISSING_BAR) {
+                entry.overtaken = entry
+                    .overtaken
+                    .or_else(|| overtakes(rule, &state.tables.calendar, entry, observation));
+            }
+            let missed = overtaken_due(rule, entry, now);
+            if missed {
                 defects = defects.with(Defects::MISSING_BAR);
+                entry.overtaken = None;
             }
             entry.sequence = observation.sequence;
             entry.latest = Some(*observation);
@@ -110,7 +116,7 @@ pub fn admit<O: Output>(
             if verdict.gap.is_some() {
                 out.hold(Some(instrument), Cause::Gap)?;
             }
-            if skipped {
+            if missed {
                 out.hold(Some(instrument), Cause::MissingBar)?;
             }
             if let Some(cause) = freshness_cause(freshness, age_rule) {
@@ -196,6 +202,9 @@ fn refresh<O: Output>(
         entry.defects
     };
     let (before, was) = (entry.freshness, entry.defects);
+    if missed {
+        entry.overtaken = None;
+    }
     entry.set_quality(defects, entry.missing, freshness, now);
     if defects == was && freshness == before {
         return Ok(());
@@ -281,7 +290,8 @@ pub(crate) fn refuse<O: Output>(
         | Refusal::StaleGeneration
         | Refusal::InvalidShape
         | Refusal::DuplicateData
-        | Refusal::BarRevisionUnsupported => false,
+        | Refusal::BarRevisionUnsupported
+        | Refusal::UnexpectedBar => false,
     };
     if holds {
         out.hold(known_instrument.then_some(instrument), Cause::Refused(reason))?;
@@ -334,8 +344,8 @@ fn validate(
     })
 }
 
-/// The first rows of the table: the stream the record belongs to, its revision, its shape and its
-/// bounds. Returns the stream's position, rule and entry.
+/// The first rows of the table: the stream the record belongs to, its revision, its shape, its
+/// bounds and, for a bar, the calendar. Returns the stream's position, rule and entry.
 pub(crate) fn locate<'a>(
     state: &'a DataState,
     bound: SourceTag,
@@ -372,6 +382,9 @@ pub(crate) fn locate<'a>(
 
     // Representation and bounds.
     represented(definition, rule, &observation.value).map_err(at)?;
+    if !expected(rule, &tables.calendar, &observation.value) {
+        return Err(at(Refusal::UnexpectedBar));
+    }
     Ok((index, rule, entry))
 }
 

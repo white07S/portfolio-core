@@ -27,6 +27,7 @@ or of the node if the instrument is not configured.
 | lower sequence, or another generation | `OutOfOrder`; hold |
 | skipped sequence numbers | accepted with `GAP` and the missing range; hold |
 | event time before the latest | `TimeRegression`; hold |
+| a bar whose open and close time are not an expected bar of the calendar, also one outside its coverage | `UnexpectedBar` |
 | a bar at the latest close time | `BarRevisionUnsupported` |
 | received after `now`, or event time beyond receive time plus `max_clock_skew` | `FutureData`; hold |
 | event time ahead within the skew | accepted with `CLOCK_SKEW` |
@@ -47,21 +48,23 @@ holiday. Each verdict is a `Freshness`:
 | Stream | `Current` | `Stale` | `Closed` | `Unknown` | `NoData` |
 |---|---|---|---|---|---|
 | quote, trade | session open and age below `max_age` | session open and age at or above `max_age` | the stream's session is closed | the time is outside the calendar's coverage | no observation |
-| bar | the latest bar is an expected one, and no expected bar that closes later has reached its grace deadline | otherwise, once an expected bar has fallen due | never: a closed session keeps the last completed bar | outside the coverage | no bar yet, or an unexpected one before any expected bar has fallen due |
+| bar | no expected bar that closes after the latest one has reached its grace deadline | otherwise | never: a closed session keeps the last completed bar | outside the coverage | no bar yet |
 
 Closure alone is neither stale nor a defect, and asks for no hold; at reopening the age is
 computed again. A quote or trade stream gives no reference while closed, a bar stream does.
 `Stale` quotes and trades, `Unknown` and a missed bar each ask for a hold (`Cause::Stale`,
 `Cause::CalendarUnavailable`, `Cause::MissingBar`).
 
-An expected bar is the calendar's interval: the same open and close time. A stream owes every
-expected bar of its schedule, also before its first one. A bar that is not there by its close
-plus `bar_grace` is `MISSING_BAR`, even if it comes later; so is one that a later bar overtakes,
-because close times only move forward. A bar the calendar does not expect is admitted but is
-never current. A stream that starts part-way through the calendar's coverage therefore reports a
-miss at its first check; start it with a [recovery](#recovery) once you have a complete baseline.
-A bar that arrives at the very time of its deadline counts as present if its input is
-processed before the timer, as the node's recorded order decides.
+An expected bar is the calendar's interval: the same open and close time. Any other bar is
+refused, so it never replaces an expected one. A stream owes every expected bar of its schedule,
+also before its first one. A bar that is not there by its close plus `bar_grace` is
+`MISSING_BAR`, even if it comes later. One that a later bar overtakes can no longer be admitted,
+because close times only move forward; it too becomes `MISSING_BAR` at its deadline, not before
+(`Entry::overtaken` remembers it until then). A stream that starts part-way through the
+calendar's coverage therefore reports a miss at its first check; start it with a
+[recovery](#recovery) once you have a complete baseline. A bar that arrives at the very time of
+its deadline counts as present if its input is processed before the timer, as the node's
+recorded order decides.
 
 Silence is noticed through one timer. `admit`, `recover` and `check` ask for it with
 `Output::timer`, only when its deadline changes: the first time after `now` at which an age

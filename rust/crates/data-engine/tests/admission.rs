@@ -150,7 +150,7 @@ fn shape_grid_and_bounds_are_refused_without_a_hold() {
         let outputs = feed(&mut state(), 2, 10, bar(1, open_time, 10, prices));
         assert_eq!(refusal(&outputs), (Refusal::InvalidShape, false));
     }
-    admitted(&feed(&mut state(), 2, 10, bar(1, 5, 10, ["10", "11", "9", "11"])));
+    admitted(&feed(&mut state(), 2, 10, bar(1, 0, 10, ["10", "11", "9", "11"])));
 }
 
 #[test]
@@ -256,9 +256,9 @@ fn event_time_may_repeat_for_trades_but_never_go_back() {
     );
 
     let prices = ["10", "10", "10", "10"];
-    admitted(&feed(&mut state, 2, 10, bar(1, 5, 10, prices)));
+    admitted(&feed(&mut state, 2, 10, bar(1, 0, 10, prices)));
     assert_eq!(
-        refusal(&feed(&mut state, 2, 11, bar(2, 5, 10, prices))),
+        refusal(&feed(&mut state, 2, 11, bar(2, 0, 10, prices))),
         (Refusal::BarRevisionUnsupported, false)
     );
 }
@@ -453,7 +453,7 @@ fn copying_and_admitting_do_not_allocate_with_every_stream_filled() {
     let prices = ["10", "10", "10", "10"];
     admitted(&feed(&mut source, 1, 10, quote(105, 10, "10", "10.02")));
     admitted(&feed(&mut source, 1, 10, trade(1, 10, "10")));
-    admitted(&feed(&mut source, 2, 10, bar(1, 5, 10, prices)));
+    admitted(&feed(&mut source, 2, 10, bar(1, 0, 10, prices)));
     select(&mut source, 1, "ACME", 2);
     let mut target = state();
     let mut sink = Sink(Vec::with_capacity(8));
@@ -484,5 +484,5 @@ fn sizes_are_pinned() {
     assert_eq!(size_of::<Observation>(), 128);
     assert_eq!(size_of::<Admitted>(), 160);
     assert_eq!(size_of::<Rejection>(), 64);
-    assert_eq!(size_of::<data_engine::Entry>(), 184);
+    assert_eq!(size_of::<data_engine::Entry>(), 200);
 }

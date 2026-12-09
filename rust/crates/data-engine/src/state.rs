@@ -9,7 +9,7 @@ use money::Price;
 use rust_decimal::Decimal;
 
 use crate::admit::{represented, skew};
-use crate::fresh::{evaluate, next_change};
+use crate::fresh::{evaluate, expected, next_change, overtaken_due};
 use crate::settings::{FreshnessRule, StreamRule, Tables};
 use crate::{
     Continuity, DataConfig, Defects, Freshness, MissingRange, Observation, SettingsError, StreamKey, Value,
@@ -32,6 +32,9 @@ pub struct Entry {
     /// The latest observation's defects and the stream's unresolved ones.
     pub defects: Defects,
     pub missing: Option<MissingRange>,
+    /// The close of the first expected bar that a later one overtook before its grace deadline.
+    /// At that deadline it becomes `MISSING_BAR`.
+    pub overtaken: Option<Timestamp>,
     /// How current the latest observation was when last judged: on admission, recovery or a
     /// check.
     pub freshness: Freshness,
@@ -124,6 +127,7 @@ fn initial(rule: &StreamRule) -> Entry {
         latest: None,
         defects: Defects::NONE,
         missing: None,
+        overtaken: None,
         freshness: Freshness::NoData,
         changed_at: None,
     }
@@ -260,7 +264,16 @@ impl DataState {
         if self.revision(instrument) != Some(latest.revision) {
             return Err(Unusable::OldRevision);
         }
-        let defects = stream.entry.defects.without(Defects::ONE_SIDED);
+        let mut defects = stream.entry.defects.without(Defects::ONE_SIDED);
+        // A late timer must not let an overtaken bar's deadline pass unseen.
+        if self
+            .tables
+            .stream(&stream.key)
+            .and_then(|index| self.tables.streams.get(index))
+            .is_some_and(|rule| overtaken_due(rule, stream.entry, now))
+        {
+            defects = defects.with(Defects::MISSING_BAR);
+        }
         if !defects.is_empty() {
             return Err(Unusable::Defective(defects));
         }
@@ -329,6 +342,16 @@ fn fits(tables: &Tables, rule: &StreamRule, entry: &Entry) -> bool {
     {
         return false;
     }
+    // Only a bar stream, before it records the miss, remembers an overtaken bar.
+    if entry.overtaken.is_some_and(|close| {
+        !bars
+            || entry.defects.contains(Defects::MISSING_BAR)
+            || entry
+                .latest
+                .is_none_or(|latest| close >= latest.value.header().event_time)
+    }) {
+        return false;
+    }
     let Some(latest) = entry.latest else {
         return entry.generation == rule.generation
             && entry.sequence == rule.baseline
@@ -337,7 +360,7 @@ fn fits(tables: &Tables, rule: &StreamRule, entry: &Entry) -> bool {
             && matches!(entry.freshness, Freshness::NoData | Freshness::Unknown);
     };
     let header = latest.value.header();
-    let expected = skew(rule, header.event_time, header.receive_time).map(|skewed| {
+    let own_expected = skew(rule, header.event_time, header.receive_time).map(|skewed| {
         let one_sided =
             matches!(latest.value, Value::Quote(quote) if quote.bid.is_none() || quote.ask.is_none());
         let defects = if one_sided {
@@ -354,7 +377,8 @@ fn fits(tables: &Tables, rule: &StreamRule, entry: &Entry) -> bool {
         && tables
             .definition(latest.revision, &rule.key.instrument)
             .is_some_and(|definition| represented(definition, rule, &latest.value).is_ok())
-        && expected == Some(own)
+        && expected(rule, &tables.calendar, &latest.value)
+        && own_expected == Some(own)
 }
 
 /// Half the sum, exactly, or refused.

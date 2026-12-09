@@ -255,6 +255,8 @@ pub enum Refusal {
     OutOfOrder,
     TimeRegression,
     BarRevisionUnsupported,
+    /// A bar whose open and close time are not one of the calendar's expected bars.
+    UnexpectedBar,
     FutureData,
     /// A recovery that does not start a later generation.
     StaleGeneration,
@@ -262,7 +264,7 @@ pub enum Refusal {
 
 impl Refusal {
     /// Every reason, for decoders and exhaustive checks.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::UnknownSource,
         Self::WrongSource,
         Self::UnknownStream,
@@ -275,6 +277,7 @@ impl Refusal {
         Self::OutOfOrder,
         Self::TimeRegression,
         Self::BarRevisionUnsupported,
+        Self::UnexpectedBar,
         Self::FutureData,
         Self::StaleGeneration,
     ];
@@ -295,6 +298,7 @@ impl Refusal {
             Self::OutOfOrder => "out_of_order",
             Self::TimeRegression => "time_regression",
             Self::BarRevisionUnsupported => "bar_revision_unsupported",
+            Self::UnexpectedBar => "unexpected_bar",
             Self::FutureData => "future_data",
             Self::StaleGeneration => "stale_generation",
         }

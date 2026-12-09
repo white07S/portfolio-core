@@ -52,6 +52,7 @@ pub fn recover<O: Output>(
     entry.generation = baseline.generation;
     entry.sequence = baseline.sequence;
     entry.latest = Some(*baseline);
+    entry.overtaken = None;
     let freshness = evaluate(rule, &state.tables.calendar, entry, now);
     entry.set_quality(own, None, freshness, now);
     let (key, continuity) = (rule.key, rule.continuity);

@@ -36,6 +36,7 @@ pub fn hold_code(cause: Cause) -> Code {
             | Refusal::DuplicateData
             | Refusal::TimeRegression
             | Refusal::BarRevisionUnsupported
+            | Refusal::UnexpectedBar
             | Refusal::FutureData
             | Refusal::StaleGeneration,
         ) => Code::InvalidInput,
@@ -117,6 +118,7 @@ struct SavedStream {
     missing: Option<MissingRange>,
     #[serde(with = "freshness")]
     freshness: Freshness,
+    overtaken: Option<Changed>,
     changed_at: Option<Changed>,
 }
 
@@ -142,6 +144,7 @@ impl SavedStream {
             defects: self.defects,
             missing: self.missing,
             freshness: self.freshness,
+            overtaken: self.overtaken.as_ref().map(|close| close.0),
             changed_at: self.changed_at.as_ref().map(|changed| changed.0),
         }
     }
@@ -192,6 +195,7 @@ impl Persist for DataState {
                 defects: entry.defects,
                 missing: entry.missing,
                 freshness: entry.freshness,
+                overtaken: entry.overtaken.map(Changed),
                 changed_at: entry.changed_at.map(Changed),
             }
         }));
