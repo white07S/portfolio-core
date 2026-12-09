@@ -2,11 +2,11 @@
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide, RejectCode};
-use ids::PhaseId;
+use ids::{InstrumentId, PhaseId};
 use money::{Notional, Price, Quantity, Size, notional};
 
 use crate::command::{ModifyOrder, PlaceOrder};
-use crate::ledger::Execution;
+use crate::ledger::{Execution, Scope};
 
 /// The most commands with an unknown outcome one order holds.
 pub const MAX_UNRESOLVED: usize = 4;
@@ -140,6 +140,10 @@ pub enum InvalidReason {
     Overflow,
     #[error("the execution names another order or side")]
     OtherOrder,
+    #[error("the execution is for another venue or account than the order")]
+    OtherScope,
+    #[error("the execution is for another instrument than the order")]
+    OtherInstrument,
 }
 
 /// A modify named another phase or session occurrence than the order's. Place a new order once
@@ -163,6 +167,8 @@ pub(crate) struct Totals {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Order {
     client_order_id: ClientOrderId,
+    scope: Scope,
+    instrument: InstrumentId,
     side: OrderSide,
     quantity: Quantity,
     limit_price: Option<Price>,
@@ -180,6 +186,8 @@ impl Order {
     pub fn new(place: &PlaceOrder) -> Self {
         Self {
             client_order_id: place.client_order_id,
+            scope: place.scope,
+            instrument: place.instrument,
             side: place.side,
             quantity: place.quantity,
             limit_price: place.limit_price,
@@ -206,6 +214,16 @@ impl Order {
     #[must_use]
     pub fn client_order_id(&self) -> &ClientOrderId {
         &self.client_order_id
+    }
+    /// The venue and account the order was placed for. No event changes it.
+    #[must_use]
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+    /// The instrument the order was placed for. No event changes it.
+    #[must_use]
+    pub fn instrument(&self) -> InstrumentId {
+        self.instrument
     }
     #[must_use]
     pub fn side(&self) -> OrderSide {
@@ -333,6 +351,12 @@ impl Order {
     pub(crate) fn totals_after(&self, execution: &Execution) -> Result<Totals, InvalidReason> {
         if execution.client_order_id != self.client_order_id || execution.side != self.side {
             return Err(InvalidReason::OtherOrder);
+        }
+        if execution.scope != self.scope {
+            return Err(InvalidReason::OtherScope);
+        }
+        if execution.instrument != self.instrument {
+            return Err(InvalidReason::OtherInstrument);
         }
         if matches!(
             self.status,

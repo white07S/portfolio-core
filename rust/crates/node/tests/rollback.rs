@@ -87,14 +87,14 @@ fn assert_faulted(outputs: &[node::OutputEnvelope<bool>], code: Code, execution:
 
 #[test]
 fn a_fill_the_book_cannot_take_rolls_the_whole_turn_back() {
-    let mut node = node(2, 8);
+    let mut node = node(2, 1);
     node.step(&received(execution("exec-1", "FIRST")), &mut Booker::default())
         .commit();
     let before = committed(&node);
     assert_eq!(before, (1, 1, Decimal::ONE, 1, false));
 
-    // The book has no room for a second position.
-    let second = execution("exec-2", "SECOND");
+    // The book has no room for a second lot.
+    let second = execution("exec-2", "FIRST");
     let candidate = node.step(&received(second.clone()), &mut Booker::default());
     assert_eq!(candidate.disposition(), Disposition::NotApplied);
     assert_eq!(candidate.fault(), Some(error(Code::CapacityReached, &second)));

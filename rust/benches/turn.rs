@@ -149,7 +149,7 @@ impl Failure {
             ..Booker::default()
         };
         [
-            failure(2, 1, 8, Booker::default(), "SECOND"),
+            failure(2, 1, 8, Booker::default(), "FIRST"),
             failure(1, 2, 8, Booker::default(), "FIRST"),
             // The command and the cancel are one output too many.
             failure(2, 2, 1, cancelling, "FIRST"),

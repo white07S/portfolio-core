@@ -39,6 +39,8 @@ enum Flaw {
     ConfirmsWrongCommand,
     /// A place below the lot is refused, yet the order is kept working.
     KeepsRefusedPlace,
+    /// A place for another venue, account or instrument is taken as the fake's own.
+    TakesForeignPlace,
 }
 
 struct Order {
@@ -175,6 +177,12 @@ impl VenueHarness for Fake {
                         code: RejectCode::Other,
                     };
                 }
+                let foreign = place.scope != self.setup.scope || place.instrument != self.setup.instrument;
+                if foreign && self.flaw != Flaw::TakesForeignPlace {
+                    return CommandOutcome::Refused {
+                        code: RejectCode::NotPermitted,
+                    };
+                }
                 if place.quantity < self.setup.lot || place.phase != self.setup.phase {
                     if self.flaw == Flaw::KeepsRefusedPlace {
                         self.place(place);
@@ -277,6 +285,7 @@ flawed_harness! {
     6 => Flaw::RepeatsExecution,
     7 => Flaw::ConfirmsWrongCommand,
     8 => Flaw::KeepsRefusedPlace,
+    9 => Flaw::TakesForeignPlace,
 }
 
 fn failed_checks<H: VenueHarness>() -> Vec<&'static str> {
@@ -334,6 +343,11 @@ fn a_cancel_confirmed_with_another_command_id_fails_the_id_check() {
 fn a_refused_place_left_working_fails_the_refusal_check() {
     let failed = failed_checks::<Flawed<8>>();
     assert!(failed.contains(&"refusal_is_definitive"), "{failed:?}");
+}
+
+#[test]
+fn a_venue_that_takes_a_foreign_place_fails_that_check_only() {
+    assert_eq!(failed_checks::<Flawed<9>>(), ["foreign_place_is_refused"]);
 }
 
 /// With the smallest lot the setup accepts, half a lot may not be writable; the refusal check

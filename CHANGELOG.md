@@ -6,6 +6,18 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `orders`, `contracts`: a place command and its order carry the venue, account and instrument
+  they are for. `PlaceOrder` has `scope` and `instrument`, `Order` exposes `scope()` and
+  `instrument()`, and a fill for another venue, account or instrument is refused
+  (`InvalidReason::OtherScope`, `OtherInstrument`) without changing the order, book or ledger.
+  `contracts` re-exports `VenueId`, `AccountId` and `InstrumentId`. `sim-venue` refuses a place
+  that is not for its own scope (`NotPermitted`) or instrument (`UnknownInstrument`), and
+  `venue-contract` checks that every venue refuses such a place (`foreign_place_is_refused`, part
+  of `run_all`). **Migration:** `PlaceOrder::new` takes the scope and the instrument after the
+  client order id, and a match on `InvalidReason` needs the two new arms. `order.place` requires
+  `venue`, `account` and `instrument`. Its version 2 is amended in place, as no release has
+  carried it: a record in the earlier form is refused, never read with a default, so upgrade
+  publishers and readers together, with no earlier place still waiting to be read.
 - `data-engine`, `node`: the data quality lifecycle. Each stream is judged against a
   `timers::Calendar`: a quote or trade is `Stale` once its age reaches `max_age` in an open
   session and `Closed`, with no hold, outside one; a bar stream must deliver each expected bar by

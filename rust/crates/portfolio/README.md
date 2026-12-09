@@ -36,7 +36,7 @@ let execution = Execution {
 };
 let now = Timestamp::from_unix_millis(2_000);
 let place = PlaceOrder::new(CommandId::new("place-1")?, execution.client_order_id,
-    execution.side, execution.fill.quantity, None,
+    execution.scope, execution.instrument, execution.side, execution.fill.quantity, None,
     PhaseId { session: SessionId::new(1), occurrence: 1, phase: ExecutionPhase::Continuous },
     5_000);
 let mut order = Order::new(&place);

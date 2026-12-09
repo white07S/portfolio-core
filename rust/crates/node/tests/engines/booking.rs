@@ -51,6 +51,8 @@ impl State for Fills {
         let place = PlaceOrder::new(
             CommandId::new("command-1").unwrap(),
             ClientOrderId::new("order-1").unwrap(),
+            venue_scope(),
+            InstrumentId::new("FIRST").unwrap(),
             OrderSide::Buy,
             spec().quantity(Decimal::from(config.lots.max(10))).unwrap(),
             None,
