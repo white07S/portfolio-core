@@ -15,3 +15,21 @@ decision-instructions:
 
 decision-wall-clock:
     cd rust && cargo bench -p decision-checks --bench wall_clock --locked
+
+# The contract tests that need PostgreSQL (journal-postgres) and PostgreSQL plus NATS with
+# JetStream (outbox), against throwaway containers on local ports 55433 and 54222. Needs Docker.
+# Keep the image digests in step with .github/workflows/ci.yml.
+database-tests:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pg=""; nats=""
+    trap 'docker stop $pg $nats >/dev/null 2>&1 || true' EXIT
+    pg=$(docker run -d --rm -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=test postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9)
+    nats=$(docker run -d --rm -p 127.0.0.1:54222:4222 nats:2@sha256:6de28a10aa577754e6075e0471b4c9c700d62effc23ad62574f7302646210493 -js)
+    for _ in $(seq 60); do docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
+    docker exec "$pg" pg_isready -U postgres >/dev/null
+    cd rust
+    JOURNAL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres \
+    OUTBOX_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres \
+    OUTBOX_TEST_NATS_URL=127.0.0.1:54222 \
+    cargo test -p journal-postgres -p outbox --locked -- --ignored --test-threads=1

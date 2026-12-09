@@ -1956,12 +1956,15 @@ dependencies = [
  "clock",
  "contracts",
  "ids",
+ "instruments",
  "money",
  "orders",
+ "portfolio",
  "rust_decimal",
  "schemars",
  "serde",
  "serde_json",
+ "strategy-engine",
  "thiserror",
 ]
 

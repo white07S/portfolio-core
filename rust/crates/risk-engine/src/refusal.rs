@@ -23,6 +23,8 @@ pub enum Refusal {
     WindowTooLong,
     #[error("an amount does not fit its type")]
     Arithmetic,
+    #[error("the view has no book for the order's account")]
+    UnknownBook,
     #[error("the reservation generations are exhausted")]
     GenerationExhausted,
 }
@@ -43,6 +45,7 @@ impl Refusal {
             Self::UnknownWindow => "unknown_window",
             Self::WindowTooLong => "window_too_long",
             Self::Arithmetic => "arithmetic",
+            Self::UnknownBook => "unknown_book",
             Self::GenerationExhausted => "generation_exhausted",
         }
     }
