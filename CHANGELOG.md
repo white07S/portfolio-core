@@ -32,7 +32,13 @@ no stable API: a minor version may change any public item, and the entry says ho
   `participation` share of volume, partial fills, closing-auction orders filled at the
   closing bar's close, and cancels at the order's deadline. Settings are given, never
   defaulted (see the crate README). `instruments`: `InstrumentSpec::lot` returns the lot.
-  The orders-port adapter, fees and scripted faults are not part of it yet. **Migration:** none.
+  Fees and scripted faults are not part of it yet. **Migration:** none.
+- `sim-venue`: `SimOrders` puts the simulated venue behind `node_runtime::OrdersPort` and queues
+  what it reports as `node::VenueFact`s in `TimedFacts`, each for the time it becomes visible.
+  `SimVenue::set_session` names the session new orders are taken for (a place for another is
+  refused with `NotPermitted`; by default every session is accepted). The crate now depends on
+  `node` and `node-runtime`, so the dependency policy lists it as an adapter, not a pure crate.
+  It passes the `venue-contract` suite. **Migration:** none.
 - `notify-http`: new crate, the notifier destination. `Notifier::post` sends one JSON document
   per notice to `notify.url`, with the notice's stable id (`notice_id`, from its stream and
   journal position) in the body and in an `Idempotency-Key` header, so a repeat is safe and the
@@ -75,6 +81,9 @@ no stable API: a minor version may change any public item, and the entry says ho
   as `"strategy_notice"`. **Migration:** handle the
   new variants of `Code` and `Reason` in exhaustive matches; existing journals read unchanged,
   but older binaries cannot read a turn that holds any of the new variants.
+- CI: a job runs the `journal-postgres` and `outbox` contract tests that need a database, against
+  a PostgreSQL service and a NATS server with JetStream (images pinned by digest). `just
+  database-tests` runs the same tests locally. **Migration:** none.
 - `backtest`: new crate. `read_recording` reads a recorded history (a `recording.json` header
   and `quotes.csv`, `trades.csv`, `bars.csv`) into `market-data` events, refusing with the file
   and row whatever it cannot place. The format is documented in the crate's README. **Migration:**
