@@ -257,3 +257,12 @@ its record, the committed views, the send time and the runner's stop latch. It a
 publishes `DataFact::Admitted`, `DataFact::Refused` (never given to a strategy) or
 `DataFact::Accepted` for a selected revision, and asks for holds with `hold_code`. Use
 `data_engine::DataState` as the data partition; it is `Persist`.
+
+## Strategies
+
+`strategy_engine::deliver` runs one registered strategy; call it from `Engines::strategy` with
+the strategy emitter, which is its `Output` when your `Chain::Intent` converts from
+`strategy_engine::Intent`. A strategy's timer `local` is `strategy_timer(timer_number(tag, local))`;
+route a firing with `split_timer_number`. Refusals are notices scoped to the strategy under
+`refusal_code`; a hold request has `Reason::Strategy`. Use `strategy_engine::StrategyState` as the
+strategy partition; it is `Persist`.
