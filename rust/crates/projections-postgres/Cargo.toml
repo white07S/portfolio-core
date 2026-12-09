@@ -1,0 +1,31 @@
+[package]
+name = "projections-postgres"
+description = "Rebuildable PostgreSQL read-side tables of positions, orders, executions and holds, projected from the journal."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+journal.workspace = true
+node = { path = "../node" }
+orders.workspace = true
+contracts.workspace = true
+serde_json.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+clock.workspace = true
+ids.workspace = true
+money.workspace = true
+inbox = { path = "../inbox" }
+outbox = { path = "../outbox" }
+journal-postgres = { path = "../journal-postgres" }
+journal = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+rust_decimal.workspace = true
+
+[lints]
+workspace = true

@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `projections-postgres`: new crate. Read-side tables of positions, orders, executions and holds
+  (`MIGRATION`, schema version 1) and a `Projector` that tails a stream's committed turns, applies
+  each batch in one transaction with its cursor, reports its lag, and rebuilds from the journal at
+  any time. It reads the journal's tables and takes no writer lock. Fees are not projected, as
+  the journal does not record them yet. **Migration:** none; apply `MIGRATION` after the journal
+  migrations to use it.
 - `backtest`: new crate. `read_recording` reads a recorded history (a `recording.json` header
   and `quotes.csv`, `trades.csv`, `bars.csv`) into `market-data` events, refusing with the file
   and row whatever it cannot place. The format is documented in the crate's README. **Migration:**

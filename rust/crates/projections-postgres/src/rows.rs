@@ -1,0 +1,171 @@
+//! What one journalled turn changes in the read model, as plain rows. No I/O.
+
+use contracts::OrderSide;
+use node::{
+    Engine, Fact, Input, InputData, OutputData, PortfolioChange, Reason, Restriction, Scope, TradingState,
+    VenueFact,
+};
+use orders::Status;
+
+/// One row to set. `seq` is the journal position of the record the row comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Change {
+    Position {
+        venue: String,
+        account: String,
+        instrument: String,
+        quantity: String,
+        seq: u64,
+    },
+    Order {
+        client_order_id: String,
+        status: &'static str,
+        filled: String,
+        seq: u64,
+    },
+    Execution {
+        venue: String,
+        account: String,
+        execution_id: String,
+        instrument: String,
+        client_order_id: String,
+        side: &'static str,
+        quantity: String,
+        price: String,
+        executed_at_ns: i64,
+        seq: u64,
+    },
+    Hold {
+        source: &'static str,
+        scope: String,
+        placed: bool,
+        reason: String,
+        restriction: &'static str,
+        state: &'static str,
+        seq: u64,
+    },
+}
+
+/// The changes of one turn, in journal order. An execution is projected only when the turn
+/// booked it (it has a portfolio fact for the same execution), so a duplicate or refused
+/// execution never appears.
+pub(crate) fn changes(turn: &journal::Turn<InputData, OutputData<serde_json::Value>>) -> Vec<Change> {
+    let mut found = Vec::new();
+    let booked: Vec<&PortfolioChange> = turn
+        .outputs()
+        .iter()
+        .filter_map(|record| match record.payload() {
+            OutputData::Fact(Fact::Portfolio(change)) => Some(change),
+            OutputData::Command(_)
+            | OutputData::Fact(_)
+            | OutputData::Notice(_)
+            | OutputData::HoldRequest(_) => None,
+        })
+        .collect();
+    if let Input::Venue(VenueFact::Execution(execution)) = &turn.input().payload().0 {
+        let id = execution.fill.execution_id;
+        if booked
+            .iter()
+            .any(|change| change.scope == execution.scope && change.execution_id == id)
+        {
+            found.push(Change::Execution {
+                venue: execution.scope.venue().to_string(),
+                account: execution.scope.account().to_string(),
+                execution_id: id.to_string(),
+                instrument: execution.instrument.to_string(),
+                client_order_id: execution.client_order_id.to_string(),
+                side: match execution.side {
+                    OrderSide::Buy => "buy",
+                    OrderSide::Sell => "sell",
+                },
+                quantity: execution.fill.quantity.to_decimal().to_string(),
+                price: execution.fill.price.to_decimal().to_string(),
+                executed_at_ns: execution.fill.executed_at.unix_nanos(),
+                seq: turn.input().seq().get(),
+            });
+        }
+    }
+    for record in turn.outputs() {
+        let seq = record.seq().get();
+        match record.payload() {
+            OutputData::Fact(Fact::Portfolio(change)) => found.push(Change::Position {
+                venue: change.scope.venue().to_string(),
+                account: change.scope.account().to_string(),
+                instrument: change.instrument.to_string(),
+                quantity: change.quantity.to_string(),
+                seq,
+            }),
+            OutputData::Fact(Fact::Order(change)) => found.push(Change::Order {
+                client_order_id: change.client_order_id.to_string(),
+                status: status(change.status),
+                filled: change.filled.to_decimal().to_string(),
+                seq,
+            }),
+            OutputData::Fact(Fact::Hold(change)) => found.push(Change::Hold {
+                source: engine(change.hold.source),
+                scope: scope(change.hold.scope),
+                placed: change.placed,
+                reason: reason(change.hold.reason),
+                restriction: match change.hold.restriction {
+                    Restriction::ReduceOnly => "reduce_only",
+                    Restriction::Halt => "halt",
+                },
+                state: match change.state {
+                    TradingState::Active => "active",
+                    TradingState::ReduceOnly => "reduce_only",
+                    TradingState::Halted => "halted",
+                },
+                seq,
+            }),
+            OutputData::Fact(_)
+            | OutputData::Command(_)
+            | OutputData::Notice(_)
+            | OutputData::HoldRequest(_) => {}
+        }
+    }
+    found
+}
+
+fn status(status: Status) -> &'static str {
+    match status {
+        Status::WaitingForApproval => "waiting_for_approval",
+        Status::PendingNew => "pending_new",
+        Status::Working => "working",
+        Status::PartiallyFilled => "partially_filled",
+        Status::Filled => "filled",
+        Status::Cancelled => "cancelled",
+        Status::Rejected => "rejected",
+        Status::NeverSent => "never_sent",
+    }
+}
+
+fn engine(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Validators => "validators",
+        Engine::Data => "data",
+        Engine::Strategy => "strategy",
+        Engine::Risk => "risk",
+        Engine::Controls => "controls",
+        Engine::Execution => "execution",
+        Engine::Portfolio => "portfolio",
+        Engine::Kernel => "kernel",
+    }
+}
+
+fn scope(scope: Scope) -> String {
+    match scope {
+        Scope::Node => "node".to_owned(),
+        Scope::Account(account) => format!("account:{}/{}", account.venue(), account.account()),
+        Scope::Strategy(tag) => format!("strategy:{}", tag.0),
+        Scope::Instrument(instrument) => format!("instrument:{instrument}"),
+    }
+}
+
+fn reason(reason: Reason) -> String {
+    match reason {
+        Reason::Fault(code) => format!("fault:{}", code.wire_name()),
+        Reason::Startup => "startup".to_owned(),
+        Reason::Operator => "operator".to_owned(),
+        Reason::Shutdown => "shutdown".to_owned(),
+    }
+}
