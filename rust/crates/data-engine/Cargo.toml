@@ -17,6 +17,7 @@ money.workspace = true
 rust_decimal.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
+timers.workspace = true
 
 [dev-dependencies]
 allocation-counter.workspace = true

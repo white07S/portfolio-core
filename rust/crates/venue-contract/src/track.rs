@@ -61,6 +61,8 @@ impl<'a> Tracker<'a> {
                     event,
                 } => self.event(client_order_id, event)?,
                 Fact::Execution(execution) => self.execution(execution)?,
+                // Not facts of an order's life.
+                Fact::Fee { .. } | Fact::Session { .. } => {}
             }
         }
         Ok(())

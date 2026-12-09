@@ -72,6 +72,24 @@ class ConfigReference(unittest.TestCase):
                 text = readme(rows, "```json", block, "```")
                 self.assertEqual(differences(text, {"data": SCHEMA}), expected)
 
+    def test_an_optional_object_is_followed_and_its_options_need_rows(self):
+        schema = {
+            "type": "object",
+            "properties": {"limits": {"anyOf": [{"$ref": "#/$defs/Limits"}, {"type": "null"}]}},
+            "$defs": {"Limits": {"type": "object", "properties": {
+                "max": {"type": "integer", "default": 1},
+            }}},
+        }
+        rows = [
+            "| `data.limits` | object | the limits | none | see below |",
+            "| `data.limits.max` | integer | the most | `1` | `5` |",
+        ]
+        text = readme(rows, "```json", '{"limits": {"max": 5}}', "```")
+        self.assertEqual(differences(text, {"data": schema}), [])
+        without_row = differences(readme(rows[:1], "```json", '{"limits": {"max": 5}}', "```"), {"data": schema})
+        self.assertIn("missing from the README", "\n".join(without_row))
+        self.assertIn("data.limits.max", "\n".join(without_row))
+
     def test_a_readme_without_the_table_is_refused(self):
         with self.assertRaises(ValueError):
             differences("# Title", {"data": SCHEMA})

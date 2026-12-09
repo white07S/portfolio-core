@@ -1,0 +1,757 @@
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cache::State;
+use clock::Timestamp;
+use ids::PrincipalTag;
+use risk_engine::{Owner, PassedOrder, Policies, RiskScope, RuleId};
+
+use crate::detector::{Detector, InvalidDetector, Outcome, Registration};
+use crate::detectors::Detectors;
+use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
+use crate::gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
+use crate::hold::{
+    CountersExhausted, Emitter, Emitters, FAULT, Hold, HoldChange, HoldId, HoldKey, HoldRequest, Holds,
+    HoldsSnapshot, InvalidSnapshot, Reason, ReleaseRule, Restriction, STARTUP, Source, TradingState,
+};
+use crate::principals::{Principals, Role};
+use crate::register::{ControlId, Mandatory, Register};
+use crate::watch::DetectorSlot;
+
+/// What the partition is built from. The register and principals are validated when they are made,
+/// and [`Self::new`] checks the register against risk's rules, so this cannot hold an inactive
+/// register, a risk rule without a control entry or a node nobody can recover.
+#[derive(Debug, Clone)]
+pub struct Config {
+    register: Arc<Register>,
+    principals: Arc<Principals>,
+    holds: NonZeroUsize,
+    detectors: Arc<Detectors>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidConfig {
+    #[error("the memory for the configured hold capacity cannot be reserved")]
+    CapacityTooLarge,
+    #[error("the register has no holds control")]
+    NoHoldsControl,
+    #[error("risk rule {} has no entry in the register", .rule.0)]
+    UncoveredRule { rule: RuleId },
+    #[error("the hold counters cannot be started")]
+    Counters,
+}
+
+impl Config {
+    /// `holds` is the most ordinary holds in force at once; the startup hold and the kernel's
+    /// fault hold have slots of their own beside them. `policies` are the ones the node's risk
+    /// engine is built from: every rule in them needs a register entry, so the register cannot be
+    /// checked against less than risk enforces.
+    ///
+    /// # Errors
+    /// A register with no holds control, or the first risk rule it does not cover.
+    pub fn new(
+        register: Arc<Register>,
+        principals: Arc<Principals>,
+        holds: NonZeroUsize,
+        policies: &Policies,
+    ) -> Result<Self, InvalidConfig> {
+        if register.mandatory(Mandatory::Holds).is_none() {
+            return Err(InvalidConfig::NoHoldsControl);
+        }
+        register
+            .covers_rules(policies.rule_ids())
+            .map_err(|rule| InvalidConfig::UncoveredRule { rule })?;
+        Ok(Self {
+            register,
+            principals,
+            holds,
+            detectors: Arc::default(),
+        })
+    }
+
+    /// The same configuration with detectors: each registration's implementation is the one of its
+    /// name whose version the register entry names. `lateness` is how late a detector's timer may
+    /// fire before the node is halted.
+    ///
+    /// # Errors
+    /// [`InvalidDetector`] for the first registration that cannot be activated.
+    pub fn with_detectors(
+        mut self,
+        registrations: Vec<Registration>,
+        implementations: &[Arc<dyn Detector>],
+        lateness: Duration,
+    ) -> Result<Self, InvalidDetector> {
+        self.detectors = Arc::new(Detectors::new(
+            &self.register,
+            registrations,
+            implementations,
+            lateness,
+        )?);
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn register(&self) -> &Register {
+        &self.register
+    }
+
+    #[must_use]
+    pub fn principals(&self) -> &Principals {
+        &self.principals
+    }
+
+    #[must_use]
+    pub fn holds(&self) -> NonZeroUsize {
+        self.holds
+    }
+}
+
+/// What the last run of a control concluded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunResult {
+    Pass,
+    Refusal,
+    Finding,
+}
+
+/// The stable number of a finding, unique per node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FindingId(pub u64);
+
+/// A control's last run, which the live partition tracks beside the immutable register.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LastRun {
+    pub at: Option<Timestamp>,
+    pub result: Option<RunResult>,
+    pub finding: Option<FindingId>,
+}
+
+/// Permission as of one epoch. A clearance made on it is stale once
+/// [`ControlsState::restricted_since`] says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permit {
+    pub epoch: u64,
+}
+
+/// What the holds say about one passed order, with its evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderDecision {
+    /// `Err` names the strictest hold that stops the order.
+    pub result: Result<Permit, Hold>,
+    pub evidence: Evidence,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseError {
+    #[error("no such hold")]
+    UnknownHold,
+    /// Only the control or rule a hold belongs to asks for its condition release.
+    #[error("the hold belongs to another source")]
+    NotOwner,
+    /// A condition hold is not an operator's to release, an operator hold not the condition's.
+    #[error("the hold's release rule does not allow this kind of release")]
+    WrongRule,
+    #[error("the principal may not release a hold at this scope")]
+    NotAuthorised,
+    #[error("the startup hold's prerequisite {0:?} is not met")]
+    StartupNotReady(StartupPrerequisite),
+    #[error("the fault hold's prerequisite {0:?} is not met")]
+    FaultNotReady(FaultPrerequisite),
+    /// The control responsible for the hold has not run successfully since it last asked for it.
+    #[error("the hold's condition has not been shown to clear")]
+    ConditionNotCleared,
+}
+
+impl From<ReleaseError> for DecisionCode {
+    fn from(error: ReleaseError) -> Self {
+        match error {
+            ReleaseError::UnknownHold => Self::ReleaseUnknownHold,
+            ReleaseError::NotOwner => Self::ReleaseNotOwner,
+            ReleaseError::WrongRule => Self::ReleaseWrongRule,
+            ReleaseError::NotAuthorised => Self::ReleaseNotAuthorised,
+            ReleaseError::StartupNotReady(StartupPrerequisite::Reconciliation) => {
+                Self::ReleaseStartupNotReconciled
+            }
+            ReleaseError::StartupNotReady(StartupPrerequisite::DataUsable) => {
+                Self::ReleaseStartupDataUnusable
+            }
+            ReleaseError::StartupNotReady(StartupPrerequisite::SessionUsable) => {
+                Self::ReleaseStartupSessionUnusable
+            }
+            ReleaseError::StartupNotReady(StartupPrerequisite::ActivationApproved) => {
+                Self::ReleaseStartupNotApproved
+            }
+            ReleaseError::FaultNotReady(FaultPrerequisite::Reconciliation) => Self::ReleaseFaultNotReconciled,
+            ReleaseError::FaultNotReady(FaultPrerequisite::InputsResolved) => {
+                Self::ReleaseFaultInputsUnresolved
+            }
+            ReleaseError::FaultNotReady(FaultPrerequisite::TimersResumed) => {
+                Self::ReleaseFaultTimersSuspended
+            }
+            ReleaseError::ConditionNotCleared => Self::ReleaseConditionNotCleared,
+        }
+    }
+}
+
+/// A release attempt: what it did or why not, and the evidence either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReleaseDecision {
+    pub result: Result<HoldChange, ReleaseError>,
+    pub evidence: Evidence,
+}
+
+/// Why a request for a hold was not applied. Nothing changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceError {
+    /// The table of ordinary holds is full. The caller faults the turn: a hold is never dropped.
+    #[error("the hold table is full")]
+    Full,
+    /// Only the kernel places the startup and fault holds, and only through their own paths.
+    #[error("the kernel's reasons are not for a request")]
+    KernelOnly,
+    /// The emitter's control or risk rule is not in this partition's register.
+    #[error("the source of the hold is not in the register")]
+    UnknownSource,
+    /// The request was built by another emitter than the one placing it.
+    #[error("the request was not built by this emitter")]
+    ForeignRequest,
+    /// A hold id or the permission epoch cannot advance.
+    #[error(transparent)]
+    Exhausted(#[from] CountersExhausted),
+    /// Only a hold of a control or a limit can have its condition clear.
+    #[error("a hold of this source can only be released by an operator")]
+    ReleaseRule,
+    #[error("the principal may not halt or restrict at this scope")]
+    NotAuthorised,
+}
+
+/// A durable image of a partition's logical state, from [`ControlsState::snapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlsSnapshot {
+    pub holds: HoldsSnapshot,
+    /// In register order.
+    pub last_runs: Vec<LastRun>,
+    pub startup: StartupGate,
+    pub fault: FaultGate,
+    /// In ascending detector id order.
+    pub detectors: Vec<DetectorSlot>,
+    pub next_finding: u64,
+}
+
+/// The controls engine's partition: holds in force, the control register's live side and the
+/// release prerequisites. Everything is sized by [`Config`] at construction; nothing grows, and
+/// [`State::copy_from`] replaces all of it without allocating, even when full.
+///
+/// The node starts halted: construction places the startup hold, which only an authorised
+/// operator releases and only once every [`StartupPrerequisite`] is recorded as met.
+#[derive(Debug)]
+pub struct ControlsState {
+    pub(crate) register: Arc<Register>,
+    principals: Arc<Principals>,
+    /// The holds control, whose id and version stamp this partition's own evidence.
+    pub(crate) holds_control: (ControlId, u32),
+    pub(crate) holds: Holds,
+    pub(crate) last_runs: Vec<LastRun>,
+    pub(crate) startup: StartupGate,
+    fault: FaultGate,
+    pub(crate) detectors: Arc<Detectors>,
+    /// Beside each detector.
+    pub(crate) slots: Vec<DetectorSlot>,
+    /// Where one evaluation writes, sized for the largest. Not part of the state.
+    pub(crate) outcomes: Vec<Outcome>,
+    pub(crate) next_finding: u64,
+    /// What [`Self::snapshot`] refreshes and returns.
+    image: ControlsSnapshot,
+}
+
+fn startup_request() -> HoldRequest {
+    HoldRequest {
+        key: HoldKey {
+            source: Source::Kernel,
+            scope: RiskScope::Node,
+            reason: Reason::Startup,
+        },
+        restriction: Restriction::Halt,
+        release: ReleaseRule::Operator,
+    }
+}
+
+/// Zeroed state and no armed timer for each detector.
+fn detector_slots(detectors: &Detectors) -> Option<Vec<DetectorSlot>> {
+    let mut slots = Vec::new();
+    slots.try_reserve_exact(detectors.entries().len()).ok()?;
+    for entry in detectors.entries() {
+        let mut state = Vec::new();
+        state.try_reserve_exact(entry.state_bytes).ok()?;
+        state.resize(entry.state_bytes, 0);
+        slots.push(DetectorSlot {
+            state_schema_version: entry.state_schema_version,
+            state,
+            armed: None,
+        });
+    }
+    Some(slots)
+}
+
+/// Both sides come from one configuration, so the lengths agree.
+fn copy_slots(into: &mut [DetectorSlot], from: &[DetectorSlot]) {
+    for (into, from) in into.iter_mut().zip(from) {
+        into.state_schema_version = from.state_schema_version;
+        into.state.clone_from(&from.state);
+        into.armed = from.armed;
+    }
+}
+
+impl State for ControlsState {
+    type Config = Config;
+    type Error = InvalidConfig;
+
+    fn try_new(config: &Config) -> Result<Self, InvalidConfig> {
+        let holds_control = config
+            .register
+            .mandatory(Mandatory::Holds)
+            .map(|control| (control.id, control.version))
+            .ok_or(InvalidConfig::NoHoldsControl)?;
+        let mut holds = Holds::with_slots(config.holds.get()).ok_or(InvalidConfig::CapacityTooLarge)?;
+        let mut last_runs = Vec::new();
+        last_runs
+            .try_reserve_exact(config.register.controls().len())
+            .map_err(|_| InvalidConfig::CapacityTooLarge)?;
+        last_runs.resize(config.register.controls().len(), LastRun::default());
+        holds
+            .place_reserved(STARTUP, startup_request(), Timestamp::from_unix_nanos(i64::MIN))
+            .map_err(|_| InvalidConfig::Counters)?;
+        let slots = detector_slots(&config.detectors).ok_or(InvalidConfig::CapacityTooLarge)?;
+        let mut outcomes = Vec::new();
+        outcomes
+            .try_reserve_exact(
+                config
+                    .detectors
+                    .entries()
+                    .iter()
+                    .map(|entry| entry.max_findings)
+                    .max()
+                    .unwrap_or(0),
+            )
+            .map_err(|_| InvalidConfig::CapacityTooLarge)?;
+        let image = ControlsSnapshot {
+            detectors: detector_slots(&config.detectors).ok_or(InvalidConfig::CapacityTooLarge)?,
+            next_finding: 0,
+            holds: holds.snapshot(),
+            last_runs: last_runs.clone(),
+            startup: StartupGate::default(),
+            fault: FaultGate::default(),
+        };
+        Ok(Self {
+            register: Arc::clone(&config.register),
+            principals: Arc::clone(&config.principals),
+            holds_control,
+            holds,
+            last_runs,
+            startup: StartupGate::default(),
+            fault: FaultGate::default(),
+            detectors: Arc::clone(&config.detectors),
+            slots,
+            outcomes,
+            next_finding: 0,
+            image,
+        })
+    }
+
+    fn copy_from(&mut self, source: &Self) {
+        self.holds.copy_from(&source.holds);
+        self.last_runs.copy_from_slice(&source.last_runs);
+        self.startup = source.startup;
+        self.fault = source.fault;
+        copy_slots(&mut self.slots, &source.slots);
+        self.next_finding = source.next_finding;
+    }
+}
+
+impl ControlsState {
+    /// A new partition and the one bundle of its emitters. Use this for the partition that places
+    /// holds; the [`State`] constructor makes copies for banks and has none.
+    ///
+    /// # Errors
+    /// See [`InvalidConfig`].
+    pub fn new(config: &Config) -> Result<(Self, Emitters), InvalidConfig> {
+        let state = Self::try_new(config)?;
+        let emitters = Emitters::of(&state.register);
+        Ok((state, emitters))
+    }
+
+    /// The holds in force: the startup and fault holds first, then ordinary ones in slot order.
+    pub fn holds(&self) -> impl Iterator<Item = &Hold> {
+        self.holds.iter()
+    }
+
+    /// The trading state at `scope`: the strictest hold of the node or of that scope itself.
+    #[must_use]
+    pub fn state_at(&self, scope: RiskScope) -> TradingState {
+        self.holds.state_at(scope)
+    }
+
+    /// The count of restrictive changes so far. It never goes down.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.holds.epoch()
+    }
+
+    /// Whether a hold covering `owner` was placed or made stricter after `epoch`, so a clearance
+    /// given at `epoch` is stale.
+    #[must_use]
+    pub fn restricted_since(&self, owner: &Owner, epoch: u64) -> bool {
+        self.holds.restricted_since(owner, epoch)
+    }
+
+    /// Asks for a hold on behalf of a control, a limit or a strategy. `request` must have been
+    /// built by `emitter`, and the emitter's control or rule must be in this register; only a
+    /// control or a limit may ask for a hold that its condition releases. A repeat of a hold's
+    /// key updates it and is counted; a source can only update its own holds, because the source
+    /// is part of the key.
+    ///
+    /// # Errors
+    /// [`PlaceError`]: a request of another emitter, a source not in the register, a reason that
+    /// is the kernel's, a release rule the source cannot have, no free ordinary slot, or a counter
+    /// that cannot advance. Nothing changes.
+    pub fn place(
+        &mut self,
+        emitter: &Emitter,
+        request: HoldRequest,
+        now: Timestamp,
+    ) -> Result<HoldChange, PlaceError> {
+        if request.key.source != emitter.source() {
+            return Err(PlaceError::ForeignRequest);
+        }
+        if matches!(request.key.reason, Reason::Startup | Reason::Fault(_)) {
+            return Err(PlaceError::KernelOnly);
+        }
+        let conditional = match emitter.source() {
+            Source::Control(control) => {
+                self.register.get(control).ok_or(PlaceError::UnknownSource)?;
+                true
+            }
+            Source::Limit(rule) => {
+                self.register.for_rule(rule).ok_or(PlaceError::UnknownSource)?;
+                true
+            }
+            Source::Strategy => false,
+            Source::Operator | Source::Kernel => return Err(PlaceError::UnknownSource),
+        };
+        if !conditional && request.release == ReleaseRule::Condition {
+            return Err(PlaceError::ReleaseRule);
+        }
+        self.holds.place(request, now)
+    }
+
+    /// An operator's hold at `scope`, released only by an operator. The principal needs the
+    /// halt-and-cancel role at that scope.
+    ///
+    /// # Errors
+    /// [`PlaceError::NotAuthorised`], or no free ordinary slot.
+    pub fn place_by_operator(
+        &mut self,
+        scope: RiskScope,
+        restriction: Restriction,
+        principal: PrincipalTag,
+        now: Timestamp,
+    ) -> Result<HoldChange, PlaceError> {
+        if !self.principals.allows(principal, Role::HaltCancel, scope) {
+            return Err(PlaceError::NotAuthorised);
+        }
+        let request = HoldRequest {
+            key: HoldKey {
+                source: Source::Operator,
+                scope,
+                reason: Reason::Operator,
+            },
+            restriction,
+            release: ReleaseRule::Operator,
+        };
+        self.holds.place(request, now)
+    }
+
+    /// A turn failed with `code`: place the node-wide fault halt in its reserved slot, or update
+    /// it, and require every fault prerequisite again before it can be released.
+    ///
+    /// # Errors
+    /// [`CountersExhausted`] when a hold id or the epoch cannot advance. Nothing changes.
+    pub fn apply_fault_hold(&mut self, code: u16, now: Timestamp) -> Result<HoldChange, CountersExhausted> {
+        let request = HoldRequest {
+            key: HoldKey {
+                source: Source::Kernel,
+                scope: RiskScope::Node,
+                reason: Reason::Fault(code),
+            },
+            restriction: Restriction::Halt,
+            release: ReleaseRule::Operator,
+        };
+        let change = self.holds.place_reserved(FAULT, request, now)?;
+        self.fault = FaultGate::default();
+        Ok(change)
+    }
+
+    /// The code of the fault hold, while it is in force.
+    #[must_use]
+    pub fn fault_hold(&self) -> Option<u16> {
+        match self.holds.reserved(FAULT)?.key.reason {
+            Reason::Fault(code) => Some(code),
+            Reason::Startup
+            | Reason::Operator
+            | Reason::Strategy
+            | Reason::Shutdown
+            | Reason::Finding(_)
+            | Reason::TimerLate => None,
+        }
+    }
+
+    /// Records whether a prerequisite of releasing the startup hold is met now.
+    pub fn record_startup(&mut self, prerequisite: StartupPrerequisite, met: bool) {
+        self.startup.set(prerequisite, met);
+    }
+
+    /// Records whether a prerequisite of releasing the fault hold is met now.
+    pub fn record_fault(&mut self, prerequisite: FaultPrerequisite, met: bool) {
+        self.fault.set(prerequisite, met);
+    }
+
+    /// The control whose run shows a hold's condition: the source control, or the control that
+    /// enforces the source rule.
+    fn responsible_control(&self, hold: &Hold) -> Option<ControlId> {
+        match hold.key.source {
+            Source::Control(control) => Some(control),
+            Source::Limit(rule) => self.register.for_rule(rule).map(|control| control.id),
+            Source::Operator | Source::Strategy | Source::Kernel => None,
+        }
+    }
+
+    /// Whether the responsible control ran and passed after the hold last asked for restriction.
+    fn condition_cleared(&self, hold: &Hold) -> bool {
+        self.responsible_control(hold)
+            .and_then(|control| self.last_run(control))
+            .is_some_and(|run| {
+                run.result == Some(RunResult::Pass) && run.at.is_some_and(|at| at > hold.updated_at)
+            })
+    }
+
+    /// The condition of the hold `id` cleared, asked for by the control or rule the hold belongs
+    /// to. Only a hold whose rule is `Condition` is released, and only when its control has since
+    /// run and passed: a cleared condition is evidence for that rule, not permission to release
+    /// an operator hold, and another source's emitter cannot ask.
+    pub fn release_condition(&mut self, emitter: &Emitter, id: HoldId, now: Timestamp) -> ReleaseDecision {
+        let result = match self.holds.find(id) {
+            None => Err(ReleaseError::UnknownHold),
+            Some(hold) if hold.key.source != emitter.source() => Err(ReleaseError::NotOwner),
+            Some(hold) if hold.release != ReleaseRule::Condition => Err(ReleaseError::WrongRule),
+            Some(hold) if !self.condition_cleared(hold) => Err(ReleaseError::ConditionNotCleared),
+            Some(_) => Ok(()),
+        };
+        self.finish_release(id, result, now)
+    }
+
+    /// An operator releases the hold `id`, whose rule is `Operator`. The principal needs the
+    /// release role at the hold's scope, and the startup and fault holds also need every one of
+    /// their prerequisites.
+    pub fn release_by_operator(
+        &mut self,
+        id: HoldId,
+        principal: PrincipalTag,
+        now: Timestamp,
+    ) -> ReleaseDecision {
+        let result = match self.holds.find(id) {
+            None => Err(ReleaseError::UnknownHold),
+            Some(hold) if hold.release != ReleaseRule::Operator => Err(ReleaseError::WrongRule),
+            Some(hold)
+                if !self
+                    .principals
+                    .allows(principal, Role::ReleaseHold, hold.key.scope) =>
+            {
+                Err(ReleaseError::NotAuthorised)
+            }
+            Some(hold) => match hold.key.reason {
+                Reason::Startup => self
+                    .startup
+                    .first_missing()
+                    .map_or(Ok(()), |missing| Err(ReleaseError::StartupNotReady(missing))),
+                Reason::Fault(_) => self
+                    .fault
+                    .first_missing()
+                    .map_or(Ok(()), |missing| Err(ReleaseError::FaultNotReady(missing))),
+                Reason::Operator
+                | Reason::Strategy
+                | Reason::Shutdown
+                | Reason::Finding(_)
+                | Reason::TimerLate => Ok(()),
+            },
+        };
+        self.finish_release(id, result, now)
+    }
+
+    fn finish_release(
+        &mut self,
+        id: HoldId,
+        allowed: Result<(), ReleaseError>,
+        now: Timestamp,
+    ) -> ReleaseDecision {
+        let (scope, cause) = self.holds.find(id).map_or((RiskScope::Node, None), |hold| {
+            (hold.key.scope, Some(hold.key.reason))
+        });
+        let result = allowed.and_then(|()| self.holds.remove(id).ok_or(ReleaseError::UnknownHold));
+        if matches!(result, Ok(change) if matches!(change.hold.key.reason, Reason::Fault(_))) {
+            self.fault = FaultGate::default();
+        }
+        let (kind, decision) = match result {
+            Ok(_) => (EvidenceKind::Release, DecisionCode::HoldReleased),
+            Err(error) => (EvidenceKind::Refusal, error.into()),
+        };
+        ReleaseDecision {
+            result,
+            evidence: Evidence {
+                kind,
+                control: self.holds_control.0,
+                version: self.holds_control.1,
+                phase: None,
+                scope,
+                cause,
+                decision,
+                permission_epoch: self.holds.epoch(),
+                rule_version: None,
+                reference_revision: None,
+                at: now,
+            },
+        }
+    }
+
+    /// The logical state, to be written durably and given back to [`Self::restore`] after a
+    /// restart. Holds, epochs, last runs and the release prerequisites are all in it. It is
+    /// refreshed in a buffer made at construction, so taking it never allocates.
+    pub fn snapshot(&mut self) -> &ControlsSnapshot {
+        self.holds.snapshot_into(&mut self.image.holds);
+        self.image.last_runs.clone_from(&self.last_runs);
+        self.image.startup = self.startup;
+        self.image.fault = self.fault;
+        copy_slots(&mut self.image.detectors, &self.slots);
+        self.image.next_finding = self.next_finding;
+        &self.image
+    }
+
+    /// Rebuilds a partition from a snapshot made under the same register and capacity, with a new
+    /// bundle of emitters: whoever restores takes the place of the code that held the old ones.
+    ///
+    /// # Errors
+    /// A snapshot of another size, or one no partition could have produced.
+    pub fn restore(
+        config: &Config,
+        snapshot: &ControlsSnapshot,
+    ) -> Result<(Self, Emitters), InvalidSnapshot> {
+        let mut state = Self::try_new(config).map_err(|_| InvalidSnapshot::Shape)?;
+        if snapshot.last_runs.len() != state.last_runs.len() {
+            return Err(InvalidSnapshot::Shape);
+        }
+        state.holds = Holds::restore(config.holds.get(), &snapshot.holds)?;
+        state.last_runs.copy_from_slice(&snapshot.last_runs);
+        state.startup = snapshot.startup;
+        state.fault = snapshot.fault;
+        let fits = snapshot.detectors.len() == state.slots.len()
+            && snapshot.detectors.iter().zip(&state.slots).all(|(saved, slot)| {
+                saved.state_schema_version == slot.state_schema_version
+                    && saved.state.len() == slot.state.len()
+            });
+        if !fits {
+            return Err(InvalidSnapshot::Shape);
+        }
+        copy_slots(&mut state.slots, &snapshot.detectors);
+        state.next_finding = snapshot.next_finding;
+        let emitters = Emitters::of(&state.register);
+        Ok((state, emitters))
+    }
+
+    /// Whether the holds in force allow `order`: a halt stops everything, reduce-only stops an
+    /// order not proved to reduce exposure. Controls does not recalculate risk's rules; it reads
+    /// the proof's flag. The decision is the holds control's, with its evidence.
+    #[must_use]
+    pub fn decide(&self, order: &PassedOrder, now: Timestamp) -> OrderDecision {
+        let proposal = order.proposal();
+        let owner = Owner {
+            account: proposal.account,
+            strategy: order.strategy(),
+            instrument: proposal.instrument,
+        };
+        let held = self.blocking_hold(&owner, order.reduces_exposure());
+        let epoch = self.holds.epoch();
+        let (kind, decision, scope, cause) = match held {
+            None => (
+                EvidenceKind::Pass,
+                DecisionCode::Permitted,
+                RiskScope::Instrument(proposal.instrument),
+                None,
+            ),
+            Some(hold) => (
+                EvidenceKind::Refusal,
+                match hold.restriction {
+                    Restriction::Halt => DecisionCode::Held,
+                    Restriction::ReduceOnly => DecisionCode::ReduceOnlyHeld,
+                },
+                hold.key.scope,
+                Some(hold.key.reason),
+            ),
+        };
+        OrderDecision {
+            result: held.map_or(Ok(Permit { epoch }), Err),
+            evidence: Evidence {
+                kind,
+                control: self.holds_control.0,
+                version: self.holds_control.1,
+                phase: Some(order.phase()),
+                scope,
+                cause,
+                decision,
+                permission_epoch: epoch,
+                rule_version: Some(order.rule_version()),
+                reference_revision: Some(order.reference_revision()),
+                at: now,
+            },
+        }
+    }
+
+    /// The strictest hold that stops an order of `owner`.
+    pub(crate) fn blocking_hold(&self, owner: &Owner, reduces_exposure: bool) -> Option<Hold> {
+        self.holds
+            .strictest(owner)
+            .copied()
+            .filter(|hold| match hold.restriction {
+                Restriction::Halt => true,
+                Restriction::ReduceOnly => !reduces_exposure,
+            })
+    }
+
+    /// Records the last run of the control `emitter` acts for: its own, or the control that
+    /// enforces its rule. Returns false for a strategy's emitter or one this register does not
+    /// know. No source can record another's pass.
+    pub fn record_run(&mut self, emitter: &Emitter, run: LastRun) -> bool {
+        let control = match emitter.source() {
+            Source::Control(control) => Some(control),
+            Source::Limit(rule) => self.register.for_rule(rule).map(|entry| entry.id),
+            Source::Operator | Source::Strategy | Source::Kernel => None,
+        };
+        match control
+            .and_then(|control| self.register.position(control))
+            .and_then(|at| self.last_runs.get_mut(at))
+        {
+            Some(slot) => {
+                *slot = run;
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[must_use]
+    pub fn last_run(&self, control: ControlId) -> Option<LastRun> {
+        self.register
+            .position(control)
+            .and_then(|at| self.last_runs.get(at))
+            .copied()
+    }
+}

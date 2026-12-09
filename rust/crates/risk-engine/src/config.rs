@@ -216,7 +216,10 @@ pub struct WindowSettings {
     pub entries: usize,
 }
 
-fn scope_of(
+/// The scope a settings entry names: `kind` with exactly the fields it needs. None when a field
+/// is missing, extra or not a valid id.
+#[must_use]
+pub fn scope_of(
     kind: ScopeKind,
     venue: &Option<String>,
     account: &Option<String>,

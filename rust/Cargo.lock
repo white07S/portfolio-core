@@ -261,9 +261,38 @@ name = "clock"
 version = "0.1.0"
 
 [[package]]
+name = "connector-client"
+version = "0.1.0"
+dependencies = [
+ "connector-client",
+ "connector-wire",
+ "contracts",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ids",
+ "journal",
+ "money",
+ "node",
+ "node-runtime",
+ "orders",
+ "reqwest",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "venue-access",
+]
+
+[[package]]
 name = "connector-wire"
 version = "0.1.0"
 dependencies = [
+ "contracts",
  "jiff",
  "rust_decimal",
  "serde",
@@ -286,6 +315,32 @@ dependencies = [
  "serde_json",
  "session",
  "thiserror",
+]
+
+[[package]]
+name = "controls-engine"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "cache",
+ "clock",
+ "contracts",
+ "data-engine",
+ "ids",
+ "instruments",
+ "market-data",
+ "money",
+ "orders",
+ "portfolio",
+ "portfolio-engine",
+ "risk-engine",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "strategy-engine",
+ "thiserror",
+ "timers",
 ]
 
 [[package]]
@@ -437,6 +492,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "timers",
 ]
 
 [[package]]
@@ -614,6 +670,33 @@ checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
  "parking",
  "pin-project-lite",
+]
+
+[[package]]
+name = "facts-nats"
+version = "0.1.0"
+dependencies = [
+ "async-nats",
+ "cache",
+ "clock",
+ "contracts",
+ "futures-util",
+ "ids",
+ "inbox",
+ "instruments",
+ "journal",
+ "money",
+ "node",
+ "node-runtime",
+ "orders",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1364,6 +1447,7 @@ dependencies = [
  "cache",
  "clock",
  "contracts",
+ "controls-engine",
  "data-engine",
  "ids",
  "instruments",
@@ -1372,6 +1456,8 @@ dependencies = [
  "money",
  "orders",
  "portfolio",
+ "portfolio-engine",
+ "risk-engine",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -1610,6 +1696,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "portfolio-engine"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "cache",
+ "clock",
+ "contracts",
+ "ids",
+ "instruments",
+ "money",
+ "orders",
+ "portfolio",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1687,6 +1793,7 @@ dependencies = [
  "node",
  "orders",
  "outbox",
+ "portfolio",
  "rust_decimal",
  "schemars",
  "serde",
@@ -2586,6 +2693,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "timers",
 ]
 
 [[package]]

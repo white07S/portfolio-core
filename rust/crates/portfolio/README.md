@@ -36,7 +36,7 @@ let execution = Execution {
 };
 let now = Timestamp::from_unix_millis(2_000);
 let place = PlaceOrder::new(CommandId::new("place-1")?, execution.client_order_id,
-    execution.side, execution.fill.quantity, None,
+    execution.scope, execution.instrument, execution.side, execution.fill.quantity, None,
     PhaseId { session: SessionId::new(1), occurrence: 1, phase: ExecutionPhase::Continuous },
     5_000);
 let mut order = Order::new(&place);
@@ -69,6 +69,11 @@ in the caller's unapplied event log and halt/reconcile. This library has no dura
 Persist accepted events atomically with the application's state, and replay them in their
 original acceptance order, with the same opening cash. Existing positions are adopted by
 replaying their fills, each with its order.
+
+A snapshot reader can instead call `Book::restore` with saved cash and, for each position, its
+`quantity`, `realized_profit` and `lots` (`RestoredPosition`; the cost basis follows from the
+lots). It checks the limits and that the lots add up, and a refusal changes nothing. It leaves
+the book with no fee or movement, so it is not for a book that has admitted any.
 
 Each instrument nets to one signed quantity. FIFO lots preserve execution prices, and a fill
 crossing zero closes old lots before opening the remainder at the new price. Negative prices

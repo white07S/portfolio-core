@@ -53,6 +53,8 @@ fn place() -> PlaceOrder {
     PlaceOrder::new(
         cid("cmd-p"),
         oid(),
+        Scope::new("example-venue", "ACC-0001").unwrap(),
+        InstrumentId::new("EXAMPLE").unwrap(),
         OrderSide::Buy,
         qty(10),
         Some(px(2501)),
@@ -600,6 +602,9 @@ fn invalid_quantities_and_prices_are_rejected_at_the_boundary() {
         Event::OrderPlace(contracts::OrderPlace {
             command_id: cid("cmd-p"),
             client_order_id: oid(),
+            venue: contracts::VenueId::new("example-venue").unwrap(),
+            account: contracts::AccountId::new("ACC-0001").unwrap(),
+            instrument: InstrumentId::new("EXAMPLE").unwrap(),
             side: OrderSide::Buy,
             quantity: quantity.into(),
             limit_price: limit_price.map(Into::into),
@@ -687,6 +692,9 @@ fn wire_amounts_are_exact_and_written_without_trailing_zeros() {
     let wire = Event::OrderPlace(contracts::OrderPlace {
         command_id: cid("cmd-p"),
         client_order_id: oid(),
+        venue: contracts::VenueId::new("example-venue").unwrap(),
+        account: contracts::AccountId::new("ACC-0001").unwrap(),
+        instrument: InstrumentId::new("EXAMPLE").unwrap(),
         side: OrderSide::Buy,
         quantity: "2.00000000000000".into(),
         limit_price: Some("25.00000000000000".into()),
@@ -857,5 +865,14 @@ fn a_fill_for_an_order_that_was_not_sent_is_refused_and_stays_new() {
         );
         assert_eq!(order.order, before);
         assert!(order.ledger.is_empty());
+    }
+}
+
+#[test]
+fn an_order_keeps_the_scope_and_instrument_of_its_place() {
+    let place = place();
+    for order in [Order::new(&place), Order::awaiting_approval(&place)] {
+        assert_eq!(order.scope(), place.scope);
+        assert_eq!(order.instrument(), place.instrument);
     }
 }

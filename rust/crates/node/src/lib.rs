@@ -1,6 +1,9 @@
 #![doc = include_str!("../README.md")]
 
+mod booking;
+mod books;
 mod code;
+mod controls;
 mod data;
 mod dispatch;
 mod durable;
@@ -16,8 +19,12 @@ pub mod wire;
 #[cfg(doctest)]
 mod compile_fail;
 
+pub use booking::{Books, booking_code};
+pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
+pub use controls::controls_timer_owner;
+pub use controls_engine::{DecisionCode, EvidenceKind};
 pub use data::{DataSnapshot, hold_code};
 pub use dispatch::{DispatchGuard, Eligibility};
 pub use durable::{
@@ -30,15 +37,18 @@ pub use emit::{
 };
 pub use market_data::SourceTag;
 pub use message::{
-    Approval, Chain, CommandResult, DataFact, Delivery, Engine, Fact, HoldChange, HoldRequest, Input,
-    LifecycleInput, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, MarketData, Message, Notice, OperatorCommand,
-    OperatorInput, OrderChange, Output, OutputEnvelope, PortfolioChange, PrincipalTag, Reason, ReceivedInput,
+    Approval, Chain, CommandResult, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange,
+    HoldRequest, Input, LifecycleInput, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, MarketData, Message, Notice,
+    OperatorCommand, OperatorInput, OrderChange, Output, OutputEnvelope, PrincipalTag, Reason, ReceivedInput,
     ReconciliationResult, ReconciliationRow, Restriction, Severity, TimerRequest, TradingState, VenueFact,
 };
-pub use schedule::{DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, strategy_timer};
+pub use portfolio_engine::PortfolioChange;
+pub use schedule::{
+    DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, data_timer, strategy_timer,
+};
 pub use state::{
-    ControlsState, ControlsViews, DataViews, ExecutionViews, Kernel, NodeState, Partitions, PortfolioViews,
-    RiskViews, StateConfig, StateError, StrategyViews, Views,
+    ControlsState, ControlsViews, DataViews, ExecutionViews, FillViews, Kernel, NodeState, Partitions,
+    PortfolioViews, RiskViews, StateConfig, StateError, StrategyViews, Views,
 };
 pub use strategy::{StrategySnapshot, refusal_code};
 pub use subscriptions::{SubscriptionError, Subscriptions, Tag};

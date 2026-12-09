@@ -31,11 +31,13 @@ pub enum Code {
     IntentExpired,
     /// A strategy raised a notice itself.
     StrategyNotice,
+    /// No byte of a command reached the venue's connector.
+    VenueUnreachable,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -54,6 +56,7 @@ impl Code {
         Self::InvalidTimer,
         Self::IntentExpired,
         Self::StrategyNotice,
+        Self::VenueUnreachable,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -78,6 +81,7 @@ impl Code {
             Self::InvalidTimer => "invalid_timer",
             Self::IntentExpired => "intent_expired",
             Self::StrategyNotice => "strategy_notice",
+            Self::VenueUnreachable => "venue_unreachable",
         }
     }
 }

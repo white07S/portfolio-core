@@ -114,6 +114,8 @@ impl Tracked {
         let order = PlaceOrder::new(
             CommandId::new("place-1").unwrap(),
             execution.client_order_id,
+            scope(),
+            InstrumentId::new("EXAMPLE").unwrap(),
             execution.side,
             execution.fill.quantity,
             None,
@@ -587,6 +589,8 @@ fn fee_operations_and_copies_do_not_allocate_after_construction() {
         PlaceOrder::new(
             CommandId::new("place-1").unwrap(),
             e.client_order_id,
+            scope(),
+            InstrumentId::new("EXAMPLE").unwrap(),
             e.side,
             e.fill.quantity,
             None,

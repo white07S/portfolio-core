@@ -159,6 +159,12 @@ impl Policies {
         self.version
     }
 
+    /// The number of every rule, in the order the rules apply, so a register can be checked
+    /// against the rules risk enforces.
+    pub fn rule_ids(&self) -> impl Iterator<Item = RuleId> + '_ {
+        self.rules.iter().map(|policy| policy.rule)
+    }
+
     pub(crate) fn covering<'a>(&'a self, owner: &'a Owner) -> impl Iterator<Item = &'a Policy> {
         self.rules.iter().filter(|policy| policy.covers(owner))
     }

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConnectorClientSettings",
+  "description": "The sections this crate reads. Unknown keys are refused.",
+  "type": "object",
+  "properties": {
+    "orders_client": {
+      "description": "The client of the connector's order interface.",
+      "$ref": "#/$defs/OrdersClientSettings"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "orders_client"
+  ],
+  "$defs": {
+    "AccessSetting": {
+      "description": "[`venue_access::Access`] as the manifest writes it.",
+      "type": "string",
+      "enum": [
+        "read_only",
+        "read_write"
+      ]
+    },
+    "Auth": {
+      "description": "The credential of a connector link.",
+      "type": "object",
+      "properties": {
+        "token_file": {
+          "description": "A file holding the bearer token the connector expects. It is read once, when the client\nconnects; surrounding whitespace is dropped.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "token_file"
+      ]
+    },
+    "OrdersClientSettings": {
+      "description": "The `orders_client` settings. Unknown keys are refused.",
+      "type": "object",
+      "properties": {
+        "access": {
+          "description": "The access the connector is expected to run with.",
+          "$ref": "#/$defs/AccessSetting"
+        },
+        "auth": {
+          "description": "How the client authenticates.",
+          "$ref": "#/$defs/Auth"
+        },
+        "endpoint": {
+          "description": "Where the connector's order interface is.",
+          "type": "string"
+        },
+        "send_timeout": {
+          "description": "Milliseconds bounding one place, modify or cancel call, and the access check at start.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "auth",
+        "send_timeout",
+        "access"
+      ]
+    }
+  }
+}

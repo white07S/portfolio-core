@@ -48,6 +48,8 @@ fn buy_at_ask(venue: &mut SimVenue, quantity: &str) -> Vec<Timed> {
     let place = Command::Place(PlaceOrder::new(
         CommandId::new("cmd-1").unwrap(),
         ClientOrderId::new("ord-1").unwrap(),
+        scope(),
+        InstrumentId::new("EXAMPLE").unwrap(),
         OrderSide::Buy,
         Quantity::from_decimal(d(quantity)).unwrap(),
         Some(Price::from_decimal(d("10.00")).unwrap()),

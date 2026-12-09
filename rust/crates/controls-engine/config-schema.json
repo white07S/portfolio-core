@@ -1,0 +1,415 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "The `controls` section of a node's manifest, as far as this engine reads it. Unknown keys are\nrefused. Approvals are settings of the slice that adds them.",
+  "type": "object",
+  "properties": {
+    "capacity": {
+      "$ref": "#/$defs/CapacitySettings"
+    },
+    "detectors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DetectorSettings"
+      }
+    },
+    "principals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PrincipalSettings"
+      }
+    },
+    "register": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ControlSettings"
+      }
+    },
+    "timer_lateness": {
+      "description": "Nanoseconds a detector's timer may fire late before the node is halted.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "register",
+    "principals",
+    "capacity",
+    "timer_lateness"
+  ],
+  "$defs": {
+    "CapacitySettings": {
+      "type": "object",
+      "properties": {
+        "holds": {
+          "description": "The most ordinary holds in force at once; positive.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "holds"
+      ]
+    },
+    "ControlSettings": {
+      "type": "object",
+      "properties": {
+        "enforcer": {
+          "$ref": "#/$defs/EnforcerSetting"
+        },
+        "evidence_schema": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "evidence_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/ControlTypeSetting"
+        },
+        "last_test": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastTestSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mandatory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MandatorySetting"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "owner": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "period": {
+          "description": "Nanoseconds; for a timer trigger only.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "risk": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "risk_rule": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "trigger": {
+          "$ref": "#/$defs/TriggerSetting"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "risk",
+        "kind",
+        "owner",
+        "enforcer",
+        "trigger",
+        "evidence_schema",
+        "evidence_version",
+        "version",
+        "required"
+      ]
+    },
+    "ControlTypeSetting": {
+      "type": "string",
+      "enum": [
+        "preventative",
+        "detective"
+      ]
+    },
+    "DetectorCapacitySettings": {
+      "type": "object",
+      "properties": {
+        "max_findings": {
+          "description": "The most outcomes of one evaluation; positive.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "state_bytes": {
+          "description": "Bytes of state kept for the detector.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state_bytes",
+        "max_findings"
+      ]
+    },
+    "DetectorSettings": {
+      "description": "A detector. `id` is that of its register entry.",
+      "type": "object",
+      "properties": {
+        "capacity": {
+          "$ref": "#/$defs/DetectorCapacitySettings"
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "implementation": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "release": {
+          "$ref": "#/$defs/ReleaseSetting"
+        },
+        "restriction": {
+          "$ref": "#/$defs/RestrictionSetting"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScopeSettings"
+          }
+        },
+        "state_schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "subscriptions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FactSetting"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "implementation",
+        "scopes",
+        "state_schema_version",
+        "restriction",
+        "release",
+        "capacity"
+      ]
+    },
+    "EnforcerSetting": {
+      "type": "string",
+      "enum": [
+        "data",
+        "risk",
+        "controls",
+        "execution",
+        "portfolio"
+      ]
+    },
+    "FactSetting": {
+      "type": "string",
+      "enum": [
+        "data",
+        "quality",
+        "accounting",
+        "order",
+        "control"
+      ]
+    },
+    "LastTestSettings": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Unix nanoseconds.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "test": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "version": {
+          "description": "The control version that was tested.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "test",
+        "version",
+        "passed",
+        "at"
+      ]
+    },
+    "MandatorySetting": {
+      "type": "string",
+      "enum": [
+        "startup_reconciliation",
+        "session",
+        "reference_data",
+        "holds",
+        "approval",
+        "command_deadline"
+      ]
+    },
+    "PrincipalSettings": {
+      "type": "object",
+      "properties": {
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RoleSetting"
+          }
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScopeSettings"
+          }
+        },
+        "tag": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tag",
+        "roles",
+        "scopes"
+      ]
+    },
+    "ReleaseSetting": {
+      "type": "string",
+      "enum": [
+        "condition",
+        "operator"
+      ]
+    },
+    "RestrictionSetting": {
+      "type": "string",
+      "enum": [
+        "reduce_only",
+        "halt"
+      ]
+    },
+    "RoleSetting": {
+      "type": "string",
+      "enum": [
+        "approve_order",
+        "activate",
+        "release_hold",
+        "halt_cancel",
+        "attest_accounting"
+      ]
+    },
+    "ScopeKind": {
+      "type": "string",
+      "enum": [
+        "node",
+        "account",
+        "strategy",
+        "instrument"
+      ]
+    },
+    "ScopeSettings": {
+      "description": "A scope: `account` needs `venue` and `account`, `strategy` needs `strategy`, `instrument`\nneeds `instrument`, `node` needs none; any other field is refused.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instrument": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/ScopeKind"
+        },
+        "strategy": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "venue": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope"
+      ]
+    },
+    "TriggerSetting": {
+      "type": "string",
+      "enum": [
+        "both_barriers",
+        "per_order",
+        "on_fact",
+        "timer"
+      ]
+    }
+  }
+}

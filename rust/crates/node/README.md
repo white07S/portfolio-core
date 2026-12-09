@@ -3,8 +3,8 @@
 The composition layer of a trading node: its closed message sets, fixed-size turn errors, the
 state built from the engines' partitions, the emitters the engines write to and the turn that
 runs them, with the fault path of a failed turn, and the timers: which turn comes next and what
-happens at the end of a calendar's coverage. It does no I/O. Direct fill booking from execution to
-portfolio is not built yet, and [`node-runtime`](../node-runtime/README.md) stores the turns; see
+happens at the end of a calendar's coverage. It does no I/O;
+[`node-runtime`](../node-runtime/README.md) stores the turns. See
 [the design](../../../docs/architecture.md#node).
 
 ## What you supply
@@ -141,6 +141,17 @@ discards the turn.
   `Fact::Command`. A command for which `Chain::is_cancel` is true is not judged.
 - Outputs are facts, notices and hold requests in delivery order, then the released commands.
 
+## Controls
+
+`controls_engine::ControlsState` can be controls' partition: it holds the fault hold, and a
+`ControlsEmitter` is the output of its detectors, which publishes each finding as `Fact::Finding`,
+each hold change as `Fact::Hold` and the evidence of that change as `Fact::Evidence`. A
+composition can publish evidence of its own with `ControlsEmitter::evidence`. Size `outputs` and
+`messages` for three facts per finding. Call `ControlsState::arm_detectors` and `observe` from
+`controls`, and `fire_detector` when `controls_timer_owner` names the timer's detector. A finding
+made on a delivery after a command was staged has the command judged again. Subscribe controls
+only to what your detectors read.
+
 ## Timers and calendars
 
 `Node::select(now, external_queued)` says what the next turn consumes: `Selection::Timer` (admit
@@ -257,6 +268,37 @@ its record, the committed views, the send time and the runner's stop latch. It a
 publishes `DataFact::Admitted`, `DataFact::Refused` (never given to a strategy) or
 `DataFact::Accepted` for a selected revision, and asks for holds with `hold_code`. Use
 `data_engine::DataState` as the data partition; it is `Persist`.
+
+A later generation of a stream starts with `MarketData::Recovery`, passed to `data_engine::recover`;
+it publishes `DataFact::Recovered`. Time moves quality without a record: the data emitter's
+`Output::timer` arms or cancels the engine's one timer, `data_timer(0)`, only when its deadline
+changes. Call `data_engine::check` with `ReceivedInput::now` for every `Input::Timer` the data
+engine receives (subscribe it to `Tag::TimerInput`), and once at start, for
+`LifecycleInput::Start` (subscribe it to `Tag::LifecycleInput`): until then a stream that never
+delivers arms no timer. It publishes
+`DataFact::Quality` for closure, expiry, a missed bar or an uncovered time, and asks for holds
+with `Code::StaleData`, `Code::CalendarUnavailable` or `Code::IngressGap`. The snapshot keeps
+each stream's last verdict and the armed deadline.
+
+## Booking fills
+
+For every `Input::Venue(VenueFact::Execution(..))` the node calls `Engines::fill`, whatever is
+subscribed, before any subscriber hears of the input. Execution gets its own write handle and
+`node::Books`: admit the execution to your `orders::ExecutionLedger` and, if it is new, call
+`Books::apply` with the order. That is `orders::NewExecution::apply` over
+[`portfolio-engine`](../portfolio-engine/README.md)'s `PortfolioState`, which must be your
+portfolio partition: ledger, order and book change together or not at all. When `fill` returns,
+the node publishes what was booked as `Fact::Portfolio`, with the position, cash, realized profit
+and revision read from the book.
+
+Subscribers of the input, and of the facts that follow it, therefore read the booked state. A
+refusal changes and publishes nothing; return it as a `TurnError` (`booking_code` gives the code)
+to take the fault path, which also undoes everything the turn had changed. `Books` is made only
+by the node and `apply` consumes it, so no other call can write the books and a call books at
+most one execution. Do not book from `Engines::execution`.
+
+`PortfolioState` is `Persist` (`PortfolioSnapshot`): a snapshot keeps each book's cash,
+positions, lots and revision.
 
 ## Strategies
 

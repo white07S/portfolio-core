@@ -48,21 +48,8 @@ impl State for Fills {
             accounting_identities: 4,
             waiting_fees: 2,
         };
-        let place = PlaceOrder::new(
-            CommandId::new("command-1").unwrap(),
-            ClientOrderId::new("order-1").unwrap(),
-            OrderSide::Buy,
-            spec().quantity(Decimal::from(config.lots.max(10))).unwrap(),
-            None,
-            PhaseId {
-                session: SessionId::new(1),
-                occurrence: 1,
-                phase: ExecutionPhase::Continuous,
-            },
-            1_000,
-        );
         Ok(Self {
-            order: Order::new(&place),
+            order: order("FIRST", config.lots.max(10)),
             ledger: ExecutionLedger::new(config.ledger, Duration::from_secs(60)).unwrap(),
             book: Book::new(venue_scope(), limits, Vec::new())?,
         })
@@ -191,8 +178,29 @@ pub fn error(code: Code, execution: &Execution) -> TurnError {
     }
 }
 
+/// A buy order for `quantity` of `instrument`, under the one client order id.
+pub fn order(instrument: &str, quantity: usize) -> Order {
+    Order::new(&PlaceOrder::new(
+        CommandId::new("command-1").unwrap(),
+        ClientOrderId::new("order-1").unwrap(),
+        venue_scope(),
+        InstrumentId::new(instrument).unwrap(),
+        OrderSide::Buy,
+        spec().quantity(Decimal::from(quantity)).unwrap(),
+        None,
+        PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::Continuous,
+        },
+        1_000,
+    ))
+}
+
 #[derive(Default)]
 pub struct Booker {
+    /// Book against this order and not the state's, which takes fills of its instrument only.
+    pub order: Option<Order>,
     /// Fail after the fill is booked.
     pub fail_after_booking: bool,
     /// Also cancel after booking.
@@ -233,13 +241,14 @@ impl Engines<Test> for Booker {
         let Admission::New(new) = admitted else {
             return Ok(());
         };
-        new.apply(order, book).map_err(|refused| {
-            let code = match refused {
-                FillRefused::Book(ApplyError::CapacityReached(_)) => Code::CapacityReached,
-                FillRefused::Order(_) | FillRefused::Book(_) => Code::InvariantViolation,
-            };
-            error(code, execution)
-        })?;
+        new.apply(self.order.as_mut().unwrap_or(order), book)
+            .map_err(|refused| {
+                let code = match refused {
+                    FillRefused::Book(ApplyError::CapacityReached(_)) => Code::CapacityReached,
+                    FillRefused::Order(_) | FillRefused::Book(_) => Code::InvariantViolation,
+                };
+                error(code, execution)
+            })?;
         out.command(false).unwrap();
         if self.cancel {
             out.command(true).unwrap();

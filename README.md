@@ -31,10 +31,16 @@ The node is being built. What you can use today are its first building blocks:
   processes on one machine;
 - `ids`: fixed-size identifiers, one type per kind, that never allocate;
 - `data-engine`: market-data admission: validators in a fixed order, a bounded cache of the latest
-  observations and eligible reference prices ([API and rules](rust/crates/data-engine/README.md));
+  observations, calendar-aware freshness, recovery and eligible reference prices ([API and rules](rust/crates/data-engine/README.md));
 - `strategy-engine`: restricted strategy callbacks: a bounded state per registered strategy, owned
   timers and a coded emitter that refuses what a strategy may not ask for
   ([API and rules](rust/crates/strategy-engine/README.md));
+- `controls-engine`: the control register (validated at start, with test evidence), scoped holds
+  with their release rules and prerequisites, read-only finding-only detectors, the mandatory
+  checks at both barriers and the evidence of each decision;
+- `portfolio-engine`: one bounded book per venue account in the node's state, booked through the
+  one fill path, with the accounting fact of each booked fill
+  ([API and rules](rust/crates/portfolio-engine/README.md));
 - `market-data`: fixed-size bar, quote and trade events with a common typed header
   ([API and examples](rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
@@ -51,6 +57,8 @@ The node is being built. What you can use today are its first building blocks:
   holds, and the projector that fills them from the journal ([tables and roles](rust/crates/projections-postgres/README.md));
 - `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
   delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));
+- `facts-nats`: a connector's facts from NATS JetStream into the node's inbox bridge, each bound
+  to its publisher, with what cannot be applied parked ([rules and setup](rust/crates/facts-nats/README.md));
 - `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
   sequencing and poison parking hooks ([API and examples](rust/crates/inbox/README.md));
 - `outbox`: events written with your state and relayed to a broker afterwards
@@ -59,8 +67,12 @@ The node is being built. What you can use today are its first building blocks:
 - `venue-contract`: the contract suite a venue adapter runs in its own tests: a `VenueHarness` to
   implement, a declared `Behaviour`, and checks for ids, fills, limit prices, cancel and refusal
   ([API and example](rust/crates/venue-contract/README.md));
-- `connector-wire`: the message types of a broker connector's two HTTP interfaces (read-only
-  execution and market data), with exact decimals, `deny_unknown_fields` and a version path;
+- `connector-wire`: the message types of a broker connector's HTTP interfaces (orders,
+  read-only execution and market data), with exact decimals, `deny_unknown_fields` and a version
+  path;
+- `connector-client`: the orders port over HTTP to a broker connector, with the result mapping
+  that decides what is unknown, and a fake connector for tests
+  ([contract](rust/crates/connector-client/README.md));
 - `ibkr-mapping`: pure mapping from Interactive Brokers records to the connector wire types:
   decimals, request pacing, trading hours and history windows, with made-up fixtures; no I/O;
 - `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
@@ -155,7 +167,7 @@ job against service containers. To run them locally, with Docker and [`just`](ht
 just database-tests
 ```
 
-It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox
+It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox -p projections-postgres
 --locked -- --ignored --test-threads=1` against them and stops them.
 
 ## How it works
@@ -325,7 +337,8 @@ increments and tier edges must fit the price/quantity range with at most nine de
 (trailing zeros do not count).
 
 **data-engine** takes `DataConfig`: the `data` settings below, read with serde (unknown keys are
-refused), and the instrument definitions of each revision
+refused), the instrument definitions of each revision and the resolved `timers::Calendar` whose
+sessions, listings and expected bars judge each stream's age
 ([rules](rust/crates/data-engine/README.md)). A script compares this table with the settings'
 schema in CI.
 
@@ -333,13 +346,31 @@ schema in CI.
 refused); `Settings::config` builds the partition's capacities and `Settings::policies` the rules; both reject what cannot work. A
 script compares this table with the settings' schema in CI.
 
+**connector-client** takes the `orders_client` settings below as `ConnectorClientSettings` (read
+with serde, unknown keys are refused); `OrdersClient::connect` takes its `orders_client` section
+and refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
+compares this table with the settings' schema in CI.
+
+**controls-engine** takes the `controls` settings below (register, principals, hold capacity and
+detectors),
+read with serde (unknown keys are refused); `Settings::config` validates the register and the
+principals and takes the risk rules the register must cover and your detector implementations, and a register that lacks a mandatory control, or has a required control without a
+passing test of its configured version, is refused. A script compares this table with the settings'
+schema in CI. Approvals are settings of the slice that adds them.
+
 **projections-postgres** takes `enabled`, `batch` and `statement_timeout_ms` (the `projections-postgres.*` rows below) as `Settings`
 (read with serde, unknown keys are refused) ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
 the settings' schema in CI.
 
+**facts-nats** takes the `facts.*` settings below, read with serde as `FactsSettings` (unknown keys
+are refused) ([details](rust/crates/facts-nats/README.md)).
+
 **strategy-engine** takes the `strategy` settings below, read with serde (unknown keys are
 refused) ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
 implementations; the settings only register them.
+
+**portfolio-engine** takes the `portfolio` settings below, read with serde (unknown keys are
+refused) ([rules](rust/crates/portfolio-engine/README.md)).
 
 ### Configuration reference
 
@@ -359,6 +390,10 @@ implementations; the settings only register them.
 | `data.streams[].generation` | integer | initial stream generation | required | `1` |
 | `data.streams[].baseline_sequence` | integer | sequence number already seen; the next record is one above | required | `0` |
 | `data.streams[].max_clock_skew` | integer | nanoseconds an event time may be ahead of its receive time, flagged | `0` | `1000000` |
+| `data.streams[].venue` | string | venue whose session calendar governs a quote or trade stream, with the instrument's listing; refused for bars; required for quotes and trades | none | `XNAS` |
+| `data.streams[].max_age` | integer | nanoseconds: a quote or trade this old or older in an open session is stale (positive); refused for bars; required for quotes and trades | none | `1000000000` |
+| `data.streams[].bar_schedule` | integer | id of the calendar's expected-bar schedule of a bar stream; refused for quotes and trades; required for bars | none | `1` |
+| `data.streams[].bar_grace` | integer | nanoseconds after an expected bar's close by which it must have arrived; bars only | `0` | `2000000000` |
 | `data.streams[].bounds` | object | inclusive limits of an acceptable record | required | see below |
 | `data.streams[].bounds.min_price` | string | lowest price, exact decimal | required | `1` |
 | `data.streams[].bounds.max_price` | string | highest price, exact decimal | required | `1000` |
@@ -433,10 +468,89 @@ implementations; the settings only register them.
 | `risk.policies[].max_exposure.notional[].currency` | string | currency code | required | `USD` |
 | `risk.policies[].max_exposure.notional[].scale` | integer | decimal places the currency settles in | required | `2` |
 | `risk.policies[].max_exposure.notional[].amount` | string | decimal number, zero or above: gross value cap | required | `"50000"` |
+| `controls.capacity` | object | limits checked at startup | required | see below |
+| `controls.timer_lateness` | integer | nanoseconds a detector's timer may fire late; later than that halts the node until an operator releases it | required | `1000000000` |
+| `controls.detectors` | array | read-only detectors (none when absent), each with a detective register entry that `controls` enforces; the entry holds its version, test evidence and, for a `timer` trigger, its period | none | see below |
+| `controls.detectors[].id` | integer | the id of its register entry | required | `20` |
+| `controls.detectors[].implementation` | string | the name of the implementation your application registers, in the register entry's version | required | `my-detector` |
+| `controls.detectors[].scopes` | array | what it sees and may restrict; `node` covers everything; not empty | required | `[{"scope": "node"}]` |
+| `controls.detectors[].scopes[].scope` | one of `node`, `account`, `strategy`, `instrument` | as for a principal's scope | required | `node` |
+| `controls.detectors[].scopes[].venue` | string | venue id; for `account` | none | `V1` |
+| `controls.detectors[].scopes[].account` | string | account id; for `account` | none | `A1` |
+| `controls.detectors[].scopes[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
+| `controls.detectors[].scopes[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `controls.detectors[].subscriptions` | array | any of `data`, `quality`, `accounting`, `order`, `control`; needed unless the register entry runs on a timer | none | `["quality"]` |
+| `controls.detectors[].parameters` | object | immutable named strings the implementation reads | `{}` | `{"limit": "5"}` |
+| `controls.detectors[].state_schema_version` | integer | version of the layout of its state; a snapshot of another is refused | required | `1` |
+| `controls.detectors[].restriction` | one of `reduce_only`, `halt` | the strictest hold its findings may ask for | required | `halt` |
+| `controls.detectors[].release` | one of `condition`, `operator` | how its holds are released | required | `operator` |
+| `controls.detectors[].capacity` | object | preallocated storage | required | see below |
+| `controls.detectors[].capacity.state_bytes` | integer | bytes of state kept for it | required | `64` |
+| `controls.detectors[].capacity.max_findings` | integer | most outcomes of one evaluation; more fails the turn (positive) | required | `4` |
+| `controls.capacity.holds` | integer | most ordinary holds in force at once; a full table refuses a new hold and the turn faults. The startup hold and the kernel's fault hold have slots of their own (positive) | required | `64` |
+| `controls.register` | array | every control and risk rule, one entry each; it must hold each mandatory control once | required | see below |
+| `controls.register[].id` | integer | the control's number, unique | required | `1` |
+| `controls.register[].risk` | integer | the application's number of the risk it covers | required | `1` |
+| `controls.register[].kind` | one of `preventative`, `detective` | whether it stops an action or finds a condition | required | `preventative` |
+| `controls.register[].owner` | integer | tag of the accountable owner; zero is no owner and is refused | required | `7` |
+| `controls.register[].enforcer` | one of `data`, `risk`, `controls`, `execution`, `portfolio` | the engine that enforces it; a mandatory control is enforced by `controls` | required | `controls` |
+| `controls.register[].mandatory` | one of `startup_reconciliation`, `session`, `reference_data`, `holds`, `approval`, `command_deadline` | marks one of the six mandatory preventative controls | none | `holds` |
+| `controls.register[].risk_rule` | integer | for a pre-trade rule that risk enforces: its rule number, so the register covers it; once per rule, `risk` enforcer only | none | `1` |
+| `controls.register[].trigger` | one of `both_barriers`, `per_order`, `on_fact`, `timer` | when it runs | required | `both_barriers` |
+| `controls.register[].period` | integer | nanoseconds between runs; for `timer` only, and required there (positive) | none | `60000000000` |
+| `controls.register[].evidence_schema` | integer | number of the schema of the evidence it leaves (positive) | required | `1` |
+| `controls.register[].evidence_version` | integer | version of that schema (positive) | required | `1` |
+| `controls.register[].version` | integer | the implementation version that is configured | required | `3` |
+| `controls.register[].required` | boolean | whether activation needs a passing test of `version`; mandatory controls always do | required | `true` |
+| `controls.register[].last_test` | object | the last test of one version of the control; absent is not tested | none | see below |
+| `controls.register[].last_test.test` | integer | the test's identity | required | `9` |
+| `controls.register[].last_test.version` | integer | the control version it tested; a pass for another version is not evidence | required | `3` |
+| `controls.register[].last_test.passed` | boolean | the result | required | `true` |
+| `controls.register[].last_test.at` | integer | when it ran, Unix nanoseconds | required | `1700000000000000000` |
+| `controls.principals` | array | authenticated principals and their rights; there is no unauthenticated fallback, and one must be able to release a hold at node scope | required | see below |
+| `controls.principals[].tag` | integer | the principal's tag, unique | required | `1` |
+| `controls.principals[].roles` | array | any of `approve_order`, `activate`, `release_hold`, `halt_cancel`, `attest_accounting`; not empty | required | `["release_hold"]` |
+| `controls.principals[].scopes` | array | where the roles apply; `node` covers every scope, any other only itself; not empty | required | `[{"scope": "node"}]` |
+| `controls.principals[].scopes[].scope` | one of `node`, `account`, `strategy`, `instrument` | what the scope covers; it needs the fields named for it, and no others | required | `node` |
+| `controls.principals[].scopes[].venue` | string | venue id; for `account` | none | `V1` |
+| `controls.principals[].scopes[].account` | string | account id; for `account` | none | `A1` |
+| `controls.principals[].scopes[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
+| `controls.principals[].scopes[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `portfolio.books` | array | one book per venue and account; not empty | required | see below |
+| `portfolio.books[].venue` | string | venue id | required | `XNAS` |
+| `portfolio.books[].account` | string | account id | required | `main` |
+| `portfolio.books[].opening_cash` | array | the cash the book opens with, one entry per currency; an empty list is zero cash | required | `[{"currency": "USD", "scale": 2, "amount": "10000"}]` |
+| `portfolio.books[].opening_cash[].currency` | string | currency code | required | `USD` |
+| `portfolio.books[].opening_cash[].scale` | integer | decimal places the currency settles in | required | `2` |
+| `portfolio.books[].opening_cash[].amount` | string | decimal number; may be negative | required | `"10000"` |
+| `portfolio.books[].limits` | object | what the book may hold, reserved at startup | required | see below |
+| `portfolio.books[].limits.positions` | integer | most instruments with a position, flat ones included (positive) | required | `100` |
+| `portfolio.books[].limits.lots_per_position` | integer | most open FIFO lots in one position (positive) | required | `64` |
+| `portfolio.books[].limits.currencies` | integer | most cash currencies, opening ones included (positive) | required | `4` |
+| `portfolio.accounting_capacity` | integer | most fees and cash movements each book remembers; none is evicted (positive) | required | `10000` |
+| `portfolio.waiting_fee_capacity` | integer | most fees each book holds waiting for their execution (positive, at most `accounting_capacity`) | required | `100` |
+| `orders_client` | object | the client of the connector's order interface | required | see below |
+| `orders_client.endpoint` | string | the connector's order interface; `https`, or `http` to a loopback address | required | `http://127.0.0.1:9000` |
+| `orders_client.auth` | object | how the client authenticates | required | `{"token_file": "/srv/example/connector.token"}` |
+| `orders_client.auth.token_file` | string | file holding the bearer token, not readable by group or others; read once at start | required | `/srv/example/connector.token` |
+| `orders_client.send_timeout` | integer | milliseconds bounding one place, modify or cancel call, and the access check at start; above zero | required | `5000` |
+| `orders_client.access` | one of `read_only`, `read_write` | access the connector is expected to report; a mismatch stops startup | required | `read_write` |
 | `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
 | `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
 | `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
 | `notify.token_file` | string | path of a file holding the bearer token the receiver expects, read once at start | none | `/run/secrets/notify-token` |
+| `facts.urls` | array | message broker addresses, `tls://`; `nats://` only to loopback, and no credentials in an address | required | `["nats://127.0.0.1:4222"]` |
+| `facts.stream` | string | JetStream stream the publishers write to; it must exist | required | `FACTS` |
+| `facts.consumer` | string | durable consumer name; created or updated on connect | required | `node` |
+| `facts.publishers` | array | the publishers; no two share a name or overlap in subjects | required | `[{"name": "connector", "subject": "facts.connector", "source_tag": 1}]` |
+| `facts.publishers[].name` | string | the `source` of its envelopes | required | `connector` |
+| `facts.publishers[].subject` | string | subject it publishes on, itself or below; the broker must permit it to this publisher alone | required | `facts.connector` |
+| `facts.publishers[].source_tag` | integer | the node's tag for it | required | `1` |
+| `facts.unknown_source_tag` | integer | tag under which a delivery on another subject is parked; no publisher may have it | `0` | `0` |
+| `facts.max_deliveries` | integer | failed attempts before a delivery is parked (positive) | `5` | `5` |
+| `facts.ack_wait` | integer | milliseconds before an unacknowledged delivery returns (positive) | required | `30000` |
+| `facts.user` | string | broker user name; without it the secret is used as a token | none | `node` |
+| `facts.secret_file` | string | file holding the password or token, readable by its owner only | none | `/run/secrets/facts` |
 
 An example of the whole `data` section:
 
@@ -446,6 +560,7 @@ An example of the whole `data` section:
   "streams": [
     {"source": 1, "instrument": "ACME", "revision": 1, "kind": "quote",
      "continuity": "native", "generation": 1, "baseline_sequence": 0,
+     "venue": "XNAS", "max_age": 1000000000,
      "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}}
   ],
   "references": [{"instrument": "ACME", "source": 1, "field": "midpoint"}]
@@ -462,6 +577,20 @@ An example of the `strategy` section:
      "parameters": {"depth": "5"},
      "capacity": {"state_bytes": 64, "pending": 8, "timers": 2, "emissions": 8}}
   ]
+}
+```
+
+An example of the whole `portfolio` section:
+
+```json
+{
+  "books": [
+    {"venue": "XNAS", "account": "main",
+     "opening_cash": [{"currency": "USD", "scale": 2, "amount": "10000"}],
+     "limits": {"positions": 100, "lots_per_position": 64, "currencies": 4}}
+  ],
+  "accounting_capacity": 10000,
+  "waiting_fee_capacity": 100
 }
 ```
 
@@ -488,12 +617,48 @@ An example of the whole `risk` section:
 }
 ```
 
+An example of the `controls` section (the register is shortened here; a real one
+lists all six mandatory controls):
+
+```json
+{
+  "capacity": {"holds": 64},
+  "timer_lateness": 1000000000,
+  "detectors": [
+    {"id": 20, "implementation": "my-detector", "scopes": [{"scope": "node"}],
+     "subscriptions": ["quality"], "state_schema_version": 1, "restriction": "halt",
+     "release": "operator", "capacity": {"state_bytes": 64, "max_findings": 4}}
+  ],
+  "register": [
+    {"id": 1, "risk": 1, "kind": "preventative", "owner": 7, "enforcer": "controls",
+     "mandatory": "holds", "trigger": "both_barriers", "evidence_schema": 1,
+     "evidence_version": 1, "version": 3, "required": true,
+     "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}},
+    {"id": 10, "risk": 2, "kind": "preventative", "owner": 7, "enforcer": "risk",
+     "risk_rule": 1, "trigger": "per_order", "evidence_schema": 2, "evidence_version": 1,
+     "version": 1, "required": false},
+    {"id": 20, "risk": 3, "kind": "detective", "owner": 7, "enforcer": "controls",
+     "trigger": "on_fact", "evidence_schema": 3, "evidence_version": 1, "version": 1,
+     "required": false}
+  ],
+  "principals": [{"tag": 1, "roles": ["release_hold"], "scopes": [{"scope": "node"}]}]
+}
+```
+
 ## Deployment
 
 These are libraries: there is nothing to deploy. A program depends on them at a pinned release,
 by release tag or by `rev` as in the quick start, and commits its `Cargo.lock`. The minimum supported
 Rust version is 1.97 (edition 2024); `rust/rust-toolchain.toml` pins the toolchain this
 repository is built and tested with. `session-uds` needs a Unix platform and Tokio.
+
+## Contributing
+
+How to build, test and propose a change is in [`CONTRIBUTING.md`](CONTRIBUTING.md). CI also
+fails, on pull requests and on `main`, when git tracks build output (anything inside a folder
+named `target*` or `node_modules`, or an `*.o`, `*.rlib` or `*.rmeta` file) or a file larger
+than 5 MB. It names the paths; run `just tracked-files` to run the check and its tests
+locally.
 
 ## Stability
 

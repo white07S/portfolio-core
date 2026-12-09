@@ -286,7 +286,7 @@ an arbitrary payload escape hatch. Their initial variants are:
 | Input: operator | halt, cancel, reconciliation request and hold-release request, each with a command id and authenticated principal tag |
 | Input: approval | decision, request id, scope, principal tag and expiry; authentication happens at the port, validity against current state in controls |
 | Input: lifecycle/fault | `Start`, `Stop`, `IngressGap` and delivery check/failure, emitted by the runner's restricted ingress handle |
-| Output: order command | place, modify or cancel, with stable command and client order ids and a deadline |
+| Output: order command | place, modify or cancel, with stable command and client order ids and a deadline; a place also carries its scope (venue and account) and instrument, and a modify or cancel is tied to its order by client order id |
 | Output: fact to publish | data accepted/rejected, order/portfolio change, timer scheduled/cancelled, trading-state/hold change, command disposition and reconciliation result |
 | Output: notice | severity, stable code, scope and correlation ids |
 | Output: request for a hold | source, scope, reason code and requested restriction; only controls turns it into a hold-change fact |
@@ -1218,6 +1218,14 @@ semantics. A pending modification's approval metadata does not replace the live 
 working status. A cancel of a waiting place closes it locally; a cancel of a working order
 keeps it working until the venue confirms. Document public enum additions as API changes.
 
+An order is for one instrument on one venue account. A place command carries both, the scope
+(venue and account) and the instrument; the order records them from its place and no event
+changes them. The staged place command takes them from the order that passed risk. A modify or
+cancel names neither and is tied to its order by client order id. A venue adapter takes the
+account and the instrument from the place, never from its configuration alone: configuration
+may say which ones it serves, and it refuses a place for any other. A fill reaches an order only
+if its scope and instrument are the order's; otherwise it is refused and nothing changes.
+
 Deterministic client order and command ids are fixed before staging, included in the turn and
 never regenerated for a retry. The execution partition records each command's proposal
 revision, execution phase/session, deadline, reservation, delivery state and correlated venue
@@ -1823,6 +1831,7 @@ implementation runs the same functions:
 - a cancel of a working order is acknowledged, a cancel racing a fill ends in exactly one of
   the two states and the facts agree;
 - a refusal is definitive and leaves nothing working;
+- a place for another venue, account or instrument than the venue serves is refused;
 - `Unknown` is returned for a lost reply, never `Refused`, and a query then agrees with the
   facts that later arrive;
 - reconciliation rows list exactly the open orders and recent executions, with a correct row
@@ -2089,7 +2098,9 @@ resumes the schedule without replaying old answers as new.
 **Port.** `OrdersPort` (`send`, `poll_result`) and `VenueQueries` (`ask`, `poll_answer`). A
 `send` carries a `Dispatch` whose command and client order ids were fixed before staging;
 the client forwards them unchanged as the connector's idempotency key and as the broker's
-order reference.
+order reference. A place names the account and the instrument the connector acts on, taken from
+the command and never from configuration alone; a modify or cancel is tied to that order by the
+client order id.
 
 **Result mapping.** This is the unknown-outcome rule, and the only place it is decided:
 
@@ -2534,7 +2545,8 @@ below are what validation accepts.
 | `ClientOrderId`, `CommandId` | program | 36 | a UUID as text; Binance's [FIX API](https://developers.binance.com/docs/binance-spot-api-docs/fix-api) takes at most 36 |
 
 `StrategyTag` is the registration number of a strategy in the manifest. It is defined in the `ids`
-crate so that every engine names the same type.
+crate so that every engine names the same type. `PrincipalTag`, the tag of an authenticated
+principal, is defined there too, and `node` re-exports it.
 
 Some venues take less than 36 for a client order id (CME takes 20). An adapter states its venue's
 limit, and a node whose id generator can exceed it refuses to start.
@@ -2695,6 +2707,10 @@ move from `portfolio` to `orders` for it, and a fill gains the venue's execution
 - For a new execution the ledger returns a `NewExecution`, which only it can build, and
   `Order::apply` and `Book::apply` accept a fill only as that value. The id is recorded after both have accepted it,
   so a failed application does not consume it.
+
+**One scope and instrument per order.** A fill is applied to an order only if its scope and
+instrument are the order's. Another is refused with a typed reason, and the order, the book and
+the ledger are left as they were.
 
 **Bounded memory.** The ledger has a capacity and a **retention horizon**, both set at start-up.
 The horizon must be at least as long as the venue can resend an execution.

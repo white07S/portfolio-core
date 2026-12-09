@@ -197,6 +197,8 @@ impl Fixture {
         let place = PlaceOrder::new(
             CommandId::new(format!("place-{}", self.next)).unwrap(),
             order,
+            account(),
+            instrument(name),
             side,
             qty(quantity),
             None,

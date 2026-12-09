@@ -20,7 +20,7 @@ use orders::{
 };
 use portfolio::{
     ApplyError, Balance, Book, Capacity, Difference, ForeignPolicy, Limits, Reconciliation, Report,
-    ReportedPosition, Snapshot, SnapshotError,
+    ReportedPosition, RestoredPosition, Snapshot, SnapshotError,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -48,6 +48,8 @@ fn order_for(execution: &Execution) -> Order {
     Order::new(&PlaceOrder::new(
         CommandId::new("place-1").unwrap(),
         execution.client_order_id,
+        execution.scope,
+        execution.instrument,
         execution.side,
         execution.fill.quantity,
         None,
@@ -265,6 +267,8 @@ fn late_and_overfilled_orders_still_contribute_every_execution() {
     let place = PlaceOrder::new(
         CommandId::new("place-1").unwrap(),
         first.client_order_id,
+        scope(),
+        instrument(),
         first.side,
         spec().quantity(dec("3")).unwrap(),
         None,
@@ -788,4 +792,75 @@ proptest! {
             prop_assert_eq!(cash, -total * Decimal::TEN);
         }
     }
+}
+
+fn restore_from(target: &mut Book, source: &Book) -> Result<(), ApplyError> {
+    let positions: Vec<_> = source
+        .positions()
+        .map(|(instrument, position)| RestoredPosition {
+            instrument,
+            quantity: position.quantity(),
+            realized: position.realized_profit(),
+            lots: position.lots(),
+        })
+        .collect();
+    target.restore(source.cash().iter().copied(), positions.iter().cloned())
+}
+
+#[test]
+fn a_restored_book_holds_the_same_lots_in_every_direction() {
+    // A part-closed long, a short, and a position that is flat again.
+    let histories: [&[(OrderSide, &str, &str)]; 3] = [
+        &[
+            (OrderSide::Buy, "2", "100"),
+            (OrderSide::Buy, "3", "110"),
+            (OrderSide::Sell, "3", "120"),
+        ],
+        &[(OrderSide::Sell, "2", "-5"), (OrderSide::Sell, "1.5", "4")],
+        &[(OrderSide::Buy, "1", "10"), (OrderSide::Sell, "1", "12")],
+    ];
+    for history in histories {
+        let mut source = book();
+        for (index, (side, quantity, price)) in history.iter().enumerate() {
+            source
+                .apply(&execution(&index.to_string(), *side, quantity, price))
+                .unwrap();
+        }
+        let mut restored = book();
+        restored
+            .apply(&execution("other", OrderSide::Buy, "7", "7"))
+            .unwrap();
+        restore_from(&mut restored.book, &source.book).unwrap();
+        assert_eq!(restored.book, source.book);
+    }
+}
+
+#[test]
+fn a_refused_restore_changes_nothing() {
+    let mut source = book();
+    source.apply(&execution("1", OrderSide::Buy, "2", "100")).unwrap();
+    let mut target = limited(1, 1, 1);
+    let before = target.book.clone();
+    let lots = vec![(dec("1"), spec().price(dec("100")).unwrap()); 2];
+    let position = RestoredPosition {
+        instrument: instrument(),
+        quantity: dec("2"),
+        realized: cash("0"),
+        lots,
+    };
+    assert_eq!(
+        target.book.restore([cash("0")], [position.clone()]),
+        Err(ApplyError::CapacityReached(Capacity::Lots))
+    );
+    // Lots that do not add up to the position.
+    let short = RestoredPosition {
+        quantity: dec("3"),
+        ..position
+    };
+    assert_eq!(
+        source.book.restore([cash("0")], [short]),
+        Err(ApplyError::BrokenState)
+    );
+    assert_eq!(target.book, before);
+    assert_eq!(source.position(&instrument()).unwrap().quantity(), dec("2"));
 }

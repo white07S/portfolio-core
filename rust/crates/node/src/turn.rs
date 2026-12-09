@@ -13,17 +13,18 @@ use bus::{InvalidCapacity, QueueFull};
 use cache::{Banks, Read, Write};
 use clock::Timestamp;
 use journal::{Disposition, RecordSeq, TurnId};
+use orders::Execution;
 use timers::{TimerError, TimerFired};
 
 use crate::schedule::{count_turn, is_coverage_end, is_strategy_timer, select};
 use crate::subscriptions::Frozen;
 use crate::{
-    Chain, Code, CommandResult, ControlsEmitter, ControlsState, ControlsViews, Correlation, DataEmitter,
-    DataFact, DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, LifecycleInput,
-    Mailbox, Message, NodeState, Notice, Output, OutputEnvelope, Partitions, PortfolioEmitter,
-    PortfolioViews, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope, Selection, Severity,
-    StateConfig, StateError, StrategyEmitter, StrategyViews, Subscriptions, Tag, TimerRequest, TurnError,
-    ValidatorsEmitter, Views,
+    Books, Chain, Code, CommandResult, ControlsEmitter, ControlsState, ControlsViews, Correlation,
+    DataEmitter, DataFact, DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest,
+    Input, LifecycleInput, Mailbox, Message, NodeState, Notice, Output, OutputEnvelope, Partitions,
+    PortfolioEmitter, PortfolioViews, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope,
+    Selection, Severity, StateConfig, StateError, StrategyEmitter, StrategyViews, Subscriptions, Tag,
+    TimerRequest, TurnError, ValidatorsEmitter, VenueFact, Views,
 };
 
 /// The outputs reserved for a failed turn: the fault, the hold request and the hold change.
@@ -114,6 +115,24 @@ pub trait Engines<N: Chain + Partitions> {
         _event: Event<'_>,
         _state: Write<'_, N::Execution>,
         _views: ExecutionViews<'_, N>,
+        _out: ExecutionEmitter<'_, N>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    /// Execution books the fill of this input. The node calls it for every
+    /// [`crate::VenueFact::Execution`], whatever is subscribed, before any subscriber hears of
+    /// the input, and this is the only call that is given [`Books`]. Admit the execution to the
+    /// ledger and, if it is new, apply it with [`Books::apply`]: that books the order and the
+    /// book together, and the node then publishes the accounting fact. A node that implements
+    /// nothing here books no fill.
+    fn fill(
+        &mut self,
+        _received: &ReceivedInput,
+        _execution: &Execution,
+        _state: Write<'_, N::Execution>,
+        _books: Books<'_, N::Portfolio>,
+        _views: FillViews<'_, N>,
         _out: ExecutionEmitter<'_, N>,
     ) -> Result<(), TurnError> {
         Ok(())
@@ -596,6 +615,9 @@ impl<N: Chain + Partitions> Turn<N> {
         while let Some(delivery) = self.mailbox.deliver() {
             match delivery.message {
                 Message::Input(input) => {
+                    if let Input::Venue(VenueFact::Execution(execution)) = &input {
+                        self.fill(received, execution, state, engines)?;
+                    }
                     let tag = Tag::of_input(&input);
                     self.publish(received, tag, Event::Input(&input), state, engines)?;
                 }
@@ -629,6 +651,26 @@ impl<N: Chain + Partitions> Turn<N> {
             self.refuse_overflow()?;
         }
         Ok(())
+    }
+
+    /// Execution's booking of one fill, then the accounting fact of what was booked.
+    fn fill(
+        &mut self,
+        received: &ReceivedInput,
+        execution: &Execution,
+        state: &mut NodeState<N>,
+        engines: &mut impl Engines<N>,
+    ) -> Result<(), TurnError> {
+        // Whatever is booked may change what the final check reads.
+        self.unjudged = true;
+        let mut booked = None;
+        let (own, mut portfolio, views) = state.fill();
+        let books = Books::new(portfolio.get_mut(), &mut booked);
+        engines.fill(received, execution, own, books, views, self.mailbox.execution())?;
+        if let Some(change) = booked {
+            self.mailbox.portfolio().booked(change).map_err(full)?;
+        }
+        self.refuse_overflow()
     }
 
     fn publish(

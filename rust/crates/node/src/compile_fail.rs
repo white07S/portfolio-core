@@ -284,3 +284,55 @@
 //! }
 //! fn main() {}
 //! ```
+//!
+//! Only the node makes the [`crate::Books`] of a fill, and one call books one execution:
+//!
+//! ```
+//! use node::Books;
+//! use orders::{NewExecution, Order};
+//! use portfolio_engine::PortfolioState;
+//! fn once(books: Books<'_, PortfolioState>, new: NewExecution<'_>, order: &mut Order) {
+//!     let _ = books.apply(new, order);
+//! }
+//! fn main() {}
+//! ```
+//!
+//! ```compile_fail,E0382
+//! use node::Books;
+//! use orders::{NewExecution, Order};
+//! use portfolio_engine::PortfolioState;
+//! fn twice(
+//!     books: Books<'_, PortfolioState>,
+//!     first: NewExecution<'_>,
+//!     second: NewExecution<'_>,
+//!     order: &mut Order,
+//! ) {
+//!     let _ = books.apply(first, order);
+//!     let _ = books.apply(second, order);
+//! }
+//! fn main() {}
+//! ```
+//!
+//! ```compile_fail,E0451
+//! fn forge<'a>(
+//!     books: &'a mut portfolio_engine::PortfolioState,
+//!     booked: &'a mut Option<node::PortfolioChange>,
+//! ) -> node::Books<'a, portfolio_engine::PortfolioState> {
+//!     node::Books { books, booked }
+//! }
+//! fn main() {}
+//! ```
+//!
+//! No one else takes execution's and the portfolio's write handles together:
+//!
+//! ```compile_fail,E0624
+//! # mod engines { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/mod.rs")); }
+//! # use engines::{controls, risk, strategy};
+//! # mod wiring { use crate::engines; include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/wiring.rs")); }
+//! # use wiring::Test;
+//! # use node::NodeState;
+//! fn both(state: &mut NodeState<Test>) {
+//!     let _ = state.fill();
+//! }
+//! fn main() {}
+//! ```
