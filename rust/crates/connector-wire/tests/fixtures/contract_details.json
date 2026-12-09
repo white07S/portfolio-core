@@ -1,0 +1,5 @@
+[{"conid":1000001,"symbol":"ACME","sec_type":"STK","long_name":"Acme Example Corp","primary_exchange":"EXCH1",
+  "currency":"USD","local_symbol":"ACME","trading_class":"ACME","min_tick":"0.01","valid_exchanges":["EXCH1","SMART"],
+  "time_zone":"US/Eastern",
+  "trading_hours":"20261207:0400-20261207:2000;20261206:CLOSED",
+  "liquid_hours":"20261207:0930-20261207:1600;20261206:CLOSED"}]

@@ -3,12 +3,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ids::InstrumentId;
+use ids::{InstrumentId, VenueId};
 use instruments::{Instrument, InstrumentSet};
 use market_data::SourceTag;
 use money::{Price, Quantity};
 use rust_decimal::Decimal;
 use serde::Deserialize;
+use timers::{BarScheduleId, Calendar};
 
 use crate::{BarInterval, Continuity, StreamKey, StreamKind};
 
@@ -65,6 +66,17 @@ pub struct StreamSettings {
     #[serde(default)]
     pub max_clock_skew: u64,
     pub bounds: BoundsSettings,
+    /// The venue whose session calendar governs a quote or trade stream; refused for bars.
+    #[cfg_attr(test, schemars(with = "Option<String>"))]
+    pub venue: Option<VenueId>,
+    /// Nanoseconds: a quote or trade this old or older in an open session is stale. Required,
+    /// and positive, for quotes and trades; refused for bars.
+    pub max_age: Option<u64>,
+    /// The calendar's expected-bar schedule of a bar stream; refused for quotes and trades.
+    pub bar_schedule: Option<u64>,
+    /// Nanoseconds after an expected bar's close by which it must have arrived. Bars only.
+    #[serde(default)]
+    pub bar_grace: u64,
 }
 
 /// Inclusive bounds, as exact decimal text.
@@ -109,6 +121,8 @@ pub struct Revision {
 pub struct DataConfig {
     pub settings: Settings,
     pub revisions: Arc<[Revision]>,
+    /// The resolved sessions and expected bars the streams are judged by.
+    pub calendar: Arc<Calendar>,
 }
 
 /// A configuration refused at startup. `stream` and `reference` are positions in their lists.
@@ -134,6 +148,13 @@ pub enum SettingsError {
     UnknownReference { reference: usize },
     #[error("data.references[{reference}]: the instrument has another reference")]
     DuplicateReference { reference: usize },
+    #[error(
+        "data.streams[{stream}]: quotes and trades need venue and a positive max_age, bars need \
+         bar_schedule, and neither takes the other's settings"
+    )]
+    Freshness { stream: usize },
+    #[error("data.streams[{stream}]: the calendar has no such venue listing or bar schedule")]
+    Calendar { stream: usize },
     #[error("the memory of the data partition cannot be reserved")]
     Memory,
 }
@@ -148,6 +169,19 @@ pub(crate) struct StreamRule {
     pub(crate) min_price: Price,
     pub(crate) max_price: Price,
     pub(crate) max_quantity: Quantity,
+    pub(crate) freshness: FreshnessRule,
+}
+
+/// How a stream's observation is judged against the calendar.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FreshnessRule {
+    /// A quote or trade: the venue's session for the instrument, and the age it may reach.
+    Age { venue: VenueId, max_age: Duration },
+    /// A bar: its expected-bar schedule and the grace after each expected close.
+    Bars {
+        schedule: BarScheduleId,
+        grace: Duration,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -166,6 +200,7 @@ pub(crate) struct Tables {
     pub(crate) instruments: Box<[(InstrumentId, u32)]>,
     pub(crate) references: Box<[ReferenceRule]>,
     pub(crate) revisions: Arc<[Revision]>,
+    pub(crate) calendar: Arc<Calendar>,
 }
 
 impl Tables {
@@ -218,6 +253,15 @@ impl Tables {
             .map_err(|_| SettingsError::Memory)?;
         for (index, stream) in settings.streams.iter().enumerate() {
             let rule = rule(index, stream)?;
+            let bound = match rule.freshness {
+                FreshnessRule::Age { venue, .. } => {
+                    config.calendar.schedule_for(&venue, &stream.instrument).is_some()
+                }
+                FreshnessRule::Bars { schedule, .. } => config.calendar.bar_schedule(schedule).is_some(),
+            };
+            if !bound {
+                return Err(SettingsError::Calendar { stream: index });
+            }
             let defined = config
                 .revisions
                 .iter()
@@ -249,6 +293,7 @@ impl Tables {
             instruments: instruments.into_boxed_slice(),
             references,
             revisions: Arc::clone(&config.revisions),
+            calendar: Arc::clone(&config.calendar),
         })
     }
 }
@@ -273,6 +318,21 @@ fn rule(index: usize, stream: &StreamSettings) -> Result<StreamRule, SettingsErr
     if min_price > max_price {
         return Err(refused);
     }
+    let freshness = match (kind, stream.venue, stream.max_age, stream.bar_schedule) {
+        (StreamKind::Quote | StreamKind::Trade, Some(venue), Some(age), None)
+            if age > 0 && stream.bar_grace == 0 =>
+        {
+            FreshnessRule::Age {
+                venue,
+                max_age: Duration::from_nanos(age),
+            }
+        }
+        (StreamKind::Bar(_), None, None, Some(schedule)) => FreshnessRule::Bars {
+            schedule: BarScheduleId::new(schedule),
+            grace: Duration::from_nanos(stream.bar_grace),
+        },
+        _ => return Err(SettingsError::Freshness { stream: index }),
+    };
     Ok(StreamRule {
         key: StreamKey {
             source: SourceTag::new(stream.source),
@@ -289,6 +349,7 @@ fn rule(index: usize, stream: &StreamSettings) -> Result<StreamRule, SettingsErr
         min_price,
         max_price,
         max_quantity,
+        freshness,
     })
 }
 

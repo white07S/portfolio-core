@@ -137,3 +137,8 @@ id! {
 /// positions are keyed by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StrategyTag(pub u16);
+
+/// An authenticated principal, mapped to a tag at the port. Controls' roles and scopes are keyed
+/// by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PrincipalTag(pub u16);

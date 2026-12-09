@@ -1,0 +1,31 @@
+[package]
+name = "controls-engine"
+description = "The controls engine's state partition: the control register, scoped holds with their release rules, and the evidence of each decision, with no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+cache.workspace = true
+clock.workspace = true
+ids.workspace = true
+risk-engine.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+allocation-counter.workspace = true
+contracts.workspace = true
+instruments.workspace = true
+money.workspace = true
+orders.workspace = true
+portfolio = { path = "../portfolio" }
+rust_decimal.workspace = true
+schemars = "1"
+serde_json.workspace = true
+strategy-engine = { path = "../strategy-engine" }
+
+[lints]
+workspace = true

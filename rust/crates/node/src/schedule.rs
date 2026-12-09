@@ -14,6 +14,7 @@ pub const DEFAULT_TIMER_BURST_LIMIT: NonZeroU32 = NonZeroU32::new(64).unwrap();
 const COVERAGE: u64 = 0;
 const STRATEGY: u64 = 1;
 const CONTROLS: u64 = 2;
+const DATA: u64 = 3;
 
 const fn owned(owner: u64, local: u32) -> TimerId {
     TimerId::new((owner << 32) | local as u64)
@@ -29,6 +30,12 @@ pub const fn strategy_timer(local: u32) -> TimerId {
 #[must_use]
 pub const fn controls_timer(local: u32) -> TimerId {
     owned(CONTROLS, local)
+}
+
+/// The id of the data engine's timer `local`.
+#[must_use]
+pub const fn data_timer(local: u32) -> TimerId {
+    owned(DATA, local)
 }
 
 /// The id of the node's timer at the end of the coverage of the calendar at `index` in
@@ -47,11 +54,11 @@ pub(crate) fn is_coverage_end(id: TimerId, calendars: &[Calendar]) -> bool {
     usize::try_from(id.get()).is_ok_and(|index| index < calendars.len())
 }
 
-/// Whether a saved timer is one the node could have armed: the strategy's, controls', or the
+/// Whether a saved timer is one the node could have armed: the strategy's, controls', the data engine's, or the
 /// end of a configured calendar's coverage at exactly that time.
 pub(crate) fn is_node_timer(id: TimerId, deadline: Timestamp, calendars: &[Calendar]) -> bool {
     match id.get() >> 32 {
-        STRATEGY | CONTROLS => true,
+        STRATEGY | CONTROLS | DATA => true,
         COVERAGE => usize::try_from(id.get())
             .ok()
             .and_then(|index| calendars.get(index))

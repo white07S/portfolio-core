@@ -12,6 +12,8 @@ license = "Apache-2.0"
 [workspace.dependencies]
 # `std` only: the default feature set would pull serde in.
 rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
+# Time stamps on the connector wire.
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 thiserror = "2"
 clock = { path = "crates/clock" }
 cache = { path = "crates/cache" }

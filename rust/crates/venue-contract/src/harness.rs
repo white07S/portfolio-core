@@ -2,9 +2,11 @@
 
 use clock::Timestamp;
 use contracts::OrderSide;
+use contracts::{ExecutionId, RejectCode};
 use ids::{InstrumentId, PhaseId};
 use money::{Currency, Price, Quantity};
 use orders::{Command, CommandOutcome, Execution, OrderEvent, Scope};
+use std::time::Duration;
 
 /// The venue's market for the one instrument, as the suite needs to place orders against it.
 /// `bid` is below `ask`; each side shows at least one `lot`.
@@ -74,13 +76,53 @@ pub enum InvalidSetup {
 
 /// What a venue reports, in the order it reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Fact {
     Order {
         client_order_id: contracts::ClientOrderId,
         event: OrderEvent,
     },
     Execution(Execution),
+    /// A charge for an execution, which may be reported before the execution itself.
+    Fee {
+        execution: ExecutionId,
+    },
+    /// The link to the venue dropped (`connected` false) or came back.
+    Session {
+        connected: bool,
+    },
 }
+
+/// A fault a test asks the venue to make on the next command it is sent; see
+/// [`VenueHarness::inject`]. Each is something a venue may legitimately do and the node has to
+/// survive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Fault {
+    /// The command is refused outright with this code and nothing is taken.
+    Reject(RejectCode),
+    /// The command is answered `Unknown`; `applied` says whether it took effect.
+    Unknown { applied: bool },
+    /// The facts the command causes become visible this much later.
+    Delay(Duration),
+    /// The order's fills are cut into these sizes.
+    PartialFills(Vec<Quantity>),
+    /// The order's next execution is reported again, identically, this much later.
+    Duplicate(Duration),
+    /// The order's next execution is reported again later under the same id with other contents.
+    Conflict(Duration),
+    /// The order's next execution becomes visible this much after its fee.
+    FeeBeforeFill(Duration),
+    /// The link drops after the command and returns this much later; facts in between are lost.
+    Disconnect(Duration),
+    /// A cancel of a working order loses a race with a fill of the whole order.
+    CancelRace,
+}
+
+/// The venue cannot be made to do this: a real adapter's harness answers so for every fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("this venue cannot be scripted")]
+pub struct Unsupported;
 
 /// How a venue answers a command it has already received under the same command id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +165,14 @@ pub trait VenueHarness: Sized {
 
     /// Everything the venue has reported since the last call, oldest first.
     fn drain(&mut self) -> Vec<Fact>;
+
+    /// Arms `fault` for the next command sent. A venue that cannot do it (a real adapter, whose
+    /// account cannot be made to fail) keeps this default; the fault checks are then skipped,
+    /// and say so.
+    fn inject(&mut self, fault: Fault) -> Result<(), Unsupported> {
+        let _ = fault;
+        Err(Unsupported)
+    }
 }
 
 /// A side of the book for the suite's own use.
