@@ -2,7 +2,8 @@
 
 A crate with settings commits `rust/crates/<name>/config-schema.json`, which its own test keeps
 equal to the types it reads. The options of `<name>-engine`, `<name>-http` and `<name>-nats`
-are listed under `<name>.`.
+are listed under `<name>.`. A crate in `SECTIONS` has a schema whose properties are manifest
+sections, and its options are listed under those names.
 An example cell holds a string as it is and any other value as JSON. An object or array may say
 "see below" instead; the section's JSON blocks must then satisfy a schema.
 """
@@ -18,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADING = "Configuration reference"
 COLUMNS = ["Option", "Type", "Meaning", "Default", "Example"]
 SEE_BELOW = "see below"
+# Crates whose schema names the manifest sections itself.
+SECTIONS = {"connector-client"}
 
 
 def resolve(schema, root):
@@ -50,7 +53,7 @@ def options(schema, prefix, root=None):
     found = {}
     required = schema.get("required", [])
     for name, declared in schema.get("properties", {}).items():
-        path = f"{prefix}.{name}"
+        path = f"{prefix}.{name}" if prefix else name
         value = resolve(declared, root)
         if name in required:
             default = "required"
@@ -64,6 +67,13 @@ def options(schema, prefix, root=None):
         elif value.get("type") == "array":
             found |= options(resolve(value["items"], root), f"{path}[]", root)
     return found
+
+
+def prefix(crate):
+    """What the options of a crate's schema are listed under; nothing for `SECTIONS`."""
+    if crate in SECTIONS:
+        return ""
+    return crate.removesuffix("-engine").removesuffix("-http").removesuffix("-nats")
 
 
 def reference(text):
@@ -141,7 +151,7 @@ def differences(readme, schemas):
 
 def main():
     schemas = {
-        path.parent.name.removesuffix("-engine").removesuffix("-http").removesuffix("-nats"): json.loads(path.read_text())
+        prefix(path.parent.name): json.loads(path.read_text())
         for path in sorted(ROOT.glob("rust/crates/*/config-schema.json"))
     }
     if not schemas:

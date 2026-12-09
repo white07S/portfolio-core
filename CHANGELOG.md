@@ -23,6 +23,18 @@ no stable API: a minor version may change any public item, and the entry says ho
   release has carried it yet: a record in the earlier form is refused, so a journal written
   before must be replayed with the build that wrote it. An engine that books fills moves that
   from `Engines::execution` to `Engines::fill`.
+
+- `connector-client`: new crate. `OrdersClient` is the node runtime's `OrdersPort` over HTTP to a
+  broker connector: bearer token from a file, a start-up check of the connector's access, one
+  write per command with the command id as idempotency key, and the mapping of what was seen to
+  `NotSent`, success, refused or unknown. With the `test-support` feature it has an in-process
+  fake connector. Adds the `orders_client.*` settings (README configuration reference).
+  `connector-wire`: adds the order interface (`orders` module: `CommandRequest`,
+  `CommandAccepted`, `CommandError`, `AccessReport`; a place carries the venue, account and
+  instrument of its command) and now depends on `contracts`. `node`: adds
+  `Code::VenueUnreachable` (`venue_unreachable`). **Migration:** an exhaustive match on `Code`
+  needs an arm; a journal holding the new code is not readable by an earlier version.
+
 - `facts-nats`: new crate. `FactsInbound` implements the node bridge's `Inbound` over a `Broker`:
   a delivery's publisher comes from its subject, never from its payload, and an unknown publisher,
   a malformed envelope or one naming another publisher is parked. `NatsBroker` is the JetStream

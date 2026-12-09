@@ -11,6 +11,7 @@
 
 use connector_wire::data::{ContractDetails, DailyBars, TradingHours};
 use connector_wire::execution::{AccountSummary, Executions, OpenOrders, OrderLookup, Positions};
+use connector_wire::orders::{AccessReport, CommandAccepted, CommandError, CommandRequest};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -32,6 +33,10 @@ fn every_golden_message_round_trips() {
     round_trips::<DailyBars>(include_str!("fixtures/daily_bars.json"));
     round_trips::<Vec<ContractDetails>>(include_str!("fixtures/contract_details.json"));
     round_trips::<TradingHours>(include_str!("fixtures/trading_hours.json"));
+    round_trips::<Vec<CommandRequest>>(include_str!("fixtures/commands.json"));
+    round_trips::<CommandAccepted>(include_str!("fixtures/command_accepted.json"));
+    round_trips::<Vec<CommandError>>(include_str!("fixtures/command_errors.json"));
+    round_trips::<AccessReport>(include_str!("fixtures/access.json"));
 }
 
 #[test]

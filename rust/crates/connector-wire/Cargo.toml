@@ -1,6 +1,6 @@
 [package]
 name = "connector-wire"
-description = "The message types of a broker connector's two HTTP interfaces: read-only execution and market data. Serde types only; no I/O."
+description = "The message types of a broker connector's HTTP interfaces: orders, read-only execution and market data. Serde types only; no I/O."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+contracts.workspace = true
 rust_decimal = { workspace = true, features = ["serde-str"] }
 serde = { workspace = true, features = ["derive"] }
 jiff = { workspace = true, features = ["serde"] }

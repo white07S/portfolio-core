@@ -261,9 +261,38 @@ name = "clock"
 version = "0.1.0"
 
 [[package]]
+name = "connector-client"
+version = "0.1.0"
+dependencies = [
+ "connector-client",
+ "connector-wire",
+ "contracts",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ids",
+ "journal",
+ "money",
+ "node",
+ "node-runtime",
+ "orders",
+ "reqwest",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "venue-access",
+]
+
+[[package]]
 name = "connector-wire"
 version = "0.1.0"
 dependencies = [
+ "contracts",
  "jiff",
  "rust_decimal",
  "serde",

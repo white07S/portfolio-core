@@ -1,11 +1,12 @@
-//! The message types of a broker connector's two HTTP interfaces, so a connector and its clients
+//! The message types of a broker connector's HTTP interfaces, so a connector and its clients
 //! cannot drift apart. Serde types only: no I/O, no async runtime.
 //!
 //! * [`execution`]: the read-only execution interface: positions, account, open orders,
 //!   executions, order lookup and its errors.
 //! * [`data`]: the data interface: bars, contract details, trading hours and their errors.
+//! * [`orders`]: the order interface: place, modify and cancel commands and their answers.
 //!
-//! Rules both interfaces follow:
+//! Rules every interface follows:
 //!
 //! * Every path starts with the version, [`VERSION`]. Adding a field that readers may ignore
 //!   needs no new version in the sense that old data still reads, but a reader of this crate
@@ -19,6 +20,7 @@
 pub mod data;
 mod decimal;
 pub mod execution;
+pub mod orders;
 
 /// The path prefix of the interfaces in this crate.
 pub const VERSION: &str = "v1";
