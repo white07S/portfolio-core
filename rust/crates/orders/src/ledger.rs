@@ -335,6 +335,52 @@ impl ExecutionLedger {
         Ok(())
     }
 
+    /// Replaces every entry and the latest time seen with saved ones, reusing the reserved
+    /// storage, so it does not allocate unless it reports a conflict. Unlike [`Self::restore`]
+    /// it keeps nothing of what it held and leaves nothing out: `entries` are those another
+    /// ledger of the same capacity and horizon held at `observed_at`.
+    ///
+    /// # Errors
+    /// [`LedgerError::Conflict`] for a repeated key with other contents,
+    /// [`LedgerError::TooOld`] for an entry the horizon has passed and [`LedgerError::Full`] for
+    /// more than the capacity or a repeated entry. The ledger is
+    /// then partly filled: discard it.
+    pub fn replace(
+        &mut self,
+        observed_at: Timestamp,
+        entries: impl IntoIterator<Item = Execution>,
+    ) -> Result<(), LedgerError> {
+        self.entries.clear();
+        self.by_time.clear();
+        self.now = observed_at;
+        for execution in entries {
+            match self.admit(execution, observed_at)? {
+                Admission::New(new) => new.ledger.insert(new.execution),
+                Admission::Duplicate => {
+                    return Err(LedgerError::Full);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The most entries it holds.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity.get()
+    }
+
+    /// The latest time seen.
+    #[must_use]
+    pub fn observed_at(&self) -> Timestamp {
+        self.now
+    }
+
+    /// Every retained execution, in no particular order.
+    pub fn entries(&self) -> impl Iterator<Item = &Execution> {
+        self.entries.values()
+    }
+
     /// Decides whether `execution` may be applied at `now`.
     pub fn admit(&mut self, execution: Execution, now: Timestamp) -> Result<Admission<'_>, LedgerError> {
         self.advance(now);

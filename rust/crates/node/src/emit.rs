@@ -241,7 +241,7 @@ emitter!(
     ControlsEmitter, Controls
 );
 emitter!(
-    /// Order commands and order changes.
+    /// Order commands, order changes and refusals.
     ExecutionEmitter, Execution
 );
 emitter!(
@@ -300,6 +300,10 @@ impl<C: Chain> ExecutionEmitter<'_, C> {
 
     pub fn order_changed(&mut self, change: OrderChange) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::Order(change)))
+    }
+
+    pub fn rejected(&mut self, error: TurnError) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Rejected(error)))
     }
 }
 

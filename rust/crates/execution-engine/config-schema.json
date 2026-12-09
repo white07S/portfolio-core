@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "The `execution` section of a node's manifest. Unknown keys are refused.",
+  "type": "object",
+  "properties": {
+    "capacity": {
+      "$ref": "#/$defs/CapacitySettings"
+    },
+    "command_ttl": {
+      "description": "The longest a command may live, in nanoseconds; at least one millisecond.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "id_namespace": {
+      "description": "The start of every command id: 1 to 15 visible ASCII characters.",
+      "type": "string"
+    },
+    "ledger": {
+      "$ref": "#/$defs/LedgerSettings"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id_namespace",
+    "command_ttl",
+    "capacity",
+    "ledger"
+  ],
+  "$defs": {
+    "CapacitySettings": {
+      "type": "object",
+      "properties": {
+        "orders": {
+          "description": "The most orders the partition holds. None is evicted.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "orders"
+      ]
+    },
+    "LedgerSettings": {
+      "type": "object",
+      "properties": {
+        "capacity": {
+          "description": "The most executions remembered within the retention.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "retention": {
+          "description": "How long an execution is remembered, in nanoseconds from when it was executed.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "capacity",
+        "retention"
+      ]
+    }
+  }
+}

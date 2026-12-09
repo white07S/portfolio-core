@@ -174,7 +174,7 @@ pub use ledger::{
     NewExecution, Scope,
 };
 pub use order::{
-    Applied, Fill, InvalidReason, LocalEvent, MAX_UNRESOLVED, Order, OrderEvent, PhaseChangeUnsupported,
-    Status,
+    Applied, Fill, InvalidReason, InvalidRecord, LocalEvent, MAX_UNRESOLVED, Order, OrderEvent, OrderRecord,
+    PhaseChangeUnsupported, Status,
 };
 pub use wire::WireError;
