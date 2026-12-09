@@ -19,7 +19,12 @@ with your migration runner; the schema version is 1):
 | `projection_cursor` | stream | the last journal position applied |
 
 Quantities and prices are `numeric`, never floating point. Every row carries `seq`, the journal
-position of the record that set it. Fees are not projected: the journal does not yet record them.
+position of the record that set it.
+
+Tables still to come: **fees**. The journal does not yet carry fee records, so no empty table is
+created. A later slice, after the one that adds those records, adds the table with its apply rule
+and extends the rebuild-equals-incremental test.
+
 The tables and their columns are a versioned public contract; a change to them is a new schema
 version.
 
