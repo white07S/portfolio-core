@@ -3,7 +3,7 @@ use std::time::Duration;
 use cache::State;
 use clock::Timestamp;
 use contracts::{ClientOrderId, OrderSide};
-use ids::{InstrumentId, StrategyId};
+use ids::{InstrumentId, StrategyTag};
 use money::{Currency, Notional, Price, Quantity, Size};
 
 use crate::config::{Config, InvalidConfig};
@@ -14,7 +14,7 @@ use crate::usage::{self, Usage, Window};
 /// What one strategy's accepted fills added up to for one instrument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttributedPosition {
-    pub strategy: StrategyId,
+    pub strategy: StrategyTag,
     pub instrument: InstrumentId,
     pub bought: Size,
     pub sold: Size,
@@ -34,7 +34,7 @@ pub enum FillOutcome {
     /// it is booked in full, never clamped.
     Applied { excess: Size },
     /// No reservation: it was released or never made. Nothing was booked here; the fill is
-    /// real, so report it and reconcile.
+    /// real, so book it with [`RiskState::book_unreserved_fill`] and reconcile.
     Unreserved,
 }
 
@@ -115,6 +115,33 @@ impl RiskState {
         let held = self.reservations.get(at).ok_or(Refusal::UnknownReservation)?;
         let (after, excess) = held.after_fill(quantity)?;
         let (strategy, instrument, side) = (held.owner().strategy, held.owner().instrument, held.side());
+        self.book(strategy, instrument, side, quantity)?;
+        if let Some(reservation) = self.reservations.get_mut(at) {
+            *reservation = after;
+        }
+        Ok(FillOutcome::Applied { excess })
+    }
+
+    /// Book a fill of an order that has no reservation: a late fill after a release. The caller
+    /// knows the order's owner and side from the execution ledger; the fill is booked in full and
+    /// nothing is reserved or freed. Call it only after the ledger accepted the fill.
+    pub fn book_unreserved_fill(
+        &mut self,
+        owner: &crate::Owner,
+        side: OrderSide,
+        quantity: Quantity,
+    ) -> Result<(), Refusal> {
+        self.book(owner.strategy, owner.instrument, side, quantity)
+    }
+
+    /// Add a fill to the strategy's totals, or change nothing.
+    fn book(
+        &mut self,
+        strategy: StrategyTag,
+        instrument: InstrumentId,
+        side: OrderSide,
+        quantity: Quantity,
+    ) -> Result<(), Refusal> {
         let slot = self
             .positions
             .iter()
@@ -142,15 +169,11 @@ impl RiskState {
                 ..position
             },
         };
-        // Nothing below can fail.
         match slot.and_then(|slot| self.positions.get_mut(slot)) {
             Some(held) => *held = updated,
             None => self.positions.push(updated),
         }
-        if let Some(reservation) = self.reservations.get_mut(at) {
-            *reservation = after;
-        }
-        Ok(FillOutcome::Applied { excess })
+        Ok(())
     }
 
     /// Hold the worse of the order's current and proposed exposure until the venue answers.
@@ -257,7 +280,7 @@ impl RiskState {
     }
 
     #[must_use]
-    pub fn position(&self, strategy: StrategyId, instrument: &InstrumentId) -> Option<&AttributedPosition> {
+    pub fn position(&self, strategy: StrategyTag, instrument: &InstrumentId) -> Option<&AttributedPosition> {
         self.positions
             .iter()
             .find(|p| p.strategy == strategy && p.instrument == *instrument)

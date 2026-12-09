@@ -1,5 +1,5 @@
 use contracts::{ClientOrderId, OrderSide};
-use ids::{InstrumentId, StrategyId};
+use ids::{InstrumentId, StrategyTag};
 use money::{Currency, Notional, Price, Quantity, Size, notional};
 use orders::Scope as AccountScope;
 
@@ -10,7 +10,7 @@ use crate::refusal::Refusal;
 pub enum RiskScope {
     Node,
     Account(AccountScope),
-    Strategy(StrategyId),
+    Strategy(StrategyTag),
     Instrument(InstrumentId),
 }
 
@@ -18,7 +18,7 @@ pub enum RiskScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Owner {
     pub account: AccountScope,
-    pub strategy: StrategyId,
+    pub strategy: StrategyTag,
     pub instrument: InstrumentId,
 }
 

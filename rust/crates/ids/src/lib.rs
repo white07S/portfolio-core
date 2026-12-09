@@ -94,11 +94,6 @@ id! {
 }
 
 id! {
-    /// A strategy, as the program registers it. It owns the orders it places.
-    StrategyId, 32
-}
-
-id! {
     /// An instrument, as the venue or the program names it.
     InstrumentId, 32
 }
@@ -119,3 +114,8 @@ id! {
     /// its id, so the receiver can recognise it; place, modify and cancel never share one.
     CommandId, 36
 }
+
+/// The registration number of a strategy in the manifest. Limits, reservations and attributed
+/// positions are keyed by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StrategyTag(pub u16);

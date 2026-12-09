@@ -13,7 +13,7 @@ use std::time::Duration;
 use cache::{Banks, State};
 use clock::Timestamp;
 use contracts::{ClientOrderId, OrderSide};
-use ids::{InstrumentId, StrategyId};
+use ids::{InstrumentId, StrategyTag};
 use money::{Currency, Notional, Price, Quantity, Size};
 use orders::Scope;
 use risk_engine::{
@@ -49,8 +49,12 @@ fn at(ns: i64) -> Timestamp {
 fn instrument(id: &str) -> InstrumentId {
     InstrumentId::new(id).expect("instrument")
 }
-fn strategy(id: &str) -> StrategyId {
-    StrategyId::new(id).expect("strategy")
+fn strategy(name: &str) -> StrategyTag {
+    StrategyTag(match name {
+        "alpha" => 1,
+        "beta" => 2,
+        other => panic!("unknown test strategy {other}"),
+    })
 }
 fn account() -> Scope {
     Scope::new("venue-1", "ACC-0001").expect("scope")
@@ -208,13 +212,50 @@ fn a_fill_books_and_shrinks_in_one_step_and_an_overfill_is_booked_in_full() {
 }
 
 #[test]
-fn a_fill_without_a_reservation_books_nothing() {
+fn a_fill_without_a_reservation_is_reported_and_books_nothing() {
     let mut state = state();
     assert_eq!(
         state.apply_fill(order("gone"), qty(1)),
         Ok(FillOutcome::Unreserved)
     );
     assert_eq!(state.positions().len(), 0);
+}
+
+#[test]
+fn a_late_fill_after_release_still_books() {
+    let mut state = state();
+    let alpha = owner("alpha", "AAA");
+    state
+        .reserve(&place("o1", alpha, OrderSide::Buy, 5, 2))
+        .expect("reserve");
+    state.release(order("o1")).expect("release").expect("held");
+    assert_eq!(state.apply_fill(order("o1"), qty(2)), Ok(FillOutcome::Unreserved));
+    state
+        .book_unreserved_fill(&alpha, OrderSide::Buy, qty(2))
+        .expect("book");
+    let position = state
+        .position(strategy("alpha"), &instrument("AAA"))
+        .expect("position");
+    assert_eq!((position.bought, position.sold), (size(2), size(0)));
+    assert_eq!(state.reservations().len(), 0);
+}
+
+#[test]
+fn usage_does_not_count_entries_after_now() {
+    let mut state = state();
+    state
+        .record_admission(&owner("alpha", "AAA"), at(100), price(1), qty(1), usd())
+        .expect("admit");
+    let usage = state
+        .usage(
+            RiskScope::Node,
+            at(50),
+            Duration::from_nanos(60),
+            &instrument("AAA"),
+            usd(),
+        )
+        .expect("usage");
+    assert_eq!(usage.admissions, 0);
 }
 
 #[test]
@@ -583,17 +624,6 @@ fn record_sizes_are_pinned() {
     assert_eq!(size_of::<risk_engine::UsageEntry>(), USAGE_ENTRY_SIZE);
     assert_eq!(size_of::<risk_engine::AttributedPosition>(), POSITION_SIZE);
 }
-const RESERVATION_SIZE: usize = 248;
+const RESERVATION_SIZE: usize = 216;
 const USAGE_ENTRY_SIZE: usize = 96;
-const POSITION_SIZE: usize = 88;
-
-#[test]
-fn the_readme_documents_every_configuration_key() {
-    let readme = include_str!("../../../../README.md");
-    for key in risk_engine::CONFIG_KEYS {
-        assert!(
-            readme.contains(&format!("`{key}`")),
-            "README.md has no row for {key}"
-        );
-    }
-}
+const POSITION_SIZE: usize = 56;

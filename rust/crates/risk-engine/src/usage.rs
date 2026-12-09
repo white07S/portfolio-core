@@ -106,7 +106,11 @@ impl Window {
             return Err(Refusal::WindowTooLong);
         }
         let mut usage = Usage::default();
-        for entry in self.entries.iter().filter(|entry| now.since(entry.at) < window) {
+        for entry in self
+            .entries
+            .iter()
+            .filter(|entry| entry.at <= now && now.since(entry.at) < window)
+        {
             usage.admissions = usage.admissions.checked_add(1).ok_or(Refusal::Arithmetic)?;
             if entry.instrument == *instrument {
                 usage.quantity = usage.quantity.checked_add(size_of(entry.quantity)?)?;

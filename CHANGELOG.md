@@ -10,8 +10,9 @@ no stable API: a minor version may change any public item, and the entry says ho
   `cache::State` and holds bounded scoped reservations (made, filled, modified with the worse
   exposure held until settled, released once), usage windows that charge an admission to every
   covering scope or none and expire by recorded time, and per-strategy booked totals. No checks
-  or proof yet. `ids`: new `StrategyId`. The README gains a configuration reference with the
-  `risk.capacity` keys. **Migration:** none.
+  or proof yet. A fill after a release is booked with `book_unreserved_fill`. `ids`: new
+  `StrategyTag`, the registration number of a strategy. The configuration reference gains the
+  `risk.capacity` keys, with a schema. **Migration:** none.
 - `data-engine`: new crate for data admission. `admit` checks a feed record (source, revision,
   shape and bounds, sequence, event time, clock skew) and keeps the latest observation of each
   stream; `DataState::reference` gives an eligible reference price, given your verdict on its

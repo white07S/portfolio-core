@@ -17,7 +17,8 @@
 //! - [`RiskState::reserve`] makes it, with a generation that is never reused;
 //! - [`RiskState::apply_fill`] moves a fill into the strategy's booked totals and shrinks the
 //!   remainder, in one step. Call it only after `orders::NewExecution::apply` succeeded: a
-//!   duplicate fill must not reach it;
+//!   duplicate fill must not reach it. A fill of an order with no reservation (a late fill after
+//!   a release) answers `Unreserved`; [`RiskState::book_unreserved_fill`] books it;
 //! - [`RiskState::begin_modify`] holds the worse of the old and the proposed exposure, component
 //!   by component, until [`RiskState::confirm_modify`] or [`RiskState::refuse_modify`]; one
 //!   modification may be unresolved at a time;
@@ -48,15 +49,10 @@ mod reservation;
 mod state;
 mod usage;
 
-pub use config::{Config, InvalidConfig, WindowConfig};
+pub use config::{
+    CapacitySettings, Config, InvalidConfig, ScopeKind, Settings, WindowConfig, WindowSettings,
+};
 pub use refusal::Refusal;
 pub use reservation::{Exposure, NewReservation, Owner, Released, Reservation, RiskScope};
 pub use state::{AttributedPosition, FillOutcome, Outstanding, RiskState};
 pub use usage::{Usage, UsageEntry};
-
-/// The configuration keys this crate reads, as the README's configuration reference names them.
-pub const CONFIG_KEYS: [&str; 3] = [
-    "risk.capacity.reservations",
-    "risk.capacity.positions",
-    "risk.capacity.windows",
-];
