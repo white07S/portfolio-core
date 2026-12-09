@@ -21,9 +21,15 @@ SEE_BELOW = "see below"
 
 
 def resolve(schema, root):
-    while "$ref" in schema:
-        schema = root["$defs"][schema["$ref"].removeprefix("#/$defs/")]
-    return schema
+    while True:
+        # An optional object is `anyOf` its definition and null.
+        variants = [item for item in schema.get("anyOf", []) if item != {"type": "null"}]
+        if len(variants) == 1 and len(schema["anyOf"]) == 2:
+            schema = variants[0]
+        elif "$ref" in schema:
+            schema = root["$defs"][schema["$ref"].removeprefix("#/$defs/")]
+        else:
+            return schema
 
 
 def type_name(schema):

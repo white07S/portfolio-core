@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `controls-engine`: new crate, the controls partition. `Register::new` validates the control
+  register (unique ids, owners, enforcers, the six mandatory controls each once, and passing test
+  evidence for the configured version of every required control). `ControlsState` keeps holds
+  scoped to the node, an account, a strategy or an instrument, each with a release rule
+  (`Condition` or `Operator`), merges repeat requests, starts the node halted and has reserved
+  slots for the startup and fault holds. A release returns evidence either way; the startup and
+  fault holds also need a recorded reconciliation and an authorised principal. `decide` reads
+  `risk_engine::PassedOrder` against the holds. Adds the `controls.*` settings (README
+  configuration reference). `ids`: adds `PrincipalTag`, which `node` re-exports unchanged.
+  `risk-engine`: exports `scope_of`. **Migration:** none.
 - `projections-postgres`: new crate. Read-side tables of positions, orders, executions and holds
   (`MIGRATION`, schema version 1) and a `Projector` that tails a stream's committed turns, applies
   each batch in one transaction with its cursor, reports its lag, and rebuilds from the journal at

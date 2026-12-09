@@ -35,6 +35,8 @@ The node is being built. What you can use today are its first building blocks:
 - `strategy-engine`: restricted strategy callbacks: a bounded state per registered strategy, owned
   timers and a coded emitter that refuses what a strategy may not ask for
   ([API and rules](rust/crates/strategy-engine/README.md));
+- `controls-engine`: the control register (validated at start, with test evidence), scoped holds
+  with their release rules and prerequisites, and the evidence of each decision;
 - `market-data`: fixed-size bar, quote and trade events with a common typed header
   ([API and examples](rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
@@ -318,6 +320,12 @@ schema in CI.
 refused); `Settings::config` builds the partition's capacities and `Settings::policies` the rules; both reject what cannot work. A
 script compares this table with the settings' schema in CI.
 
+**controls-engine** takes the `controls` settings below (register, principals and hold capacity),
+read with serde (unknown keys are refused); `Settings::config` validates the register and the
+principals, and a register that lacks a mandatory control, or has a required control without a
+passing test of its configured version, is refused. A script compares this table with the settings'
+schema in CI. Detectors, approvals and timers are settings of the slices that add them.
+
 **projections-postgres** takes `enabled`, `batch` and `statement_timeout_ms` (the `projections-postgres.*` rows below) as `Settings`
 (read with serde, unknown keys are refused) ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
 the settings' schema in CI.
@@ -418,6 +426,36 @@ implementations; the settings only register them.
 | `risk.policies[].max_exposure.notional[].currency` | string | currency code | required | `USD` |
 | `risk.policies[].max_exposure.notional[].scale` | integer | decimal places the currency settles in | required | `2` |
 | `risk.policies[].max_exposure.notional[].amount` | string | decimal number, zero or above: gross value cap | required | `"50000"` |
+| `controls.capacity` | object | limits checked at startup | required | see below |
+| `controls.capacity.holds` | integer | most ordinary holds in force at once; a full table refuses a new hold and the turn faults. The startup hold and the kernel's fault hold have slots of their own (positive) | required | `64` |
+| `controls.register` | array | every control and risk rule, one entry each; it must hold each mandatory control once | required | see below |
+| `controls.register[].id` | integer | the control's number, unique | required | `1` |
+| `controls.register[].risk` | integer | the application's number of the risk it covers | required | `1` |
+| `controls.register[].kind` | one of `preventative`, `detective` | whether it stops an action or finds a condition | required | `preventative` |
+| `controls.register[].owner` | integer | tag of the accountable owner; zero is no owner and is refused | required | `7` |
+| `controls.register[].enforcer` | one of `data`, `risk`, `controls`, `execution`, `portfolio` | the engine that enforces it; a mandatory control is enforced by `controls` | required | `controls` |
+| `controls.register[].mandatory` | one of `startup_reconciliation`, `session`, `reference_data`, `holds`, `approval`, `command_deadline` | marks one of the six mandatory preventative controls | none | `holds` |
+| `controls.register[].risk_rule` | integer | for a pre-trade rule that risk enforces: its rule number, so the register covers it; once per rule, `risk` enforcer only | none | `1` |
+| `controls.register[].trigger` | one of `both_barriers`, `per_order`, `on_fact`, `timer` | when it runs | required | `both_barriers` |
+| `controls.register[].period` | integer | nanoseconds between runs; for `timer` only, and required there (positive) | none | `60000000000` |
+| `controls.register[].evidence_schema` | integer | number of the schema of the evidence it leaves (positive) | required | `1` |
+| `controls.register[].evidence_version` | integer | version of that schema (positive) | required | `1` |
+| `controls.register[].version` | integer | the implementation version that is configured | required | `3` |
+| `controls.register[].required` | boolean | whether activation needs a passing test of `version`; mandatory controls always do | required | `true` |
+| `controls.register[].last_test` | object | the last test of one version of the control; absent is not tested | none | see below |
+| `controls.register[].last_test.test` | integer | the test's identity | required | `9` |
+| `controls.register[].last_test.version` | integer | the control version it tested; a pass for another version is not evidence | required | `3` |
+| `controls.register[].last_test.passed` | boolean | the result | required | `true` |
+| `controls.register[].last_test.at` | integer | when it ran, Unix nanoseconds | required | `1700000000000000000` |
+| `controls.principals` | array | authenticated principals and their rights; there is no unauthenticated fallback, and one must be able to release a hold at node scope | required | see below |
+| `controls.principals[].tag` | integer | the principal's tag, unique | required | `1` |
+| `controls.principals[].roles` | array | any of `approve_order`, `activate`, `release_hold`, `halt_cancel`, `attest_accounting`; not empty | required | `["release_hold"]` |
+| `controls.principals[].scopes` | array | where the roles apply; `node` covers every scope, any other only itself; not empty | required | `[{"scope": "node"}]` |
+| `controls.principals[].scopes[].scope` | one of `node`, `account`, `strategy`, `instrument` | what the scope covers; it needs the fields named for it, and no others | required | `node` |
+| `controls.principals[].scopes[].venue` | string | venue id; for `account` | none | `V1` |
+| `controls.principals[].scopes[].account` | string | account id; for `account` | none | `A1` |
+| `controls.principals[].scopes[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
+| `controls.principals[].scopes[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
 | `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
 | `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
 | `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
@@ -470,6 +508,25 @@ An example of the whole `risk` section:
     "collar_distance": "5", "rate": {"window": 60000000000, "max": 10},
     "max_exposure": {"quantity": "1000", "notional": [{"currency": "USD", "scale": 2, "amount": "200000"}]}
   }]
+}
+```
+
+An example of the `controls` section (the register is shortened to two entries here; a real one
+lists all six mandatory controls):
+
+```json
+{
+  "capacity": {"holds": 64},
+  "register": [
+    {"id": 1, "risk": 1, "kind": "preventative", "owner": 7, "enforcer": "controls",
+     "mandatory": "holds", "trigger": "both_barriers", "evidence_schema": 1,
+     "evidence_version": 1, "version": 3, "required": true,
+     "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}},
+    {"id": 10, "risk": 2, "kind": "preventative", "owner": 7, "enforcer": "risk",
+     "risk_rule": 1, "trigger": "per_order", "evidence_schema": 2, "evidence_version": 1,
+     "version": 1, "required": false}
+  ],
+  "principals": [{"tag": 1, "roles": ["release_hold"], "scopes": [{"scope": "node"}]}]
 }
 ```
 
