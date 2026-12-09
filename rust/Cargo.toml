@@ -22,6 +22,7 @@ money = { path = "crates/money" }
 instruments = { path = "crates/instruments" }
 ids = { path = "crates/ids" }
 orders = { path = "crates/orders" }
+risk-engine = { path = "crates/risk-engine" }
 contracts = { path = "crates/contracts" }
 serde_json = "1"
 serde = "1"

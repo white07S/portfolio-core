@@ -307,6 +307,10 @@ refused), and the instrument definitions of each revision
 ([rules](rust/crates/data-engine/README.md)). A script compares this table with the settings'
 schema in CI.
 
+**risk-engine** takes `Settings`: the `risk` settings below, read with serde (unknown keys are
+refused); `Settings::config` builds the partition's capacities and rejects what cannot work. A
+script compares this table with the settings' schema in CI.
+
 **strategy-engine** takes the `strategy` settings below, read with serde (unknown keys are
 refused) ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
 implementations; the settings only register them.
@@ -354,8 +358,19 @@ implementations; the settings only register them.
 | `strategy.registrations[].capacity.pending` | integer | order facts waiting for a deferred callback (positive) | required | `8` |
 | `strategy.registrations[].capacity.timers` | integer | timers the strategy owns, besides its notification timer (positive, below 65535) | required | `2` |
 | `strategy.registrations[].capacity.emissions` | integer | most requests of one callback: intents, timers, holds and refusals (positive) | required | `8` |
+| `risk.capacity` | object | limits checked at startup | required | see below |
+| `risk.capacity.reservations` | integer | most working-order reservations held at once; a full table refuses a new order (positive) | required | `1024` |
+| `risk.capacity.positions` | integer | most `(strategy, instrument)` pairs with booked totals (positive) | required | `256` |
+| `risk.capacity.windows` | array | usage windows, at most one per scope; may be empty | required | see below |
+| `risk.capacity.windows[].scope` | one of `node`, `account`, `strategy`, `instrument` | what the window covers; it needs the fields named for it, and no others | required | `node` |
+| `risk.capacity.windows[].venue` | string | venue id; for `account` | none | `V1` |
+| `risk.capacity.windows[].account` | string | account id; for `account` | none | `A1` |
+| `risk.capacity.windows[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
+| `risk.capacity.windows[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `risk.capacity.windows[].retention` | integer | nanoseconds an admission stays; the longest window that can be asked about (positive) | required | `60000000000` |
+| `risk.capacity.windows[].entries` | integer | most unexpired admissions; a full window refuses, nothing is evicted (positive) | required | `10000` |
 
-An example of the `data` section:
+An example of the whole `data` section:
 
 ```json
 {
@@ -379,6 +394,18 @@ An example of the `strategy` section:
      "parameters": {"depth": "5"},
      "capacity": {"state_bytes": 64, "pending": 8, "timers": 2, "emissions": 8}}
   ]
+}
+```
+
+An example of the whole `risk` section:
+
+```json
+{
+  "capacity": {
+    "reservations": 1024,
+    "positions": 256,
+    "windows": [{"scope": "node", "retention": 60000000000, "entries": 10000}]
+  }
 }
 ```
 

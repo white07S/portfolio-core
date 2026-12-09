@@ -6,6 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `risk-engine`: new crate, the risk engine's state partition. `RiskState` implements
+  `cache::State` and holds bounded scoped reservations (made, filled, modified with the worse
+  exposure held until settled, released once), usage windows that charge an admission to every
+  covering scope or none and expire by recorded time, and per-strategy booked totals. No checks
+  or proof yet. A fill after a release is booked with `book_unreserved_fill`. `ids`: new
+  `StrategyTag`, the registration number of a strategy. The configuration reference gains the
+  `risk.capacity` keys, with a schema. **Migration:** none.
 - `strategy-engine`: new crate for restricted strategy callbacks. A `Strategy` gets a `Context`,
   its own bounded state bytes and an `Emitter` that places, modifies and cancels limit orders,
   arms and cancels its own timers and asks for holds, and refuses what the registration or the
@@ -15,7 +22,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   README's configuration reference. `node`: `Output` on the strategy emitter, `Persist` for
   `StrategyState`, `refusal_code`, `Code::StrategyScope`, `UnsupportedIntent`, `TradingHalted`,
   `InvalidTimer` and `IntentExpired`, and `Reason::Strategy` for a hold a strategy asked for;
-  `StrategyTag` is now defined in `ids` and re-exported by `strategy-engine` and `node`. A
+  `strategy-engine` and `node` re-export `StrategyTag` from `ids`. A
   callback reads its own orders, the books of its registered accounts and its attributed
   positions through `Context`, filled from `Inputs::views`, and raises coded notices with
   `Emitter::notice` (`Output::notice`, `Code::StrategyNotice`). **Addition to the wire form:**
