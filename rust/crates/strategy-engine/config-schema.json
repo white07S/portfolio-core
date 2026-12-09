@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "The `strategy` section. An empty list is observation-only operation.",
+  "type": "object",
+  "properties": {
+    "registrations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RegistrationSettings"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "registrations"
+  ],
+  "$defs": {
+    "AccountSettings": {
+      "description": "One account a strategy may trade in.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "venue": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "venue",
+        "account"
+      ]
+    },
+    "CapacitySettings": {
+      "description": "What a strategy may hold, all reserved when the state is built.",
+      "type": "object",
+      "properties": {
+        "emissions": {
+          "description": "Most intents, timer requests and hold requests of one callback.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "pending": {
+          "description": "Order facts waiting for a deferred callback.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "state_bytes": {
+          "description": "Bytes of the strategy's own state.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "timers": {
+          "description": "Timers the strategy owns, not counting the notification timer.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state_bytes",
+        "pending",
+        "timers",
+        "emissions"
+      ]
+    },
+    "RegistrationSettings": {
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AccountSettings"
+          }
+        },
+        "capacity": {
+          "$ref": "#/$defs/CapacitySettings"
+        },
+        "closing_auction": {
+          "description": "Whether the strategy may propose closing-auction orders.",
+          "type": "boolean",
+          "default": false
+        },
+        "implementation": {
+          "description": "The name of the implementation the application composes for this tag.",
+          "type": "string"
+        },
+        "instruments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "parameters": {
+          "description": "Immutable text parameters of the implementation.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "state_schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tag": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tag",
+        "implementation",
+        "version",
+        "state_schema_version",
+        "accounts",
+        "instruments",
+        "capacity"
+      ]
+    }
+  }
+}

@@ -32,6 +32,9 @@ The node is being built. What you can use today are its first building blocks:
 - `ids`: fixed-size identifiers, one type per kind, that never allocate;
 - `data-engine`: market-data admission: validators in a fixed order, a bounded cache of the latest
   observations and eligible reference prices ([API and rules](rust/crates/data-engine/README.md));
+- `strategy-engine`: restricted strategy callbacks: a bounded state per registered strategy, owned
+  timers and a coded emitter that refuses what a strategy may not ask for
+  ([API and rules](rust/crates/strategy-engine/README.md));
 - `market-data`: fixed-size bar, quote and trade events with a common typed header
   ([API and examples](rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
@@ -310,6 +313,10 @@ schema in CI.
 refused); `Settings::config` builds the partition's capacities and rejects what cannot work. A
 script compares this table with the settings' schema in CI.
 
+**strategy-engine** takes the `strategy` settings below, read with serde (unknown keys are
+refused) ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
+implementations; the settings only register them.
+
 ### Configuration reference
 
 | Option | Type | Meaning | Default | Example |
@@ -337,6 +344,22 @@ script compares this table with the settings' schema in CI.
 | `data.references[].source` | integer | source of the supplying stream; there is no fallback | required | `1` |
 | `data.references[].field` | one of `midpoint`, `trade_price`, `bar_close` | price taken: two-sided quote midpoint, trade price or bar close | required | `midpoint` |
 | `data.references[].bar_interval` | integer | bar interval; required for `bar_close`, refused otherwise | none | `1` |
+| `strategy.registrations` | array | the registered strategies, in ascending tag order; may be empty, which is observation-only operation | required | see below |
+| `strategy.registrations[].tag` | integer | compact identity of the strategy; unique | required | `1` |
+| `strategy.registrations[].implementation` | string | name of the implementation the application composes for the tag; not empty | required | `mean-reversion` |
+| `strategy.registrations[].version` | integer | version of the implementation | required | `1` |
+| `strategy.registrations[].state_schema_version` | integer | version of the layout of the strategy's state bytes; a snapshot of another version is refused | required | `1` |
+| `strategy.registrations[].accounts` | array | venue and account pairs the strategy may trade in; not empty | required | `[{"venue": "XNAS", "account": "main"}]` |
+| `strategy.registrations[].accounts[].venue` | string | venue id | required | `XNAS` |
+| `strategy.registrations[].accounts[].account` | string | account id | required | `main` |
+| `strategy.registrations[].instruments` | array | instrument ids the strategy may trade and receives data for; not empty | required | `["ACME"]` |
+| `strategy.registrations[].closing_auction` | boolean | whether the strategy may propose closing-auction orders | `false` | `true` |
+| `strategy.registrations[].parameters` | object | immutable text parameters of the implementation | `{}` | `{"depth": "5"}` |
+| `strategy.registrations[].capacity` | object | what the strategy may hold, reserved at startup | required | see below |
+| `strategy.registrations[].capacity.state_bytes` | integer | bytes of the strategy's own state (positive) | required | `64` |
+| `strategy.registrations[].capacity.pending` | integer | order facts waiting for a deferred callback (positive) | required | `8` |
+| `strategy.registrations[].capacity.timers` | integer | timers the strategy owns, besides its notification timer (positive, below 65535) | required | `2` |
+| `strategy.registrations[].capacity.emissions` | integer | most requests of one callback: intents, timers, holds and refusals (positive) | required | `8` |
 | `risk.capacity` | object | limits checked at startup | required | see below |
 | `risk.capacity.reservations` | integer | most working-order reservations held at once; a full table refuses a new order (positive) | required | `1024` |
 | `risk.capacity.positions` | integer | most `(strategy, instrument)` pairs with booked totals (positive) | required | `256` |
@@ -349,7 +372,6 @@ script compares this table with the settings' schema in CI.
 | `risk.capacity.windows[].retention` | integer | nanoseconds an admission stays; the longest window that can be asked about (positive) | required | `60000000000` |
 | `risk.capacity.windows[].entries` | integer | most unexpired admissions; a full window refuses, nothing is evicted (positive) | required | `10000` |
 
-
 An example of the whole `data` section:
 
 ```json
@@ -361,6 +383,19 @@ An example of the whole `data` section:
      "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}}
   ],
   "references": [{"instrument": "ACME", "source": 1, "field": "midpoint"}]
+}
+```
+
+An example of the `strategy` section:
+
+```json
+{
+  "registrations": [
+    {"tag": 1, "implementation": "mean-reversion", "version": 1, "state_schema_version": 1,
+     "accounts": [{"venue": "XNAS", "account": "main"}], "instruments": ["ACME"],
+     "parameters": {"depth": "5"},
+     "capacity": {"state_bytes": 64, "pending": 8, "timers": 2, "emissions": 8}}
+  ]
 }
 ```
 

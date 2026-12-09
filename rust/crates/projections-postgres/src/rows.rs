@@ -164,6 +164,7 @@ fn scope(scope: Scope) -> String {
 fn reason(reason: Reason) -> String {
     match reason {
         Reason::Fault(code) => format!("fault:{}", code.wire_name()),
+        Reason::Strategy => "strategy".to_owned(),
         Reason::Startup => "startup".to_owned(),
         Reason::Operator => "operator".to_owned(),
         Reason::Shutdown => "shutdown".to_owned(),
