@@ -12,7 +12,7 @@ use node_runtime::{CommandIdentity, Dispatch, OrdersPort, SendResult, Transport}
 use orders::{Command, CommandOutcome};
 use portfolio::ExecutionFee;
 
-use crate::{Report, SimError, SimVenue, Timed, TimedFacts};
+use crate::{Report, Script, SimError, SimVenue, Timed, TimedFacts};
 
 /// A [`SimVenue`] that takes the node's commands and reports what it does as
 /// [`VenueFact`]s, each queued for the time it becomes visible.
@@ -47,6 +47,11 @@ impl SimOrders {
         }
     }
 
+    /// Adds scripted faults; see [`SimVenue::script`].
+    pub fn script(&mut self, script: Script) {
+        self.venue.script(script);
+    }
+
     /// Names the session new orders are taken for; see [`SimVenue::set_session`].
     pub fn set_session(&mut self, session: Option<SessionId>) {
         self.venue.set_session(session);
@@ -65,6 +70,12 @@ impl SimOrders {
         &mut self.fees
     }
 
+    /// What a dropped link kept from being reported; see [`SimVenue::lost`].
+    #[must_use]
+    pub fn lost(&self) -> &[Timed] {
+        self.venue.lost()
+    }
+
     /// The error that stopped the venue, if one did.
     #[must_use]
     pub fn broken(&self) -> Option<&SimError> {
@@ -79,6 +90,11 @@ impl SimOrders {
         }
         let reply = self.venue.on_command(self.now, command);
         let reply = self.keep(reply)?;
+        // A dropped link takes back what was queued to become visible while it is down.
+        if let Some(back) = self.venue.down_until() {
+            self.facts.take_between(self.now, back);
+            self.fees.take_between(self.now, back);
+        }
         self.queue(reply.reports);
         Ok(reply.outcome)
     }
@@ -146,6 +162,10 @@ impl SimOrders {
                     event,
                 },
                 Report::Execution(execution) => VenueFact::Execution(execution),
+                Report::Session { connected } => VenueFact::SessionStatus {
+                    venue: scope.venue(),
+                    connected,
+                },
                 Report::Fee(fee) => {
                     self.fees.push(at, fee);
                     continue;
