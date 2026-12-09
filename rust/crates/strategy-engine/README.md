@@ -53,9 +53,16 @@ of every registration at construction and `copy_from` copies all of them, counte
 facts included, without allocating. `restore` takes saved strategies, which must be exactly the
 registered ones with the same `state_schema_version`, and changes nothing if one does not fit.
 
-Not built yet: the account book view, the strategy's own order attribution and risk attribution
-in the context, data/account-fact subscriptions in the settings (the node's `Subscriptions`
-choose what is delivered), and coded notices a strategy itself raises.
+## What a callback reads
+
+Besides market data, the context gives three read-only views, filled from `Inputs::views`:
+`orders` (the orders the strategy placed), `accounts` (the book of each account the strategy is
+registered for; another account's book is `None`) and `attribution` (the positions risk
+attributes to the strategy). The attribution is empty until the node composes the risk engine's
+attributed positions. A strategy raises its own coded notice with `Emitter::notice`.
+
+Not built yet: data/account-fact subscriptions in the settings (the node's `Subscriptions`
+choose what is delivered).
 
 ## Configuration
 

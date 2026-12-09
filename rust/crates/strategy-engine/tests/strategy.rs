@@ -19,9 +19,10 @@ use orders::{Scope, Status};
 use rust_decimal::Decimal;
 use strategy_engine::testing::{Probe, Recorded, Recorder};
 use strategy_engine::{
-    Context, Disposition, Emitter, Error, Event, Inputs, Intent, OrderFact, Output, Proposal, Refusal, Saved,
-    Settings, SettingsError, Strategy, StrategyFault, StrategyState, StrategyTag, Trading, deliver,
-    record_disposition, split_timer_number, timer_number,
+    AttributedPosition, Context, Disposition, Emitter, Error, Event, Inputs, Intent, NoticeLevel, OrderFact,
+    Output, PlacedOrder, Proposal, Refusal, Saved, Settings, SettingsError, Strategy, StrategyFault,
+    StrategyState, StrategyTag, Trading, Views, deliver, record_disposition, split_timer_number,
+    timer_number,
 };
 
 const SETTINGS: &str = r#"{"registrations":[
@@ -150,6 +151,7 @@ fn observe<S: Strategy>(
         now: at(now),
         trading,
         data: &data,
+        views: Views::default(),
     };
     deliver(
         state,
@@ -175,6 +177,7 @@ fn fire(
         now: at(now),
         trading,
         data: &data,
+        views: Views::default(),
     };
     deliver(
         state,
@@ -245,6 +248,7 @@ fn an_observation_of_another_instrument_is_not_delivered() {
         now: at(1),
         trading: Trading::Open,
         data: &data,
+        views: Views::default(),
     };
     let mut out = Recorder::default();
     deliver(
@@ -298,7 +302,8 @@ fn refusals(out: &Recorder) -> Vec<Refusal> {
             Recorded::Intent(_)
             | Recorded::Schedule { .. }
             | Recorded::Cancel { .. }
-            | Recorded::Hold(..) => None,
+            | Recorded::Hold(..)
+            | Recorded::Notice(..) => None,
         })
         .collect()
 }
@@ -629,6 +634,7 @@ fn nothing_allocates_after_construction_with_every_slot_full() {
         now: at(104),
         trading: Trading::Open,
         data: &data,
+        views: Views::default(),
     };
     let observation = admitted("ACME");
     let info = allocation_counter::measure(|| {
@@ -727,4 +733,128 @@ fn sizes_are_pinned() {
     assert_eq!(size_of::<Intent>(), 200);
     assert_eq!(size_of::<OrderFact>(), 38);
     assert_eq!(size_of::<StrategyTag>(), 2);
+}
+
+/// Reads each view once and writes what it saw into its state: byte 0 own orders, byte 1
+/// the permitted book, byte 2 the other account's book, byte 3 attributed positions.
+struct Reader;
+
+impl Strategy for Reader {
+    fn on_event<O: Output>(
+        &self,
+        context: &Context<'_>,
+        state: &mut [u8],
+        out: &mut Emitter<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        let main = Scope::new("XNAS", "main").unwrap();
+        let other = Scope::new("XNAS", "other").unwrap();
+        let first = context.orders.get(&order("o-1"));
+        state[0] = u8::try_from(context.orders.iter().count()).unwrap();
+        state[1] = u8::from(context.accounts.book(&main).is_some());
+        state[2] = u8::from(context.accounts.book(&other).is_some());
+        state[3] = u8::try_from(context.attribution.positions().count()).unwrap();
+        out.notice(NoticeLevel::Info, first.map(|order| *order.client_order_id()))?;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_callback_reads_its_own_orders_its_permitted_books_and_its_attribution() {
+    let place = |id: &str| {
+        let place = orders::PlaceOrder::new(
+            ids::CommandId::new("c-1").unwrap(),
+            order(id),
+            OrderSide::Buy,
+            Quantity::from_decimal(decimal("1")).unwrap(),
+            None,
+            proposal(ExecutionPhase::Continuous, 1_000).phase,
+            1_000,
+        );
+        orders::Order::new(&place)
+    };
+    let placed = [
+        PlacedOrder {
+            strategy: StrategyTag(2),
+            order: place("o-1"),
+        },
+        PlacedOrder {
+            strategy: StrategyTag(1),
+            order: place("o-9"),
+        },
+    ];
+    let limits = portfolio::Limits {
+        positions: 1,
+        lots_per_position: 1,
+        currencies: 1,
+    };
+    let main = portfolio::Book::new(Scope::new("XNAS", "main").unwrap(), limits, Vec::new()).unwrap();
+    let other = portfolio::Book::new(Scope::new("XNAS", "other").unwrap(), limits, Vec::new()).unwrap();
+    let books = [&main, &other];
+    let position = |strategy| AttributedPosition {
+        strategy: StrategyTag(strategy),
+        account: Scope::new("XNAS", "main").unwrap(),
+        instrument: acme(),
+        quantity: decimal("3"),
+    };
+    let attribution = [position(2), position(1), position(1)];
+    let data = data();
+    let inputs = Inputs {
+        now: at(100),
+        trading: Trading::Open,
+        data: &data,
+        views: Views {
+            orders: &placed,
+            books: &books,
+            attribution: &attribution,
+        },
+    };
+    let mut state = state();
+    let mut out = Recorder::default();
+    deliver(
+        &mut state,
+        StrategyTag(2),
+        &Reader,
+        &inputs,
+        Event::Observation(&admitted("ACME")),
+        &mut out,
+    )
+    .unwrap();
+    let view = state.strategy(StrategyTag(2)).unwrap();
+    assert_eq!(
+        view.state,
+        [1, 1, 0, 1],
+        "its own order only, its own account, its own positions"
+    );
+    assert_eq!(
+        out.records,
+        [Recorded::Notice(
+            StrategyTag(2),
+            NoticeLevel::Info,
+            Some(order("o-1"))
+        )]
+    );
+}
+
+#[test]
+fn a_notice_counts_against_the_callbacks_emissions() {
+    struct Chatty;
+    impl Strategy for Chatty {
+        fn on_event<O: Output>(
+            &self,
+            _: &Context<'_>,
+            _: &mut [u8],
+            out: &mut Emitter<'_, O>,
+        ) -> Result<(), StrategyFault> {
+            for _ in 0..5 {
+                out.notice(NoticeLevel::Warning, None)?;
+            }
+            Ok(())
+        }
+    }
+    let mut state = state();
+    let mut out = Recorder::default();
+    assert_eq!(
+        observe(&mut state, 2, &Chatty, Trading::Open, 100, &mut out),
+        Err(Error::OutputBudget)
+    );
 }

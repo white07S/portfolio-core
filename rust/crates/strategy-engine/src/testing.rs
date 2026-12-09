@@ -5,7 +5,8 @@ use clock::Timestamp;
 use ids::ClientOrderId;
 
 use crate::{
-    Context, Emitter, Event, Hold, Intent, Output, Proposal, Refusal, Strategy, StrategyFault, StrategyTag,
+    Context, Emitter, Event, Hold, Intent, NoticeLevel, Output, Proposal, Refusal, Strategy, StrategyFault,
+    StrategyTag,
 };
 
 /// What a [`Recorder`] saw.
@@ -22,6 +23,7 @@ pub enum Recorded {
         local: u16,
     },
     Hold(StrategyTag, Hold),
+    Notice(StrategyTag, NoticeLevel, Option<ClientOrderId>),
     Refused(StrategyTag, Refusal, Option<ClientOrderId>),
 }
 
@@ -72,6 +74,15 @@ impl Output for Recorder {
 
     fn hold(&mut self, strategy: StrategyTag, hold: Hold) -> Result<(), Unavailable> {
         self.record(Recorded::Hold(strategy, hold))
+    }
+
+    fn notice(
+        &mut self,
+        strategy: StrategyTag,
+        level: NoticeLevel,
+        order: Option<ClientOrderId>,
+    ) -> Result<(), Unavailable> {
+        self.record(Recorded::Notice(strategy, level, order))
     }
 
     fn refused(

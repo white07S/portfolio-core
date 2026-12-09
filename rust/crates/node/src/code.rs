@@ -29,11 +29,13 @@ pub enum Code {
     InvalidTimer,
     /// A strategy proposed an order whose deadline had passed.
     IntentExpired,
+    /// A strategy raised a notice itself.
+    StrategyNotice,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -51,6 +53,7 @@ impl Code {
         Self::TradingHalted,
         Self::InvalidTimer,
         Self::IntentExpired,
+        Self::StrategyNotice,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -74,6 +77,7 @@ impl Code {
             Self::TradingHalted => "trading_halted",
             Self::InvalidTimer => "invalid_timer",
             Self::IntentExpired => "intent_expired",
+            Self::StrategyNotice => "strategy_notice",
         }
     }
 }
@@ -88,7 +92,7 @@ impl From<&LedgerError> for Code {
     }
 }
 
-pub use strategy_engine::StrategyTag;
+pub use ids::StrategyTag;
 
 /// What a hold, notice or error concerns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

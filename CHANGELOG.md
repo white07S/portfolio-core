@@ -15,7 +15,12 @@ no stable API: a minor version may change any public item, and the entry says ho
   README's configuration reference. `node`: `Output` on the strategy emitter, `Persist` for
   `StrategyState`, `refusal_code`, `Code::StrategyScope`, `UnsupportedIntent`, `TradingHalted`,
   `InvalidTimer` and `IntentExpired`, and `Reason::Strategy` for a hold a strategy asked for;
-  `StrategyTag` is now defined in `strategy-engine` and re-exported. **Migration:** handle the
+  `StrategyTag` is now defined in `ids` and re-exported by `strategy-engine` and `node`. A
+  callback reads its own orders, the books of its registered accounts and its attributed
+  positions through `Context`, filled from `Inputs::views`, and raises coded notices with
+  `Emitter::notice` (`Output::notice`, `Code::StrategyNotice`). **Addition to the wire form:**
+  `Reason::Strategy` is written as `"strategy"` in a hold request, and `Code::StrategyNotice`
+  as `"strategy_notice"`. **Migration:** handle the
   new variants of `Code` and `Reason` in exhaustive matches; existing journals read unchanged,
   but older binaries cannot read a turn that holds any of the new variants.
 - `data-engine`: new crate for data admission. `admit` checks a feed record (source, revision,

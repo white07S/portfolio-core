@@ -16,7 +16,7 @@ use node::{
 };
 use orders::Status;
 use strategy_engine::{
-    Hold, Intent, OrderFact, Output, Refusal, Settings, StrategyState, StrategyTag, timer_number,
+    Hold, Intent, NoticeLevel, OrderFact, Output, Refusal, Settings, StrategyState, StrategyTag, timer_number,
 };
 
 #[derive(Debug)]
@@ -72,6 +72,7 @@ fn the_emitter_maps_every_output_to_one_bus_message_of_the_strategy() {
         Output::cancel_timer(&mut out, tag, 1).unwrap();
         Output::hold(&mut out, tag, Hold::ReduceOnly).unwrap();
         Output::refused(&mut out, tag, Refusal::IntentExpired, Some(order)).unwrap();
+        Output::notice(&mut out, tag, NoticeLevel::Info, None).unwrap();
     }
     let mut messages = Vec::new();
     while let Some(delivery) = mailbox.deliver() {
@@ -87,6 +88,7 @@ fn the_emitter_maps_every_output_to_one_bus_message_of_the_strategy() {
         Message::Timer(TimerRequest::Cancel { id: cancelled }),
         Message::HoldRequest(hold),
         Message::Notice(notice),
+        Message::Notice(raised),
     ] = messages.as_slice()
     else {
         panic!("{messages:?}");
@@ -107,6 +109,10 @@ fn the_emitter_maps_every_output_to_one_bus_message_of_the_strategy() {
     assert_eq!(
         (notice.severity, notice.code, notice.scope),
         (Severity::Warning, Code::IntentExpired, Scope::Strategy(tag))
+    );
+    assert_eq!(
+        (raised.severity, raised.code, raised.scope),
+        (Severity::Info, Code::StrategyNotice, Scope::Strategy(tag))
     );
     assert_eq!(
         notice.correlation,
@@ -169,4 +175,20 @@ fn the_partition_saves_and_restores_through_serde_without_allocating() {
     let mut empty =
         StrategyState::try_new(&serde_json::from_str(r#"{"registrations":[]}"#).unwrap()).unwrap();
     assert!(Persist::restore(&mut empty, &again).is_err());
+}
+
+#[test]
+fn the_strategy_reason_of_a_hold_round_trips_through_the_wire_form() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Wire(#[serde(with = "node::wire::HoldRequestDef")] HoldRequest);
+
+    let hold = HoldRequest {
+        source: Engine::Strategy,
+        scope: Scope::Strategy(StrategyTag(3)),
+        reason: Reason::Strategy,
+        restriction: Restriction::Halt,
+    };
+    let json = serde_json::to_string(&Wire(hold)).unwrap();
+    assert!(json.contains(r#""reason":"strategy""#), "{json}");
+    assert_eq!(serde_json::from_str::<Wire>(&json).unwrap(), Wire(hold));
 }

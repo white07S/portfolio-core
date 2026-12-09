@@ -15,6 +15,8 @@ data-engine = { path = "../data-engine" }
 ids.workspace = true
 money.workspace = true
 orders.workspace = true
+portfolio = { path = "../portfolio" }
+rust_decimal.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 
@@ -22,7 +24,6 @@ thiserror.workspace = true
 allocation-counter.workspace = true
 instruments.workspace = true
 market-data = { path = "../market-data" }
-rust_decimal.workspace = true
 schemars = "1"
 serde_json.workspace = true
 

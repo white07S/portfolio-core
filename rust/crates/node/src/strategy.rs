@@ -8,7 +8,7 @@ use journal::wire::timestamp;
 use orders::Status;
 use serde::{Deserialize, Serialize};
 use strategy_engine::{
-    Hold, Intent, OrderFact, Output, Refusal, Saved, StrategyState, StrategyTag, timer_number,
+    Hold, Intent, NoticeLevel, OrderFact, Output, Refusal, Saved, StrategyState, StrategyTag, timer_number,
 };
 
 use crate::wire::StatusDef;
@@ -60,6 +60,27 @@ where
             Hold::Halt => Restriction::Halt,
         };
         self.request_hold(Scope::Strategy(strategy), Reason::Strategy, restriction)
+    }
+
+    fn notice(
+        &mut self,
+        strategy: StrategyTag,
+        level: NoticeLevel,
+        order: Option<ClientOrderId>,
+    ) -> Result<(), QueueFull> {
+        let severity = match level {
+            NoticeLevel::Info => Severity::Info,
+            NoticeLevel::Warning => Severity::Warning,
+        };
+        self.notice(
+            severity,
+            Code::StrategyNotice,
+            Scope::Strategy(strategy),
+            Correlation {
+                client_order_id: order,
+                ..Correlation::default()
+            },
+        )
     }
 
     fn refused(

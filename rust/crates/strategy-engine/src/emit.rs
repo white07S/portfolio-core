@@ -53,6 +53,13 @@ pub enum Hold {
     Halt,
 }
 
+/// How much attention a notice a strategy raises asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+}
+
 /// Why a request was refused. A refusal commits as a coded disposition and proves nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Refusal {
@@ -104,6 +111,13 @@ pub trait Output {
     ) -> Result<(), Self::Error>;
     fn cancel_timer(&mut self, strategy: StrategyTag, local: u16) -> Result<(), Self::Error>;
     fn hold(&mut self, strategy: StrategyTag, hold: Hold) -> Result<(), Self::Error>;
+    /// A coded notice the strategy raised itself, with the order it concerned if there was one.
+    fn notice(
+        &mut self,
+        strategy: StrategyTag,
+        level: NoticeLevel,
+        order: Option<ClientOrderId>,
+    ) -> Result<(), Self::Error>;
     /// A request refused, with the order it concerned if there was one.
     fn refused(
         &mut self,
@@ -132,11 +146,11 @@ pub(crate) enum Failure<E> {
 }
 
 /// The only way a callback acts. It exists for one callback, and no one outside this crate can
-/// make one or reach the output behind it:
+/// make one (the constructor is private, and so is the registration it needs) or reach the output behind it:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0624
 /// fn forge<O: strategy_engine::Output>(out: &mut O) {
-///     let _ = strategy_engine::Emitter::new(out);
+///     let _ = strategy_engine::Emitter::new(out, todo!(), todo!(), todo!(), todo!());
 /// }
 /// ```
 ///
@@ -314,6 +328,13 @@ impl<'a, O: Output> Emitter<'a, O> {
         let sent = self.out.cancel_timer(self.tag(), local);
         self.send(sent)?;
         Ok(Disposition::Accepted)
+    }
+
+    /// Raise a coded notice for this strategy. It counts as one emission.
+    pub fn notice(&mut self, level: NoticeLevel, order: Option<ClientOrderId>) -> Result<(), Failed> {
+        self.spend()?;
+        let sent = self.out.notice(self.tag(), level, order);
+        self.send(sent)
     }
 
     /// Ask for a stricter hold. Releasing one is not possible from here.

@@ -7,6 +7,7 @@ use data_engine::{Admitted, DataState};
 
 use crate::emit::{Emitter, Failure, Output};
 use crate::state::{Meta, Ring};
+use crate::views::{Accounts, Attribution, OwnOrders, Views};
 use crate::{NOTIFICATION_TIMER, OrderFact, Parameters, StrategyState, StrategyTag};
 
 /// What trading is permitted, from controls' first barrier. A held strategy still receives
@@ -37,12 +38,13 @@ pub struct Inputs<'a> {
     pub now: Timestamp,
     pub trading: Trading,
     pub data: &'a DataState,
+    pub views: Views<'a>,
 }
 
 /// What a callback sees. It has no clock, storage, network or random source, and no other
 /// strategy's state. Only the engine builds one:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0639
 /// fn forge(context: &strategy_engine::Context<'_>) -> strategy_engine::Context<'static> {
 ///     strategy_engine::Context {
 ///         now: context.now,
@@ -50,6 +52,9 @@ pub struct Inputs<'a> {
 ///         parameters: todo!(),
 ///         trading: strategy_engine::Trading::Open,
 ///         data: todo!(),
+///         orders: todo!(),
+///         accounts: todo!(),
+///         attribution: todo!(),
 ///         event: todo!(),
 ///     }
 /// }
@@ -63,6 +68,12 @@ pub struct Context<'a> {
     pub trading: Trading,
     /// Read-only accepted market data.
     pub data: &'a DataState,
+    /// Read-only: the strategy's own orders.
+    pub orders: OwnOrders<'a>,
+    /// Read-only: the books of the accounts the strategy is registered for.
+    pub accounts: Accounts<'a>,
+    /// Read-only: the positions risk attributes to the strategy.
+    pub attribution: Attribution<'a>,
     pub event: Event<'a>,
 }
 
@@ -222,6 +233,18 @@ pub fn deliver<S: Strategy, O: Output>(
         parameters: &registration.parameters,
         trading: inputs.trading,
         data: inputs.data,
+        orders: OwnOrders {
+            tag,
+            all: inputs.views.orders,
+        },
+        accounts: Accounts {
+            permitted: &registration.accounts,
+            books: inputs.views.books,
+        },
+        attribution: Attribution {
+            tag,
+            all: inputs.views.attribution,
+        },
         event,
     };
     let mut emitter = Emitter::new(out, registration, inputs.now, inputs.trading, timers);

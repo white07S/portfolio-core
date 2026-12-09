@@ -5,17 +5,17 @@ mod run;
 mod settings;
 mod state;
 pub mod testing;
+mod views;
 
-pub use emit::{Disposition, Emitter, Failed, Hold, Intent, Output, Proposal, Refusal};
+pub use emit::{Disposition, Emitter, Failed, Hold, Intent, NoticeLevel, Output, Proposal, Refusal};
 pub use run::{Context, Error, Event, Inputs, Strategy, StrategyFault, Trading, deliver, record_disposition};
 pub use settings::{
     AccountSettings, CapacitySettings, Parameters, RegistrationSettings, Settings, SettingsError,
 };
 pub use state::{OrderFact, Saved, StateRefused, StrategyState, StrategyView};
+pub use views::{Accounts, AttributedPosition, Attribution, OwnOrders, PlacedOrder, Views};
 
-/// A configured strategy's compact identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StrategyTag(pub u16);
+pub use ids::StrategyTag;
 
 /// The local id of a strategy's reserved notification timer. Its other timers are `0` up to its
 /// configured count.

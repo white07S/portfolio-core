@@ -2122,6 +2122,7 @@ dependencies = [
  "market-data",
  "money",
  "orders",
+ "portfolio",
  "rust_decimal",
  "schemars",
  "serde",

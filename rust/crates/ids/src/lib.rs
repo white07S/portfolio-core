@@ -20,6 +20,10 @@ mod text;
 
 pub use phase::{ExecutionPhase, PhaseId, SessionId};
 
+/// A configured strategy's compact identity. Engines that key by strategy share it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StrategyTag(pub u16);
+
 /// Why a text is not an id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidId {
