@@ -78,6 +78,8 @@ pub enum DataFaultKind {
     BadAnswer,
     #[error("the connector's contract differs from the loaded instrument")]
     ContractMismatch,
+    #[error("the connector's trading hours say the contract is closed on the bar's date")]
+    HoursMismatch,
     #[error("the connector had no bar for the date")]
     NoBar,
     #[error("the bar holds a value the node cannot represent")]

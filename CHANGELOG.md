@@ -8,7 +8,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - `connector-client`: `DataClient`, the node runtime's `Arrivals` source of daily bars from a
   connector's data interface. It asks for each bar the calendar expects, compares the
-  connector's contract with the instrument, retries and waits out `busy` within a deadline,
+  connector's contract with the instrument and its trading hours with the bar's date, retries and waits out `busy` within a deadline,
   numbers the observations itself (`ingress_counter`) and reports each bar it cannot get as a
   `DataFault`. `fake::FakeDataConnector` is its fake. Adds the `data_client.*` settings (README
   configuration reference). `instruments`: adds `InstrumentSpec::tick`. `node-runtime`: adds

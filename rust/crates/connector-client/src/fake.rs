@@ -5,7 +5,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use connector_wire::data::{ApiError, ContractDetails, ContractQuery, DailyBar, DailyBars, DailyBarsRequest};
+use connector_wire::data::{
+    ApiError, ContractDetails, ContractQuery, DailyBar, DailyBars, DailyBarsRequest, TradingHours,
+    TradingHoursRequest,
+};
 use connector_wire::orders::{AccessReport, CommandAccepted, CommandError, CommandRequest};
 use contracts::{CommandId, RejectCode};
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -234,6 +237,7 @@ struct DataState {
     script: VecDeque<DataScript>,
     contracts: HashMap<i32, ContractDetails>,
     bars: HashMap<i32, Vec<DailyBar>>,
+    hours: HashMap<i32, TradingHours>,
     /// The path and body of every request, in the order they came.
     requests: Vec<(String, String)>,
 }
@@ -281,6 +285,11 @@ impl FakeDataConnector {
     pub async fn contract(&self, details: ContractDetails) {
         let mut state = self.shared.state.lock().await;
         state.contracts.insert(details.conid, details);
+    }
+
+    /// Holds `hours` under their contract id.
+    pub async fn hours(&self, hours: TradingHours) {
+        self.shared.state.lock().await.hours.insert(hours.conid, hours);
     }
 
     /// Adds a day's bar of a contract.
@@ -335,6 +344,15 @@ async fn data_answer(shared: Arc<DataShared>, request: Request<Incoming>) -> Rep
             };
             match state.contracts.get(&conid) {
                 Some(details) => json(200, &[details]),
+                None => data_failure(&ApiError::NotFound {}),
+            }
+        }
+        "/v1/trading-hours" => {
+            let Ok(TradingHoursRequest { conid, .. }) = serde_json::from_slice(&body) else {
+                return reply(400, Bytes::new());
+            };
+            match state.hours.get(&conid) {
+                Some(hours) => json(200, hours),
                 None => data_failure(&ApiError::NotFound {}),
             }
         }

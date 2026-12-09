@@ -13,7 +13,7 @@ use connector_client::{
     Auth, BarsOfSetting, DataClient, DataClientSettings, DataFault, DataFaultKind, DataSources,
     DataStreamSettings, Position, RetrySettings, StartError,
 };
-use connector_wire::data::{ContractDetails, DailyBar};
+use connector_wire::data::{ContractDetails, DailyBar, Session, TradingHours};
 use data_engine::{BarInterval, Observation, Revision, StreamKey, StreamKind, Value};
 use ids::{InstrumentId, SessionId};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
@@ -163,9 +163,24 @@ fn daily(date: &str, close: &str) -> DailyBar {
     }
 }
 
+/// Hours that list each of `dates` as closed.
+fn hours(closed: &[&str]) -> TradingHours {
+    TradingHours {
+        conid: CONID,
+        time_zone: "UTC".to_owned(),
+        sessions: closed
+            .iter()
+            .map(|date| Session::Closed {
+                date: date.parse().unwrap(),
+            })
+            .collect(),
+    }
+}
+
 async fn connector() -> FakeDataConnector {
     let connector = FakeDataConnector::start(TOKEN).await.unwrap();
     connector.contract(details()).await;
+    connector.hours(hours(&[])).await;
     connector.bar(CONID, daily("2026-03-02", "10.07")).await;
     connector.bar(CONID, daily("2026-03-03", "10.08")).await;
     connector
@@ -394,15 +409,43 @@ async fn an_answer_that_cannot_be_trusted_is_refused_and_not_asked_again() {
         assert_eq!(fault(&mut faults).await.kind, kind, "{script:?}");
         let second = next(&mut client).await;
         assert_eq!(second, expected(&second, 1, 1, "10.08"));
-        // One call for the refused bar, two for the next one.
-        assert_eq!(connector.requests().await.len(), 3, "{script:?}");
+        // One call for the refused bar, three for the next one.
+        assert_eq!(connector.requests().await.len(), 4, "{script:?}");
     }
+}
+
+#[tokio::test]
+async fn a_date_the_connector_says_is_closed_is_a_fault_and_its_bar_is_not_asked() {
+    let connector = connector().await;
+    connector.hours(hours(&["2026-03-02"])).await;
+    let dir = TempDir::new().unwrap();
+    let (mut client, mut faults) = start(&settings(&connector, &dir), position(0, None)).unwrap();
+    assert_eq!(fault(&mut faults).await.kind, DataFaultKind::HoursMismatch);
+    let second = next(&mut client).await;
+    assert_eq!(second, expected(&second, 1, 1, "10.08"));
+    let asked: Vec<String> = connector
+        .requests()
+        .await
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "/v1/contract-details",
+            "/v1/trading-hours",
+            "/v1/contract-details",
+            "/v1/trading-hours",
+            "/v1/daily-bars",
+        ]
+    );
 }
 
 #[tokio::test]
 async fn a_bar_the_connector_does_not_have_is_never_made_up() {
     let connector = FakeDataConnector::start(TOKEN).await.unwrap();
     connector.contract(details()).await;
+    connector.hours(hours(&[])).await;
     connector.bar(CONID, daily("2026-03-03", "10.08")).await;
     let dir = TempDir::new().unwrap();
     let (mut client, mut faults) = start(&settings(&connector, &dir), position(0, None)).unwrap();

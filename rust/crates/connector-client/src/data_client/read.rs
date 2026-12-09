@@ -1,10 +1,12 @@
-//! The reads of one bar: the contract check and the bar itself, with the retry rules.
+//! The reads of one bar: the checks of the contract and its hours and the bar itself, with the
+//! retry rules.
 
 use std::hash::{BuildHasher as _, RandomState};
 use std::time::Duration;
 
 use connector_wire::data::{
-    ApiError, BarsOf, ContractDetails, ContractQuery, DailyBar, DailyBars, DailyBarsRequest,
+    ApiError, BarsOf, ContractDetails, ContractQuery, DailyBar, DailyBars, DailyBarsRequest, HoursOf,
+    Session, TradingHours, TradingHoursRequest,
 };
 use instruments::InstrumentSpec;
 use jiff::civil::Date;
@@ -18,7 +20,7 @@ use super::DataFaultKind;
 use crate::http::{LinkError, bounded_body, route};
 use crate::settings::{DataStreamSettings, RetrySettings};
 
-/// The longest answer that is read: one contract's details or one day's bar.
+/// The longest answer that is read: one contract's details or hours, or one day's bar.
 const MAX_ANSWER: usize = 64 * 1024;
 
 /// What the connector is asked about a stream, and what it must answer.
@@ -57,6 +59,18 @@ impl Expected {
     }
 }
 
+/// Whether the broker's hours contradict a bar of `date`: the date is listed, and only as
+/// closed. The list need not reach back to the date, so an absent one says nothing.
+fn closed_on(sessions: &[Session], date: Date) -> bool {
+    let closed = sessions
+        .iter()
+        .any(|session| matches!(session, Session::Closed { date: day } if *day == date));
+    let open = sessions
+        .iter()
+        .any(|session| matches!(session, Session::Open { date: day, .. } if *day == date));
+    closed && !open
+}
+
 /// What a call that did not succeed means for the next one.
 enum Failure {
     /// The connector asks for this wait first. It is no attempt.
@@ -70,6 +84,7 @@ enum Failure {
 pub(super) struct Link {
     http: Client,
     contract_details: Url,
+    trading_hours: Url,
     daily_bars: Url,
     authorization: HeaderValue,
     retry: RetrySettings,
@@ -85,14 +100,15 @@ impl Link {
         Ok(Self {
             http,
             contract_details: route(endpoint, "contract-details")?,
+            trading_hours: route(endpoint, "trading-hours")?,
             daily_bars: route(endpoint, "daily-bars")?,
             authorization,
             retry,
         })
     }
 
-    /// The bar of `date`, from a contract that still matches the instrument. The caller bounds
-    /// the whole of it with its deadline.
+    /// The bar of `date`, from a contract that still matches the instrument and whose hours do not
+    /// say it was closed. The caller bounds the whole of it with its deadline.
     pub(super) async fn daily_bar(&self, stream: &Expected, date: Date) -> Result<DailyBar, DataFaultKind> {
         let query = ContractQuery::Conid {
             conid: stream.conid,
@@ -106,6 +122,22 @@ impl Link {
                 _ => Err(Failure::Final(DataFaultKind::ContractMismatch)),
             },
         )
+        .await?;
+        let request = TradingHoursRequest {
+            conid: stream.conid,
+            exchange: stream.exchange.clone(),
+            // The bars are of regular trading hours.
+            of: HoursOf::Liquid,
+        };
+        self.read(&self.trading_hours, &request, |hours: TradingHours| {
+            if hours.conid != stream.conid {
+                Err(Failure::Final(DataFaultKind::BadAnswer))
+            } else if closed_on(&hours.sessions, date) {
+                Err(Failure::Final(DataFaultKind::HoursMismatch))
+            } else {
+                Ok(())
+            }
+        })
         .await?;
         let request = DailyBarsRequest {
             conid: stream.conid,

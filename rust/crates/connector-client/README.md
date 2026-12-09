@@ -41,8 +41,8 @@ sequence number and the close of its last bar. The endpoint and token rules are 
 orders client. Nothing is called until a bar is due.
 
 For each stream, the client waits until the next expected bar of the calendar's schedule has
-closed (plus `delay`), compares the connector's contract details with the instrument, asks
-`/v1/daily-bars` for that one date and queues one observation, with the expected bar's open and
+closed (plus `delay`), compares the connector's contract details with the instrument and its
+trading hours with the bar's date, asks `/v1/daily-bars` for that one date and queues one observation, with the expected bar's open and
 close as its times. The date asked is the UTC date of the close moved by
 `date_offset_minutes`. Configure the node's stream as `ingress_counter`: the client numbers the
 observations itself.
@@ -50,11 +50,14 @@ observations itself.
 - The connector's contract must have the configured contract id and symbol, the instrument's
   currency, and a minimum tick that divides the instrument's tick. It is never applied to the
   instrument.
+- The connector's liquid hours must not list the date as closed with no session on it. A date
+  the list does not reach says nothing. The hours are only compared, never applied to the
+  calendar.
 - A failed call is tried again up to `retry.max_attempts` times with a doubling, jittered
   backoff. A `busy` answer is waited out for at least as long as it says and is no attempt.
   `deadline` bounds all of it.
-- A refusal, an answer that does not read or is about something else, and a contract mismatch
-  are not retried.
+- A refusal, an answer that does not read or is about something else, and a mismatch of
+  contract or hours are not retried.
 - A bar that cannot be delivered gives one `DataFault` on the receiver `start` returns, takes
   no sequence number and is not asked again. The node's expected-bar schedule reports it
   missing. Take the faults: a stream waits while the channel is full.
@@ -64,8 +67,8 @@ observations itself.
 
 Pass a clock that agrees with the runner's: it stamps each bar's receive time, and the data
 engine refuses a bar received after the turn's time. Only daily bars exist on the data
-interface, so a schedule with two bars on one date is refused. Trading hours are not asked: the
-node judges sessions by its own calendar.
+interface, so a schedule with two bars on one date is refused. The node judges sessions by its
+own calendar.
 
 ## What a connector must do
 
