@@ -378,8 +378,9 @@ impl ExecutionState {
     }
 
     /// Applies what the venue reports about an order, other than a fill. A report that names an
-    /// unknown order or another venue account, or contradicts the order's state, is refused and
-    /// asks for a halt of its account.
+    /// unknown order or another venue account, contradicts the order's state, or gives an unknown
+    /// outcome for a command id of this partition that was never made, is refused and asks for a
+    /// halt of its account.
     ///
     /// # Errors
     /// [`Error`]; discard the turn.
@@ -406,6 +407,9 @@ impl ExecutionState {
             client_order_id: Some(client_order_id),
             execution_id: None,
         };
+        // Held as unresolved, an id not yet made would later be made a second time.
+        let unmade = matches!(event, OrderEvent::CommandUnknown { command_id }
+            if self.not_yet_made(*command_id, self.issued));
         let held = self
             .find(&client_order_id)
             .ok()
@@ -413,7 +417,7 @@ impl ExecutionState {
         let Some(tracked) = held else {
             return report(out, refusal(Reason::UnknownOrder)).map_err(Error::Output);
         };
-        if tracked.order.scope() != scope {
+        if tracked.order.scope() != scope || unmade {
             return report(out, refusal(Reason::OrderContradiction)).map_err(Error::Output);
         }
         // A definitive refusal of the cancel allows a later one.
@@ -509,6 +513,19 @@ impl ExecutionState {
         let Some(tracked) = held else {
             return report(out, refusal(Reason::UnknownOrder)).map_err(FillError::Output);
         };
+        // `admit` allocates to report a conflict, so a conflict is found first. Admitting the
+        // held execution itself moves the ledger's time as admitting this one would, and gives
+        // `Duplicate` only if the entry is still retained.
+        let other = self
+            .ledger
+            .get(&execution.scope, &execution.fill.execution_id)
+            .filter(|held| *held != execution)
+            .cloned();
+        if let Some(held) = other
+            && matches!(self.ledger.admit(held, now), Ok(Admission::Duplicate))
+        {
+            return report(out, refusal(Reason::DuplicateConflict)).map_err(FillError::Output);
+        }
         let new = match self.ledger.admit(execution.clone(), now) {
             Ok(Admission::New(new)) => new,
             Ok(Admission::Duplicate) => return Ok(()),
@@ -536,7 +553,8 @@ impl ExecutionState {
     }
 
     /// Replaces the whole partition with saved state, without allocating. `orders` are in
-    /// client order id order and `executions` are what the ledger held at `observed_at`.
+    /// client order id order and `executions` are what the ledger held at `observed_at`. An
+    /// `issued` below the number of a saved command id of this namespace is refused.
     ///
     /// # Errors
     /// [`InvalidSaved`]; the partition is then partly filled: discard it.
@@ -550,6 +568,15 @@ impl ExecutionState {
         self.orders.clear();
         for saved in orders {
             let order = Order::from_record(saved.order).map_err(|_| InvalidSaved)?;
+            let cancel = saved.cancel.map(|cancel| cancel.command_id);
+            if [saved.place.command_id]
+                .into_iter()
+                .chain(cancel)
+                .chain(order.unresolved())
+                .any(|id| self.not_yet_made(id, issued))
+            {
+                return Err(InvalidSaved);
+            }
             let ascending = self
                 .orders
                 .last()
@@ -573,6 +600,17 @@ impl ExecutionState {
 
     fn find(&self, id: &ClientOrderId) -> Result<usize, usize> {
         self.orders.binary_search_by(|held| held.id().cmp(id))
+    }
+
+    /// Whether `id` is one this partition would still make after `issued` ids.
+    fn not_yet_made(&self, id: CommandId, issued: u64) -> bool {
+        id.as_str()
+            .as_bytes()
+            .strip_prefix(self.namespace.get(..self.namespace_len).unwrap_or_default())
+            .and_then(|rest| rest.strip_prefix(b"-"))
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .is_some_and(|number| number > issued)
     }
 
     /// `<namespace>-<number>`, the number one above `issued`.

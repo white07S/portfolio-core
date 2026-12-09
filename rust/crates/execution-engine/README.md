@@ -21,7 +21,9 @@ account, instrument, side, quantity, limit and phase from the cleared order, and
 so the node can check it again before the command leaves the turn.
 
 - **Ids.** Command ids are `<execution.id_namespace>-<number>`; the number is part of the saved
-  state, so an id is never made twice. The client order id is the proposal's.
+  state, so an id is never made twice. A saved state whose number is below that of one of its
+  command ids is refused, and so is a venue report of an unknown outcome for an id of this
+  namespace that was never made. The client order id is the proposal's.
 - **Deadlines.** A place has the clearance's deadline; give `ExecutionState::command_ttl` to
   controls' clearing, which bounds it. A cancel has the time of the request plus
   `execution.command_ttl`. Both are rounded down to the millisecond.

@@ -334,6 +334,13 @@ fn venue_facts_move_the_order_and_contradictions_ask_for_a_halt() {
     assert_eq!(out.reasons(), [Reason::OrderContradiction, Reason::UnknownOrder]);
     assert_eq!(out.holds.len(), 2);
 
+    let never_made = OrderEvent::CommandUnknown {
+        command_id: command_id("node-a-9"),
+    };
+    state.venue_event(account(), id, &never_made, &mut out).unwrap();
+    assert_eq!(out.reasons(), [Reason::OrderContradiction]);
+    assert_eq!(state.order(&id).unwrap().order().unresolved().count(), 0);
+
     state.venue_event(account(), id, &ack, &mut out).unwrap();
     state.venue_event(account(), id, &ack, &mut out).unwrap();
     assert_eq!(out.orders, [(id, Status::Working, Size::ZERO)]);
@@ -408,6 +415,13 @@ fn a_fill_goes_through_the_ledger_to_the_order_and_the_book_once() {
         .fill(&late, Timestamp::from_unix_millis(2_000), &mut books, &mut out)
         .unwrap();
     assert_eq!(out.reasons(), [Reason::ExecutionTooOld]);
+
+    // A changed repeat of an entry the retention has dropped is too old, not a conflict.
+    let changed = execution("exec-1", id, 5);
+    state
+        .fill(&changed, Timestamp::from_unix_millis(3_000), &mut books, &mut out)
+        .unwrap();
+    assert_eq!(out.reasons(), [Reason::ExecutionTooOld]);
 }
 
 #[test]
@@ -479,9 +493,22 @@ fn saved_state_restores_and_refuses_what_breaks_a_rule() {
     backwards.reverse();
     assert!(state(4).restore(3, backwards, observed, []).is_err());
     assert!(state(1).restore(3, saved.clone(), observed, []).is_err());
-    let mut broken = saved;
+    let mut broken = saved.clone();
     broken[1].order.status = Status::Working;
     assert!(state(4).restore(3, broken, observed, []).is_err());
+    // A filled notional without a fill.
+    let mut broken = saved.clone();
+    broken[0].order.filled_notional = broken[1].order.filled_notional;
+    assert!(state(4).restore(3, broken, observed, []).is_err());
+    // A counter below a saved command id would make that id again: the cancel is the third,
+    // the second order's place the second, and an unresolved command counts too.
+    assert!(state(4).restore(2, saved.clone(), observed, []).is_err());
+    let mut broken = saved.clone();
+    broken[1].cancel = None;
+    assert!(state(4).restore(1, broken.clone(), observed, []).is_err());
+    assert!(state(4).restore(2, broken.clone(), observed, []).is_ok());
+    broken[1].order.unresolved[0] = Some(command_id("node-a-3"));
+    assert!(state(4).restore(2, broken, observed, []).is_err());
     let twice = [executions.clone(), executions].concat();
     assert!(state(4).restore(3, [], observed, twice).is_err());
 }
@@ -497,6 +524,15 @@ fn nothing_allocates_after_construction() {
         execution("exec-2", id_of("b"), 4),
     );
 
+    let (changed, unknown) = (
+        execution("exec-1", id_of("b"), 5),
+        execution("exec-3", id_of("none"), 1),
+    );
+    let (over, late) = (
+        execution("exec-4", id_of("b"), 7),
+        execution("exec-5", id_of("b"), 1),
+    );
+
     let counted = allocation_counter::measure(|| {
         state.place(first, ms(-1), &mut out).unwrap();
         state.place(second, ms(-1), &mut out).unwrap();
@@ -509,13 +545,26 @@ fn nothing_allocates_after_construction() {
             .unwrap();
         state.fill(&one, ns(800), &mut books, &mut out).unwrap();
         state.fill(&one, ns(800), &mut books, &mut out).unwrap();
+        state.fill(&changed, ns(800), &mut books, &mut out).unwrap();
+        state.fill(&unknown, ns(800), &mut books, &mut out).unwrap();
         copy.copy_from(&state);
         state.fill(&two, ns(801), &mut books, &mut out).unwrap();
         state.copy_from(&copy);
+        state.fill(&over, ns(802), &mut books, &mut out).unwrap();
+        state.fill(&late, ms(2_000), &mut books, &mut out).unwrap();
     });
     assert_eq!(counted.count_total, 0);
+    assert_eq!(
+        out.reasons(),
+        [
+            Reason::DuplicateConflict,
+            Reason::UnknownOrder,
+            Reason::Overfill,
+            Reason::ExecutionTooOld
+        ]
+    );
     assert_eq!(state.orders().len(), 2);
-    assert_eq!(state.ledger().len(), 1);
+    assert!(state.ledger().is_empty(), "the late fill aged the entries out");
 }
 
 #[test]

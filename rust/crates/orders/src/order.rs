@@ -293,6 +293,7 @@ impl Order {
             || !distinct
             || (unsent && held != 0)
             || unfilled != (record.fill_count == 0)
+            || (unfilled && record.filled_notional != Notional::default())
             || record.reject_code.is_some() != (status == Status::Rejected)
         {
             return Err(InvalidRecord);
