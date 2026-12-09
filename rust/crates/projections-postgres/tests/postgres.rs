@@ -22,8 +22,7 @@ use projections_postgres::{Error, Projector, Settings};
 use rust_decimal::Decimal;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{Connection, Executor, PgConnection};
-use std::num::NonZeroUsize;
-use std::time::Duration;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 type Output = OutputData<serde_json::Value>;
 type DurableTurn = Turn<InputData, Output>;
@@ -35,7 +34,7 @@ fn codec() -> Codec {
 fn settings(batch: usize) -> Settings {
     Settings {
         batch: NonZeroUsize::new(batch).unwrap(),
-        statement_timeout: Duration::from_secs(10),
+        statement_timeout_ms: NonZeroU32::new(10_000).unwrap(),
     }
 }
 
@@ -215,11 +214,15 @@ fn order(status: Status, filled: i64) -> Output {
 }
 
 fn hold(placed: bool, state: TradingState) -> Output {
+    hold_with(Scope::Account(scope()), Reason::Operator, placed, state)
+}
+
+fn hold_with(scope: Scope, reason: Reason, placed: bool, state: TradingState) -> Output {
     OutputData::Fact(Fact::Hold(HoldChange {
         hold: HoldRequest {
             source: Engine::Controls,
-            scope: Scope::Account(scope()),
-            reason: Reason::Operator,
+            scope,
+            reason,
             restriction: Restriction::Halt,
         },
         placed,
@@ -386,4 +389,81 @@ async fn the_projector_role_cannot_change_the_schema() {
     assert!(connection.execute("CREATE TABLE intruder (a int)").await.is_err());
     assert!(connection.execute("DROP TABLE projection_hold").await.is_err());
     assert!(connection.execute("DELETE FROM journal_turn").await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn holds_differing_in_reason_or_account_stay_separate() {
+    let mut env = Env::new("holds").await;
+    let mut journal = env.journal().await;
+    let slashed = |venue: &str, account: &str| Scope::Account(orders::Scope::new(venue, account).unwrap());
+    let turns = [
+        turn(
+            1,
+            Input::Lifecycle(LifecycleInput::Start),
+            vec![
+                hold_with(Scope::Node, Reason::Operator, true, TradingState::Halted),
+                hold_with(Scope::Node, Reason::Startup, true, TradingState::Halted),
+                hold_with(slashed("a/b", "c"), Reason::Operator, true, TradingState::Halted),
+            ],
+        ),
+        turn(
+            5,
+            Input::Lifecycle(LifecycleInput::Start),
+            vec![
+                hold_with(slashed("a", "b/c"), Reason::Operator, true, TradingState::Halted),
+                hold_with(Scope::Node, Reason::Operator, false, TradingState::Halted),
+            ],
+        ),
+    ];
+    append(&mut journal, &turns, 0).await;
+    env.projector(10).await.unwrap().catch_up().await.unwrap();
+    let placed: Vec<String> = sqlx::query_scalar(
+        "SELECT concat_ws('|', scope, reason) FROM projection_hold WHERE placed ORDER BY 1",
+    )
+    .fetch_all(&mut env.admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        placed,
+        [
+            "account:a%2Fb/c|operator",
+            "account:a/b%2Fc|operator",
+            "node|startup"
+        ]
+        .map(str::to_owned)
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn a_batch_is_bounded_in_records_not_turns() {
+    let env = Env::new("records").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &history(), 0).await;
+    // The first turn has three records, the second four: three plus four exceeds 4.
+    let mut projector = env.projector(4).await.unwrap();
+    assert_eq!(projector.step().await.unwrap(), 1);
+    assert_eq!(projector.lag().await.unwrap(), 7);
+    // A turn larger than the bound is still applied, alone.
+    let mut projector = env.projector(1).await.unwrap();
+    assert_eq!(projector.step().await.unwrap(), 1);
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn a_timeout_beyond_what_postgres_accepts_is_refused() {
+    let env = Env::new("timeout").await;
+    let _journal = env.journal().await;
+    let result = Projector::open(
+        env.connection("projections_test_reader").await,
+        codec(),
+        STREAM,
+        Settings {
+            batch: NonZeroUsize::MIN,
+            statement_timeout_ms: NonZeroU32::new(u32::MAX).unwrap(),
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Timeout)));
 }

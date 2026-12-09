@@ -53,7 +53,8 @@ CREATE TABLE projection_execution (
     PRIMARY KEY (stream_id, venue, account, execution_id)
 );
 
--- The latest change of each hold; the current holds are those with `placed`.
+-- The latest change of each hold, identified by source, scope and reason; the current holds are
+-- those with `placed`.
 CREATE TABLE projection_hold (
     stream_id bytea NOT NULL,
     source text NOT NULL,
@@ -63,7 +64,7 @@ CREATE TABLE projection_hold (
     restriction text NOT NULL,
     state text NOT NULL,
     seq bigint NOT NULL,
-    PRIMARY KEY (stream_id, source, scope)
+    PRIMARY KEY (stream_id, source, scope, reason)
 );
 
 -- Runtime grants (a non-owner, non-superuser role of its own): SELECT, INSERT, UPDATE and DELETE

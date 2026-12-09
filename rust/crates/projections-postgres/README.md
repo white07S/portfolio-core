@@ -15,7 +15,7 @@ with your migration runner; the schema version is 1):
 | `projection_position` | venue, account, instrument | the signed position after the latest booked execution |
 | `projection_order` | client order id | the latest status and filled size; working orders are those whose status is not final |
 | `projection_execution` | venue, account, execution id | each execution the node booked, with side, quantity, price and venue time |
-| `projection_hold` | source engine and scope | the latest change of the hold; the current holds are those with `placed` |
+| `projection_hold` | source engine, scope and reason | the latest change of the hold; the current holds are those with `placed` |
 | `projection_cursor` | stream | the last journal position applied |
 
 Quantities and prices are `numeric`, never floating point. Every row carries `seq`, the journal
@@ -29,12 +29,12 @@ version.
 use journal::{Codec, StreamId};
 use projections_postgres::{Error, Projector, Settings};
 use sqlx::PgConnection;
-use std::{num::NonZeroUsize, time::Duration};
+use std::num::{NonZeroU32, NonZeroUsize};
 
 async fn run(connection: PgConnection, codec: Codec, stream: StreamId) -> Result<(), Error> {
     let settings = Settings {
         batch: NonZeroUsize::new(500).unwrap_or(NonZeroUsize::MIN),
-        statement_timeout: Duration::from_secs(10),
+        statement_timeout_ms: NonZeroU32::new(10_000).unwrap_or(NonZeroU32::MIN),
     };
     let mut projector = Projector::open(connection, codec, stream, settings).await?;
     projector.catch_up().await?;       // apply what is committed now
@@ -45,15 +45,16 @@ async fn run(connection: PgConnection, codec: Codec, stream: StreamId) -> Result
 }
 ```
 
-`step` applies at most `batch` turns in one transaction together with the cursor, so a crash
+`step` applies whole turns, at most `batch` journal records (a larger turn is applied alone), in one transaction together with the cursor, so a crash
 resumes from the stored cursor and a failed batch changes nothing. Each row keeps the record of
 the highest position, so applying a record twice changes nothing. `open` refuses a schema version
 it does not know, and a stored turn it cannot decode stops the projector with
 `Error::Unrecognised`; it never skips a record.
 
 The projector only reads the journal's tables and never takes the journal's writer lock, so it
-runs beside the node, on a connection and role of its own. `batch` and `statement_timeout` are
-arguments of the composition that runs it.
+runs beside the node, on a connection and role of its own. `Settings` (`batch` and `statement_timeout_ms`, no defaults, unknown keys refused) is an argument
+of the composition that runs it, and may be read with serde. `statement_timeout_ms` is at least one,
+because PostgreSQL reads zero as no limit; `open` refuses more than `2147483647`.
 
 ## Database roles
 

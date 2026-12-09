@@ -155,10 +155,19 @@ fn engine(engine: Engine) -> &'static str {
 fn scope(scope: Scope) -> String {
     match scope {
         Scope::Node => "node".to_owned(),
-        Scope::Account(account) => format!("account:{}/{}", account.venue(), account.account()),
+        Scope::Account(account) => format!(
+            "account:{}/{}",
+            escape(&account.venue().to_string()),
+            escape(&account.account().to_string())
+        ),
         Scope::Strategy(tag) => format!("strategy:{}", tag.0),
         Scope::Instrument(instrument) => format!("instrument:{instrument}"),
     }
+}
+
+/// Ids may contain `/`; escaping it (and `%`) keeps `venue/account` readable back unambiguously.
+fn escape(id: &str) -> String {
+    id.replace('%', "%25").replace('/', "%2F")
 }
 
 fn reason(reason: Reason) -> String {
@@ -168,5 +177,18 @@ fn reason(reason: Reason) -> String {
         Reason::Startup => "startup".to_owned(),
         Reason::Operator => "operator".to_owned(),
         Reason::Shutdown => "shutdown".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape;
+
+    #[test]
+    fn escaping_keeps_account_scopes_apart() {
+        let first = format!("{}/{}", escape("a/b"), escape("c"));
+        let second = format!("{}/{}", escape("a"), escape("b/c"));
+        assert_ne!(first, second);
+        assert_ne!(escape("a%2Fb"), escape("a/b"));
     }
 }

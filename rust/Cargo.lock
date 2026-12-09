@@ -1463,6 +1463,8 @@ dependencies = [
  "orders",
  "outbox",
  "rust_decimal",
+ "schemars",
+ "serde",
  "serde_json",
  "sqlx",
  "thiserror",
