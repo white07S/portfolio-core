@@ -564,11 +564,11 @@ fn a_configuration_that_cannot_work_is_refused() {
     };
     assert_eq!(
         RiskState::try_new(&zero(vec![node(0)])).err(),
-        Some(InvalidConfig::ZeroRetention)
+        Some(InvalidConfig::ZeroRetention { window: 0 })
     );
     assert_eq!(
         RiskState::try_new(&zero(vec![node(1), node(2)])).err(),
-        Some(InvalidConfig::DuplicateWindow)
+        Some(InvalidConfig::DuplicateWindow { window: 1 })
     );
     let huge = Config {
         reservations: nz(usize::MAX),

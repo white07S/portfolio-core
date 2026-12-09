@@ -29,17 +29,19 @@ pub struct Config {
     pub windows: Vec<WindowConfig>,
 }
 
-/// A configuration the partition cannot be built from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+/// A configuration the partition cannot be built from. `window` is the position in `windows`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidConfig {
-    #[error("a window's retention must be above zero")]
-    ZeroRetention,
-    #[error("a scope has more than one window")]
-    DuplicateWindow,
-    #[error("a capacity, retention or entry count is zero")]
-    Zero,
-    #[error("a window's scope is not one of the kinds, or has the wrong fields for its kind")]
-    BadScope,
+    #[error("risk.capacity.windows[{window}].retention must be above zero")]
+    ZeroRetention { window: usize },
+    #[error("risk.capacity.windows[{window}] repeats the scope of an earlier window")]
+    DuplicateWindow { window: usize },
+    #[error("{setting} must be above zero")]
+    Zero { setting: String },
+    #[error(
+        "risk.capacity.windows[{window}]: the scope is not one of the kinds, or has the wrong fields for its kind"
+    )]
+    BadScope { window: usize },
     #[error("the memory for the configured capacities cannot be reserved")]
     CapacityTooLarge,
 }
@@ -48,15 +50,15 @@ impl Config {
     pub(crate) fn validate(&self) -> Result<(), InvalidConfig> {
         for (at, window) in self.windows.iter().enumerate() {
             if window.retention.is_zero() {
-                return Err(InvalidConfig::ZeroRetention);
+                return Err(InvalidConfig::ZeroRetention { window: at });
             }
             if self
                 .windows
                 .iter()
-                .skip(at.saturating_add(1))
+                .take(at)
                 .any(|other| other.scope == window.scope)
             {
-                return Err(InvalidConfig::DuplicateWindow);
+                return Err(InvalidConfig::DuplicateWindow { window: at });
             }
         }
         Ok(())
@@ -109,8 +111,8 @@ pub struct WindowSettings {
 }
 
 impl WindowSettings {
-    fn scope(&self) -> Result<RiskScope, InvalidConfig> {
-        let bad = |_| InvalidConfig::BadScope;
+    fn scope(&self, window: usize) -> Result<RiskScope, InvalidConfig> {
+        let bad = |_| InvalidConfig::BadScope { window };
         match (
             self.scope,
             &self.venue,
@@ -126,7 +128,7 @@ impl WindowSettings {
             (ScopeKind::Instrument, None, None, None, Some(instrument)) => InstrumentId::new(instrument)
                 .map(RiskScope::Instrument)
                 .map_err(bad),
-            _ => Err(InvalidConfig::BadScope),
+            _ => Err(InvalidConfig::BadScope { window }),
         }
     }
 }
@@ -134,22 +136,27 @@ impl WindowSettings {
 impl Settings {
     /// The partition's capacities, or why the settings cannot work.
     pub fn config(&self) -> Result<Config, InvalidConfig> {
-        let size = |n: usize| NonZeroUsize::new(n).ok_or(InvalidConfig::Zero);
+        let size = |n: usize, setting: &str| {
+            NonZeroUsize::new(n).ok_or_else(|| InvalidConfig::Zero {
+                setting: format!("risk.capacity.{setting}"),
+            })
+        };
         let windows = self
             .capacity
             .windows
             .iter()
-            .map(|window| {
+            .enumerate()
+            .map(|(at, window)| {
                 Ok(WindowConfig {
-                    scope: window.scope()?,
+                    scope: window.scope(at)?,
                     retention: Duration::from_nanos(window.retention),
-                    entries: size(window.entries)?,
+                    entries: size(window.entries, &format!("windows[{at}].entries"))?,
                 })
             })
             .collect::<Result<Vec<_>, InvalidConfig>>()?;
         Ok(Config {
-            reservations: size(self.capacity.reservations)?,
-            positions: size(self.capacity.positions)?,
+            reservations: size(self.capacity.reservations, "reservations")?,
+            positions: size(self.capacity.positions, "positions")?,
             windows,
         })
     }
@@ -200,15 +207,17 @@ mod tests {
         };
         assert_eq!(
             with(r#"{"scope": "node", "strategy": 1, "retention": 1, "entries": 1}"#),
-            Some(InvalidConfig::BadScope)
+            Some(InvalidConfig::BadScope { window: 0 })
         );
         assert_eq!(
             with(r#"{"scope": "strategy", "retention": 1, "entries": 1}"#),
-            Some(InvalidConfig::BadScope)
+            Some(InvalidConfig::BadScope { window: 0 })
         );
         assert_eq!(
             with(r#"{"scope": "node", "retention": 1, "entries": 0}"#),
-            Some(InvalidConfig::Zero)
+            Some(InvalidConfig::Zero {
+                setting: "risk.capacity.windows[0].entries".into()
+            })
         );
         assert!(
             serde_json::from_str::<Settings>(
