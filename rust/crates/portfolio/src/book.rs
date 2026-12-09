@@ -6,14 +6,17 @@ use contracts::OrderSide;
 use money::{Currency, MoneyError, arithmetic::exact_add, notional};
 use rust_decimal::Decimal;
 
-use ids::{ExecutionId, FeeId, InstrumentId};
+use ids::{ExecutionId, FeeId, InstrumentId, MovementId};
 
 use orders::{Booking, FillBook, Scope};
 
 use crate::fee::{Waiting, post};
 use crate::position::Lot;
 use crate::{ApplyError, Balance, Capacity, Position};
-use crate::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
+use crate::{
+    CashMovement, ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, MovementDisposition,
+    MovementTotals, WaitingFee,
+};
 
 /// The most a [`Book`] holds, set when it is built. Every limit is required and above zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,10 +28,11 @@ pub struct Limits {
     pub lots_per_position: usize,
     /// Cash currencies, those of the opening cash included.
     pub currencies: usize,
-    /// Fees the book remembers, applied and waiting. A fee is never forgotten, so that an old
-    /// redelivery cannot be applied twice; when the table is full a new fee is refused.
-    pub fee_identities: usize,
-    /// Fees waiting for their execution, overdue ones included. At most `fee_identities`.
+    /// Fees and cash movements the book remembers, together; a fee may be waiting. None is ever
+    /// forgotten, so that an old redelivery cannot be applied twice; when the tables are full a
+    /// new fee or movement is refused.
+    pub accounting_identities: usize,
+    /// Fees waiting for their execution, overdue ones included. At most `accounting_identities`.
     pub waiting_fees: usize,
 }
 
@@ -50,12 +54,18 @@ pub struct Book {
     fee_totals: Vec<Balance>,
     /// Every admitted fee, sorted by fee id.
     fees: Vec<ExecutionFee>,
+    /// Every admitted cash movement, sorted by movement id. Shares `accounting_identities`
+    /// with `fees`.
+    movements: Vec<CashMovement>,
+    /// Applied movement totals, one entry per currency that has had a movement applied.
+    movement_totals: Vec<MovementTotals>,
     /// Fees not yet applied, sorted by fee id.
     waiting: Vec<Waiting>,
     /// Scratch copies of `cash` and `fee_totals`: an update is made here and swapped in once
     /// every check has passed. Not part of the book's state.
     stage_cash: Vec<Balance>,
     stage_fees: Vec<Balance>,
+    stage_movements: Vec<MovementTotals>,
 }
 
 impl Book {
@@ -86,18 +96,18 @@ impl Book {
             positions,
             lots_per_position,
             currencies,
-            fee_identities,
+            accounting_identities,
             waiting_fees,
         } = limits;
         if positions == 0
             || lots_per_position == 0
             || currencies == 0
-            || fee_identities == 0
+            || accounting_identities == 0
             || waiting_fees == 0
         {
             return Err(ApplyError::ZeroCapacity);
         }
-        if waiting_fees > fee_identities {
+        if waiting_fees > accounting_identities {
             return Err(ApplyError::WaitingFeesExceedIdentities);
         }
         // Refuse a total no address space holds before reserving it piece by piece.
@@ -114,9 +124,12 @@ impl Book {
             cash: Vec::new(),
             fee_totals: Vec::new(),
             fees: Vec::new(),
+            movements: Vec::new(),
+            movement_totals: Vec::new(),
             waiting: Vec::new(),
             stage_cash: Vec::new(),
             stage_fees: Vec::new(),
+            stage_movements: Vec::new(),
         };
         let too_large = |_| ApplyError::CapacityTooLarge;
         book.positions.try_reserve_exact(positions).map_err(too_large)?;
@@ -125,7 +138,18 @@ impl Book {
         book.fee_totals.try_reserve_exact(currencies).map_err(too_large)?;
         book.stage_cash.try_reserve_exact(currencies).map_err(too_large)?;
         book.stage_fees.try_reserve_exact(currencies).map_err(too_large)?;
-        book.fees.try_reserve_exact(fee_identities).map_err(too_large)?;
+        book.stage_movements
+            .try_reserve_exact(currencies)
+            .map_err(too_large)?;
+        book.movement_totals
+            .try_reserve_exact(currencies)
+            .map_err(too_large)?;
+        book.fees
+            .try_reserve_exact(accounting_identities)
+            .map_err(too_large)?;
+        book.movements
+            .try_reserve_exact(accounting_identities)
+            .map_err(too_large)?;
         book.waiting.try_reserve_exact(waiting_fees).map_err(too_large)?;
         for _ in 0..positions {
             let mut lots = VecDeque::new();
@@ -155,6 +179,10 @@ impl Book {
         self.fee_totals.extend_from_slice(&source.fee_totals);
         self.fees.clear();
         self.fees.extend_from_slice(&source.fees);
+        self.movements.clear();
+        self.movements.extend_from_slice(&source.movements);
+        self.movement_totals.clear();
+        self.movement_totals.extend_from_slice(&source.movement_totals);
         self.waiting.clear();
         self.waiting.extend_from_slice(&source.waiting);
     }
@@ -179,14 +207,29 @@ impl Book {
         &self.cash
     }
     /// Fees applied so far, one balance per currency; waiting fees are not in it. Together with
-    /// the book's realized profit and cost basis, this closes the cash identity:
-    /// `cash - opening cash = realized profit - signed open cost basis - applied fees`.
+    /// the book's realized profit and cost basis and [`Book::movement_totals`], this closes the
+    /// cash identity: `cash - opening cash = realized profit - signed open cost basis -
+    /// applied fees + net movements`.
     pub fn applied_fees(&self) -> &[Balance] {
         &self.fee_totals
     }
-    /// How many fees the book remembers, out of [`Limits::fee_identities`].
+    /// How many fees the book remembers; with [`Book::movement_count`] it is bounded by
+    /// [`Limits::accounting_identities`].
     pub fn fee_count(&self) -> usize {
         self.fees.len()
+    }
+    /// How many cash movements the book remembers.
+    pub fn movement_count(&self) -> usize {
+        self.movements.len()
+    }
+    /// An admitted cash movement.
+    pub fn movement(&self, id: &MovementId) -> Option<&CashMovement> {
+        let index = self.movements.binary_search_by(|held| held.id().cmp(id)).ok()?;
+        self.movements.get(index)
+    }
+    /// Applied cash movements by category, one entry per currency that has had one.
+    pub fn movement_totals(&self) -> &[MovementTotals] {
+        &self.movement_totals
     }
     /// An admitted fee and where it stands.
     pub fn fee(&self, id: &FeeId) -> Option<(&ExecutionFee, FeeStatus)> {
@@ -281,9 +324,7 @@ impl Book {
         {
             return Err(ApplyError::AssociationMismatch);
         }
-        if self.fees.len() >= self.limits.fee_identities {
-            return Err(ApplyError::CapacityReached(Capacity::FeeIdentities));
-        }
+        self.check_identity_room()?;
         if association.is_some() {
             self.reload_stage();
             self.post_fee(&fee)?;
@@ -351,11 +392,91 @@ impl Book {
         }
     }
 
+    /// Admit `movement` at `now` and apply it to cash and its category total, atomically. One
+    /// already admitted is a [`MovementDisposition::Duplicate`] when identical and an
+    /// [`ApplyError::AccountingConflict`] otherwise, so a deposit cannot become a withdrawal
+    /// under the same id. Nothing changes on an error. Cash may go negative.
+    pub fn admit_movement(
+        &mut self,
+        movement: CashMovement,
+        now: Timestamp,
+    ) -> Result<MovementDisposition, ApplyError> {
+        if *movement.scope() != self.scope {
+            return Err(ApplyError::ScopeMismatch);
+        }
+        let slot = match self
+            .movements
+            .binary_search_by(|held| held.id().cmp(&movement.id()))
+        {
+            Ok(index) => {
+                return if self.movements.get(index) == Some(&movement) {
+                    Ok(MovementDisposition::Duplicate)
+                } else {
+                    Err(ApplyError::AccountingConflict)
+                };
+            }
+            Err(slot) => slot,
+        };
+        if movement.effective_at() > now {
+            return Err(ApplyError::NotEffective);
+        }
+        self.check_identity_room()?;
+        let currency = movement.amount().currency();
+        self.reload_stage();
+        post(
+            &mut self.stage_cash,
+            self.limits.currencies,
+            currency,
+            movement.amount().amount(),
+        )?;
+        let index = match self
+            .stage_movements
+            .iter()
+            .position(|t| t.currency().code() == currency.code())
+        {
+            Some(index) => index,
+            None => {
+                if self.stage_movements.len() >= self.limits.currencies {
+                    return Err(ApplyError::CapacityReached(Capacity::Currencies));
+                }
+                let index = self.stage_movements.len();
+                self.stage_movements.push(MovementTotals::empty(currency));
+                index
+            }
+        };
+        let totals = self
+            .stage_movements
+            .get_mut(index)
+            .ok_or(ApplyError::BrokenState)?;
+        if totals.currency() != currency {
+            return Err(MoneyError::CurrencyMismatch {
+                left: totals.currency(),
+                right: currency,
+            }
+            .into());
+        }
+        totals.add(&movement)?;
+        self.commit_stage(None);
+        std::mem::swap(&mut self.movement_totals, &mut self.stage_movements);
+        self.movements.insert(slot, movement);
+        Ok(MovementDisposition::Applied)
+    }
+
+    /// Fees and movements share one bounded identity table.
+    fn check_identity_room(&self) -> Result<(), ApplyError> {
+        if self.fees.len().saturating_add(self.movements.len()) >= self.limits.accounting_identities {
+            return Err(ApplyError::CapacityReached(Capacity::AccountingIdentities));
+        }
+        Ok(())
+    }
+
     fn reload_stage(&mut self) {
         self.stage_cash.clear();
         self.stage_cash.extend_from_slice(&self.cash);
         self.stage_fees.clear();
         self.stage_fees.extend_from_slice(&self.fee_totals);
+        self.stage_movements.clear();
+        self.stage_movements.extend_from_slice(&self.movement_totals);
     }
 
     /// Debit `fee` in the staged cash and add it to the staged fee total.
@@ -414,10 +535,13 @@ impl Clone for Book {
             spare,
             cash: Vec::with_capacity(self.limits.currencies),
             fee_totals: Vec::with_capacity(self.limits.currencies),
-            fees: Vec::with_capacity(self.limits.fee_identities),
+            fees: Vec::with_capacity(self.limits.accounting_identities),
+            movements: Vec::with_capacity(self.limits.accounting_identities),
+            movement_totals: Vec::with_capacity(self.limits.currencies),
             waiting: Vec::with_capacity(self.limits.waiting_fees),
             stage_cash: Vec::with_capacity(self.limits.currencies),
             stage_fees: Vec::with_capacity(self.limits.currencies),
+            stage_movements: Vec::with_capacity(self.limits.currencies),
         };
         book.copy_from(self);
         book
@@ -433,6 +557,8 @@ impl PartialEq for Book {
             && self.cash == other.cash
             && self.fee_totals == other.fee_totals
             && self.fees == other.fees
+            && self.movements == other.movements
+            && self.movement_totals == other.movement_totals
             && self.waiting == other.waiting
     }
 }

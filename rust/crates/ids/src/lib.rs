@@ -90,6 +90,12 @@ id! {
 }
 
 id! {
+    /// The identity of one cash movement, chosen by whoever reports it. A movement reported
+    /// twice carries the same id; it is independent of fee ids and of the movement's kind.
+    MovementId, 64
+}
+
+id! {
     /// A bounded reference to the source record that backs an accounting input, such as a venue
     /// transaction or report row.
     EvidenceId, 64

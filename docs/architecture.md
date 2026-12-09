@@ -1721,7 +1721,7 @@ Three things are built, each against interfaces that already exist or are named 
 | Crate | Owns | Depends on |
 |---|---|---|
 | `venue-contract` | The contract suite: a harness trait and a set of test functions generic over it. No venue logic. | `orders`, `contracts`, `ids`, `money`, `clock` |
-| `sim-venue` | The simulated venue: matching rules, fees, scripted faults. A synchronous state machine plus a thin adapter for `OrdersPort`. No I/O, no async runtime. | `orders`, `market-data`, `instruments`, `money`, `clock`, `ids` |
+| `sim-venue` | The simulated venue: matching rules, fees, scripted faults. A synchronous state machine plus a thin adapter for `OrdersPort`. No I/O, no async runtime. | `orders`, `market-data`, `instruments`, `money`, `clock`, `ids`, `node`, `node-runtime`, `journal` |
 | `backtest` | Reading recorded history, the deterministic driver, the report. The only crate of the three that reads files. | `node-runtime`, `node`, `sim-venue`, `journal`, `market-data` |
 | `example-strategies` | The two strategies of [below](#the-example-strategies). | `strategy-engine`, `market-data`, `orders`, `money` |
 
@@ -2526,6 +2526,7 @@ below are what validation accepts.
 | `ExecutionId` | venue | 64 | the longest documented one found is CME iLink 3 `ExecID`, 40 bytes; the rest leaves room for an adapter to add a date or instrument scope. A UUID (36) and a 64-bit number (20 digits) fit |
 | `VenueOrderId` (new) | venue | 64 | the same bound as `ExecutionId` |
 | `FeeId` (new) | the venue, or whoever reports the fee | 64 | the same bound as `ExecutionId` |
+| `MovementId` (new) | the venue, or whoever reports the movement | 64 | the same bound as `ExecutionId` |
 | `EvidenceId` (new) | the venue, or whoever reports the record | 64 | the same bound as `ExecutionId` |
 | `AccountId` | venue | 32 | this project's bound: no documented maximum was found |
 | `InstrumentId` | venue or program | 32 | an OCC option symbol is 21 characters and an ISIN 12 |

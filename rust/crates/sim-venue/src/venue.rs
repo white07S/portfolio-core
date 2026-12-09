@@ -92,6 +92,7 @@ pub struct SimVenue {
     orders: Vec<Entry>,
     touch: Touch,
     executions: u64,
+    session: Option<SessionId>,
 }
 
 impl SimVenue {
@@ -102,7 +103,21 @@ impl SimVenue {
             orders: Vec::new(),
             touch: Touch::default(),
             executions: 0,
+            session: None,
         }
+    }
+
+    /// The venue and account named on every execution.
+    #[must_use]
+    pub fn scope(&self) -> orders::Scope {
+        self.config.scope
+    }
+
+    /// Names the session the venue takes new orders for, or `None` for any. A place for another
+    /// session is refused with `NotPermitted`; orders already working are not touched. The
+    /// simulator has no calendar: the caller says which session is open.
+    pub fn set_session(&mut self, session: Option<SessionId>) {
+        self.session = session;
     }
 
     /// Takes one command at `now`. A refusal is definitive and leaves nothing working.
@@ -226,6 +241,9 @@ impl SimVenue {
     ) -> Result<CommandOutcome, SimError> {
         if self.orders.iter().any(|e| e.id == place.client_order_id) {
             return Ok(refused(RejectCode::Other));
+        }
+        if self.session.is_some_and(|open| open != place.phase.session) {
+            return Ok(refused(RejectCode::NotPermitted));
         }
         let Some(limit) = place.limit_price else {
             // Only limit orders: a market order has no price to hold the fill rules to.

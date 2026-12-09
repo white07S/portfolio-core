@@ -24,7 +24,7 @@ let spec = InstrumentSpec::new(Decimal::new(1, 2), Decimal::ONE,
     Decimal::ZERO, usd, PriceSign::Positive)?;
 let scope = Scope::new("example-venue", "ACC-0001")?;
 let opening = vec![Balance::new(Decimal::from(1000), usd)];
-let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4, fee_identities: 64, waiting_fees: 16 };
+let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4, accounting_identities: 64, waiting_fees: 16 };
 let mut book = Book::new(scope.clone(), limits, opening.clone())?;
 let execution = Execution {
     scope, instrument: InstrumentId::new("EXAMPLE")?,
@@ -111,6 +111,29 @@ For each currency, `cash - opening cash = realized profit - signed open cost bas
 applied fees`. Waiting fees are not in it: they are an availability deduction, not a posting.
 Copy, restore and equality include the identities, waiting entries and totals.
 
+## Cash movements
+
+A `CashMovement` has its own `MovementId`, a `MovementKind`, a signed exact amount in one
+currency, an effective time and an `EvidenceId`. The kind fixes the sign: `Deposit` and
+`Dividend` are positive, `Withdrawal` and `Charge` negative, `Interest` either; zero, or a
+sign that does not fit the kind, is `ApplyError::InvalidCashMovement`.
+`Book::admit_movement(movement, now)` posts the amount to cash and to the category total of its
+currency, all or nothing, through the same checked path as fills and fees:
+
+| Movement | Result |
+|---|---|
+| New | `Applied`; cash may go negative |
+| Same id, identical contents | `Duplicate`: nothing changes |
+| Same id, different contents (another kind, amount, currency, time or evidence) | `ApplyError::AccountingConflict`; the original stands |
+
+A fee and a movement may share a text id: they are different identities. A movement dated after
+`now` is `NotEffective`; one in another scope is `ScopeMismatch`. `movement_totals()` gives, per
+currency, `deposits`, `withdrawals`, `dividends` and `charges` as nonnegative totals,
+`interest` signed, and `net()`. Deposits and withdrawals are capital flows, not profit. The
+identity per currency is `cash - opening cash = realized profit - signed open cost basis -
+applied fees + net movements`. Replaying the same history, in any order and with repeats,
+gives an equal book; copy, restore and equality include the movements and totals.
+
 ## Capacity
 
 `Book::new` takes `Limits`, all required and above zero, and reserves their memory:
@@ -119,9 +142,9 @@ Copy, restore and equality include the identities, waiting entries and totals.
 |---|---|
 | `positions` | instruments with a position; one that returns to flat keeps its place and realized profit |
 | `lots_per_position` | open FIFO lots in each position |
-| `currencies` | cash currencies, those of the opening cash included; applied-fee totals use the same |
-| `fee_identities` | fees the book remembers, applied and waiting; none is ever evicted |
-| `waiting_fees` | fees waiting for their execution, overdue ones included; at most `fee_identities` |
+| `currencies` | cash currencies, those of the opening cash included; applied-fee and movement totals use the same |
+| `accounting_identities` | fees (applied and waiting) and cash movements the book remembers, together; none is ever evicted |
+| `waiting_fees` | fees waiting for their execution, overdue ones included; at most `accounting_identities` |
 
 There is no default. Lot memory grows with `positions * lots_per_position`, for each book.
 A fill or fee that would exceed a limit is refused with `ApplyError::CapacityReached`, naming the
@@ -143,7 +166,7 @@ use std::time::Duration;
 use orders::{ExecutionLedger, Scope};
 use portfolio::{Book, Limits, Snapshot, Report, Reconciliation, ForeignPolicy};
 let scope = Scope::new("example-venue", "ACC-0001")?;
-let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4, fee_identities: 64, waiting_fees: 16 };
+let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4, accounting_identities: 64, waiting_fees: 16 };
 let book = Book::new(scope.clone(), limits, vec![])?;
 let ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
 assert_eq!(book.reconcile(&ledger, Report::Missing)?, Reconciliation::Missing);

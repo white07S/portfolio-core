@@ -9,8 +9,8 @@
 )]
 
 //! The suite against a minimal in-memory venue, and against the same venue with one deliberate
-//! flaw at a time, to show that each check can fail. This file is the only venue the crate has;
-//! a real simulator takes its place and this fake goes away.
+//! flaw at a time, to show that each check can fail. The simulator in `sim-venue` passes the suite
+//! as a venue; the flawed variants here stay, since only they show that each check can fail.
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, OrderSide, RejectCode};

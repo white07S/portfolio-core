@@ -63,7 +63,7 @@ const LIMITS: Limits = Limits {
     positions: 8,
     lots_per_position: 8,
     currencies: 4,
-    fee_identities: 4,
+    accounting_identities: 4,
     waiting_fees: 2,
 };
 
