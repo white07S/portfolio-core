@@ -27,7 +27,7 @@ const LIMITS: Limits = Limits {
     positions: 4,
     lots_per_position: 8,
     currencies: 3,
-    fee_identities: 8,
+    accounting_identities: 8,
     waiting_fees: 4,
 };
 
@@ -451,7 +451,7 @@ fn refused_fees_change_nothing() {
 #[test]
 fn a_full_table_refuses_a_new_fee_but_never_evicts() {
     let limits = Limits {
-        fee_identities: 3,
+        accounting_identities: 3,
         waiting_fees: 2,
         ..LIMITS
     };
@@ -470,7 +470,7 @@ fn a_full_table_refuses_a_new_fee_but_never_evicts() {
     let before = t.clone();
     assert_eq!(
         t.admit(fee("ok2", "t1", "1"), 0),
-        Err(ApplyError::CapacityReached(Capacity::FeeIdentities))
+        Err(ApplyError::CapacityReached(Capacity::AccountingIdentities))
     );
     assert_eq!(t, before);
     // Applying a waiting fee does not free its identity, so an old redelivery stays a duplicate.
@@ -482,7 +482,7 @@ fn a_full_table_refuses_a_new_fee_but_never_evicts() {
             scope(),
             Limits {
                 waiting_fees: 4,
-                fee_identities: 3,
+                accounting_identities: 3,
                 ..LIMITS
             },
             vec![]
@@ -491,7 +491,7 @@ fn a_full_table_refuses_a_new_fee_but_never_evicts() {
     );
     for limits in [
         Limits {
-            fee_identities: 0,
+            accounting_identities: 0,
             ..LIMITS
         },
         Limits {
