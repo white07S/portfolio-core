@@ -11,8 +11,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   evidence for the configured version of every required control). `ControlsState` keeps holds
   scoped to the node, an account, a strategy or an instrument, each with a release rule
   (`Condition` or `Operator`), merges repeat requests, starts the node halted and has reserved
-  slots for the startup and fault holds. A release returns evidence either way; the startup and
-  fault holds also need a recorded reconciliation and an authorised principal. `decide` reads
+  slots for the startup and fault holds. A hold is released by its id; the startup and fault holds
+  need every recorded prerequisite and an authorised principal, and a condition release needs
+  the control's later passing run. A released hold still makes older clearances stale, and a
+  snapshot restores the whole state. A release returns evidence either way. `decide` reads
   `risk_engine::PassedOrder` against the holds. Adds the `controls.*` settings (README
   configuration reference). `ids`: adds `PrincipalTag`, which `node` re-exports unchanged.
   `risk-engine`: exports `scope_of`. **Migration:** none.

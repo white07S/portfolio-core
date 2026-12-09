@@ -200,3 +200,53 @@ fn principals_need_a_recovery_authority_and_no_repeats() {
     );
     assert!(Principals::new(vec![node(1, vec![Role::ReleaseHold])]).is_ok());
 }
+
+#[test]
+fn a_mandatory_control_is_preventative_and_runs_at_both_barriers() {
+    use controls_engine::{ControlType, InvalidRegister::*};
+    assert_eq!(
+        with(|list| list[3].kind = ControlType::Detective),
+        Err(MandatoryNotPreventative {
+            control: ControlId(4)
+        })
+    );
+    for trigger in [
+        Trigger::PerOrder,
+        Trigger::OnFact,
+        Trigger::Timer(Duration::from_secs(1)),
+    ] {
+        assert_eq!(
+            with(|list| list[3].trigger = trigger),
+            Err(MandatoryNotAtBarriers {
+                control: ControlId(4)
+            })
+        );
+    }
+}
+
+#[test]
+fn the_configuration_needs_the_register_to_cover_risks_rules() {
+    use controls_engine::{Config, InvalidConfig};
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+    let register = Arc::new(Register::new(controls()).unwrap());
+    let principals = Arc::new(common::principals());
+    let holds = NonZeroUsize::new(4).unwrap();
+    assert!(Config::new(register.clone(), principals.clone(), holds, [RuleId(1)]).is_ok());
+    assert_eq!(
+        Config::new(register, principals.clone(), holds, [RuleId(1), RuleId(2)]).unwrap_err(),
+        InvalidConfig::UncoveredRule { rule: RuleId(2) }
+    );
+    // A register with no risk-rule entry cannot be activated while risk has rules.
+    let bare: Vec<_> = controls().into_iter().filter(|c| c.risk_rule.is_none()).collect();
+    assert_eq!(
+        Config::new(
+            Arc::new(Register::new(bare).unwrap()),
+            principals,
+            holds,
+            [RuleId(1)]
+        )
+        .unwrap_err(),
+        InvalidConfig::UncoveredRule { rule: RuleId(1) }
+    );
+}

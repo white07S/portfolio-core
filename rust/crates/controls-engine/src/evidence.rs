@@ -25,11 +25,17 @@ pub enum DecisionCode {
     ReleaseNotAuthorised,
     ReleaseStartupNotReconciled,
     ReleaseFaultNotReconciled,
+    ReleaseStartupDataUnusable,
+    ReleaseStartupSessionUnusable,
+    ReleaseStartupNotApproved,
+    ReleaseFaultInputsUnresolved,
+    ReleaseFaultTimersSuspended,
+    ReleaseConditionNotCleared,
 }
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 15] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
@@ -39,6 +45,12 @@ impl DecisionCode {
         Self::ReleaseNotAuthorised,
         Self::ReleaseStartupNotReconciled,
         Self::ReleaseFaultNotReconciled,
+        Self::ReleaseStartupDataUnusable,
+        Self::ReleaseStartupSessionUnusable,
+        Self::ReleaseStartupNotApproved,
+        Self::ReleaseFaultInputsUnresolved,
+        Self::ReleaseFaultTimersSuspended,
+        Self::ReleaseConditionNotCleared,
     ];
 
     /// The name under which the code is persisted. A new meaning gets a new code.
@@ -54,6 +66,12 @@ impl DecisionCode {
             Self::ReleaseNotAuthorised => "release_not_authorised",
             Self::ReleaseStartupNotReconciled => "release_startup_not_reconciled",
             Self::ReleaseFaultNotReconciled => "release_fault_not_reconciled",
+            Self::ReleaseStartupDataUnusable => "release_startup_data_unusable",
+            Self::ReleaseStartupSessionUnusable => "release_startup_session_unusable",
+            Self::ReleaseStartupNotApproved => "release_startup_not_approved",
+            Self::ReleaseFaultInputsUnresolved => "release_fault_inputs_unresolved",
+            Self::ReleaseFaultTimersSuspended => "release_fault_timers_suspended",
+            Self::ReleaseConditionNotCleared => "release_condition_not_cleared",
         }
     }
 }

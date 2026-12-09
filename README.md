@@ -333,7 +333,7 @@ script compares this table with the settings' schema in CI.
 
 **controls-engine** takes the `controls` settings below (register, principals and hold capacity),
 read with serde (unknown keys are refused); `Settings::config` validates the register and the
-principals, and a register that lacks a mandatory control, or has a required control without a
+principals and takes the risk rules the register must cover, and a register that lacks a mandatory control, or has a required control without a
 passing test of its configured version, is refused. A script compares this table with the settings'
 schema in CI. Detectors, approvals and timers are settings of the slices that add them.
 

@@ -2533,7 +2533,8 @@ below are what validation accepts.
 | `ClientOrderId`, `CommandId` | program | 36 | a UUID as text; Binance's [FIX API](https://developers.binance.com/docs/binance-spot-api-docs/fix-api) takes at most 36 |
 
 `StrategyTag` is the registration number of a strategy in the manifest. It is defined in the `ids`
-crate so that every engine names the same type.
+crate so that every engine names the same type. `PrincipalTag`, the tag of an authenticated
+principal, is defined there too, and `node` re-exports it.
 
 Some venues take less than 36 for a client order id (CME takes 20). An adapter states its venue's
 limit, and a node whose id generator can exceed it refuses to start.

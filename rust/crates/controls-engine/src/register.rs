@@ -124,6 +124,10 @@ pub enum InvalidRegister {
     MissingOwner { control: ControlId },
     #[error("control {} names an enforcer that cannot enforce it", .control.0)]
     UnsupportedEnforcer { control: ControlId },
+    #[error("mandatory control {} must be preventative", .control.0)]
+    MandatoryNotPreventative { control: ControlId },
+    #[error("mandatory control {} must run at both barriers", .control.0)]
+    MandatoryNotAtBarriers { control: ControlId },
     #[error("control {} has a timer trigger that is not above zero", .control.0)]
     BadTrigger { control: ControlId },
     #[error("control {} has no evidence schema", .control.0)]
@@ -148,8 +152,8 @@ pub struct Register {
 impl Register {
     /// # Errors
     /// The first problem in id order: an empty register, a repeated id, a missing owner, an
-    /// enforcer that cannot enforce the control, a bad trigger or rule number, a missing
-    /// mandatory control, or a control that needs test evidence for its configured version and
+    /// enforcer that cannot enforce the control, a mandatory control that is detective or does not
+    /// run at both barriers, a bad trigger or rule number, a missing mandatory control, or a control that needs test evidence for its configured version and
     /// has none that passed. A passing test of another version is not evidence.
     pub fn new(mut controls: Vec<Control>) -> Result<Self, InvalidRegister> {
         if controls.is_empty() {
@@ -170,6 +174,12 @@ impl Register {
             }
             if control.mandatory.is_some() && control.enforcer != Enforcer::Controls {
                 return Err(InvalidRegister::UnsupportedEnforcer { control: id });
+            }
+            if control.mandatory.is_some() && control.kind != ControlType::Preventative {
+                return Err(InvalidRegister::MandatoryNotPreventative { control: id });
+            }
+            if control.mandatory.is_some() && control.trigger != Trigger::BothBarriers {
+                return Err(InvalidRegister::MandatoryNotAtBarriers { control: id });
             }
             if matches!(control.trigger, Trigger::Timer(period) if period.is_zero()) {
                 return Err(InvalidRegister::BadTrigger { control: id });
@@ -233,6 +243,14 @@ impl Register {
         self.controls
             .iter()
             .find(|control| control.mandatory == Some(which))
+    }
+
+    /// The entry for a pre-trade rule that risk enforces.
+    #[must_use]
+    pub fn for_rule(&self, rule: RuleId) -> Option<&Control> {
+        self.controls
+            .iter()
+            .find(|control| control.risk_rule == Some(rule))
     }
 
     /// The first of `rules` that no entry covers. Risk's pre-trade rules each need an entry

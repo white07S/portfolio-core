@@ -17,9 +17,9 @@ use cache::State;
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{
-    Config, Control, ControlId, ControlType, ControlsState, Enforcer, EvidenceSchema, HoldKey, HoldRequest,
-    LastTest, Mandatory, Principal, Principals, Reason, Register, ReleaseRule, Restriction, Role, Source,
-    Trigger,
+    Config, Control, ControlId, ControlType, ControlsState, Enforcer, EvidenceSchema, HoldId, HoldKey,
+    HoldRequest, LastRun, LastTest, Mandatory, Principal, Principals, Reason, Register, ReleaseRule,
+    Restriction, Role, RunResult, Source, StartupPrerequisite, Trigger,
 };
 use ids::{ExecutionPhase, InstrumentId, PhaseId, PrincipalTag, SessionId, StrategyTag};
 use instruments::{InstrumentSpec, PriceSign};
@@ -119,7 +119,7 @@ pub fn principals() -> Principals {
         Principal {
             tag: OPERATOR,
             scopes: vec![RiskScope::Node],
-            roles: vec![Role::ReleaseHold],
+            roles: vec![Role::ReleaseHold, Role::HaltCancel],
         },
         Principal {
             tag: DESK,
@@ -131,23 +131,50 @@ pub fn principals() -> Principals {
 }
 
 pub fn config(holds: usize) -> Config {
-    Config {
-        register: Arc::new(Register::new(controls()).unwrap()),
-        principals: Arc::new(principals()),
-        holds: NonZeroUsize::new(holds).unwrap(),
+    Config::new(
+        Arc::new(Register::new(controls()).unwrap()),
+        Arc::new(principals()),
+        NonZeroUsize::new(holds).unwrap(),
+        [RuleId(1)],
+    )
+    .unwrap()
+}
+
+/// Every startup prerequisite met, as of now.
+pub fn ready(state: &mut ControlsState) {
+    for prerequisite in [
+        StartupPrerequisite::Reconciliation,
+        StartupPrerequisite::DataUsable,
+        StartupPrerequisite::SessionUsable,
+        StartupPrerequisite::ActivationApproved,
+    ] {
+        state.record_startup(prerequisite, true);
     }
+}
+
+/// The id of the hold in force with this key.
+pub fn id_of(state: &ControlsState, key: HoldKey) -> HoldId {
+    state.holds().find(|hold| hold.key == key).unwrap().id
+}
+
+/// The control ran and passed at `secs`.
+pub fn passes(state: &mut ControlsState, control: u32, secs: i64) {
+    assert!(state.record_run(
+        ControlId(control),
+        LastRun {
+            at: Some(at(secs)),
+            result: Some(RunResult::Pass),
+            finding: None,
+        },
+    ));
 }
 
 /// A node that has finished startup: reconciled and its startup hold released.
 pub fn running(holds: usize) -> ControlsState {
     let mut state = ControlsState::try_new(&config(holds)).unwrap();
-    state.record_startup_reconciliation();
-    assert!(
-        state
-            .release_by_operator(startup_key(), OPERATOR, at(1))
-            .result
-            .is_ok()
-    );
+    ready(&mut state);
+    let id = id_of(&state, startup_key());
+    assert!(state.release_by_operator(id, OPERATOR, at(1)).result.is_ok());
     state
 }
 

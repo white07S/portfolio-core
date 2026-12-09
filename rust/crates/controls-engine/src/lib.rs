@@ -23,13 +23,25 @@
 //! startup hold in a slot of its own, and a failed turn places the kernel's fault hold in
 //! another, so neither can be crowded out by ordinary holds.
 //!
-//! Release prerequisites: the startup hold needs an authorised principal and recorded startup
-//! reconciliation; the fault hold needs an authorised principal and a reconciliation recorded
-//! after the fault. A cleared condition releases only a `Condition` hold. Every attempt, allowed
-//! or refused, returns [`Evidence`].
+//! Release prerequisites: the startup hold needs an authorised principal and every
+//! [`StartupPrerequisite`] (reconciliation, usable data, a usable session, activation approval)
+//! recorded as met; the fault hold needs an authorised principal and every [`FaultPrerequisite`]
+//! (reconciliation, resolved inputs, resumed timers), all cleared again by each new fault. A hold
+//! is released by its [`HoldId`], never by its key, so a late release of a hold that is gone
+//! cannot remove its successor. A condition releases only a `Condition` hold, and only after the
+//! responsible control ran and passed since the hold last asked for restriction. Every attempt,
+//! allowed or refused, returns [`Evidence`].
+//!
+//! Who may ask: [`ControlsState::place`] takes requests from controls, limits and strategies the
+//! register knows, never in the kernel's name; an operator's hold goes through
+//! [`ControlsState::place_by_operator`] with the halt-and-cancel role at its scope.
 //!
 //! Each placement or stricter update bumps the permission epoch and stamps the hold with it;
-//! [`ControlsState::restricted_since`] tells whether a clearance given earlier is now stale.
+//! [`ControlsState::restricted_since`] tells whether a clearance given earlier is now stale. A
+//! released hold still makes older clearances stale: the table remembers what each freed slot
+//! last restricted, and once a slot is reused every clearance older than that is stale.
+//! [`ControlsState::snapshot`] and [`ControlsState::restore`] carry the whole state across a
+//! restart.
 //!
 //! # Orders
 //!
@@ -47,6 +59,7 @@
 //! ```
 
 mod evidence;
+mod gate;
 mod hold;
 mod principals;
 mod register;
@@ -54,9 +67,10 @@ mod settings;
 mod state;
 
 pub use evidence::{DecisionCode, Evidence, EvidenceKind};
+pub use gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
 pub use hold::{
-    ChangeKind, Hold, HoldChange, HoldKey, HoldRequest, HoldsFull, Reason, ReleaseRule, Restriction, Source,
-    TradingState,
+    ChangeKind, Hold, HoldChange, HoldId, HoldKey, HoldRequest, HoldsSnapshot, InvalidSnapshot, Reason,
+    ReleaseRule, Released, Restriction, Source, TradingState,
 };
 pub use principals::{InvalidPrincipals, Principal, Principals, Role};
 pub use register::{
@@ -69,6 +83,6 @@ pub use settings::{
     TriggerSetting,
 };
 pub use state::{
-    Config, ControlsState, FindingId, InvalidConfig, LastRun, OrderDecision, Permit, ReleaseDecision,
-    ReleaseError, RunResult,
+    Config, ControlsSnapshot, ControlsState, FindingId, InvalidConfig, LastRun, OrderDecision, Permit,
+    PlaceError, ReleaseDecision, ReleaseError, RunResult,
 };

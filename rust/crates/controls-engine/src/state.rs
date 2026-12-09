@@ -4,25 +4,25 @@ use std::sync::Arc;
 use cache::State;
 use clock::Timestamp;
 use ids::PrincipalTag;
-use risk_engine::{Owner, PassedOrder, RiskScope};
+use risk_engine::{Owner, PassedOrder, RiskScope, RuleId};
 
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
+use crate::gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
 use crate::hold::{
-    FAULT, Hold, HoldChange, HoldKey, HoldRequest, Holds, HoldsFull, Reason, ReleaseRule, Restriction,
-    STARTUP, Source, TradingState,
+    FAULT, Hold, HoldChange, HoldId, HoldKey, HoldRequest, Holds, HoldsSnapshot, InvalidSnapshot, Reason,
+    ReleaseRule, Restriction, STARTUP, Source, TradingState,
 };
 use crate::principals::{Principals, Role};
 use crate::register::{ControlId, Mandatory, Register};
 
 /// What the partition is built from. The register and principals are validated when they are made,
-/// so this cannot hold an inactive register or a node nobody can recover.
+/// and [`Self::new`] checks the register against risk's rules, so this cannot hold an inactive
+/// register, a risk rule without a control entry or a node nobody can recover.
 #[derive(Debug, Clone)]
 pub struct Config {
-    pub register: Arc<Register>,
-    pub principals: Arc<Principals>,
-    /// The most ordinary holds in force at once. The startup hold and the kernel's fault hold
-    /// have slots of their own beside them.
-    pub holds: NonZeroUsize,
+    register: Arc<Register>,
+    principals: Arc<Principals>,
+    holds: NonZeroUsize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -31,6 +31,50 @@ pub enum InvalidConfig {
     CapacityTooLarge,
     #[error("the register has no holds control")]
     NoHoldsControl,
+    #[error("risk rule {} has no entry in the register", .rule.0)]
+    UncoveredRule { rule: RuleId },
+}
+
+impl Config {
+    /// `holds` is the most ordinary holds in force at once; the startup hold and the kernel's
+    /// fault hold have slots of their own beside them. `risk_rules` are the pre-trade rules the
+    /// node's risk engine enforces: each needs a register entry.
+    ///
+    /// # Errors
+    /// A register with no holds control, or the first risk rule it does not cover.
+    pub fn new(
+        register: Arc<Register>,
+        principals: Arc<Principals>,
+        holds: NonZeroUsize,
+        risk_rules: impl IntoIterator<Item = RuleId>,
+    ) -> Result<Self, InvalidConfig> {
+        if register.mandatory(Mandatory::Holds).is_none() {
+            return Err(InvalidConfig::NoHoldsControl);
+        }
+        register
+            .covers_rules(risk_rules)
+            .map_err(|rule| InvalidConfig::UncoveredRule { rule })?;
+        Ok(Self {
+            register,
+            principals,
+            holds,
+        })
+    }
+
+    #[must_use]
+    pub fn register(&self) -> &Register {
+        &self.register
+    }
+
+    #[must_use]
+    pub fn principals(&self) -> &Principals {
+        &self.principals
+    }
+
+    #[must_use]
+    pub fn holds(&self) -> NonZeroUsize {
+        self.holds
+    }
 }
 
 /// What the last run of a control concluded.
@@ -77,10 +121,13 @@ pub enum ReleaseError {
     WrongRule,
     #[error("the principal may not release a hold at this scope")]
     NotAuthorised,
-    #[error("startup reconciliation has not completed")]
-    StartupNotReconciled,
-    #[error("the fault has not been reconciled")]
-    FaultNotReconciled,
+    #[error("the startup hold's prerequisite {0:?} is not met")]
+    StartupNotReady(StartupPrerequisite),
+    #[error("the fault hold's prerequisite {0:?} is not met")]
+    FaultNotReady(FaultPrerequisite),
+    /// The control responsible for the hold has not run successfully since it last asked for it.
+    #[error("the hold's condition has not been shown to clear")]
+    ConditionNotCleared,
 }
 
 impl From<ReleaseError> for DecisionCode {
@@ -89,8 +136,26 @@ impl From<ReleaseError> for DecisionCode {
             ReleaseError::UnknownHold => Self::ReleaseUnknownHold,
             ReleaseError::WrongRule => Self::ReleaseWrongRule,
             ReleaseError::NotAuthorised => Self::ReleaseNotAuthorised,
-            ReleaseError::StartupNotReconciled => Self::ReleaseStartupNotReconciled,
-            ReleaseError::FaultNotReconciled => Self::ReleaseFaultNotReconciled,
+            ReleaseError::StartupNotReady(StartupPrerequisite::Reconciliation) => {
+                Self::ReleaseStartupNotReconciled
+            }
+            ReleaseError::StartupNotReady(StartupPrerequisite::DataUsable) => {
+                Self::ReleaseStartupDataUnusable
+            }
+            ReleaseError::StartupNotReady(StartupPrerequisite::SessionUsable) => {
+                Self::ReleaseStartupSessionUnusable
+            }
+            ReleaseError::StartupNotReady(StartupPrerequisite::ActivationApproved) => {
+                Self::ReleaseStartupNotApproved
+            }
+            ReleaseError::FaultNotReady(FaultPrerequisite::Reconciliation) => Self::ReleaseFaultNotReconciled,
+            ReleaseError::FaultNotReady(FaultPrerequisite::InputsResolved) => {
+                Self::ReleaseFaultInputsUnresolved
+            }
+            ReleaseError::FaultNotReady(FaultPrerequisite::TimersResumed) => {
+                Self::ReleaseFaultTimersSuspended
+            }
+            ReleaseError::ConditionNotCleared => Self::ReleaseConditionNotCleared,
         }
     }
 }
@@ -102,12 +167,44 @@ pub struct ReleaseDecision {
     pub evidence: Evidence,
 }
 
+/// Why a request for a hold was not applied. Nothing changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceError {
+    /// The table of ordinary holds is full. The caller faults the turn: a hold is never dropped.
+    #[error("the hold table is full")]
+    Full,
+    /// Only the kernel places the startup and fault holds, and only through their own paths.
+    #[error("the kernel's reasons and source are not for a request")]
+    KernelOnly,
+    /// An operator's hold is placed by [`ControlsState::place_by_operator`].
+    #[error("an operator's hold needs an authenticated principal")]
+    OperatorSource,
+    /// The control or the risk rule named as source is not in the register.
+    #[error("the source of the hold is not in the register")]
+    UnknownSource,
+    /// Only a hold of a control or a limit can have its condition clear.
+    #[error("a hold of this source can only be released by an operator")]
+    ReleaseRule,
+    #[error("the principal may not halt or restrict at this scope")]
+    NotAuthorised,
+}
+
+/// A durable image of a partition's logical state, from [`ControlsState::snapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlsSnapshot {
+    pub holds: HoldsSnapshot,
+    /// In register order.
+    pub last_runs: Vec<LastRun>,
+    pub startup: StartupGate,
+    pub fault: FaultGate,
+}
+
 /// The controls engine's partition: holds in force, the control register's live side and the
 /// release prerequisites. Everything is sized by [`Config`] at construction; nothing grows, and
 /// [`State::copy_from`] replaces all of it without allocating, even when full.
 ///
 /// The node starts halted: construction places the startup hold, which only an authorised
-/// operator releases and only after [`Self::record_startup_reconciliation`].
+/// operator releases and only once every [`StartupPrerequisite`] is recorded as met.
 #[derive(Debug)]
 pub struct ControlsState {
     register: Arc<Register>,
@@ -116,8 +213,8 @@ pub struct ControlsState {
     holds_control: (ControlId, u32),
     holds: Holds,
     last_runs: Vec<LastRun>,
-    startup_reconciled: bool,
-    fault_reconciled: bool,
+    startup: StartupGate,
+    fault: FaultGate,
 }
 
 fn startup_request() -> HoldRequest {
@@ -155,16 +252,16 @@ impl State for ControlsState {
             holds_control,
             holds,
             last_runs,
-            startup_reconciled: false,
-            fault_reconciled: false,
+            startup: StartupGate::default(),
+            fault: FaultGate::default(),
         })
     }
 
     fn copy_from(&mut self, source: &Self) {
         self.holds.copy_from(&source.holds);
         self.last_runs.copy_from_slice(&source.last_runs);
-        self.startup_reconciled = source.startup_reconciled;
-        self.fault_reconciled = source.fault_reconciled;
+        self.startup = source.startup;
+        self.fault = source.fault;
     }
 }
 
@@ -193,18 +290,68 @@ impl ControlsState {
         self.holds.restricted_since(owner, epoch)
     }
 
-    /// Asks for a hold. A repeat of a hold's key updates it and is counted.
+    /// Asks for a hold on behalf of a control, a limit or a strategy. The source must be one the
+    /// register knows (a control, or the control that enforces the rule), and only a control or
+    /// a limit may ask for a hold that its condition releases. A repeat of a hold's key updates
+    /// it and is counted.
     ///
     /// # Errors
-    /// [`HoldsFull`] when no ordinary slot is free. Nothing changes.
-    pub fn place(&mut self, request: HoldRequest, now: Timestamp) -> Result<HoldChange, HoldsFull> {
-        self.holds.place(request, now)
+    /// [`PlaceError`]: a kernel or operator source, a source not in the register, a release rule
+    /// the source cannot have, or no free ordinary slot. Nothing changes.
+    pub fn place(&mut self, request: HoldRequest, now: Timestamp) -> Result<HoldChange, PlaceError> {
+        if matches!(request.key.reason, Reason::Startup | Reason::Fault(_)) {
+            return Err(PlaceError::KernelOnly);
+        }
+        let conditional = match request.key.source {
+            Source::Kernel => return Err(PlaceError::KernelOnly),
+            Source::Operator => return Err(PlaceError::OperatorSource),
+            Source::Control(control) => {
+                self.register.get(control).ok_or(PlaceError::UnknownSource)?;
+                true
+            }
+            Source::Limit(rule) => {
+                self.register.for_rule(rule).ok_or(PlaceError::UnknownSource)?;
+                true
+            }
+            Source::Strategy => false,
+        };
+        if !conditional && request.release == ReleaseRule::Condition {
+            return Err(PlaceError::ReleaseRule);
+        }
+        self.holds.place(request, now).ok_or(PlaceError::Full)
+    }
+
+    /// An operator's hold at `scope`, released only by an operator. The principal needs the
+    /// halt-and-cancel role at that scope.
+    ///
+    /// # Errors
+    /// [`PlaceError::NotAuthorised`], or no free ordinary slot.
+    pub fn place_by_operator(
+        &mut self,
+        scope: RiskScope,
+        restriction: Restriction,
+        principal: PrincipalTag,
+        now: Timestamp,
+    ) -> Result<HoldChange, PlaceError> {
+        if !self.principals.allows(principal, Role::HaltCancel, scope) {
+            return Err(PlaceError::NotAuthorised);
+        }
+        let request = HoldRequest {
+            key: HoldKey {
+                source: Source::Operator,
+                scope,
+                reason: Reason::Operator,
+            },
+            restriction,
+            release: ReleaseRule::Operator,
+        };
+        self.holds.place(request, now).ok_or(PlaceError::Full)
     }
 
     /// A turn failed with `code`: place the node-wide fault halt in its reserved slot, or update
-    /// it, and require a new reconciliation before it can be released. It cannot fail.
+    /// it, and require every fault prerequisite again before it can be released. It cannot fail.
     pub fn apply_fault_hold(&mut self, code: u16, now: Timestamp) -> HoldChange {
-        self.fault_reconciled = false;
+        self.fault = FaultGate::default();
         let request = HoldRequest {
             key: HoldKey {
                 source: Source::Kernel,
@@ -228,67 +375,94 @@ impl ControlsState {
         }
     }
 
-    /// Startup reconciliation completed: the startup hold may now be released.
-    pub fn record_startup_reconciliation(&mut self) {
-        self.startup_reconciled = true;
+    /// Records whether a prerequisite of releasing the startup hold is met now.
+    pub fn record_startup(&mut self, prerequisite: StartupPrerequisite, met: bool) {
+        self.startup.set(prerequisite, met);
     }
 
-    /// An explicit reconciliation input after the fault: the fault hold may now be released.
-    pub fn record_fault_reconciliation(&mut self) {
-        self.fault_reconciled = true;
+    /// Records whether a prerequisite of releasing the fault hold is met now.
+    pub fn record_fault(&mut self, prerequisite: FaultPrerequisite, met: bool) {
+        self.fault.set(prerequisite, met);
     }
 
-    /// The condition of a hold cleared. Only a hold whose rule is `Condition` is released; a
-    /// cleared condition is evidence for that rule, not permission to release an operator hold.
-    pub fn release_condition(&mut self, key: HoldKey, now: Timestamp) -> ReleaseDecision {
-        let result = match self.holds.find(key) {
+    /// The control whose run shows a hold's condition: the source control, or the control that
+    /// enforces the source rule.
+    fn responsible_control(&self, hold: &Hold) -> Option<ControlId> {
+        match hold.key.source {
+            Source::Control(control) => Some(control),
+            Source::Limit(rule) => self.register.for_rule(rule).map(|control| control.id),
+            Source::Operator | Source::Strategy | Source::Kernel => None,
+        }
+    }
+
+    /// Whether the responsible control ran and passed after the hold last asked for restriction.
+    fn condition_cleared(&self, hold: &Hold) -> bool {
+        self.responsible_control(hold)
+            .and_then(|control| self.last_run(control))
+            .is_some_and(|run| {
+                run.result == Some(RunResult::Pass) && run.at.is_some_and(|at| at > hold.updated_at)
+            })
+    }
+
+    /// The condition of the hold `id` cleared. Only a hold whose rule is `Condition` is released,
+    /// and only when its control has since run and passed: a cleared condition is evidence for
+    /// that rule, not permission to release an operator hold.
+    pub fn release_condition(&mut self, id: HoldId, now: Timestamp) -> ReleaseDecision {
+        let result = match self.holds.find(id) {
             None => Err(ReleaseError::UnknownHold),
             Some(hold) if hold.release != ReleaseRule::Condition => Err(ReleaseError::WrongRule),
+            Some(hold) if !self.condition_cleared(hold) => Err(ReleaseError::ConditionNotCleared),
             Some(_) => Ok(()),
         };
-        self.finish_release(key, result, now)
+        self.finish_release(id, result, now)
     }
 
-    /// An operator releases a hold whose rule is `Operator`. The principal needs the release role
-    /// at the hold's scope, and the startup and fault holds also need their reconciliation.
+    /// An operator releases the hold `id`, whose rule is `Operator`. The principal needs the
+    /// release role at the hold's scope, and the startup and fault holds also need every one of
+    /// their prerequisites.
     pub fn release_by_operator(
         &mut self,
-        key: HoldKey,
+        id: HoldId,
         principal: PrincipalTag,
         now: Timestamp,
     ) -> ReleaseDecision {
-        let result = match self.holds.find(key) {
+        let result = match self.holds.find(id) {
             None => Err(ReleaseError::UnknownHold),
             Some(hold) if hold.release != ReleaseRule::Operator => Err(ReleaseError::WrongRule),
-            Some(_) if !self.principals.allows(principal, Role::ReleaseHold, key.scope) => {
+            Some(hold)
+                if !self
+                    .principals
+                    .allows(principal, Role::ReleaseHold, hold.key.scope) =>
+            {
                 Err(ReleaseError::NotAuthorised)
             }
             Some(hold) => match hold.key.reason {
-                Reason::Startup if !self.startup_reconciled => Err(ReleaseError::StartupNotReconciled),
-                Reason::Fault(_) if hold.key.source == Source::Kernel && !self.fault_reconciled => {
-                    Err(ReleaseError::FaultNotReconciled)
-                }
-                Reason::Startup
-                | Reason::Fault(_)
-                | Reason::Operator
-                | Reason::Strategy
-                | Reason::Shutdown
-                | Reason::Finding(_) => Ok(()),
+                Reason::Startup => self
+                    .startup
+                    .first_missing()
+                    .map_or(Ok(()), |missing| Err(ReleaseError::StartupNotReady(missing))),
+                Reason::Fault(_) => self
+                    .fault
+                    .first_missing()
+                    .map_or(Ok(()), |missing| Err(ReleaseError::FaultNotReady(missing))),
+                Reason::Operator | Reason::Strategy | Reason::Shutdown | Reason::Finding(_) => Ok(()),
             },
         };
-        self.finish_release(key, result, now)
+        self.finish_release(id, result, now)
     }
 
     fn finish_release(
         &mut self,
-        key: HoldKey,
+        id: HoldId,
         allowed: Result<(), ReleaseError>,
         now: Timestamp,
     ) -> ReleaseDecision {
-        let result = allowed.and_then(|()| self.holds.remove(key).ok_or(ReleaseError::UnknownHold));
-        if matches!(result, Ok(change) if matches!(change.hold.key.reason, Reason::Fault(_)) && change.hold.key.source == Source::Kernel)
-        {
-            self.fault_reconciled = false;
+        let (scope, cause) = self.holds.find(id).map_or((RiskScope::Node, None), |hold| {
+            (hold.key.scope, Some(hold.key.reason))
+        });
+        let result = allowed.and_then(|()| self.holds.remove(id).ok_or(ReleaseError::UnknownHold));
+        if matches!(result, Ok(change) if matches!(change.hold.key.reason, Reason::Fault(_))) {
+            self.fault = FaultGate::default();
         }
         let (kind, decision) = match result {
             Ok(_) => (EvidenceKind::Release, DecisionCode::HoldReleased),
@@ -301,8 +475,8 @@ impl ControlsState {
                 control: self.holds_control.0,
                 version: self.holds_control.1,
                 phase: None,
-                scope: key.scope,
-                cause: Some(key.reason),
+                scope,
+                cause,
                 decision,
                 permission_epoch: self.holds.epoch(),
                 rule_version: None,
@@ -310,6 +484,34 @@ impl ControlsState {
                 at: now,
             },
         }
+    }
+
+    /// The logical state, to be written durably and given back to [`Self::restore`] after a
+    /// restart. Holds, epochs, last runs and the release prerequisites are all in it.
+    #[must_use]
+    pub fn snapshot(&self) -> ControlsSnapshot {
+        ControlsSnapshot {
+            holds: self.holds.snapshot(),
+            last_runs: self.last_runs.clone(),
+            startup: self.startup,
+            fault: self.fault,
+        }
+    }
+
+    /// Rebuilds a partition from a snapshot made under the same register and capacity.
+    ///
+    /// # Errors
+    /// A snapshot of another size, or one no partition could have produced.
+    pub fn restore(config: &Config, snapshot: &ControlsSnapshot) -> Result<Self, InvalidSnapshot> {
+        let mut state = Self::try_new(config).map_err(|_| InvalidSnapshot::Shape)?;
+        if snapshot.last_runs.len() != state.last_runs.len() {
+            return Err(InvalidSnapshot::Shape);
+        }
+        state.holds = Holds::restore(config.holds.get(), &snapshot.holds)?;
+        state.last_runs.copy_from_slice(&snapshot.last_runs);
+        state.startup = snapshot.startup;
+        state.fault = snapshot.fault;
+        Ok(state)
     }
 
     /// Whether the holds in force allow `order`: a halt stops everything, reduce-only stops an

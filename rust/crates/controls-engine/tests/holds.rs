@@ -10,11 +10,15 @@
 mod common;
 
 use cache::{Banks, State};
-use common::{DESK, OPERATOR, account, at, config, instrument, owner, request, risk, running, startup_key};
+use common::{
+    DESK, OPERATOR, account, at, config, id_of, instrument, owner, passes, ready, request, risk, running,
+    startup_key,
+};
 use contracts::OrderSide;
 use controls_engine::{
-    ChangeKind, ControlId, ControlsState, DecisionCode, EvidenceKind, HoldKey, LastRun, Reason, ReleaseError,
-    ReleaseRule, Restriction, RunResult, Source, TradingState,
+    ChangeKind, ControlId, ControlsState, DecisionCode, EvidenceKind, FaultPrerequisite, HoldKey,
+    HoldRequest, InvalidSnapshot, LastRun, PlaceError, Reason, ReleaseError, ReleaseRule, Restriction,
+    RunResult, Source, StartupPrerequisite, TradingState,
 };
 use ids::{PrincipalTag, StrategyTag};
 use risk_engine::RiskScope;
@@ -24,34 +28,60 @@ fn acme() -> RiskScope {
 }
 
 #[test]
-fn the_node_starts_halted_and_only_an_authorised_reconciled_operator_releases_it() {
+fn the_node_starts_halted_and_only_an_authorised_ready_operator_releases_it() {
     let mut state = ControlsState::try_new(&config(4)).unwrap();
     assert_eq!(state.state_at(RiskScope::Node), TradingState::Halted);
     assert_eq!(state.state_at(acme()), TradingState::Halted);
 
-    let key = startup_key();
-    let refused = |state: &mut ControlsState, who| state.release_by_operator(key, who, at(1));
-    // Not reconciled: even the recovery operator is refused.
-    let d = refused(&mut state, OPERATOR);
-    assert_eq!(d.result, Err(ReleaseError::StartupNotReconciled));
-    assert_eq!(d.evidence.kind, EvidenceKind::Refusal);
-    assert_eq!(d.evidence.decision, DecisionCode::ReleaseStartupNotReconciled);
-
-    state.record_startup_reconciliation();
-    // Reconciled, but a desk that holds no node scope, and an unknown tag, may not.
-    assert_eq!(refused(&mut state, DESK).result, Err(ReleaseError::NotAuthorised));
+    let id = id_of(&state, startup_key());
+    let attempt = |state: &mut ControlsState, who| state.release_by_operator(id, who, at(1));
+    // Each prerequisite is needed on its own, in order, even for the recovery operator.
+    for (prerequisite, code) in [
+        (
+            StartupPrerequisite::Reconciliation,
+            DecisionCode::ReleaseStartupNotReconciled,
+        ),
+        (
+            StartupPrerequisite::DataUsable,
+            DecisionCode::ReleaseStartupDataUnusable,
+        ),
+        (
+            StartupPrerequisite::SessionUsable,
+            DecisionCode::ReleaseStartupSessionUnusable,
+        ),
+        (
+            StartupPrerequisite::ActivationApproved,
+            DecisionCode::ReleaseStartupNotApproved,
+        ),
+    ] {
+        let d = attempt(&mut state, OPERATOR);
+        assert_eq!(d.result, Err(ReleaseError::StartupNotReady(prerequisite)));
+        assert_eq!(d.evidence.kind, EvidenceKind::Refusal);
+        assert_eq!(d.evidence.decision, code);
+        state.record_startup(prerequisite, true);
+    }
+    // A prerequisite that stops being met blocks again.
+    state.record_startup(StartupPrerequisite::DataUsable, false);
     assert_eq!(
-        refused(&mut state, PrincipalTag(99)).result,
+        attempt(&mut state, OPERATOR).result,
+        Err(ReleaseError::StartupNotReady(StartupPrerequisite::DataUsable))
+    );
+    ready(&mut state);
+
+    // Ready, but a desk that holds no node scope, and an unknown tag, may not.
+    assert_eq!(attempt(&mut state, DESK).result, Err(ReleaseError::NotAuthorised));
+    assert_eq!(
+        attempt(&mut state, PrincipalTag(99)).result,
         Err(ReleaseError::NotAuthorised)
     );
     // A condition cannot release it.
     assert_eq!(
-        state.release_condition(key, at(1)).result,
+        state.release_condition(id, at(1)).result,
         Err(ReleaseError::WrongRule)
     );
     assert_eq!(state.state_at(RiskScope::Node), TradingState::Halted);
 
-    let d = refused(&mut state, OPERATOR);
+    let d = attempt(&mut state, OPERATOR);
     let change = d.result.unwrap();
     assert_eq!(change.kind, ChangeKind::Released);
     assert_eq!(change.state, TradingState::Active);
@@ -61,46 +91,49 @@ fn the_node_starts_halted_and_only_an_authorised_reconciled_operator_releases_it
     assert_eq!(d.evidence.control, ControlId(4));
     assert_eq!(state.holds().count(), 0);
     assert_eq!(
-        refused(&mut state, OPERATOR).result,
+        attempt(&mut state, OPERATOR).result,
         Err(ReleaseError::UnknownHold)
     );
 }
 
 #[test]
-fn the_fault_hold_needs_a_reconciliation_after_the_fault() {
+fn the_fault_hold_needs_every_prerequisite_after_the_fault() {
     let mut state = running(4);
     let first = state.apply_fault_hold(7, at(2));
     assert_eq!(first.kind, ChangeKind::Placed);
     assert_eq!(first.state, TradingState::Halted);
     assert_eq!(state.fault_hold(), Some(7));
-    let key = first.hold.key;
 
-    // A reconciliation before a later fault does not count for it.
-    state.record_fault_reconciliation();
+    // Prerequisites met before a later fault do not count for it.
+    state.record_fault(FaultPrerequisite::Reconciliation, true);
     let second = state.apply_fault_hold(8, at(3));
     assert_eq!(second.kind, ChangeKind::Updated);
     assert_eq!(second.hold.occurrences, 2);
     assert_eq!(second.hold.placed_at, at(2));
+    assert_eq!(second.hold.id, first.hold.id, "a repeat keeps the hold");
     assert_eq!(state.fault_hold(), Some(8));
     assert_eq!(state.holds().count(), 1);
-    let key_now = second.hold.key;
-    assert_ne!(key, key_now);
+    let id = second.hold.id;
+    for prerequisite in [
+        FaultPrerequisite::Reconciliation,
+        FaultPrerequisite::InputsResolved,
+        FaultPrerequisite::TimersResumed,
+    ] {
+        let d = state.release_by_operator(id, OPERATOR, at(4));
+        assert_eq!(d.result, Err(ReleaseError::FaultNotReady(prerequisite)));
+        state.record_fault(prerequisite, true);
+    }
     assert_eq!(
-        state.release_by_operator(key_now, OPERATOR, at(4)).result,
-        Err(ReleaseError::FaultNotReconciled)
-    );
-    state.record_fault_reconciliation();
-    assert_eq!(
-        state.release_by_operator(key_now, DESK, at(4)).result,
+        state.release_by_operator(id, DESK, at(4)).result,
         Err(ReleaseError::NotAuthorised)
     );
-    assert!(state.release_by_operator(key_now, OPERATOR, at(4)).result.is_ok());
+    assert!(state.release_by_operator(id, OPERATOR, at(4)).result.is_ok());
     assert_eq!(state.fault_hold(), None);
-    // The next fault needs its own reconciliation again.
-    let next = state.apply_fault_hold(9, at(5)).hold.key;
+    // The next fault needs its own prerequisites again.
+    let next = state.apply_fault_hold(9, at(5)).hold.id;
     assert_eq!(
         state.release_by_operator(next, OPERATOR, at(6)).result,
-        Err(ReleaseError::FaultNotReconciled)
+        Err(ReleaseError::FaultNotReady(FaultPrerequisite::Reconciliation))
     );
 }
 
@@ -140,16 +173,15 @@ fn the_strictest_hold_of_the_node_and_the_scope_applies() {
         .unwrap();
     assert_eq!(node.state, TradingState::Halted);
     assert_eq!(state.state_at(acme()), TradingState::Halted);
-    state
-        .release_condition(
-            request(acme(), 1, Restriction::Halt, ReleaseRule::Condition).key,
-            at(5),
-        )
-        .result
-        .unwrap();
+    passes(&mut state, 10, 5);
+    let reduce = id_of(
+        &state,
+        request(acme(), 1, Restriction::Halt, ReleaseRule::Condition).key,
+    );
+    state.release_condition(reduce, at(5)).result.unwrap();
     assert_eq!(state.state_at(acme()), TradingState::Halted);
     state
-        .release_by_operator(node.hold.key, OPERATOR, at(6))
+        .release_by_operator(node.hold.id, OPERATOR, at(6))
         .result
         .unwrap();
     assert_eq!(state.state_at(acme()), TradingState::Active);
@@ -205,31 +237,185 @@ fn a_repeat_updates_the_hold_and_keeps_the_stricter_terms() {
 #[test]
 fn a_condition_clears_only_a_condition_hold_and_an_operator_only_an_operator_hold() {
     let mut state = running(4);
-    let cond = request(acme(), 1, Restriction::Halt, ReleaseRule::Condition);
-    let oper = request(acme(), 2, Restriction::Halt, ReleaseRule::Operator);
-    state.place(cond, at(2)).unwrap();
-    state.place(oper, at(2)).unwrap();
+    let cond = state
+        .place(
+            request(acme(), 1, Restriction::Halt, ReleaseRule::Condition),
+            at(2),
+        )
+        .unwrap()
+        .hold
+        .id;
+    let oper = state
+        .place(
+            request(acme(), 2, Restriction::Halt, ReleaseRule::Operator),
+            at(2),
+        )
+        .unwrap()
+        .hold
+        .id;
 
     assert_eq!(
-        state.release_by_operator(cond.key, OPERATOR, at(3)).result,
+        state.release_by_operator(cond, OPERATOR, at(3)).result,
         Err(ReleaseError::WrongRule)
     );
-    let d = state.release_condition(oper.key, at(3));
+    let d = state.release_condition(oper, at(3));
     assert_eq!(d.result, Err(ReleaseError::WrongRule));
     assert_eq!(d.evidence.decision, DecisionCode::ReleaseWrongRule);
     // The desk holds release at ACME only.
-    assert!(state.release_by_operator(oper.key, DESK, at(4)).result.is_ok());
+    assert!(state.release_by_operator(oper, DESK, at(4)).result.is_ok());
     assert_eq!(state.state_at(acme()), TradingState::Halted);
-    assert!(state.release_condition(cond.key, at(5)).result.is_ok());
-    assert_eq!(state.state_at(acme()), TradingState::Active);
-    let unknown = HoldKey {
-        source: Source::Operator,
-        ..cond.key
-    };
+
+    // The condition needs the responsible control to have run and passed since the hold asked.
+    let d = state.release_condition(cond, at(5));
+    assert_eq!(d.result, Err(ReleaseError::ConditionNotCleared));
+    assert_eq!(d.evidence.decision, DecisionCode::ReleaseConditionNotCleared);
+    passes(&mut state, 10, 2);
     assert_eq!(
-        state.release_condition(unknown, at(6)).result,
+        state.release_condition(cond, at(5)).result,
+        Err(ReleaseError::ConditionNotCleared),
+        "a pass no later than the request is not a reevaluation"
+    );
+    state
+        .place(
+            request(acme(), 1, Restriction::Halt, ReleaseRule::Condition),
+            at(6),
+        )
+        .unwrap();
+    passes(&mut state, 10, 5);
+    assert_eq!(
+        state.release_condition(cond, at(7)).result,
+        Err(ReleaseError::ConditionNotCleared),
+        "the control found it again after that pass"
+    );
+    passes(&mut state, 10, 8);
+    assert!(state.release_condition(cond, at(9)).result.is_ok());
+    assert_eq!(state.state_at(acme()), TradingState::Active);
+    assert_eq!(
+        state.release_condition(cond, at(10)).result,
         Err(ReleaseError::UnknownHold)
     );
+}
+
+#[test]
+fn a_late_release_of_a_gone_hold_does_not_remove_its_successor() {
+    let mut state = running(4);
+    let hold = request(acme(), 1, Restriction::Halt, ReleaseRule::Operator);
+    let first = state.place(hold, at(2)).unwrap().hold.id;
+    assert!(state.release_by_operator(first, OPERATOR, at(3)).result.is_ok());
+    let second = state.place(hold, at(4)).unwrap();
+    assert_ne!(second.hold.id, first);
+    assert_eq!(
+        state.release_by_operator(first, OPERATOR, at(5)).result,
+        Err(ReleaseError::UnknownHold)
+    );
+    assert_eq!(state.state_at(acme()), TradingState::Halted);
+    assert!(
+        state
+            .release_by_operator(second.hold.id, OPERATOR, at(6))
+            .result
+            .is_ok()
+    );
+}
+
+#[test]
+fn only_known_sources_ask_for_holds_and_an_operator_needs_its_role() {
+    let mut state = running(4);
+    let with = |source, reason, release| HoldRequest {
+        key: HoldKey {
+            source,
+            scope: acme(),
+            reason,
+        },
+        restriction: Restriction::Halt,
+        release,
+    };
+    // The kernel's holds are the kernel's own.
+    assert_eq!(
+        state.place(
+            with(Source::Kernel, Reason::Finding(1), ReleaseRule::Operator),
+            at(2)
+        ),
+        Err(PlaceError::KernelOnly)
+    );
+    for reason in [Reason::Startup, Reason::Fault(1)] {
+        assert_eq!(
+            state.place(
+                with(Source::Control(ControlId(10)), reason, ReleaseRule::Operator),
+                at(2)
+            ),
+            Err(PlaceError::KernelOnly)
+        );
+    }
+    assert_eq!(
+        state.place(
+            with(Source::Operator, Reason::Operator, ReleaseRule::Operator),
+            at(2)
+        ),
+        Err(PlaceError::OperatorSource)
+    );
+    // A control or a rule the register does not have.
+    assert_eq!(
+        state.place(
+            with(
+                Source::Control(ControlId(99)),
+                Reason::Finding(1),
+                ReleaseRule::Operator
+            ),
+            at(2)
+        ),
+        Err(PlaceError::UnknownSource)
+    );
+    assert_eq!(
+        state.place(
+            with(
+                Source::Limit(risk_engine::RuleId(9)),
+                Reason::Finding(1),
+                ReleaseRule::Operator
+            ),
+            at(2)
+        ),
+        Err(PlaceError::UnknownSource)
+    );
+    // A strategy cannot ask for a hold that clears itself.
+    assert_eq!(
+        state.place(
+            with(Source::Strategy, Reason::Strategy, ReleaseRule::Condition),
+            at(2)
+        ),
+        Err(PlaceError::ReleaseRule)
+    );
+    assert!(
+        state
+            .place(
+                with(
+                    Source::Limit(risk_engine::RuleId(1)),
+                    Reason::Finding(1),
+                    ReleaseRule::Condition
+                ),
+                at(2)
+            )
+            .is_ok()
+    );
+    assert!(
+        state
+            .place(
+                with(Source::Strategy, Reason::Strategy, ReleaseRule::Operator),
+                at(2)
+            )
+            .is_ok()
+    );
+    assert_eq!(state.holds().count(), 2);
+
+    // An operator's hold needs the halt-and-cancel role at its scope.
+    assert_eq!(
+        state.place_by_operator(acme(), Restriction::Halt, DESK, at(3)),
+        Err(PlaceError::NotAuthorised)
+    );
+    let placed = state
+        .place_by_operator(acme(), Restriction::Halt, OPERATOR, at(3))
+        .unwrap();
+    assert_eq!(placed.hold.key.source, Source::Operator);
+    assert_eq!(placed.hold.release, ReleaseRule::Operator);
 }
 
 #[test]
@@ -249,12 +435,10 @@ fn a_full_table_refuses_and_changes_nothing_while_the_reserved_holds_stay_availa
         .unwrap();
     let before = state.epoch();
     assert!(
-        state
-            .place(
-                request(acme(), 3, Restriction::Halt, ReleaseRule::Operator),
-                at(3)
-            )
-            .is_err()
+        state.place(
+            request(acme(), 3, Restriction::Halt, ReleaseRule::Operator),
+            at(3)
+        ) == Err(PlaceError::Full)
     );
     assert_eq!(state.epoch(), before);
     assert_eq!(state.holds().count(), 2);
@@ -344,20 +528,54 @@ fn orders_are_judged_against_the_holds_with_evidence() {
 fn the_permission_epoch_only_rises_and_a_release_does_not_change_it() {
     let mut state = running(4);
     let start = state.epoch();
-    let key = request(acme(), 1, Restriction::Halt, ReleaseRule::Condition).key;
-    state
+    let held = state
         .place(
             request(acme(), 1, Restriction::Halt, ReleaseRule::Condition),
             at(2),
         )
         .unwrap();
-    let held = state.epoch();
-    assert!(held > start);
-    assert!(state.release_condition(key, at(3)).result.is_ok());
-    assert_eq!(state.epoch(), held, "a release does not lower or raise it");
-    assert!(!state.restricted_since(&owner("ACME"), held));
-    // A hold that is gone restricts nothing; a clearance is re-checked against the holds in force.
-    assert!(!state.restricted_since(&owner("ACME"), start));
+    let epoch = state.epoch();
+    assert!(epoch > start);
+    passes(&mut state, 10, 3);
+    assert!(state.release_condition(held.hold.id, at(4)).result.is_ok());
+    assert_eq!(state.epoch(), epoch, "a release does not lower or raise it");
+    // A clearance given under the restriction or earlier stays stale after the release; one given
+    // after it is current.
+    assert!(state.restricted_since(&owner("ACME"), start));
+    assert!(!state.restricted_since(&owner("ACME"), epoch));
+    assert!(!state.restricted_since(&owner("OTHER"), start));
+}
+
+#[test]
+fn a_released_hold_stays_stale_for_old_clearances_even_when_its_slot_is_reused() {
+    let mut state = running(2);
+    let early = state.epoch();
+    let a = state
+        .place(
+            request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
+            at(2),
+        )
+        .unwrap();
+    assert!(
+        state
+            .release_by_operator(a.hold.id, OPERATOR, at(3))
+            .result
+            .is_ok()
+    );
+    let after_release = state.epoch();
+    // The freed slot is reused, for another scope; clearances older than the first hold stay stale
+    // everywhere, and newer ones are not.
+    let other = RiskScope::Instrument(instrument("OTHER"));
+    state
+        .place(
+            request(other, 2, Restriction::ReduceOnly, ReleaseRule::Operator),
+            at(4),
+        )
+        .unwrap();
+    assert!(state.restricted_since(&owner("ACME"), early));
+    assert!(state.restricted_since(&owner("OTHER"), early));
+    assert!(!state.restricted_since(&owner("ACME"), state.epoch()));
+    assert!(after_release < state.epoch());
 }
 
 #[test]
@@ -424,6 +642,8 @@ fn operations_do_not_allocate() {
     let buy = risk.passed("buy-1", OrderSide::Buy);
     let mut state = running(4);
     let hold = request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Condition);
+    let held = state.place(hold, at(1)).unwrap().hold.id;
+    let fault = state.apply_fault_hold(5, at(1)).hold.id;
     let allocated = allocation_counter::measure(|| {
         state.place(hold, at(2)).unwrap();
         state.place(hold, at(3)).unwrap();
@@ -431,9 +651,9 @@ fn operations_do_not_allocate() {
         let _ = state.state_at(acme());
         let _ = state.restricted_since(&owner("ACME"), 0);
         state.apply_fault_hold(5, at(5));
-        state.record_fault_reconciliation();
-        let _ = state.release_by_operator(startup_key(), OPERATOR, at(6));
-        let _ = state.release_condition(hold.key, at(7));
+        state.record_fault(FaultPrerequisite::Reconciliation, true);
+        let _ = state.release_by_operator(fault, OPERATOR, at(6));
+        let _ = state.release_condition(held, at(7));
         state.record_run(ControlId(10), LastRun::default());
     });
     assert_eq!(allocated.count_total, 0);
@@ -443,10 +663,9 @@ fn operations_do_not_allocate() {
 fn banks_roll_a_failed_turn_back() {
     let mut banks = Banks::<ControlsState>::try_new(&config(4)).unwrap();
     banks.with_working(|s| {
-        s.record_startup_reconciliation();
-        s.release_by_operator(startup_key(), OPERATOR, at(1))
-            .result
-            .unwrap();
+        ready(s);
+        let id = id_of(s, startup_key());
+        s.release_by_operator(id, OPERATOR, at(1)).result.unwrap();
         s.place(
             request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
             at(2),
@@ -476,8 +695,9 @@ fn decision_codes_have_unique_stable_names() {
         ReleaseError::UnknownHold,
         ReleaseError::WrongRule,
         ReleaseError::NotAuthorised,
-        ReleaseError::StartupNotReconciled,
-        ReleaseError::FaultNotReconciled,
+        ReleaseError::StartupNotReady(StartupPrerequisite::DataUsable),
+        ReleaseError::FaultNotReady(FaultPrerequisite::TimersResumed),
+        ReleaseError::ConditionNotCleared,
     ] {
         assert!(DecisionCode::ALL.contains(&DecisionCode::from(error)));
     }
@@ -487,4 +707,73 @@ fn decision_codes_have_unique_stable_names() {
 fn the_partition_stays_small() {
     assert!(std::mem::size_of::<controls_engine::Hold>() <= 128);
     assert!(std::mem::size_of::<controls_engine::Evidence>() <= 160);
+}
+
+#[test]
+fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
+    let mut state = running(3);
+    let gone = state
+        .place(
+            request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
+            at(2),
+        )
+        .unwrap()
+        .hold
+        .id;
+    state.release_by_operator(gone, OPERATOR, at(3)).result.unwrap();
+    state
+        .place(
+            request(acme(), 2, Restriction::ReduceOnly, ReleaseRule::Condition),
+            at(4),
+        )
+        .unwrap();
+    state.apply_fault_hold(3, at(5));
+    state.record_fault(FaultPrerequisite::Reconciliation, true);
+    passes(&mut state, 10, 6);
+
+    let snapshot = state.snapshot();
+    let restored = ControlsState::restore(&config(3), &snapshot).unwrap();
+    assert_eq!(restored.snapshot(), snapshot);
+    assert_eq!(restored.epoch(), state.epoch());
+    assert_eq!(
+        restored.holds().copied().collect::<Vec<_>>(),
+        state.holds().copied().collect::<Vec<_>>()
+    );
+    assert_eq!(restored.last_run(ControlId(10)), state.last_run(ControlId(10)));
+    assert_eq!(restored.state_at(acme()), TradingState::Halted);
+    // What was stale before the restart is stale after it.
+    assert!(restored.restricted_since(&owner("ACME"), 0));
+    // The restored node goes on: the next hold gets a fresh id.
+    let mut restored = restored;
+    let next = restored
+        .place(
+            request(acme(), 9, Restriction::Halt, ReleaseRule::Operator),
+            at(7),
+        )
+        .unwrap();
+    assert!(restored.holds().filter(|hold| hold.id == next.hold.id).count() == 1);
+
+    // Another size, or contents no partition could have made, are refused.
+    assert_eq!(
+        ControlsState::restore(&config(4), &snapshot).unwrap_err(),
+        InvalidSnapshot::Shape
+    );
+    let mut bad = snapshot.clone();
+    bad.holds.floor = bad.holds.epoch + 1;
+    assert_eq!(
+        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        InvalidSnapshot::Counters
+    );
+    let mut bad = snapshot.clone();
+    bad.holds.slots.swap(0, 2);
+    assert_eq!(
+        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        InvalidSnapshot::ReservedSlot
+    );
+    let mut bad = snapshot;
+    bad.last_runs.pop();
+    assert_eq!(
+        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        InvalidSnapshot::Shape
+    );
 }

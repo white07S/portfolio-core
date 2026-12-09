@@ -12,7 +12,7 @@ use crate::register::{
     Control, ControlId, ControlType, Enforcer, EvidenceSchema, InvalidRegister, LastTest, Mandatory,
     Register, Trigger,
 };
-use crate::state::Config;
+use crate::state::{Config, InvalidConfig};
 
 /// The `controls` section of a node's manifest, as far as this engine reads it. Unknown keys are
 /// refused. Detectors, approvals and timers are settings of the slices that add them.
@@ -157,6 +157,8 @@ pub enum InvalidSettings {
     Register(#[from] InvalidRegister),
     #[error(transparent)]
     Principals(#[from] InvalidPrincipals),
+    #[error(transparent)]
+    Config(#[from] InvalidConfig),
     #[error("controls.capacity.holds must be above zero")]
     ZeroHolds,
     #[error("controls.register[control {}]: a period belongs to a timer trigger, and a timer needs one", .control)]
@@ -257,12 +259,13 @@ impl PrincipalSettings {
 }
 
 impl Settings {
-    /// The partition's configuration, with the register and principals validated.
+    /// The partition's configuration, with the register and principals validated. `risk_rules`
+    /// are the pre-trade rules the node's risk engine enforces; the register must cover each.
     ///
     /// # Errors
-    /// Any problem in the register or the principals, a malformed scope or period, or a hold
-    /// capacity of zero.
-    pub fn config(&self) -> Result<Config, InvalidSettings> {
+    /// Any problem in the register or the principals, a risk rule with no register entry, a
+    /// malformed scope or period, or a hold capacity of zero.
+    pub fn config(&self, risk_rules: impl IntoIterator<Item = RuleId>) -> Result<Config, InvalidSettings> {
         let holds = NonZeroUsize::new(self.capacity.holds).ok_or(InvalidSettings::ZeroHolds)?;
         let controls = self
             .register
@@ -274,11 +277,12 @@ impl Settings {
             .iter()
             .map(PrincipalSettings::principal)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Config {
-            register: Arc::new(Register::new(controls)?),
-            principals: Arc::new(Principals::new(principals)?),
+        Ok(Config::new(
+            Arc::new(Register::new(controls)?),
+            Arc::new(Principals::new(principals)?),
             holds,
-        })
+            risk_rules,
+        )?)
     }
 }
 
@@ -318,7 +322,9 @@ mod tests {
     const OPERATOR: &str = r#"{"tag": 1, "roles": ["release_hold"], "scopes": [{"scope": "node"}]}"#;
 
     fn config(text: &str) -> Result<Config, InvalidSettings> {
-        serde_json::from_str::<Settings>(text).expect("settings").config()
+        serde_json::from_str::<Settings>(text)
+            .expect("settings")
+            .config([RuleId(1)])
     }
 
     // The committed schema is what the README's configuration reference is checked against.
@@ -339,9 +345,9 @@ mod tests {
     #[test]
     fn settings_become_the_config() {
         let config = config(&json(RISK_RULE, OPERATOR, 8)).unwrap();
-        assert_eq!(config.holds.get(), 8);
-        assert_eq!(config.register.controls().len(), 7);
-        assert!(config.principals.allows(
+        assert_eq!(config.holds().get(), 8);
+        assert_eq!(config.register().controls().len(), 7);
+        assert!(config.principals().allows(
             PrincipalTag(1),
             Role::ReleaseHold,
             RiskScope::Instrument(ids::InstrumentId::new("ACME").unwrap())
@@ -378,6 +384,12 @@ mod tests {
         assert_eq!(
             config(&json(RISK_RULE, &scope, 8)).unwrap_err(),
             InvalidSettings::BadScope { tag: 1 }
+        );
+        // A risk rule the register does not cover.
+        let settings = serde_json::from_str::<Settings>(&json(RISK_RULE, OPERATOR, 8)).unwrap();
+        assert_eq!(
+            settings.config([RuleId(1), RuleId(2)]).unwrap_err(),
+            InvalidSettings::Config(InvalidConfig::UncoveredRule { rule: RuleId(2) })
         );
         // Nobody could recover the node.
         let desk = OPERATOR.replace("release_hold", "approve_order");
