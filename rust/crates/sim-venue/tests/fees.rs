@@ -143,6 +143,9 @@ fn an_early_fee_is_visible_before_its_execution() {
     let reports = buy_at_ask(&mut venue(schedule), "10");
     assert_eq!(fee_of(&reports).0, t(1));
     assert_eq!(execution_of(&reports).0, t(3));
+    // The list itself is oldest first, so a consumer reading in order sees the fee first.
+    assert!(matches!(reports[0].report, Report::Fee(_)));
+    assert!(reports.windows(2).all(|pair| pair[0].at <= pair[1].at));
 }
 
 /// Fills `quantity` at the ask in two quotes of 100 shown each, and returns each one's fee.

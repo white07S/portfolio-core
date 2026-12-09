@@ -147,7 +147,10 @@ impl SimVenue {
                 Command::Cancel(cancel) => self.cancel(now, &cancel, &mut reports),
             }
         };
-        Ok(Reply { outcome, reports })
+        Ok(Reply {
+            outcome,
+            reports: oldest_first(reports),
+        })
     }
 
     /// A quote replaces the last one and fills the working continuous orders it makes
@@ -178,7 +181,7 @@ impl SimVenue {
                 &mut out,
             )?;
         }
-        Ok(out)
+        Ok(oldest_first(out))
     }
 
     /// A closed bar. `closes` names the session this bar is the closing bar of, if it is one:
@@ -228,7 +231,7 @@ impl SimVenue {
                 &mut out,
             )?;
         }
-        Ok(out)
+        Ok(oldest_first(out))
     }
 
     /// Lets time pass: working orders whose deadline has come are cancelled.
@@ -392,6 +395,13 @@ fn check_grid(config: &Config, limit: Price, quantity: Quantity) -> Result<(), R
 
 fn refused(code: RejectCode) -> CommandOutcome {
     CommandOutcome::Refused { code }
+}
+
+/// Orders reports by time. The sort is stable, so reports at one time keep the order they were
+/// made in (an execution before its fee); a fee that leads its fill comes first.
+fn oldest_first(mut reports: Vec<Timed>) -> Vec<Timed> {
+    reports.sort_by_key(|timed| timed.at);
+    reports
 }
 
 fn order_report(at: Timestamp, client_order_id: ClientOrderId, event: OrderEvent) -> Timed {
