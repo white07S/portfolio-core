@@ -6,6 +6,17 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `risk-engine`: the checks and the proof. `RiskState::admit` runs the ordered checks (instrument,
+  order kind and phase, instrument rule, position rule, cash, order size, period size, reference
+  and price collar, order rate, exposure) against every covering `Policy`, and either refuses with
+  a stable `Check` code and rule number, changing nothing, or reserves the order and charges its
+  admission in one step and returns a move-only `PassedOrder` that carries the execution phase and
+  session, reservation generation, rule version, reference revision and a computed
+  `reduces_exposure`. Exposure is the conservative worst case; an aggregate with an unmarked
+  instrument is unknown and admits only a proven reduction that leaves the unmarked contributions
+  unchanged. `Settings` gains required `policy_version` and `policies` (see the README's
+  configuration reference) and `Settings::policies`. **Migration:** a `risk` section without the
+  two new keys no longer parses; add them.
 - `backtest`: new crate. `read_recording` reads a recorded history (a `recording.json` header
   and `quotes.csv`, `trades.csv`, `bars.csv`) into `market-data` events, refusing with the file
   and row whatever it cannot place. The format is documented in the crate's README. **Migration:**

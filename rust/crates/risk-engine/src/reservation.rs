@@ -178,6 +178,16 @@ impl Reservation {
         }
     }
 
+    /// The largest absolute limit price the order may still trade at: its current terms or the
+    /// proposed ones.
+    pub(crate) fn worst_limit(&self) -> rust_decimal::Decimal {
+        let current = self.terms.price.to_decimal().abs();
+        match self.proposed {
+            Some(proposed) => current.max(proposed.price.to_decimal().abs()),
+            None => current,
+        }
+    }
+
     pub(crate) fn begin_modify(&mut self, quantity: Quantity, limit_price: Price) -> Result<(), Refusal> {
         if self.proposed.is_some() {
             return Err(Refusal::ModifyPending);

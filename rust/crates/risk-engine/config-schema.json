@@ -6,11 +6,26 @@
   "properties": {
     "capacity": {
       "$ref": "#/$defs/CapacitySettings"
+    },
+    "policies": {
+      "description": "The rules; not empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PolicySettings"
+      }
+    },
+    "policy_version": {
+      "description": "The version recorded in every proof, so a decision names the rules it was made under.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
     }
   },
   "additionalProperties": false,
   "required": [
-    "capacity"
+    "capacity",
+    "policy_version",
+    "policies"
   ],
   "$defs": {
     "CapacitySettings": {
@@ -39,6 +54,219 @@
         "reservations",
         "positions",
         "windows"
+      ]
+    },
+    "CurrencyAmount": {
+      "description": "A number for one currency, which says how many decimal places it settles in.",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "description": "A decimal number as text, zero or above.",
+          "type": "string"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "scale": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "scale",
+        "amount"
+      ]
+    },
+    "ExposureSettings": {
+      "type": "object",
+      "properties": {
+        "notional": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CurrencyAmount"
+          }
+        },
+        "quantity": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "quantity",
+        "notional"
+      ]
+    },
+    "OrderKindSetting": {
+      "type": "string",
+      "enum": [
+        "limit"
+      ]
+    },
+    "PeriodSettings": {
+      "description": "Caps on a rolling window. Amounts are decimal numbers as text.",
+      "type": "object",
+      "properties": {
+        "notional": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CurrencyAmount"
+          }
+        },
+        "quantity": {
+          "type": "string"
+        },
+        "window": {
+          "description": "Nanoseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "window",
+        "quantity",
+        "notional"
+      ]
+    },
+    "PhaseKind": {
+      "type": "string",
+      "enum": [
+        "continuous",
+        "closing_auction"
+      ]
+    },
+    "PolicySettings": {
+      "description": "One rule. The scope fields are those of a window, see [`WindowSettings`].",
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allowed_order_types": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrderKindSetting"
+          }
+        },
+        "allowed_phases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PhaseKind"
+          }
+        },
+        "collar_distance": {
+          "type": "string"
+        },
+        "instrument": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instruments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "max_exposure": {
+          "$ref": "#/$defs/ExposureSettings"
+        },
+        "max_order_notional": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CurrencyAmount"
+          }
+        },
+        "max_order_quantity": {
+          "type": "string"
+        },
+        "max_position": {
+          "type": "string"
+        },
+        "period": {
+          "$ref": "#/$defs/PeriodSettings"
+        },
+        "position_rule": {
+          "$ref": "#/$defs/PositionRuleSetting"
+        },
+        "rate": {
+          "$ref": "#/$defs/RateSettings"
+        },
+        "rule": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "scope": {
+          "$ref": "#/$defs/ScopeKind"
+        },
+        "strategy": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "venue": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rule",
+        "scope",
+        "instruments",
+        "allowed_order_types",
+        "allowed_phases",
+        "position_rule",
+        "max_position",
+        "max_order_quantity",
+        "max_order_notional",
+        "period",
+        "collar_distance",
+        "rate",
+        "max_exposure"
+      ]
+    },
+    "PositionRuleSetting": {
+      "type": "string",
+      "enum": [
+        "long_only",
+        "long_short"
+      ]
+    },
+    "RateSettings": {
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "window": {
+          "description": "Nanoseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "window",
+        "max"
       ]
     },
     "ScopeKind": {
