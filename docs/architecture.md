@@ -1796,6 +1796,8 @@ below are what validation accepts.
 |---|---|---|---|
 | `ExecutionId` | venue | 64 | the longest documented one found is CME iLink 3 `ExecID`, 40 bytes; the rest leaves room for an adapter to add a date or instrument scope. A UUID (36) and a 64-bit number (20 digits) fit |
 | `VenueOrderId` (new) | venue | 64 | the same bound as `ExecutionId` |
+| `FeeId` (new) | the venue, or whoever reports the fee | 64 | the same bound as `ExecutionId` |
+| `EvidenceId` (new) | the venue, or whoever reports the record | 64 | the same bound as `ExecutionId` |
 | `AccountId` | venue | 32 | this project's bound: no documented maximum was found |
 | `InstrumentId` | venue or program | 32 | an OCC option symbol is 21 characters and an ISIN 12 |
 | `VenueId` | program | 32 | this project's bound; an ISO 10383 market code is 4 |

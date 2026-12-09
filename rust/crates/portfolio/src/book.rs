@@ -277,7 +277,7 @@ impl Book {
             return Err(ApplyError::NotEffective);
         }
         if let Some(confirmation) = association
-            && (confirmation.scope != self.scope || confirmation.execution != fee.execution())
+            && (*confirmation.scope() != self.scope || confirmation.execution() != fee.execution())
         {
             return Err(ApplyError::AssociationMismatch);
         }
@@ -319,12 +319,12 @@ impl Book {
     /// Booking the execution does this already; call it for an execution booked earlier whose
     /// retained evidence confirms it.
     pub fn confirm_execution(&mut self, confirmation: &ExecutionConfirmation) -> Result<usize, ApplyError> {
-        if confirmation.scope != self.scope {
+        if *confirmation.scope() != self.scope {
             return Err(ApplyError::ScopeMismatch);
         }
         self.reload_stage();
-        let applied = self.post_waiting_for(&confirmation.execution)?;
-        self.commit_stage(Some(&confirmation.execution));
+        let applied = self.post_waiting_for(&confirmation.execution())?;
+        self.commit_stage(Some(&confirmation.execution()));
         Ok(applied)
     }
 

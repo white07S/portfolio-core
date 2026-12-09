@@ -1,7 +1,7 @@
 use clock::Timestamp;
 use ids::{ClientOrderId, EvidenceId, ExecutionId, FeeId};
 use money::Currency;
-use orders::{Execution, Scope};
+use orders::{ExecutionLedger, Scope};
 use rust_decimal::Decimal;
 
 use crate::{ApplyError, Balance};
@@ -72,23 +72,75 @@ impl ExecutionFee {
     }
 }
 
-/// Proof, from the execution ledger's read view or from retained execution evidence, that an
-/// execution was booked in a scope. It binds the execution, its order and the scope. The book
-/// keeps no execution ids, so the caller supplies this; a confirmation never books a fill.
+/// Proof that an execution was booked in a scope, from the execution ledger's read view or from
+/// retained execution evidence. It binds the execution, its order and the scope. The book keeps
+/// no execution ids, so the caller supplies this; a confirmation never books a fill.
+///
+/// There is no conversion from an [`Execution`]: one the ledger has only admitted, or one
+/// that was never applied, is not booked. [`Self::from_ledger`] asks the ledger, which records
+/// an execution only once it was applied. [`Self::from_evidence`] is the caller's assertion,
+/// backed by the record it names.
+///
+/// Built only by those two functions, so it cannot be written out of its fields:
+///
+/// ```compile_fail,E0451
+/// fn forge(scope: orders::Scope, execution: ids::ExecutionId, order: ids::ClientOrderId)
+///     -> portfolio::ExecutionConfirmation
+/// {
+///     portfolio::ExecutionConfirmation { scope, execution, order, evidence: None }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionConfirmation {
-    pub scope: Scope,
-    pub execution: ExecutionId,
-    pub order: ClientOrderId,
+    scope: Scope,
+    execution: ExecutionId,
+    order: ClientOrderId,
+    evidence: Option<EvidenceId>,
 }
 
-impl From<&Execution> for ExecutionConfirmation {
-    fn from(execution: &Execution) -> Self {
-        Self {
+impl ExecutionConfirmation {
+    /// The confirmation for the execution `ledger` has recorded under `id` in `scope`, or
+    /// `None` when it holds none: never applied, or dropped past its horizon.
+    #[must_use]
+    pub fn from_ledger(ledger: &ExecutionLedger, scope: &Scope, id: &ExecutionId) -> Option<Self> {
+        let execution = ledger.get(scope, id)?;
+        Some(Self {
             scope: execution.scope,
             execution: execution.fill.execution_id,
             order: execution.client_order_id,
+            evidence: None,
+        })
+    }
+
+    /// A confirmation the caller vouches for with retained evidence, for an execution the
+    /// ledger no longer holds. `evidence` names the record that shows it was booked.
+    #[must_use]
+    pub fn from_evidence(
+        scope: Scope,
+        execution: ExecutionId,
+        order: ClientOrderId,
+        evidence: EvidenceId,
+    ) -> Self {
+        Self {
+            scope,
+            execution,
+            order,
+            evidence: Some(evidence),
         }
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+    pub fn execution(&self) -> ExecutionId {
+        self.execution
+    }
+    pub fn order(&self) -> ClientOrderId {
+        self.order
+    }
+    /// The record that backs a confirmation built by [`Self::from_evidence`].
+    pub fn evidence(&self) -> Option<EvidenceId> {
+        self.evidence
     }
 }
 

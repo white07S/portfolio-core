@@ -134,8 +134,7 @@ impl Tracked {
         }
     }
     fn confirmation(&self, id: &str) -> Option<ExecutionConfirmation> {
-        let execution = self.ledger.get(&scope(), &ExecutionId::new(id).unwrap())?;
-        Some(ExecutionConfirmation::from(execution))
+        ExecutionConfirmation::from_ledger(&self.ledger, &scope(), &ExecutionId::new(id).unwrap())
     }
     /// A fee as the engine admits it: with the association the ledger can show.
     fn admit(&mut self, fee: ExecutionFee, now: i64) -> Result<FeeDisposition, ApplyError> {
@@ -351,16 +350,33 @@ fn overdue_fees_are_visited_by_deadline_then_id_and_a_late_fill_still_applies_th
     assert_eq!(t.waiting(usd()), dec("1"));
 }
 
+fn evidence_confirmation(execution: &str) -> ExecutionConfirmation {
+    ExecutionConfirmation::from_evidence(
+        scope(),
+        ExecutionId::new(execution).unwrap(),
+        ClientOrderId::new("order-1").unwrap(),
+        EvidenceId::new("record-1").unwrap(),
+    )
+}
+
+#[test]
+fn an_admitted_but_unbooked_execution_confirms_nothing() {
+    let mut t = tracked();
+    let Admission::New(new) = t.ledger.admit(execution("t1", "1", "10"), secs(0)).unwrap() else {
+        panic!("expected a new execution")
+    };
+    drop(new);
+    assert!(t.confirmation("t1").is_none());
+    t.admit(fee("f1", "t1", "1"), 0).unwrap();
+    assert_eq!(t.waiting(usd()), dec("1"));
+}
+
 #[test]
 fn execution_evidence_beyond_retention_applies_waiting_fees_without_a_fill() {
     let mut t = tracked();
     t.admit(fee("f1", "old", "1"), 0).unwrap();
     t.admit(fee("f2", "old", "2"), 0).unwrap();
-    let confirmation = ExecutionConfirmation {
-        scope: scope(),
-        execution: ExecutionId::new("old").unwrap(),
-        order: ClientOrderId::new("order-1").unwrap(),
-    };
+    let confirmation = evidence_confirmation("old");
     assert_eq!(t.book.confirm_execution(&confirmation), Ok(2));
     assert_eq!((t.cash(usd()), t.fees(usd())), (dec("997"), dec("3")));
     assert_eq!(t.book.positions().count(), 0);
@@ -372,16 +388,15 @@ fn execution_evidence_beyond_retention_applies_waiting_fees_without_a_fill() {
         Ok(FeeDisposition::Applied)
     );
     assert_eq!(t.fees(usd()), dec("4"));
-    let foreign = ExecutionConfirmation {
-        scope: Scope::new("example-venue", "ACC-0002").unwrap(),
-        ..confirmation
-    };
+    let foreign = ExecutionConfirmation::from_evidence(
+        Scope::new("example-venue", "ACC-0002").unwrap(),
+        confirmation.execution(),
+        confirmation.order(),
+        EvidenceId::new("record-1").unwrap(),
+    );
     assert_eq!(t.book.confirm_execution(&foreign), Err(ApplyError::ScopeMismatch));
     let before = t.clone();
-    let wrong = ExecutionConfirmation {
-        execution: ExecutionId::new("new").unwrap(),
-        ..confirmation
-    };
+    let wrong = evidence_confirmation("new");
     let result = t
         .book
         .admit_fee(fee("f4", "old", "1"), secs(1), GRACE, Some(&wrong));
@@ -506,11 +521,7 @@ fn a_failed_fill_rolls_back_the_fill_and_the_fees_together() {
     assert_eq!(t, before);
     assert!(t.confirmation("t1").is_none());
     // Confirmation by evidence fails the same way, as a whole.
-    let confirmation = ExecutionConfirmation {
-        scope: scope(),
-        execution: ExecutionId::new("t1").unwrap(),
-        order: ClientOrderId::new("order-1").unwrap(),
-    };
+    let confirmation = evidence_confirmation("t1");
     assert_eq!(
         t.book.confirm_execution(&confirmation),
         Err(ApplyError::CapacityReached(Capacity::Currencies))
@@ -572,7 +583,7 @@ fn fee_operations_and_copies_do_not_allocate_after_construction() {
     });
     let mut other = t.book.clone();
     let fills = [execution("t1", "1", "10"), execution("t2", "1", "10")];
-    let order = |e: &Execution| {
+    let place = |e: &Execution| {
         PlaceOrder::new(
             CommandId::new("place-1").unwrap(),
             e.client_order_id,
@@ -587,22 +598,19 @@ fn fee_operations_and_copies_do_not_allocate_after_construction() {
             1000,
         )
     };
-    let mut admitted = Vec::new();
-    for e in &fills {
-        let Admission::New(new) = t.ledger.admit(e.clone(), secs(0)).unwrap() else {
-            panic!()
-        };
-        admitted.push((new.execution().clone(), order(e)));
-        drop(new);
-    }
+    let places = [place(&fills[0]), place(&fills[1])];
+    let orders = [Order::new(&places[0]), Order::new(&places[1])];
     let inputs = [
         fee("f1", "t1", "1"),
         fee_in("f2", "t1", "1", eur()),
         fee("f3", "t2", "1"),
         fee("f4", "t3", "1"),
     ];
-    let confirmation = ExecutionConfirmation::from(&fills[1]);
     let late = fee("f5", "t2", "1");
+    let [first, second] = fills;
+    let [mut order_1, mut order_2] = orders;
+    let scope = scope();
+    let t2 = ExecutionId::new("t2").unwrap();
     let allocated = allocation_counter::measure(|| {
         let book = &mut t.book;
         for input in inputs {
@@ -614,13 +622,24 @@ fn fee_operations_and_copies_do_not_allocate_after_construction() {
         );
         let _ = book.waiting_amount(usd()).unwrap();
         book.expire_fees(secs(60), |_| {});
-        assert_eq!(book.confirm_execution(&confirmation), Ok(1));
+        // Booking applies the waiting fees with the fill, in one step.
+        let Admission::New(new) = t.ledger.admit(first, secs(0)).unwrap() else {
+            panic!("expected a new execution")
+        };
+        assert!(new.apply(&mut order_1, book).is_ok());
+        let Admission::New(new) = t.ledger.admit(second, secs(0)).unwrap() else {
+            panic!("expected a new execution")
+        };
+        assert!(new.apply(&mut order_2, book).is_ok());
+        let confirmation = ExecutionConfirmation::from_ledger(&t.ledger, &scope, &t2).unwrap();
+        assert_eq!(book.confirm_execution(&confirmation), Ok(0));
         other.copy_from(book);
         book.admit_fee(late, secs(60), GRACE, Some(&confirmation))
             .unwrap();
     });
     assert_eq!(allocated.count_total, 0);
     assert_eq!(other.fee_count(), 4);
+    assert_eq!(t.fees(usd()), dec("3"));
 }
 
 #[test]
@@ -631,7 +650,7 @@ fn fee_values_are_small_and_plain() {
     copyable::<ExecutionFee>();
     copyable::<ExecutionConfirmation>();
 }
-const SIZE_CONFIRMATION: usize = 168;
+const SIZE_CONFIRMATION: usize = 234;
 const SIZE_FEE: usize = 304;
 
 proptest! {

@@ -89,7 +89,7 @@ one of these, all or nothing:
 
 | Fee | Result |
 |---|---|
-| New, and `association` (an `ExecutionConfirmation`, from the ledger or retained evidence) confirms the execution | `Applied`: debits cash and adds to `applied_fees()` through the same checked path as a fill |
+| New, and `association` (an `ExecutionConfirmation`: `from_ledger` asks the ledger, which records only applied executions; `from_evidence` is the caller's assertion naming an `EvidenceId`. An execution that was merely admitted gives none) confirms the execution | `Applied`: debits cash and adds to `applied_fees()` through the same checked path as a fill |
 | New, no confirmation | `Waiting { deadline }`, deadline `now + grace`; cash and totals unchanged, `waiting_amount(currency)` counts it |
 | Same id, identical contents | `Duplicate`: nothing changes, the deadline does not restart |
 | Same id, different contents | `ApplyError::AccountingConflict`; the original stands |
