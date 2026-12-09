@@ -12,15 +12,20 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::future::Future;
+use std::rc::Rc;
 use std::task::{Context, Poll};
 
-use common::{A, B, Live, envelope, runner, settings, translate, turns};
+use common::{
+    A, B, Held, Live, envelope, filled, placed, runner, runner_holding, settings, translate, turns,
+};
 use contracts::Envelope;
 use facts_nats::{Broker, FactsInbound, Received, UNKNOWN_PUBLISHER};
 use inbox::PoisonReason;
 use node::{Code, Input, LifecycleInput, SourceTag, VenueFact};
 use node_runtime::{Bridge, BridgeError, Inbound, RunError, Stop, Turned};
+use orders::{Applied, Status};
 
 #[derive(Default)]
 struct Stored {
@@ -160,7 +165,6 @@ fn facts_are_taken_in_stream_order_under_their_publishers_tags() {
     run(async {
         let mut runner = live().await;
         let mut stream = TestBroker::default();
-        // The second order's fact first: the node's rules, not the adapter, deal with order.
         stream.publish("facts.b", envelope("ord-2", "connector-b"));
         stream.publish("facts.a.fills", envelope("ord-1", "connector-a"));
         let mut bridge = bridge(stream);
@@ -172,6 +176,28 @@ fn facts_are_taken_in_stream_order_under_their_publishers_tags() {
             .collect();
         assert_eq!(taken, [(B, "ord-2"), (A, "ord-1")]);
         assert_eq!(broker(&mut bridge).pending(), 0);
+    });
+}
+
+#[test]
+fn a_reordered_pair_is_settled_by_the_order_rules() {
+    run(async {
+        let held = Rc::new(RefCell::new(Held::new(placed("ord-1"))));
+        let mut runner = runner_holding(&held);
+        bridge(TestBroker::default()).turn(&mut runner).await.unwrap();
+        // The fill is published before the acknowledgement of its order.
+        let mut stream = TestBroker::default();
+        stream.publish("facts.a", filled("ord-1", "connector-a"));
+        stream.publish("facts.a", envelope("ord-1", "connector-a"));
+        let mut bridge = bridge(stream);
+        drain(&mut bridge, &mut runner).await;
+        assert_eq!(inputs(&mut runner).await.len(), 2);
+        assert_eq!(broker(&mut bridge).pending(), 0);
+
+        let held = held.borrow();
+        assert_eq!(held.applied, [Applied::Changed, Applied::Duplicate]);
+        assert_eq!(held.order.status(), Status::Filled);
+        assert_eq!(held.order.contradictions(), 0);
     });
 }
 

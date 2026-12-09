@@ -4,20 +4,30 @@
 #![allow(dead_code, reason = "each test uses its own part")]
 #![allow(clippy::unwrap_used, reason = "a test helper fails by panicking")]
 
+use std::cell::RefCell;
 use std::num::NonZeroUsize;
+use std::rc::Rc;
 use std::time::Duration;
 
 use cache::{Read, Write};
 use clock::{Clock, Timestamp};
-use contracts::{ClientOrderId, CommandId, Envelope, Event, EventId, OrderAcknowledged, Source, Subject};
+use contracts::{
+    ClientOrderId, CommandId, Envelope, Event, EventId, ExecutionId, OrderAcknowledged, OrderFilled,
+    OrderSide, Source, Subject,
+};
 use facts_nats::{Publisher, Settings};
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use inbox::{Delivery, InboxStore, Lookup, Parked, Poison, PoisonHandler, PoisonReason, ReceiptRef};
+use instruments::{InstrumentSpec, PriceSign};
 use journal::{
     Append, Appended, BuildId, Capacity, Codec, Destination, Frame, Journal, Limits, Manifest, ManifestData,
     ManifestId, MemoryStore, Page, RecordSeq, SourceKey, StoreError, StreamId, TurnId,
 };
+use money::Currency;
 use node::*;
 use node_runtime::{Config, Release, Runner};
+use orders::{Admission, Applied, Booking, ExecutionLedger, FillBook, Order, PlaceOrder};
+use rust_decimal::Decimal;
 use serde::Serialize;
 
 const STREAM: StreamId = StreamId::new([1; 16]);
@@ -47,30 +57,94 @@ pub(crate) fn settings() -> Settings {
     }
 }
 
-/// The bytes of an acknowledged order, as the publisher named `source` writes them.
-pub(crate) fn envelope(id: &str, source: &str) -> Vec<u8> {
+/// The bytes of one event about the order `order`, as the publisher named `source` writes them.
+fn encoded(id: &str, source: &str, event: Event) -> Vec<u8> {
     Envelope {
         id: EventId::new(id).unwrap(),
         occurred_at_ms: 1_700_000_000_000,
         source: Source::new(source).unwrap(),
         subject: Subject::new("orders.ACC-0001").unwrap(),
-        event: Event::OrderAcknowledged(OrderAcknowledged {
-            client_order_id: ClientOrderId::new(id).unwrap(),
-        }),
+        event,
     }
     .encode()
     .unwrap()
     .into_bytes()
 }
 
-/// A program's translation, of the one event these tests publish.
+/// An acknowledged order whose id is also the event's.
+pub(crate) fn envelope(id: &str, source: &str) -> Vec<u8> {
+    let client_order_id = ClientOrderId::new(id).unwrap();
+    encoded(
+        id,
+        source,
+        Event::OrderAcknowledged(OrderAcknowledged { client_order_id }),
+    )
+}
+
+/// One fill of all of the order that [`placed`] places.
+pub(crate) fn filled(order: &str, source: &str) -> Vec<u8> {
+    let event = Event::OrderFilled(OrderFilled {
+        client_order_id: ClientOrderId::new(order).unwrap(),
+        execution_id: ExecutionId::new("exec-1").unwrap(),
+        quantity: "10".to_owned(),
+        price: "25.00".to_owned(),
+        executed_at_ns: 50,
+    });
+    encoded("fill-1", source, event)
+}
+
+fn spec() -> InstrumentSpec {
+    InstrumentSpec::new(
+        Decimal::new(1, 2),
+        Decimal::ONE,
+        Decimal::ZERO,
+        Currency::new("USD", 2).unwrap(),
+        PriceSign::Positive,
+    )
+    .unwrap()
+}
+
+fn scope() -> orders::Scope {
+    orders::Scope::new("example-venue", "ACC-0001").unwrap()
+}
+
+/// A buy of ten, sent and not yet answered.
+pub(crate) fn placed(order: &str) -> Order {
+    Order::new(&PlaceOrder::new(
+        CommandId::new("command-1").unwrap(),
+        ClientOrderId::new(order).unwrap(),
+        OrderSide::Buy,
+        spec().quantity(Decimal::new(10, 0)).unwrap(),
+        None,
+        PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::Continuous,
+        },
+        1_000,
+    ))
+}
+
+/// A program's translation, of the events these tests publish.
 pub(crate) fn translate(_: SourceTag, envelope: &Envelope) -> Result<Input, PoisonReason> {
     match &envelope.event {
         Event::OrderAcknowledged(acknowledged) => Ok(Input::Venue(VenueFact::Order {
-            scope: orders::Scope::new("example-venue", "ACC-0001").unwrap(),
+            scope: scope(),
             client_order_id: acknowledged.client_order_id,
             event: orders::OrderEvent::Acknowledged,
         })),
+        event @ Event::OrderFilled(_) => {
+            let (client_order_id, fill) =
+                orders::Fill::from_event(event, &spec()).map_err(|_| PoisonReason::Undecodable)?;
+            Ok(Input::Venue(VenueFact::Execution(orders::Execution {
+                scope: scope(),
+                instrument: InstrumentId::new("EXAMPLE").unwrap(),
+                client_order_id,
+                side: OrderSide::Buy,
+                fill,
+                currency: Currency::new("USD", 2).unwrap(),
+            })))
+        }
         _ => Err(PoisonReason::UnknownType),
     }
 }
@@ -272,10 +346,57 @@ impl Durable for Test {
     }
 }
 
-/// Engines that take what they are given and ask for nothing.
-pub(crate) struct Idle;
+/// An order as execution holds it, and what the order rules did with each fact.
+pub(crate) struct Held {
+    pub(crate) order: Order,
+    pub(crate) applied: Vec<Applied>,
+    ledger: ExecutionLedger,
+}
+
+impl Held {
+    pub(crate) fn new(order: Order) -> Self {
+        Self {
+            order,
+            applied: Vec::new(),
+            ledger: ExecutionLedger::new(8, Duration::from_secs(1)).unwrap(),
+        }
+    }
+
+    /// Apply a venue fact by the rules of [`orders`].
+    fn apply(&mut self, fact: &VenueFact, now: Timestamp) {
+        let applied = match fact {
+            VenueFact::Order { event, .. } => self.order.apply(event.clone()),
+            VenueFact::Execution(execution) => match self.ledger.admit(execution.clone(), now).unwrap() {
+                Admission::New(new) => new.apply(&mut self.order, &mut AnyBook).unwrap(),
+                Admission::Duplicate => Applied::Duplicate,
+            },
+            other => panic!("not a fact about an order: {other:?}"),
+        };
+        self.applied.push(applied);
+    }
+}
+
+/// A portfolio that books every fill.
+struct AnyBook;
+impl FillBook for AnyBook {
+    type Error = std::convert::Infallible;
+    fn book(&mut self, _: Booking<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+/// Engines that ask for nothing. Given an order, execution applies the venue's facts to it.
+#[derive(Default)]
+pub(crate) struct Idle(Option<Rc<RefCell<Held>>>);
 #[rustfmt::skip]
 impl Engines<Test> for Idle {
+    fn execution(&mut self, received: &ReceivedInput, event: node::Event<'_>, _: Write<'_, Count>,
+        _: ExecutionViews<'_, Test>, _: ExecutionEmitter<'_, Test>) -> Result<(), TurnError> {
+        if let (Some(held), node::Event::Input(Input::Venue(fact))) = (&self.0, event) {
+            held.borrow_mut().apply(fact, received.now);
+        }
+        Ok(())
+    }
     fn check(&mut self, _: &ReceivedInput, (): (), _: Write<'_, Count>, _: RiskViews<'_, Test>,
         _: RiskEmitter<'_, Test>) -> Result<(), TurnError> {
         Ok(())
@@ -326,12 +447,16 @@ fn limits() -> Limits {
 }
 
 fn node() -> Node<Test> {
+    let mut subscriptions = Subscriptions::new();
+    subscriptions
+        .subscribe(Tag::VenueInput, Engine::Execution)
+        .unwrap();
     Node::try_new(NodeConfig {
         messages: 8,
         outputs: OUTPUTS,
         timer_burst_limit: None,
         timer_late_after: Duration::from_secs(1),
-        subscriptions: Subscriptions::new(),
+        subscriptions,
         state: StateConfig {
             timers: 2,
             calendars: [].into(),
@@ -346,10 +471,10 @@ fn node() -> Node<Test> {
     .unwrap()
 }
 
-fn runner_on(node: Node<Test>, store: Store) -> Live {
+fn runner_on(node: Node<Test>, engines: Idle, store: Store) -> Live {
     Runner::try_new(
         node,
-        Idle,
+        engines,
         store,
         Wall,
         Released,
@@ -366,6 +491,15 @@ fn runner_on(node: Node<Test>, store: Store) -> Live {
 
 /// A runner on an empty journal. Its first turn is `Start`.
 pub(crate) fn runner() -> Live {
+    with_engines(Idle::default())
+}
+
+/// [`runner`], whose execution engine applies the venue's facts to `held`.
+pub(crate) fn runner_holding(held: &Rc<RefCell<Held>>) -> Live {
+    with_engines(Idle(Some(Rc::clone(held))))
+}
+
+fn with_engines(engines: Idle) -> Live {
     let id = BuildId::new("example").unwrap();
     let manifest: Manifest<u32, (), (), (), ()> = Manifest::new(
         STREAM,
@@ -388,6 +522,7 @@ pub(crate) fn runner() -> Live {
     let inner = MemoryStore::new(Codec::new(limits()), &manifest, capacity).unwrap();
     runner_on(
         node(),
+        engines,
         Store {
             inner,
             inbox: Shelf::default(),
