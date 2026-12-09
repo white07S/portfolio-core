@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `connector-client`: `DataClient`, the node runtime's `Arrivals` source of daily bars from a
+  connector's data interface. It asks for each bar the calendar expects, compares the
+  connector's contract with the instrument, retries and waits out `busy` within a deadline,
+  numbers the observations itself (`ingress_counter`) and reports each bar it cannot get as a
+  `DataFault`. `fake::FakeDataConnector` is its fake. Adds the `data_client.*` settings (README
+  configuration reference). `instruments`: adds `InstrumentSpec::tick`. `node-runtime`: adds
+  `External::input`. **Migration:** a `ConnectorClientSettings` built in code needs the
+  `data_client` field (`None` for no bars); manifests need no change.
+
 - `connector-client`: new crate. `OrdersClient` is the node runtime's `OrdersPort` over HTTP to a
   broker connector: bearer token from a file, a start-up check of the connector's access, one
   write per command with the command id as idempotency key, and the mapping of what was seen to

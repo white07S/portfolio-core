@@ -4,6 +4,18 @@
   "description": "The sections this crate reads. Unknown keys are refused.",
   "type": "object",
   "properties": {
+    "data_client": {
+      "description": "The client of the connector's data interface; absent if the node reads no bars from it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DataClientSettings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "orders_client": {
       "description": "The client of the connector's order interface.",
       "$ref": "#/$defs/OrdersClientSettings"
@@ -36,6 +48,143 @@
         "token_file"
       ]
     },
+    "BarsOfSetting": {
+      "description": "[`connector_wire::data::BarsOf`] as the manifest writes it.",
+      "type": "string",
+      "enum": [
+        "adjusted_last",
+        "trades",
+        "midpoint"
+      ]
+    },
+    "DataClientSettings": {
+      "description": "The `data_client` settings. Unknown keys are refused. Durations are in milliseconds.",
+      "type": "object",
+      "properties": {
+        "auth": {
+          "description": "How the client authenticates.",
+          "$ref": "#/$defs/Auth"
+        },
+        "deadline": {
+          "description": "Bounds everything done for one bar of one stream: calls, backoff and busy waits.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "endpoint": {
+          "description": "Where the connector's data interface is.",
+          "type": "string"
+        },
+        "request_timeout": {
+          "description": "Bounds one call.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "retry": {
+          "description": "How a failed read is tried again.",
+          "$ref": "#/$defs/RetrySettings",
+          "default": {
+            "max_attempts": 3,
+            "max_backoff": 30000,
+            "min_backoff": 1000
+          }
+        },
+        "streams": {
+          "description": "The bar streams to ask for.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DataStreamSettings"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "auth",
+        "request_timeout",
+        "deadline",
+        "streams"
+      ]
+    },
+    "DataStreamSettings": {
+      "description": "One bar stream of the `data_client`.",
+      "type": "object",
+      "properties": {
+        "bar_interval": {
+          "description": "The bar interval's identity in the node's data streams.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "bar_schedule": {
+          "description": "The calendar's expected-bar schedule: when to ask.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "bars_of": {
+          "description": "What the bars report.",
+          "$ref": "#/$defs/BarsOfSetting",
+          "default": "adjusted_last"
+        },
+        "conid": {
+          "description": "The connector's contract id.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "date_offset_minutes": {
+          "description": "Minutes added to a bar's close before its UTC date is taken as the connector's date of\nthe bar.",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "delay": {
+          "description": "How long after a bar's close it is asked for.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
+        "exchange": {
+          "description": "The exchange asked.",
+          "type": "string",
+          "default": "SMART"
+        },
+        "instrument": {
+          "description": "The node's id of the instrument.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "The instrument definition the bars are built under.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "source": {
+          "description": "The source tag the stream's bars carry.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "symbol": {
+          "description": "The symbol the connector must report for that contract.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "instrument",
+        "revision",
+        "bar_interval",
+        "bar_schedule",
+        "conid",
+        "symbol"
+      ]
+    },
     "OrdersClientSettings": {
       "description": "The `orders_client` settings. Unknown keys are refused.",
       "type": "object",
@@ -66,6 +215,34 @@
         "send_timeout",
         "access"
       ]
+    },
+    "RetrySettings": {
+      "description": "How a failed read is tried again. A `busy` answer is waited out and is no attempt.",
+      "type": "object",
+      "properties": {
+        "max_attempts": {
+          "description": "Calls of one read, the first included.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 3,
+          "minimum": 0
+        },
+        "max_backoff": {
+          "description": "No backoff is longer than this.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 30000,
+          "minimum": 0
+        },
+        "min_backoff": {
+          "description": "The longest wait before the second attempt; it doubles from then on.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 1000,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

@@ -1,0 +1,371 @@
+//! The node's source of bars over the connector's data interface.
+//!
+//! Each configured stream runs as one task: it waits for the next expected bar of its calendar
+//! schedule to close, asks the connector, and hands the node one observation. What it cannot
+//! get it reports once and leaves out; the node's expected-bar schedule notices the absence.
+
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use clock::{Clock, Timestamp};
+use data_engine::{BarInterval, Observation, Revision, StreamKey, StreamKind, Value};
+use ids::InstrumentId;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use market_data::{Bar, Header, SourceTag};
+use money::{Price, Size};
+use node::{Input, MarketData};
+use node_runtime::{Arrivals, External};
+use timers::{BarScheduleId, Calendar, Interval};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+use crate::http::{LinkError, checked_endpoint, client, read_token};
+use crate::settings::{DataClientSettings, DataStreamSettings};
+
+mod read;
+
+use read::{Expected, Link};
+
+/// The longest sleep before the clock is read again.
+const MAX_SLEEP: Duration = Duration::from_secs(60);
+
+/// What the client is built from besides its settings.
+pub struct DataSources<'a> {
+    /// The preloaded instrument definitions.
+    pub revisions: &'a [Revision],
+    /// The calendar that holds the expected bars of every stream.
+    pub calendar: &'a Calendar,
+    /// Stamps each bar's receive time and says when a bar has closed. It must agree with the
+    /// runner's clock: the data engine refuses a bar received after the turn's time.
+    pub clock: Arc<dyn Clock + Send + Sync>,
+    /// Where the node stands in each configured stream.
+    pub positions: &'a [Position],
+}
+
+/// Where the node stands in one stream, from its data state. The client numbers its
+/// observations from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub stream: StreamKey,
+    pub generation: u32,
+    /// The last sequence number the node took.
+    pub sequence: u64,
+    /// The close of the last bar the node took, if any.
+    pub last_close: Option<Timestamp>,
+}
+
+/// A bar that was asked for and will not be delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataFault {
+    pub source: SourceTag,
+    pub instrument: InstrumentId,
+    /// The close of the expected bar.
+    pub close: Timestamp,
+    pub kind: DataFaultKind,
+}
+
+/// Why a bar will not be delivered. Nothing carries a body, a token or the endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DataFaultKind {
+    #[error("the connector did not answer within the attempts or the deadline")]
+    Unavailable,
+    #[error("the connector refused the request")]
+    Refused,
+    #[error("the connector's answer was malformed, too long or about something else")]
+    BadAnswer,
+    #[error("the connector's contract differs from the loaded instrument")]
+    ContractMismatch,
+    #[error("the connector had no bar for the date")]
+    NoBar,
+    #[error("the bar holds a value the node cannot represent")]
+    BadRecord,
+}
+
+/// Why the client could not start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StartError {
+    #[error("data_client.endpoint is not a plain http or https URL")]
+    BadEndpoint,
+    #[error("data_client.endpoint must use https unless it names a loopback address")]
+    PlaintextNotLoopback,
+    #[error("data_client.auth.token_file is unreadable, readable by others, empty or not a valid token")]
+    BadToken,
+    #[error("the HTTP client could not be built")]
+    Client,
+    #[error("data_client.request_timeout and data_client.deadline must be above zero")]
+    ZeroTimeout,
+    #[error("data_client.retry needs an attempt and 0 < min_backoff <= max_backoff")]
+    BadRetry,
+    #[error("data_client.streams must not be empty")]
+    NoStreams,
+    #[error("data_client.streams[{0}]: the same source, instrument and interval is configured twice")]
+    DuplicateStream(usize),
+    #[error("data_client.streams[{0}]: the revision does not define the instrument")]
+    UnknownDefinition(usize),
+    #[error("data_client.streams[{0}]: the calendar has no such bar schedule")]
+    UnknownSchedule(usize),
+    #[error(
+        "data_client.streams[{0}]: two bars of the schedule fall on one date; only daily bars can be asked for"
+    )]
+    NotDaily(usize),
+    #[error("data_client.streams[{0}]: no position is given for the stream")]
+    NoPosition(usize),
+    #[error("the client must be started inside a Tokio runtime")]
+    NoRuntime,
+}
+
+impl From<LinkError> for StartError {
+    fn from(error: LinkError) -> Self {
+        match error {
+            LinkError::BadEndpoint => Self::BadEndpoint,
+            LinkError::PlaintextNotLoopback => Self::PlaintextNotLoopback,
+            LinkError::BadToken => Self::BadToken,
+            LinkError::Client => Self::Client,
+        }
+    }
+}
+
+/// An [`Arrivals`] source of daily bars, asked from a connector when the calendar expects them.
+///
+/// The connector numbers nothing, so the streams are `IngressCounter`: the client numbers each
+/// observation before it queues it. A bar it cannot get takes no number; it is reported as one
+/// [`DataFault`] and not asked again. Bars that closed before the client started are not asked
+/// for. Dropping the client stops the reads.
+#[derive(Debug)]
+pub struct DataClient {
+    inputs: mpsc::Receiver<External>,
+    _streams: JoinSet<()>,
+}
+
+impl DataClient {
+    /// Checks the settings, reads the token and starts one task per stream. The connector is
+    /// not called until a bar is due.
+    ///
+    /// The receiver yields the faults. Take them: a stream with a fault to report waits while
+    /// the channel is full. Dropping the receiver discards them.
+    pub fn start(
+        settings: &DataClientSettings,
+        sources: DataSources<'_>,
+    ) -> Result<(Self, mpsc::Receiver<DataFault>), StartError> {
+        let runtime = Handle::try_current().map_err(|_| StartError::NoRuntime)?;
+        let retry = settings.retry;
+        if settings.request_timeout == 0 || settings.deadline == 0 {
+            return Err(StartError::ZeroTimeout);
+        }
+        if retry.max_attempts == 0 || retry.min_backoff == 0 || retry.min_backoff > retry.max_backoff {
+            return Err(StartError::BadRetry);
+        }
+        if settings.streams.is_empty() {
+            return Err(StartError::NoStreams);
+        }
+        let endpoint = checked_endpoint(&settings.endpoint)?;
+        let link = Arc::new(Link::new(
+            client(Duration::from_millis(settings.request_timeout))?,
+            &endpoint,
+            read_token(&settings.auth.token_file)?,
+            retry,
+        )?);
+        let started = sources.clock.now();
+        let mut streams: Vec<Stream> = Vec::new();
+        for (index, setting) in settings.streams.iter().enumerate() {
+            let stream = Stream::new(index, setting, &sources, started)?;
+            if streams.iter().any(|other| other.key == stream.key) {
+                return Err(StartError::DuplicateStream(index));
+            }
+            streams.push(stream);
+        }
+        let (input_sender, inputs) = mpsc::channel(streams.len());
+        let (fault_sender, faults) = mpsc::channel(streams.len());
+        let mut tasks = JoinSet::new();
+        for stream in streams {
+            let worker = Worker {
+                link: Arc::clone(&link),
+                clock: Arc::clone(&sources.clock),
+                deadline: Duration::from_millis(settings.deadline),
+                inputs: input_sender.clone(),
+                faults: fault_sender.clone(),
+            };
+            tasks.spawn_on(worker.run(stream), &runtime);
+        }
+        Ok((
+            Self {
+                inputs,
+                _streams: tasks,
+            },
+            faults,
+        ))
+    }
+}
+
+impl Arrivals for DataClient {
+    fn poll_input(&mut self, context: &mut Context<'_>) -> Poll<External> {
+        match self.inputs.poll_recv(context) {
+            Poll::Ready(Some(external)) => Poll::Ready(external),
+            // Every stream has run out of expected bars.
+            Poll::Ready(None) | Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// The client asks for what it needs, so nothing is lost on the way to it.
+    fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
+        Poll::Pending
+    }
+}
+
+/// One stream and the bars it still has to ask for.
+struct Stream {
+    key: StreamKey,
+    interval: BarInterval,
+    revision: u32,
+    generation: u32,
+    sequence: u64,
+    delay: Duration,
+    expected: Expected,
+    /// The bars still to come, each with the connector's date of it.
+    bars: Vec<(Interval, Date)>,
+}
+
+impl Stream {
+    fn new(
+        index: usize,
+        setting: &DataStreamSettings,
+        sources: &DataSources<'_>,
+        started: Timestamp,
+    ) -> Result<Self, StartError> {
+        let interval = BarInterval(setting.bar_interval);
+        let key = StreamKey {
+            source: SourceTag::new(setting.source),
+            instrument: setting.instrument,
+            kind: StreamKind::Bar(interval),
+        };
+        let spec = sources
+            .revisions
+            .iter()
+            .find(|loaded| loaded.revision == setting.revision)
+            .and_then(|loaded| loaded.instruments.get(&setting.instrument))
+            .ok_or(StartError::UnknownDefinition(index))?
+            .spec;
+        let schedule = sources
+            .calendar
+            .bar_schedule(BarScheduleId::new(setting.bar_schedule))
+            .ok_or(StartError::UnknownSchedule(index))?;
+        let mut dated: Vec<(Interval, Date)> = Vec::new();
+        for bar in schedule.intervals() {
+            let date =
+                date_of(bar.end, setting.date_offset_minutes).ok_or(StartError::UnknownSchedule(index))?;
+            if dated.last().is_some_and(|(_, earlier)| *earlier == date) {
+                return Err(StartError::NotDaily(index));
+            }
+            dated.push((*bar, date));
+        }
+        let position = sources
+            .positions
+            .iter()
+            .find(|position| position.stream == key)
+            .ok_or(StartError::NoPosition(index))?;
+        let after = position.last_close.map_or(started, |close| close.max(started));
+        dated.retain(|(bar, _)| bar.end > after);
+        Ok(Self {
+            key,
+            interval,
+            revision: setting.revision,
+            generation: position.generation,
+            sequence: position.sequence,
+            delay: Duration::from_millis(setting.delay),
+            expected: Expected::new(setting, spec),
+            bars: dated,
+        })
+    }
+}
+
+/// The UTC date of `close` moved by `offset` minutes.
+fn date_of(close: Timestamp, offset: i32) -> Option<Date> {
+    let offset = i64::from(offset).checked_mul(60_000_000_000)?;
+    let nanos = close.unix_nanos().checked_add(offset)?;
+    let at = jiff::Timestamp::from_nanosecond(i128::from(nanos)).ok()?;
+    Some(at.to_zoned(TimeZone::UTC).date())
+}
+
+struct Worker {
+    link: Arc<Link>,
+    clock: Arc<dyn Clock + Send + Sync>,
+    deadline: Duration,
+    inputs: mpsc::Sender<External>,
+    faults: mpsc::Sender<DataFault>,
+}
+
+impl Worker {
+    async fn run(self, mut stream: Stream) {
+        let bars = std::mem::take(&mut stream.bars);
+        for (bar, date) in bars {
+            self.until(bar.end.plus(stream.delay)).await;
+            let read = self.link.daily_bar(&stream.expected, date);
+            let result = match tokio::time::timeout(self.deadline, read).await {
+                Ok(result) => result,
+                Err(_) => Err(DataFaultKind::Unavailable),
+            };
+            let received = self.clock.now();
+            match result.and_then(|daily| observe(&stream, bar, received, &daily)) {
+                Ok(external) => {
+                    if self.inputs.send(external).await.is_err() {
+                        return;
+                    }
+                    stream.sequence = stream.sequence.saturating_add(1);
+                }
+                Err(kind) => {
+                    let fault = DataFault {
+                        source: stream.key.source,
+                        instrument: stream.key.instrument,
+                        close: bar.end,
+                        kind,
+                    };
+                    // Nobody listening is the caller's choice.
+                    let _ = self.faults.send(fault).await;
+                }
+            }
+        }
+    }
+
+    async fn until(&self, at: Timestamp) {
+        loop {
+            let now = self.clock.now();
+            if now >= at {
+                return;
+            }
+            tokio::time::sleep(at.since(now).min(MAX_SLEEP)).await;
+        }
+    }
+}
+
+/// The observation of one answered bar, numbered after the stream's last.
+fn observe(
+    stream: &Stream,
+    expected: Interval,
+    received: Timestamp,
+    daily: &connector_wire::data::DailyBar,
+) -> Result<External, DataFaultKind> {
+    let bad = |_| DataFaultKind::BadRecord;
+    let price = |value| Price::from_decimal(value).map_err(bad);
+    let header = Header::new(stream.key.instrument, stream.key.source, expected.end, received);
+    let bar = Bar::new(
+        header,
+        expected.start,
+        price(daily.open)?,
+        price(daily.high)?,
+        price(daily.low)?,
+        price(daily.close)?,
+        Size::from_decimal(daily.volume).map_err(bad)?,
+    );
+    let sequence = stream.sequence.checked_add(1).ok_or(DataFaultKind::BadRecord)?;
+    let observation = Observation {
+        value: Value::Bar(bar, stream.interval),
+        revision: stream.revision,
+        generation: stream.generation,
+        sequence,
+    };
+    let input = Input::Market(MarketData::Observation(observation));
+    External::new(stream.key.source, None, input).ok_or(DataFaultKind::BadRecord)
+}

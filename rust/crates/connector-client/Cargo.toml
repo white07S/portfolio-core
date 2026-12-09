@@ -1,6 +1,6 @@
 [package]
 name = "connector-client"
-description = "The node's clients of a broker connector: the orders port over HTTP."
+description = "The node's clients of a broker connector: the orders port and the bar source over HTTP."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,11 +13,20 @@ test-support = ["dep:http-body-util", "dep:hyper", "dep:hyper-util"]
 
 [dependencies]
 connector-wire = { path = "../connector-wire" }
+clock.workspace = true
 contracts.workspace = true
+data-engine = { path = "../data-engine" }
+ids.workspace = true
+instruments.workspace = true
+jiff.workspace = true
+market-data = { path = "../market-data" }
+money.workspace = true
 journal.workspace = true
 node = { path = "../node" }
 node-runtime = { path = "../node-runtime" }
 orders.workspace = true
+rust_decimal.workspace = true
+timers.workspace = true
 venue-access = { path = "../venue-access" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { workspace = true, features = ["derive"] }
@@ -31,9 +40,6 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 
 [dev-dependencies]
 connector-client = { path = ".", features = ["test-support"] }
-ids.workspace = true
-money.workspace = true
-rust_decimal.workspace = true
 schemars = "1"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "time", "io-util", "sync"] }

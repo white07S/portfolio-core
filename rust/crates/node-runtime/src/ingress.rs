@@ -32,6 +32,11 @@ impl External {
             Input::Timer(_) | Input::Lifecycle(_) => None,
         }
     }
+
+    #[must_use]
+    pub fn input(&self) -> &Input {
+        &self.input
+    }
 }
 
 /// The adapters. For each method, return [`Poll::Pending`] when there is nothing, after arranging

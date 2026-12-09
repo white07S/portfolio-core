@@ -1,5 +1,7 @@
-//! The `orders_client` section of a node's manifest.
+//! The `orders_client` and `data_client` sections of a node's manifest.
 
+use connector_wire::data::BarsOf;
+use ids::InstrumentId;
 use serde::Deserialize;
 use venue_access::Access;
 
@@ -10,6 +12,9 @@ use venue_access::Access;
 pub struct ConnectorClientSettings {
     /// The client of the connector's order interface.
     pub orders_client: OrdersClientSettings,
+    /// The client of the connector's data interface; absent if the node reads no bars from it.
+    #[serde(default)]
+    pub data_client: Option<DataClientSettings>,
 }
 
 /// The `orders_client` settings. Unknown keys are refused.
@@ -25,6 +30,115 @@ pub struct OrdersClientSettings {
     pub send_timeout: u64,
     /// The access the connector is expected to run with.
     pub access: AccessSetting,
+}
+
+/// The `data_client` settings. Unknown keys are refused. Durations are in milliseconds.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct DataClientSettings {
+    /// Where the connector's data interface is.
+    pub endpoint: String,
+    /// How the client authenticates.
+    pub auth: Auth,
+    /// Bounds one call.
+    pub request_timeout: u64,
+    /// Bounds everything done for one bar of one stream: calls, backoff and busy waits.
+    pub deadline: u64,
+    /// How a failed read is tried again.
+    #[serde(default)]
+    pub retry: RetrySettings,
+    /// The bar streams to ask for.
+    pub streams: Vec<DataStreamSettings>,
+}
+
+/// How a failed read is tried again. A `busy` answer is waited out and is no attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(default, deny_unknown_fields)]
+pub struct RetrySettings {
+    /// Calls of one read, the first included.
+    pub max_attempts: u32,
+    /// The longest wait before the second attempt; it doubles from then on.
+    pub min_backoff: u64,
+    /// No backoff is longer than this.
+    pub max_backoff: u64,
+}
+
+impl Default for RetrySettings {
+    fn default() -> Self {
+        Self {
+            max_attempts: 3,
+            min_backoff: 1000,
+            max_backoff: 30_000,
+        }
+    }
+}
+
+/// One bar stream of the `data_client`.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct DataStreamSettings {
+    /// The source tag the stream's bars carry.
+    pub source: u16,
+    /// The node's id of the instrument.
+    #[cfg_attr(test, schemars(with = "String"))]
+    #[cfg_attr(test, serde(serialize_with = "id_text"))]
+    pub instrument: InstrumentId,
+    /// The instrument definition the bars are built under.
+    pub revision: u32,
+    /// The bar interval's identity in the node's data streams.
+    pub bar_interval: u16,
+    /// The calendar's expected-bar schedule: when to ask.
+    pub bar_schedule: u64,
+    /// How long after a bar's close it is asked for.
+    #[serde(default)]
+    pub delay: u64,
+    /// The connector's contract id.
+    pub conid: i32,
+    /// The symbol the connector must report for that contract.
+    pub symbol: String,
+    /// The exchange asked.
+    #[serde(default = "smart")]
+    pub exchange: String,
+    /// What the bars report.
+    #[serde(default)]
+    pub bars_of: BarsOfSetting,
+    /// Minutes added to a bar's close before its UTC date is taken as the connector's date of
+    /// the bar.
+    #[serde(default)]
+    pub date_offset_minutes: i32,
+}
+
+fn smart() -> String {
+    "SMART".to_owned()
+}
+
+#[cfg(test)]
+fn id_text<S: serde::Serializer>(id: &InstrumentId, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(id.as_str())
+}
+
+/// [`connector_wire::data::BarsOf`] as the manifest writes it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(rename_all = "snake_case")]
+pub enum BarsOfSetting {
+    #[default]
+    AdjustedLast,
+    Trades,
+    Midpoint,
+}
+
+impl From<BarsOfSetting> for BarsOf {
+    fn from(setting: BarsOfSetting) -> Self {
+        match setting {
+            BarsOfSetting::AdjustedLast => Self::AdjustedLast,
+            BarsOfSetting::Trades => Self::Trades,
+            BarsOfSetting::Midpoint => Self::Midpoint,
+        }
+    }
 }
 
 /// The credential of a connector link.
