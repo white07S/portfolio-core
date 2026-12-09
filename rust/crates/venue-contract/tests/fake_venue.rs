@@ -340,7 +340,7 @@ fn a_refused_place_left_working_fails_the_refusal_check() {
 /// must still exercise a place refusal, through the foreign-session place.
 #[test]
 fn the_refusal_check_exercises_a_place_refusal_with_the_smallest_lot() {
-    let smallest = Decimal::new(1, 8);
+    let smallest = Decimal::new(1, 9);
     let setup = setup_with_lot(smallest);
     assert_eq!(run_all::<Fake>(&setup), []);
     let failed: Vec<_> = run_all::<Flawed<8>>(&setup)
