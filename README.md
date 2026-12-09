@@ -136,6 +136,17 @@ cargo test --workspace --locked
 
 The examples in this README run as doc-tests of the `instruments` crate.
 
+The contract tests of `journal-postgres` and `outbox` need a database (the outbox also a NATS
+server with JetStream), so they are `#[ignore]`d in the commands above. CI runs them in their own
+job against service containers. To run them locally, with Docker and [`just`](https://just.systems):
+
+```sh
+just database-tests
+```
+
+It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox
+--locked -- --ignored --test-threads=1` against them and stops them.
+
 ## How it works
 
 The design of the node (its engines, ports, trading state, journal and base types) is in

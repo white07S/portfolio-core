@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- CI: a job runs the `journal-postgres` and `outbox` contract tests that need a database, against
+  a PostgreSQL service and a NATS server with JetStream (images pinned by digest). `just
+  database-tests` runs the same tests locally. **Migration:** none.
 - `backtest`: new crate. `read_recording` reads a recorded history (a `recording.json` header
   and `quotes.csv`, `trades.csv`, `bars.csv`) into `market-data` events, refusing with the file
   and row whatever it cannot place. The format is documented in the crate's README. **Migration:**
