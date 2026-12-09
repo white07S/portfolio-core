@@ -94,6 +94,11 @@ id! {
 }
 
 id! {
+    /// A strategy, as the program registers it. It owns the orders it places.
+    StrategyId, 32
+}
+
+id! {
     /// An instrument, as the venue or the program names it.
     InstrumentId, 32
 }

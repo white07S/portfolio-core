@@ -308,6 +308,16 @@ Until 1.0 there is no stable API: a minor version may change any public item, an
 changelog says how. The public API is what the generated documentation shows. `rust_decimal`'s
 `Decimal` appears in public signatures, so its major version is part of this crate's.
 
+## Configuration reference
+
+Engine settings are part of the node's immutable manifest. Startup rejects what cannot work.
+
+| Key | Type | Meaning | Default | Example |
+|---|---|---|---|---|
+| `risk.capacity.reservations` | positive integer | The most working-order reservations held at once; a full table refuses a new order | Required | `1024` |
+| `risk.capacity.positions` | positive integer | The most `(strategy, instrument)` pairs with booked totals | Required | `256` |
+| `risk.capacity.windows` | list of `{scope, retention, entries}` | One usage window per scope (`node`, an account, a strategy or an instrument): `retention` is a positive duration in nanoseconds and the longest window that can be asked about, `entries` the most unexpired admissions. A full window refuses; nothing is evicted | Required, may be empty | `[{scope: node, retention: 60000000000, entries: 10000}]` |
+
 ## Roadmap
 
 | Release | Adds | State |

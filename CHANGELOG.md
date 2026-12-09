@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `risk-engine`: new crate, the risk engine's state partition. `RiskState` implements
+  `cache::State` and holds bounded scoped reservations (made, filled, modified with the worse
+  exposure held until settled, released once), usage windows that charge an admission to every
+  covering scope or none and expire by recorded time, and per-strategy booked totals. No checks
+  or proof yet. `ids`: new `StrategyId`. The README gains a configuration reference with the
+  `risk.capacity` keys. **Migration:** none.
 - `orders`: local order states. `Order::awaiting_approval` starts an order as
   `Status::WaitingForApproval`; `Order::apply_local` takes a `LocalEvent`, which approves it or
   closes it as `Status::NeverSent`. Neither state takes venue events or fills.
