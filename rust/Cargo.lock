@@ -2289,9 +2289,12 @@ dependencies = [
  "instruments",
  "market-data",
  "money",
+ "node",
+ "node-runtime",
  "orders",
  "rust_decimal",
  "thiserror",
+ "venue-contract",
 ]
 
 [[package]]

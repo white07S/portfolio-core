@@ -14,9 +14,14 @@ ids.workspace = true
 instruments.workspace = true
 market-data = { path = "../market-data" }
 money.workspace = true
+node = { path = "../node" }
+node-runtime = { path = "../node-runtime" }
 orders.workspace = true
 rust_decimal.workspace = true
 thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+venue-contract = { path = "../venue-contract" }
