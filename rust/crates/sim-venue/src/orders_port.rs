@@ -5,6 +5,7 @@ use std::task::{Context, Poll};
 
 use clock::Timestamp;
 use ids::SessionId;
+use journal::RecordSeq;
 use market_data::{Bar, Quote};
 use node::{Code, VenueFact};
 use node_runtime::{CommandIdentity, Dispatch, OrdersPort, SendResult, Transport};
@@ -104,6 +105,15 @@ impl SimOrders {
         Ok(())
     }
 
+    /// The body of [`OrdersPort::send`]: takes the command and queues its result.
+    fn take(&mut self, record: RecordSeq, command: Command) {
+        let transport = match self.submit(command) {
+            Ok(outcome) => Transport::Called(outcome),
+            Err(_) => Transport::NotSent(Code::InvariantViolation),
+        };
+        self.results.push_back(SendResult { record, transport });
+    }
+
     fn stop_if_broken(&self) -> Result<(), SimError> {
         self.broken.as_ref().map_or(Ok(()), |error| Err(error.clone()))
     }
@@ -140,17 +150,13 @@ impl OrdersPort<Command> for SimOrders {
     }
 
     fn send(&mut self, dispatch: Dispatch<Command>) {
-        let transport = match self.submit(dispatch.command().clone()) {
-            Ok(outcome) => Transport::Called(outcome),
-            Err(_) => Transport::NotSent(Code::InvariantViolation),
-        };
-        self.results.push_back(SendResult {
-            record: dispatch.record(),
-            transport,
-        });
+        self.take(dispatch.record(), dispatch.command().clone());
     }
 
     fn poll_result(&mut self, _: &mut Context<'_>) -> Poll<SendResult> {
         self.results.pop_front().map_or(Poll::Pending, Poll::Ready)
     }
 }
+
+#[cfg(test)]
+mod tests;

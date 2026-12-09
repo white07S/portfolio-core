@@ -10,6 +10,9 @@
 
 //! The venue contract suite against the simulated venue behind its orders-port adapter, and
 //! the adapter's own conversion of reports to venue facts.
+//!
+//! A [`node_runtime::Dispatch`] can only be made by the runtime, so these tests reach the
+//! port's `send` through the same private step it uses.
 
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -18,13 +21,16 @@ use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId};
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
+use journal::RecordSeq;
 use market_data::{Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity};
 use node::VenueFact;
 use node_runtime::OrdersPort;
+use node_runtime::{SendResult, Transport};
 use orders::{Command, CommandOutcome, OrderEvent, PlaceOrder, Scope};
 use rust_decimal::Decimal;
-use sim_venue::{Config, SimOrders, SimVenue};
+
+use crate::{Config, SimOrders, SimVenue};
 use venue_contract::{Behaviour, DuplicateSend, Fact, Setup, VenueHarness, run_all};
 
 const T0_MS: i64 = 1_700_000_000_000;
@@ -93,7 +99,21 @@ impl VenueHarness for Harness {
     }
 
     fn send(&mut self, command: Command) -> CommandOutcome {
-        self.orders.submit(command).unwrap()
+        let record = RecordSeq::FIRST;
+        self.orders.take(record, command);
+        let mut context = Context::from_waker(Waker::noop());
+        let Poll::Ready(SendResult {
+            record: back,
+            transport,
+        }) = self.orders.poll_result(&mut context)
+        else {
+            panic!("a send left no result");
+        };
+        assert_eq!(back, record);
+        match transport {
+            Transport::Called(outcome) => outcome,
+            Transport::NotSent(code) => panic!("not sent: {code:?}"),
+        }
     }
 
     fn advance(&mut self, to: Timestamp) {
@@ -206,4 +226,30 @@ fn the_port_names_the_ids_and_has_no_result_before_a_send() {
     assert_eq!(identity.client_order_id, ClientOrderId::new("ord-7").unwrap());
     let mut context = Context::from_waker(Waker::noop());
     assert!(matches!(orders.poll_result(&mut context), Poll::Pending));
+}
+
+#[test]
+fn a_send_queues_its_result_under_its_record_and_a_stopped_venue_answers_not_sent() {
+    let mut orders = adapter(&setup(Decimal::ONE));
+    let mut context = Context::from_waker(Waker::noop());
+    let deadline = start().plus(Duration::from_secs(10));
+    orders.take(RecordSeq::FIRST, buy(1, 2501, deadline));
+    let Poll::Ready(result) = orders.poll_result(&mut context) else {
+        panic!("no result");
+    };
+    assert_eq!(result.record, RecordSeq::FIRST);
+    assert!(matches!(
+        result.transport,
+        Transport::Called(CommandOutcome::Success)
+    ));
+    assert!(matches!(orders.poll_result(&mut context), Poll::Pending));
+    assert!(orders.facts().next_at().is_some());
+
+    // The same command id again, after the venue stopped, is not sent.
+    orders.broken = Some(crate::SimError::ExecutionCounter);
+    orders.take(RecordSeq::FIRST, buy(2, 2501, deadline));
+    let Poll::Ready(result) = orders.poll_result(&mut context) else {
+        panic!("no result");
+    };
+    assert!(matches!(result.transport, Transport::NotSent(_)));
 }

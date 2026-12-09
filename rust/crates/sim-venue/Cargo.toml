@@ -12,6 +12,7 @@ clock.workspace = true
 contracts.workspace = true
 ids.workspace = true
 instruments.workspace = true
+journal.workspace = true
 market-data = { path = "../market-data" }
 money.workspace = true
 node = { path = "../node" }

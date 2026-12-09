@@ -2287,6 +2287,7 @@ dependencies = [
  "contracts",
  "ids",
  "instruments",
+ "journal",
  "market-data",
  "money",
  "node",
