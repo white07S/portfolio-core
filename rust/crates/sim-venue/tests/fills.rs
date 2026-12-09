@@ -121,7 +121,7 @@ fn fills(reports: &[Timed]) -> Vec<(String, String, String)> {
                 e.fill.quantity.to_decimal().to_string(),
                 e.fill.price.to_decimal().to_string(),
             )),
-            Report::Order { .. } => None,
+            Report::Order { .. } | Report::Fee(_) => None,
         })
         .collect()
 }
@@ -146,7 +146,7 @@ fn events(reports: &[Timed]) -> Vec<(String, OrderEvent)> {
                 client_order_id,
                 event,
             } => Some((client_order_id.as_str().to_string(), event.clone())),
-            Report::Execution(_) => None,
+            Report::Execution(_) | Report::Fee(_) => None,
         })
         .collect()
 }
@@ -647,7 +647,7 @@ fn execution_ids_are_unique_and_the_run_is_repeatable() {
         .iter()
         .filter_map(|r| match &r.report {
             Report::Execution(e) => Some(e.fill.execution_id),
-            Report::Order { .. } => None,
+            Report::Order { .. } | Report::Fee(_) => None,
         })
         .collect();
     // Volume 10 allows 5 a bar: 5 fill on the first bar, the 4 left on the second, none after.

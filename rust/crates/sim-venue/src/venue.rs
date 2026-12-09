@@ -2,13 +2,16 @@
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, OrderSide, RejectCode};
-use ids::{ExecutionPhase, InvalidId, PhaseId, SessionId};
+use ids::{EvidenceId, ExecutionPhase, FeeId, InvalidId, PhaseId, SessionId};
 use instruments::InstrumentError;
 use market_data::{Bar, Quote};
 use money::{MoneyError, Price, Quantity, Rounding, round_to_step};
 use orders::{CancelOrder, Command, CommandOutcome, Execution, Fill, ModifyOrder, OrderEvent, PlaceOrder};
 
-use crate::Config;
+use portfolio::{ApplyError, Balance, ExecutionFee};
+use rust_decimal::Decimal;
+
+use crate::{Config, FeeSchedule, FeeTiming};
 
 /// One thing the venue reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +21,9 @@ pub enum Report {
         event: OrderEvent,
     },
     Execution(Execution),
+    /// A charge for an execution, reported under [`crate::FeeSchedule`]. It is the input the
+    /// portfolio's book takes, with the id of the execution it names.
+    Fee(ExecutionFee),
 }
 
 /// A report and the simulated time at which it becomes visible.
@@ -43,6 +49,10 @@ pub enum SimError {
     ExecutionId(#[from] InvalidId),
     #[error("the execution counter overflowed")]
     ExecutionCounter,
+    #[error("a fee amount does not fit")]
+    FeeAmount,
+    #[error(transparent)]
+    Fee(#[from] ApplyError),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -493,15 +503,30 @@ fn fill(
         Life::Open(left.checked_sub(qty)?)
     };
     *counter = counter.checked_add(1).ok_or(SimError::ExecutionCounter)?;
+    let execution_id = ExecutionId::new(format!("sim-{counter}"))?;
+    let mut visible = now;
+    if let Some(schedule) = &config.fees {
+        let fee = fee_for(config, schedule, *counter, execution_id, qty, price, now)?;
+        let (fee_at, fill_at) = match schedule.timing {
+            FeeTiming::WithFill => (now, now),
+            FeeTiming::After(delay) => (now.plus(delay), now),
+            FeeTiming::Before(lead) => (now, now.plus(lead)),
+        };
+        visible = fill_at;
+        out.push(Timed {
+            at: fee_at,
+            report: Report::Fee(fee),
+        });
+    }
     out.push(Timed {
-        at: now,
+        at: visible,
         report: Report::Execution(Execution {
             scope: config.scope,
             instrument: config.instrument,
             client_order_id: entry.id,
             side: entry.side,
             fill: Fill {
-                execution_id: ExecutionId::new(format!("sim-{counter}"))?,
+                execution_id,
                 quantity: qty,
                 price,
                 executed_at: now,
@@ -510,4 +535,30 @@ fn fill(
         }),
     });
     Ok(())
+}
+
+/// The fee `schedule` charges for one execution: `rate` of its notional plus `per_fill`.
+/// Fee ids and evidence ids are numbered with the execution.
+fn fee_for(
+    config: &Config,
+    schedule: &FeeSchedule,
+    counter: u64,
+    execution: ExecutionId,
+    qty: Quantity,
+    price: Price,
+    now: Timestamp,
+) -> Result<ExecutionFee, SimError> {
+    let notional: Decimal = money::notional(price, qty).to_decimal()?;
+    let amount = notional
+        .checked_mul(schedule.rate)
+        .and_then(|charge| charge.checked_add(schedule.per_fill))
+        .ok_or(SimError::FeeAmount)?;
+    Ok(ExecutionFee::new(
+        config.scope,
+        FeeId::new(format!("sim-fee-{counter}"))?,
+        execution,
+        Balance::new(amount, config.spec.settlement()),
+        now,
+        EvidenceId::new(format!("sim-{counter}"))?,
+    )?)
 }

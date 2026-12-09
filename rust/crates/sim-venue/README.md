@@ -5,8 +5,8 @@ runtime. It takes commands and recorded market events, each with the simulated t
 returns the facts a venue would report, each with the time it becomes visible. Nothing here
 reads a clock, a file or a random source, so a run is repeatable.
 
-This is the matching core and its adapter to the node's orders port. Fees and scripted faults
-are separate steps and are not part of it yet.
+This is the matching core, its adapter to the node's orders port, and a fee schedule. Scripted
+faults are a separate step and are not part of it yet.
 
 ## Use
 
@@ -54,6 +54,22 @@ There are no defaults; every setting is given.
 | `instrument` | The one instrument the venue trades; events for others are ignored. |
 | `spec` | The instrument's `InstrumentSpec`: tick, lot and minimum notional. Orders off its grids are refused. |
 | `participation` | Share of a bar's volume, in `(0, 1]`, that orders filling on an ordinary bar may take in total (rounded down to the lot). Closing-auction fills do not use it. |
+
+## Fees
+
+`Config::with_fees(FeeSchedule::new(rate, per_fill, timing)?)` charges every execution. Without
+it no fee is reported. Each execution gets one `portfolio::ExecutionFee`, the book's own input,
+carrying its own fee id and evidence id (numbered with the execution) and the execution's id,
+in the instrument's settlement currency. The amount is `rate` times the execution's notional
+plus `per_fill`, exact and unrounded. `SimVenue` reports it as `Report::Fee`; `SimOrders` queues
+it in `fees()`, a `TimedFacts<ExecutionFee>`, apart from the venue facts. A driver merges the
+two queues by visible time and takes a fact before a fee when the times are equal.
+
+| Setting | Meaning |
+|---|---|
+| `rate` | Share of the execution's notional, not negative. |
+| `per_fill` | Fixed charge per execution, not negative. |
+| `timing` | `WithFill`: visible with the execution, after it. `After(d)`: `d` after it. `Before(d)`: `d` above zero before it; the execution report is held back by `d`, so the fee reaches the book first and waits for its execution. |
 
 ## Fill rules
 
