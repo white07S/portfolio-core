@@ -1,0 +1,782 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "tests fail by panicking and use small invented numbers"
+)]
+
+use std::num::NonZeroUsize;
+use std::time::Duration;
+
+use cache::State;
+use clock::Timestamp;
+use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag};
+use instruments::{InstrumentSpec, PriceSign};
+use money::{Currency, Notional, Price, Quantity, Size};
+use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
+use portfolio::{Balance, Book, Limits};
+use risk_engine::{
+    Check, Config, CurrencyCaps, Denial, ExposureCaps, Mark, OrderKind, Owner, Period, Policies, Policy,
+    PositionRule, Rate, RiskScope, RiskState, RuleId, View, WindowConfig,
+};
+use rust_decimal::Decimal;
+use strategy_engine::Proposal;
+
+const ME: StrategyTag = StrategyTag(1);
+
+fn dec(text: &str) -> Decimal {
+    Decimal::from_str_exact(text).unwrap()
+}
+fn usd() -> Currency {
+    Currency::new("USD", 2).unwrap()
+}
+fn account() -> Scope {
+    Scope::new("V1", "A1").unwrap()
+}
+fn instrument(id: &str) -> InstrumentId {
+    InstrumentId::new(id).unwrap()
+}
+fn at(secs: i64) -> Timestamp {
+    Timestamp::from_unix_nanos(secs * 1_000_000_000)
+}
+fn price(text: &str) -> Price {
+    Price::from_decimal(dec(text)).unwrap()
+}
+fn qty(text: &str) -> Quantity {
+    Quantity::from_decimal(dec(text)).unwrap()
+}
+fn size(text: &str) -> Size {
+    Size::from_decimal(dec(text)).unwrap()
+}
+fn cap(text: &str) -> CurrencyCaps {
+    CurrencyCaps(vec![(usd(), Notional::from_decimal(dec(text)).unwrap())])
+}
+fn phase(phase: ExecutionPhase) -> PhaseId {
+    PhaseId {
+        session: SessionId::new(1),
+        occurrence: 1,
+        phase,
+    }
+}
+fn spec(sign: PriceSign) -> InstrumentSpec {
+    InstrumentSpec::new(dec("0.01"), dec("1"), Decimal::ZERO, usd(), sign).unwrap()
+}
+
+fn policy() -> Policy {
+    Policy {
+        rule: RuleId(1),
+        scope: RiskScope::Node,
+        instruments: vec![instrument("ACME"), instrument("OTHER")],
+        order_kinds: vec![OrderKind::Limit],
+        phases: vec![ExecutionPhase::Continuous],
+        position_rule: PositionRule::LongShort,
+        max_position: size("1000"),
+        max_order_quantity: size("1000"),
+        max_order_notional: cap("1000000"),
+        period: Period {
+            window: Duration::from_secs(10),
+            quantity: size("10000"),
+            notional: cap("10000000"),
+        },
+        collar_distance: price("50"),
+        rate: Rate {
+            window: Duration::from_secs(10),
+            max: 100,
+        },
+        max_exposure: ExposureCaps {
+            quantity: size("1000"),
+            notional: cap("10000000"),
+        },
+    }
+}
+
+fn config() -> Config {
+    Config {
+        reservations: NonZeroUsize::new(16).unwrap(),
+        positions: NonZeroUsize::new(8).unwrap(),
+        windows: vec![WindowConfig {
+            scope: RiskScope::Node,
+            retention: Duration::from_secs(100),
+            entries: NonZeroUsize::new(32).unwrap(),
+        }],
+    }
+}
+
+struct Fixture {
+    state: RiskState,
+    book: Book,
+    ledger: ExecutionLedger,
+    policies: Policies,
+    marks: Vec<Mark>,
+    sign: PriceSign,
+    next: u32,
+}
+
+fn fixture_with(policy: Policy) -> Fixture {
+    let mut ledger = ExecutionLedger::new(100, Duration::from_secs(3600)).unwrap();
+    ledger.restore(at(0), []).unwrap();
+    let mark = |name: &str, reference: &str| Mark {
+        instrument: instrument(name),
+        currency: usd(),
+        revision: 1,
+        reference: Some(price(reference)),
+        closed: false,
+    };
+    Fixture {
+        state: RiskState::try_new(&config()).unwrap(),
+        book: Book::new(
+            account(),
+            Limits {
+                positions: 4,
+                lots_per_position: 8,
+                currencies: 2,
+                fee_identities: 4,
+                waiting_fees: 2,
+            },
+            vec![Balance::new(dec("1000000"), usd())],
+        )
+        .unwrap(),
+        ledger,
+        policies: Policies::new(7, vec![policy], &config()).unwrap(),
+        marks: vec![mark("ACME", "100"), mark("OTHER", "50")],
+        sign: PriceSign::Positive,
+        next: 0,
+    }
+}
+
+fn fixture() -> Fixture {
+    fixture_with(policy())
+}
+
+fn proposal(id: &str, name: &str, side: OrderSide, quantity: &str, limit: &str) -> Proposal {
+    Proposal {
+        client_order_id: ClientOrderId::new(id).unwrap(),
+        account: account(),
+        instrument: instrument(name),
+        side,
+        quantity: qty(quantity),
+        limit: price(limit),
+        phase: phase(ExecutionPhase::Continuous),
+        deadline: at(1000),
+    }
+}
+
+impl Fixture {
+    fn admit(&mut self, now: i64, proposal: &Proposal) -> Result<risk_engine::PassedOrder, Denial> {
+        let view = View {
+            now: at(now),
+            spec: spec(self.sign),
+            spec_revision: 1,
+            marks: &self.marks,
+            books: &[&self.book],
+        };
+        self.state.admit(&self.policies, &view, ME, proposal)
+    }
+
+    /// Book a fill the strategy owns, as the ledger and the risk state both see it.
+    fn hold(&mut self, name: &str, side: OrderSide, quantity: &str, limit: &str) {
+        self.next += 1;
+        let order = ClientOrderId::new(format!("held-{}", self.next)).unwrap();
+        let fill = Fill {
+            execution_id: ExecutionId::new(format!("exec-{}", self.next)).unwrap(),
+            quantity: qty(quantity),
+            price: price(limit),
+            executed_at: at(0),
+        };
+        let execution = Execution {
+            scope: account(),
+            instrument: instrument(name),
+            client_order_id: order,
+            side,
+            fill,
+            currency: usd(),
+        };
+        let place = PlaceOrder::new(
+            CommandId::new(format!("place-{}", self.next)).unwrap(),
+            order,
+            side,
+            qty(quantity),
+            None,
+            phase(ExecutionPhase::Continuous),
+            1000,
+        );
+        let Admission::New(new) = self.ledger.admit(execution, at(0)).unwrap() else {
+            panic!("expected a new execution")
+        };
+        new.apply(&mut Order::new(&place), &mut self.book).unwrap();
+        let owner = Owner {
+            account: account(),
+            strategy: ME,
+            instrument: instrument(name),
+        };
+        self.state
+            .book_unreserved_fill(&owner, side, qty(quantity))
+            .unwrap();
+    }
+
+    /// Admit an order that must pass and drop its proof; the reservation stays.
+    fn pass(&mut self, now: i64, proposal: &Proposal) {
+        drop(self.admit(now, proposal).unwrap());
+    }
+
+    fn unmark(&mut self, name: &str) {
+        for mark in &mut self.marks {
+            if mark.instrument == instrument(name) {
+                mark.reference = None;
+            }
+        }
+    }
+}
+
+fn refused(
+    result: Result<risk_engine::PassedOrder, Denial>,
+) -> (Check, Option<RuleId>, Option<InstrumentId>) {
+    match result {
+        Err(Denial::Rule(refusal)) => (refusal.check, refusal.rule, refusal.unmarked),
+        other => panic!("expected a rule refusal, got {other:?}"),
+    }
+}
+
+fn check_of(result: Result<risk_engine::PassedOrder, Denial>) -> Check {
+    refused(result).0
+}
+
+/// What a refusal must leave untouched: the reservations, the admissions and the next generation.
+fn footprint(fixture: &Fixture) -> (usize, usize, u64) {
+    let admissions = fixture.state.admissions(RiskScope::Node).unwrap().len();
+    let reservations = fixture.state.reservations().len();
+    let mut copy = RiskState::try_new(&config()).unwrap();
+    copy.copy_from(&fixture.state);
+    let generation = copy
+        .reserve(&risk_engine::NewReservation {
+            order: ClientOrderId::new("probe").unwrap(),
+            owner: Owner {
+                account: account(),
+                strategy: ME,
+                instrument: instrument("OTHER"),
+            },
+            side: OrderSide::Buy,
+            currency: usd(),
+            quantity: qty("1"),
+            limit_price: price("50"),
+        })
+        .unwrap();
+    (reservations, admissions, generation)
+}
+
+#[test]
+fn a_passing_order_is_reserved_and_the_proof_carries_the_decision() {
+    let mut f = fixture();
+    let order = proposal("o1", "ACME", OrderSide::Buy, "10", "100");
+    let passed = f.admit(5, &order).unwrap();
+    assert_eq!(passed.proposal(), &order);
+    assert_eq!(passed.phase(), phase(ExecutionPhase::Continuous));
+    assert_eq!(passed.rule_version(), 7);
+    assert_eq!(passed.reference_revision(), 1);
+    assert_eq!(passed.decided_at(), at(5));
+    assert_eq!(passed.strategy(), ME);
+    assert!(!passed.reduces_exposure());
+    let held = f.state.reservation(order.client_order_id).unwrap();
+    assert_eq!(held.generation(), passed.generation());
+    assert_eq!(f.state.admissions(RiskScope::Node).unwrap().len(), 1);
+}
+
+#[test]
+fn checks_run_in_order_and_a_refusal_changes_nothing() {
+    // Each case breaks the check named and every check after it, so the first one is returned.
+    type Case = (&'static str, fn(&mut Fixture) -> Proposal, Check);
+    let cases: [Case; 10] = [
+        (
+            "instrument",
+            |_| proposal("c", "ZZZ", OrderSide::Buy, "1", "10"),
+            Check::InstrumentNotAllowed,
+        ),
+        (
+            "phase",
+            |_| Proposal {
+                phase: phase(ExecutionPhase::ClosingAuction),
+                ..proposal("c", "ACME", OrderSide::Buy, "1", "100")
+            },
+            Check::PhaseNotAllowed,
+        ),
+        (
+            "grid",
+            |_| proposal("c", "ACME", OrderSide::Buy, "1", "100.005"),
+            Check::InstrumentRule,
+        ),
+        (
+            "position",
+            |_| proposal("c", "ACME", OrderSide::Buy, "1001", "100"),
+            Check::PositionRule,
+        ),
+        (
+            "cash",
+            |f| {
+                f.book = Book::new(
+                    account(),
+                    Limits {
+                        positions: 4,
+                        lots_per_position: 8,
+                        currencies: 2,
+                        fee_identities: 4,
+                        waiting_fees: 2,
+                    },
+                    vec![Balance::new(dec("50"), usd())],
+                )
+                .unwrap();
+                proposal("c", "ACME", OrderSide::Buy, "1", "100")
+            },
+            Check::CashLimit,
+        ),
+        (
+            "size",
+            |_| proposal("c", "ACME", OrderSide::Buy, "1000", "100"),
+            Check::OrderSize,
+        ),
+        (
+            "collar",
+            |_| proposal("c", "ACME", OrderSide::Buy, "1", "151"),
+            Check::PriceCollar,
+        ),
+        (
+            "reference",
+            |f| {
+                f.unmark("ACME");
+                proposal("c", "ACME", OrderSide::Buy, "1", "100")
+            },
+            Check::ReferenceUnavailable,
+        ),
+        (
+            "exposure",
+            |_| proposal("c", "ACME", OrderSide::Buy, "600", "100"),
+            Check::ExposureLimit,
+        ),
+        (
+            "rate",
+            |_| proposal("c", "ACME", OrderSide::Buy, "1", "100"),
+            Check::OrderRate,
+        ),
+    ];
+    for (name, make, expected) in cases {
+        let mut p = policy();
+        match name {
+            "position" => p.max_position = size("1000"),
+            "size" => p.max_order_notional = cap("90000"),
+            "exposure" => p.max_exposure.quantity = size("500"),
+            "rate" => p.rate.max = 1,
+            _ => {}
+        }
+        let mut f = fixture_with(p);
+        if name == "rate" {
+            f.pass(1, &proposal("first", "ACME", OrderSide::Buy, "1", "100"));
+        }
+        let order = make(&mut f);
+        let before = footprint(&f);
+        let (check, rule, _) = refused(f.admit(2, &order));
+        assert_eq!(check, expected, "case {name}");
+        assert_eq!(
+            rule.is_some(),
+            !matches!(
+                expected,
+                Check::InstrumentNotAllowed
+                    | Check::InstrumentRule
+                    | Check::CashLimit
+                    | Check::ReferenceUnavailable
+            ),
+            "case {name}"
+        );
+        assert_eq!(footprint(&f), before, "case {name}");
+    }
+}
+
+#[test]
+fn a_cap_passes_at_the_cap_and_fails_just_above() {
+    let mut p = policy();
+    p.max_order_quantity = size("10");
+    let mut f = fixture_with(p);
+    f.pass(1, &proposal("at", "ACME", OrderSide::Buy, "10", "100"));
+    assert_eq!(
+        check_of(f.admit(1, &proposal("above", "ACME", OrderSide::Buy, "11", "100"))),
+        Check::OrderSize
+    );
+}
+
+#[test]
+fn two_orders_compete_for_the_last_capacity() {
+    let mut p = policy();
+    p.max_exposure.quantity = size("100");
+    let mut f = fixture_with(p);
+    f.pass(1, &proposal("first", "ACME", OrderSide::Buy, "60", "100"));
+    assert_eq!(
+        check_of(f.admit(1, &proposal("second", "ACME", OrderSide::Buy, "60", "100"))),
+        Check::ExposureLimit
+    );
+    f.pass(1, &proposal("third", "ACME", OrderSide::Buy, "40", "100"));
+}
+
+#[test]
+fn opposite_orders_do_not_net() {
+    let mut p = policy();
+    p.max_exposure.quantity = size("100");
+    let mut f = fixture_with(p);
+    f.pass(1, &proposal("buy", "ACME", OrderSide::Buy, "100", "100"));
+    // Both orders may fill, so the position can reach -100 or +100 but a sell of 100 more reaches -100
+    // from +100 only if the buy fills first: the interval is [-100, 100], within the cap.
+    f.pass(1, &proposal("sell", "ACME", OrderSide::Sell, "100", "100"));
+    assert_eq!(
+        check_of(f.admit(1, &proposal("more", "ACME", OrderSide::Sell, "1", "100"))),
+        Check::ExposureLimit
+    );
+}
+
+#[test]
+fn a_reduction_is_proved_and_two_reductions_cannot_together_open_the_other_side() {
+    let mut p = policy();
+    p.position_rule = PositionRule::LongOnly;
+    let mut f = fixture_with(p);
+    f.hold("ACME", OrderSide::Buy, "100", "100");
+    let first = f
+        .admit(1, &proposal("s1", "ACME", OrderSide::Sell, "60", "100"))
+        .unwrap();
+    assert!(first.reduces_exposure());
+    // 100 - 60 = 40 remains after the first sell; 60 more could cross zero.
+    assert_eq!(
+        check_of(f.admit(1, &proposal("s2", "ACME", OrderSide::Sell, "60", "100"))),
+        Check::PositionRule
+    );
+    let second = f
+        .admit(1, &proposal("s3", "ACME", OrderSide::Sell, "40", "100"))
+        .unwrap();
+    assert!(second.reduces_exposure());
+}
+
+#[test]
+fn flat_or_increasing_orders_do_not_reduce() {
+    let mut f = fixture();
+    let flat = f
+        .admit(1, &proposal("a", "ACME", OrderSide::Sell, "1", "100"))
+        .unwrap();
+    assert!(!flat.reduces_exposure());
+    f.hold("OTHER", OrderSide::Buy, "10", "50");
+    let more = f
+        .admit(1, &proposal("b", "OTHER", OrderSide::Buy, "1", "50"))
+        .unwrap();
+    assert!(!more.reduces_exposure());
+    // Selling through zero is not a reduction.
+    let through = f
+        .admit(1, &proposal("c", "OTHER", OrderSide::Sell, "20", "50"))
+        .unwrap();
+    assert!(!through.reduces_exposure());
+}
+
+#[test]
+fn an_order_priced_above_every_outstanding_limit_is_not_proved_to_reduce() {
+    let mut f = fixture();
+    f.hold("ACME", OrderSide::Buy, "100", "100");
+    // The valuation price rises from 100 to 140, so the instrument's gross value would grow.
+    let sell = f
+        .admit(1, &proposal("s", "ACME", OrderSide::Sell, "10", "140"))
+        .unwrap();
+    assert!(!sell.reduces_exposure());
+}
+
+#[test]
+fn a_breached_cap_admits_only_a_proven_reduction() {
+    let mut p = policy();
+    p.max_position = size("50");
+    p.max_exposure.quantity = size("50");
+    let mut f = fixture_with(p);
+    f.hold("ACME", OrderSide::Buy, "100", "100");
+    assert!(
+        f.admit(1, &proposal("s", "ACME", OrderSide::Sell, "40", "100"))
+            .unwrap()
+            .reduces_exposure()
+    );
+    assert_eq!(
+        check_of(f.admit(1, &proposal("b", "ACME", OrderSide::Buy, "1", "100"))),
+        Check::PositionRule
+    );
+}
+
+#[test]
+fn an_unknown_aggregate_refuses_increases_and_admits_only_an_unchanged_reduction() {
+    let mut f = fixture();
+    f.hold("ACME", OrderSide::Buy, "100", "100");
+    f.hold("OTHER", OrderSide::Buy, "10", "50");
+    f.unmark("OTHER");
+    let (check, _, unmarked) = refused(f.admit(1, &proposal("up", "ACME", OrderSide::Buy, "1", "100")));
+    assert_eq!(check, Check::ReferenceUnavailable);
+    assert_eq!(unmarked, Some(instrument("OTHER")));
+    // The order's own instrument is freshly marked and only shrinks; the unmarked one is untouched.
+    let down = f
+        .admit(1, &proposal("down", "ACME", OrderSide::Sell, "30", "100"))
+        .unwrap();
+    assert!(down.reduces_exposure());
+    // The proof tells the caller which instrument to halt.
+    assert_eq!(down.unmarked(), Some(instrument("OTHER")));
+    // An order in the unmarked instrument itself has no reference at all.
+    assert_eq!(
+        check_of(f.admit(1, &proposal("self", "OTHER", OrderSide::Sell, "5", "50"))),
+        Check::ReferenceUnavailable
+    );
+}
+
+#[test]
+fn an_instrument_held_with_no_mark_at_all_makes_the_aggregate_unknown() {
+    let mut f = fixture();
+    f.hold("OTHER", OrderSide::Buy, "10", "50");
+    f.marks.retain(|mark| mark.instrument != instrument("OTHER"));
+    let (check, _, unmarked) = refused(f.admit(1, &proposal("up", "ACME", OrderSide::Buy, "1", "100")));
+    assert_eq!(
+        (check, unmarked),
+        (Check::ReferenceUnavailable, Some(instrument("OTHER")))
+    );
+}
+
+#[test]
+fn gross_exposure_refuses_above_the_currency_cap() {
+    let mut p = policy();
+    p.max_exposure.notional = cap("15000");
+    let mut f = fixture_with(p);
+    f.pass(1, &proposal("a", "ACME", OrderSide::Buy, "100", "100"));
+    // 100 × 100 = 10000 so far; OTHER adds 100 × 50 = 5000, still within; one more unit is not.
+    f.pass(1, &proposal("b", "OTHER", OrderSide::Buy, "100", "50"));
+    assert_eq!(
+        check_of(f.admit(1, &proposal("c", "OTHER", OrderSide::Buy, "1", "50"))),
+        Check::ExposureLimit
+    );
+}
+
+#[test]
+fn a_negative_price_creates_no_spending_capacity() {
+    let mut f = fixture();
+    f.sign = PriceSign::Any;
+    f.book = Book::new(
+        account(),
+        Limits {
+            positions: 4,
+            lots_per_position: 8,
+            currencies: 2,
+            fee_identities: 4,
+            waiting_fees: 2,
+        },
+        vec![Balance::new(dec("0"), usd())],
+    )
+    .unwrap();
+    f.marks[0].reference = Some(price("-5"));
+    // A buy at a negative price debits nothing; its value is still counted as an absolute amount.
+    f.pass(1, &proposal("neg", "ACME", OrderSide::Buy, "10", "-5"));
+}
+
+#[test]
+fn reserved_cash_is_not_spent_twice() {
+    let mut f = fixture();
+    f.book = Book::new(
+        account(),
+        Limits {
+            positions: 4,
+            lots_per_position: 8,
+            currencies: 2,
+            fee_identities: 4,
+            waiting_fees: 2,
+        },
+        vec![Balance::new(dec("1000"), usd())],
+    )
+    .unwrap();
+    f.pass(1, &proposal("a", "ACME", OrderSide::Buy, "8", "100"));
+    assert_eq!(
+        check_of(f.admit(1, &proposal("b", "ACME", OrderSide::Buy, "3", "100"))),
+        Check::CashLimit
+    );
+    // A working sell's proceeds are not credited.
+    f.pass(1, &proposal("c", "ACME", OrderSide::Sell, "5", "100"));
+    assert_eq!(
+        check_of(f.admit(1, &proposal("d", "ACME", OrderSide::Buy, "3", "100"))),
+        Check::CashLimit
+    );
+}
+
+#[test]
+fn the_rolling_window_is_open_at_its_old_end() {
+    let mut p = policy();
+    p.rate.max = 2;
+    let mut f = fixture_with(p);
+    f.pass(0, &proposal("a", "ACME", OrderSide::Buy, "1", "100"));
+    f.pass(5, &proposal("b", "ACME", OrderSide::Buy, "1", "100"));
+    assert_eq!(
+        check_of(f.admit(9, &proposal("c", "ACME", OrderSide::Buy, "1", "100"))),
+        Check::OrderRate
+    );
+    // At 10 the admission of 0 is exactly one window old and no longer counts.
+    f.pass(10, &proposal("c", "ACME", OrderSide::Buy, "1", "100"));
+}
+
+#[test]
+fn the_period_counts_quantity_per_instrument_and_value_per_currency() {
+    let mut p = policy();
+    p.period.quantity = size("10");
+    let mut f = fixture_with(p);
+    f.pass(1, &proposal("a", "ACME", OrderSide::Buy, "6", "100"));
+    assert_eq!(
+        check_of(f.admit(2, &proposal("b", "ACME", OrderSide::Buy, "5", "100"))),
+        Check::PeriodSize
+    );
+    f.pass(2, &proposal("c", "OTHER", OrderSide::Buy, "5", "50"));
+}
+
+#[test]
+fn every_matching_scope_applies_and_the_narrower_cannot_loosen() {
+    let mut narrow = policy();
+    narrow.rule = RuleId(2);
+    narrow.scope = RiskScope::Instrument(instrument("ACME"));
+    narrow.max_order_quantity = size("5");
+    let mut broad = policy();
+    broad.max_order_quantity = size("1");
+    let mut config = config();
+    config.windows.push(WindowConfig {
+        scope: RiskScope::Instrument(instrument("ACME")),
+        retention: Duration::from_secs(100),
+        entries: NonZeroUsize::new(8).unwrap(),
+    });
+    let mut f = fixture();
+    f.policies = Policies::new(1, vec![narrow, broad], &config).unwrap();
+    f.state = RiskState::try_new(&config).unwrap();
+    let (check, rule, _) = refused(f.admit(1, &proposal("a", "ACME", OrderSide::Buy, "2", "100")));
+    assert_eq!((check, rule), (Check::OrderSize, Some(RuleId(1))));
+}
+
+#[test]
+fn copy_and_restore_carry_the_reservations_and_the_windows() {
+    let mut f = fixture();
+    f.pass(1, &proposal("a", "ACME", OrderSide::Buy, "5", "100"));
+    let mut copy = RiskState::try_new(&config()).unwrap();
+    copy.copy_from(&f.state);
+    assert_eq!(copy.reservations().len(), 1);
+    assert_eq!(copy.admissions(RiskScope::Node).unwrap().len(), 1);
+    // The copy decides as the original does.
+    let order = proposal("b", "ACME", OrderSide::Buy, "5", "100");
+    let view = View {
+        now: at(2),
+        spec: spec(f.sign),
+        spec_revision: 1,
+        marks: &f.marks,
+        books: &[&f.book],
+    };
+    let from_copy = copy.admit(&f.policies, &view, ME, &order).unwrap().generation();
+    let from_original = f
+        .state
+        .admit(&f.policies, &view, ME, &order)
+        .unwrap()
+        .generation();
+    assert_eq!(from_copy, from_original);
+}
+
+#[test]
+fn nothing_allocates_when_an_order_is_checked_and_reserved() {
+    let mut f = fixture();
+    f.hold("ACME", OrderSide::Buy, "100", "100");
+    let orders = [
+        proposal("a", "ACME", OrderSide::Sell, "10", "100"),
+        proposal("b", "OTHER", OrderSide::Buy, "1", "50"),
+        proposal("c", "ACME", OrderSide::Buy, "100000", "100"),
+    ];
+    let view = View {
+        now: at(1),
+        spec: spec(f.sign),
+        spec_revision: 1,
+        marks: &f.marks,
+        books: &[&f.book],
+    };
+    let mut results = Vec::with_capacity(orders.len());
+    let info = allocation_counter::measure(|| {
+        for order in &orders {
+            results.push(f.state.admit(&f.policies, &view, ME, order).is_ok());
+        }
+    });
+    assert_eq!(results, [true, true, false]);
+    assert_eq!(info.count_total, 0);
+}
+
+#[test]
+fn rules_whose_windows_cannot_be_kept_are_refused() {
+    let mut long = policy();
+    long.rate.window = Duration::from_secs(1000);
+    assert!(Policies::new(1, vec![long], &config()).is_err());
+    assert!(Policies::new(1, vec![policy(), policy()], &config()).is_err());
+    assert!(Policies::new(1, vec![], &config()).is_err());
+}
+
+#[test]
+fn the_check_codes_are_stable() {
+    assert_eq!(Check::InstrumentNotAllowed.code(), "instrument_not_allowed");
+    assert_eq!(Check::ExposureLimit.code(), "exposure_limit");
+    assert_eq!(Check::ReferenceUnavailable.code(), "reference_unavailable");
+}
+
+#[test]
+fn the_proof_has_a_pinned_size() {
+    // A proof is a fixed-size value, so it can travel in a bounded message.
+    assert_eq!(std::mem::size_of::<risk_engine::PassedOrder>(), 256);
+}
+
+#[test]
+fn a_closed_stream_leaves_the_aggregate_unknown_but_asks_for_no_halt() {
+    let mut f = fixture();
+    f.hold("ACME", OrderSide::Buy, "100", "100");
+    f.hold("OTHER", OrderSide::Buy, "10", "50");
+    f.unmark("OTHER");
+    f.marks[1].closed = true;
+    let (check, _, unmarked) = refused(f.admit(1, &proposal("up", "ACME", OrderSide::Buy, "1", "100")));
+    assert_eq!((check, unmarked), (Check::ReferenceUnavailable, None));
+    let down = f
+        .admit(1, &proposal("down", "ACME", OrderSide::Sell, "30", "100"))
+        .unwrap();
+    assert_eq!(down.unmarked(), None);
+}
+
+#[test]
+fn a_sell_at_a_negative_price_needs_and_reserves_its_debit() {
+    let mut f = fixture();
+    f.sign = PriceSign::Any;
+    f.marks[0].reference = Some(price("-5"));
+    f.book = Book::new(
+        account(),
+        Limits {
+            positions: 4,
+            lots_per_position: 8,
+            currencies: 2,
+            fee_identities: 4,
+            waiting_fees: 2,
+        },
+        vec![Balance::new(dec("60"), usd())],
+    )
+    .unwrap();
+    // Selling 10 at -5 pays 50. Cash of 60 covers one such order, not two.
+    f.pass(1, &proposal("a", "ACME", OrderSide::Sell, "10", "-5"));
+    assert_eq!(
+        check_of(f.admit(1, &proposal("b", "ACME", OrderSide::Sell, "10", "-5"))),
+        Check::CashLimit
+    );
+}
+
+#[test]
+fn a_rule_id_is_unique_across_scopes() {
+    let node = policy();
+    let mut other = policy();
+    other.rule = RuleId(2);
+    let mut account_rule = policy();
+    account_rule.scope = RiskScope::Account(account());
+    let mut config = config();
+    config.windows.push(WindowConfig {
+        scope: RiskScope::Account(account()),
+        retention: Duration::from_secs(100),
+        entries: NonZeroUsize::new(32).unwrap(),
+    });
+    assert_eq!(
+        Policies::new(1, vec![node, other, account_rule], &config),
+        Err(risk_engine::InvalidPolicy::DuplicateRule { rule: 1 })
+    );
+}

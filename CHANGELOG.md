@@ -6,11 +6,65 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `projections-postgres`: new crate. Read-side tables of positions, orders, executions and holds
+  (`MIGRATION`, schema version 1) and a `Projector` that tails a stream's committed turns, applies
+  each batch in one transaction with its cursor, reports its lag, and rebuilds from the journal at
+  any time. It reads the journal's tables and takes no writer lock. Fees are not projected, as
+  the journal does not record them yet. **Migration:** none; apply `MIGRATION` after the journal
+  migrations to use it.
+- `portfolio`: bounded reconciliation. `Comparison` is a resumable cursor whose `advance` visits a
+  chosen number of rows and reports borrowed `Finding`s to a visitor without allocating;
+  `Book::reconcile` and `reconcile_with` now collect its output, with unchanged results.
+  Adds `Comparison`, `Finding` and `Progress`. No migration needed.
+- `sim-venue`: new crate, the matching core of the simulated venue. `SimVenue` takes commands and
+  recorded quotes and bars with the simulated time and returns timed order and execution
+  reports: quote fills at the touch, bar fills at the open or the limit capped by a
+  `participation` share of volume, partial fills, closing-auction orders filled at the
+  closing bar's close, and cancels at the order's deadline. Settings are given, never
+  defaulted (see the crate README). `instruments`: `InstrumentSpec::lot` returns the lot.
+  The orders-port adapter, fees and scripted faults are not part of it yet. **Migration:** none.
+- `notify-http`: new crate, the notifier destination. `Notifier::post` sends one JSON document
+  per notice to `notify.url`, with the notice's stable id (`notice_id`, from its stream and
+  journal position) in the body and in an `Idempotency-Key` header, so a repeat is safe and the
+  receiver deduplicates. The document holds a fixed list of fields (id, severity, source engine,
+  code, scope kind and its strategy or instrument id, correlation ids); an account scope names
+  only its kind. `notify.token_file` names a file whose token is sent as a bearer
+  credential. Notices below `notify.min_severity` are not sent; a failure is returned with
+  its status or kind and never retried inside the crate. The configuration reference gains the
+  `notify` keys, with a schema. **Migration:** none.
 - `venue-contract`: new crate, the contract suite for venue adapters. Implement `VenueHarness`
   for your venue, declare its `Behaviour` (so far: how a repeated send of one command id is
   answered), and call `run_all` from a test. The first checks cover acknowledgement and duplicate
   sends, ids, fills against quantity, limit prices, cancel and refusal. Fault scripts and
   queries are not part of it yet. **Migration:** none.
+- `risk-engine`: the checks and the proof. `RiskState::admit` runs the ordered checks (instrument,
+  order kind and phase, instrument rule, position rule, cash, order size, period size, reference
+  and price collar, order rate, exposure) against every covering `Policy`, and either refuses with
+  a stable `Check` code and rule number, changing nothing, or reserves the order and charges its
+  admission in one step and returns a move-only `PassedOrder` that carries the execution phase and
+  session, reservation generation, rule version, reference revision and a computed
+  `reduces_exposure`. Exposure is the conservative worst case; an aggregate with an unmarked
+  instrument is unknown and admits only a proven reduction that leaves the unmarked contributions
+  unchanged. `Settings` gains required `policy_version` and `policies` (see the README's
+  configuration reference) and `Settings::policies`. **Migration:** a `risk` section without the
+  two new keys no longer parses; add them.
+- `strategy-engine`: new crate for restricted strategy callbacks. A `Strategy` gets a `Context`,
+  its own bounded state bytes and an `Emitter` that places, modifies and cancels limit orders,
+  arms and cancels its own timers and asks for holds, and refuses what the registration or the
+  trading state does not allow with a coded disposition (`StrategyScope`, `UnsupportedIntent`,
+  `TradingHalted`, `InvalidTimer`, `IntentExpired`). Facts for a strategy can be queued and
+  delivered later through its own notification timer. The new `strategy` settings are in the
+  README's configuration reference. `node`: `Output` on the strategy emitter, `Persist` for
+  `StrategyState`, `refusal_code`, `Code::StrategyScope`, `UnsupportedIntent`, `TradingHalted`,
+  `InvalidTimer` and `IntentExpired`, and `Reason::Strategy` for a hold a strategy asked for;
+  `strategy-engine` and `node` re-export `StrategyTag` from `ids`. A
+  callback reads its own orders, the books of its registered accounts and its attributed
+  positions through `Context`, filled from `Inputs::views`, and raises coded notices with
+  `Emitter::notice` (`Output::notice`, `Code::StrategyNotice`). **Addition to the wire form:**
+  `Reason::Strategy` is written as `"strategy"` in a hold request, and `Code::StrategyNotice`
+  as `"strategy_notice"`. **Migration:** handle the
+  new variants of `Code` and `Reason` in exhaustive matches; existing journals read unchanged,
+  but older binaries cannot read a turn that holds any of the new variants.
 - CI: a job runs the `journal-postgres` and `outbox` contract tests that need a database, against
   a PostgreSQL service and a NATS server with JetStream (images pinned by digest). `just
   database-tests` runs the same tests locally. **Migration:** none.

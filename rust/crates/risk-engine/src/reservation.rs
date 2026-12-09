@@ -41,8 +41,8 @@ pub struct Exposure {
     pub quantity: Size,
     /// `|price| × quantity`.
     pub notional: Notional,
-    /// `max(0, price × quantity)` for a buy, zero for a sell, so a negative price creates no
-    /// spending capacity.
+    /// What a full fill pays out: `max(0, price × quantity)` for a buy, `max(0, -price × quantity)`
+    /// for a sell, so a negative price creates no spending capacity.
     pub cash_debit: Notional,
 }
 
@@ -78,6 +78,7 @@ impl Terms {
         };
         let cash_debit = match side {
             OrderSide::Buy => signed.max(Notional::ZERO),
+            OrderSide::Sell if signed < Notional::ZERO => magnitude,
             OrderSide::Sell => Notional::ZERO,
         };
         Ok(Exposure {
@@ -175,6 +176,16 @@ impl Reservation {
         match self.proposed {
             Some(proposed) => Ok(current.worst(proposed.exposure(self.side)?)),
             None => Ok(current),
+        }
+    }
+
+    /// The largest absolute limit price the order may still trade at: its current terms or the
+    /// proposed ones.
+    pub(crate) fn worst_limit(&self) -> rust_decimal::Decimal {
+        let current = self.terms.price.to_decimal().abs();
+        match self.proposed {
+            Some(proposed) => current.max(proposed.price.to_decimal().abs()),
+            None => current,
         }
     }
 

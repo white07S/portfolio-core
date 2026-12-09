@@ -47,6 +47,8 @@ The node is being built. What you can use today are its first building blocks:
   retention horizon; journal replay uses the separate, allocating `restore` method;
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
+- `projections-postgres`: rebuildable read-side tables of positions, orders, executions and
+  holds, and the projector that fills them from the journal ([tables and roles](rust/crates/projections-postgres/README.md));
 - `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
   delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));
 - `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
@@ -56,7 +58,9 @@ The node is being built. What you can use today are its first building blocks:
 - `venue-access`: read-only and read-write connection modes with a startup agreement check.
 - `venue-contract`: the contract suite a venue adapter runs in its own tests: a `VenueHarness` to
   implement, a declared `Behaviour`, and checks for ids, fills, limit prices, cancel and refusal
-  ([API and example](rust/crates/venue-contract/README.md)).
+  ([API and example](rust/crates/venue-contract/README.md));
+- `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
+  rules, partial fills, closing auctions and deadlines ([rules](rust/crates/sim-venue/README.md)).
 
 Nothing here depends on a particular broker, account, host or deployment: what differs between
 programs comes in through constructors, configuration and interfaces.
@@ -322,8 +326,12 @@ refused), and the instrument definitions of each revision
 schema in CI.
 
 **risk-engine** takes `Settings`: the `risk` settings below, read with serde (unknown keys are
-refused); `Settings::config` builds the partition's capacities and rejects what cannot work. A
+refused); `Settings::config` builds the partition's capacities and `Settings::policies` the rules; both reject what cannot work. A
 script compares this table with the settings' schema in CI.
+
+**projections-postgres** takes `enabled`, `batch` and `statement_timeout_ms` (the `projections-postgres.*` rows below) as `Settings`
+(read with serde, unknown keys are refused) ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
+the settings' schema in CI.
 
 **strategy-engine** takes the `strategy` settings below, read with serde (unknown keys are
 refused) ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
@@ -356,6 +364,9 @@ implementations; the settings only register them.
 | `data.references[].source` | integer | source of the supplying stream; there is no fallback | required | `1` |
 | `data.references[].field` | one of `midpoint`, `trade_price`, `bar_close` | price taken: two-sided quote midpoint, trade price or bar close | required | `midpoint` |
 | `data.references[].bar_interval` | integer | bar interval; required for `bar_close`, refused otherwise | none | `1` |
+| `projections-postgres.enabled` | boolean | whether the composition runs the projector | `false` | `true` |
+| `projections-postgres.batch` | integer | most journal records the projector applies in one transaction; a larger turn is applied alone (positive) | `500` | `500` |
+| `projections-postgres.statement_timeout_ms` | integer | milliseconds bounding each projector statement; zero is refused (positive) | required | `10000` |
 | `strategy.registrations` | array | the registered strategies, in ascending tag order; may be empty, which is observation-only operation | required | see below |
 | `strategy.registrations[].tag` | integer | compact identity of the strategy; unique | required | `1` |
 | `strategy.registrations[].implementation` | string | name of the implementation the application composes for the tag; not empty | required | `mean-reversion` |
@@ -383,6 +394,45 @@ implementations; the settings only register them.
 | `risk.capacity.windows[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
 | `risk.capacity.windows[].retention` | integer | nanoseconds an admission stays; the longest window that can be asked about (positive) | required | `60000000000` |
 | `risk.capacity.windows[].entries` | integer | most unexpired admissions; a full window refuses, nothing is evicted (positive) | required | `10000` |
+| `risk.policy_version` | integer | version recorded in every proof, naming the rules it was checked under | required | `1` |
+| `risk.policies` | array | the rules, applied in scope order (node first) then rule number; not empty | required | see below |
+| `risk.policies[].rule` | integer | rule number, unique; named in every refusal it causes | required | `1` |
+| `risk.policies[].scope` | one of `node`, `account`, `strategy`, `instrument` | what the rule covers; it needs the same fields as a window of that scope, and no others | required | `node` |
+| `risk.policies[].venue` | string | venue id; for `account` | none | `V1` |
+| `risk.policies[].account` | string | account id; for `account` | none | `A1` |
+| `risk.policies[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
+| `risk.policies[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `risk.policies[].instruments` | array | instruments the rule covers; an order for an instrument no rule covers is refused (not empty) | required | `["ACME"]` |
+| `risk.policies[].allowed_order_types` | array | order kinds allowed; empty denies every order | required | `["limit"]` |
+| `risk.policies[].allowed_phases` | array | execution phases allowed; empty denies every order | required | `["continuous"]` |
+| `risk.policies[].position_rule` | one of `long_only`, `long_short` | `long_only` keeps the position at or above zero even if every open sell fills | required | `long_only` |
+| `risk.policies[].max_position` | string | largest absolute position per instrument, zero or above | required | `"1000"` |
+| `risk.policies[].max_order_quantity` | string | largest quantity of one order per instrument, zero or above | required | `"100"` |
+| `risk.policies[].max_order_notional` | array | largest absolute price times quantity of one order, per currency; a currency not listed allows none | required | `[{"currency": "USD", "scale": 2, "amount": "50000"}]` |
+| `risk.policies[].max_order_notional[].currency` | string | currency code | required | `USD` |
+| `risk.policies[].max_order_notional[].scale` | integer | decimal places the currency settles in | required | `2` |
+| `risk.policies[].max_order_notional[].amount` | string | decimal number, zero or above: largest absolute order value in the currency | required | `"50000"` |
+| `risk.policies[].period` | object | caps on the admissions of the rolling window `(now - window, now]` plus this order: `window` in nanoseconds (positive, kept by a usage window of the same scope), `quantity` per instrument, `notional` per currency like `max_order_notional` | required | `{"window": 60000000000, "quantity": "500", "notional": [{"currency": "USD", "scale": 2, "amount": "100000"}]}` |
+| `risk.policies[].period.window` | integer | nanoseconds of the rolling window; positive and kept by a usage window of the same scope | required | `60000000000` |
+| `risk.policies[].period.quantity` | string | decimal number: most quantity admitted per instrument in the window, this order included | required | `"500"` |
+| `risk.policies[].period.notional` | array | most absolute order value admitted per currency in the window; a currency not listed allows none | required | see below |
+| `risk.policies[].period.notional[].currency` | string | currency code | required | `USD` |
+| `risk.policies[].period.notional[].scale` | integer | decimal places the currency settles in | required | `2` |
+| `risk.policies[].period.notional[].amount` | string | decimal number, zero or above: window total | required | `"50000"` |
+| `risk.policies[].collar_distance` | string | largest absolute distance of a limit price from the reference price, zero or above | required | `"5"` |
+| `risk.policies[].rate` | object | most admissions in the rolling window, this one included; `window` as in `period` | required | `{"window": 1000000000, "max": 10}` |
+| `risk.policies[].rate.window` | integer | nanoseconds of the rolling window; positive and kept by a usage window of the same scope | required | `1000000000` |
+| `risk.policies[].rate.max` | integer | most admissions in the window, this one included | required | `10` |
+| `risk.policies[].max_exposure` | object | caps on the worst case of positions and reservations: the larger absolute endpoint of an instrument's possible position, and gross value per currency | required | `{"quantity": "1000", "notional": [{"currency": "USD", "scale": 2, "amount": "200000"}]}` |
+| `risk.policies[].max_exposure.quantity` | string | decimal number: largest absolute endpoint of an instrument's possible position | required | `"1000"` |
+| `risk.policies[].max_exposure.notional` | array | gross value cap per currency; a currency not listed allows none | required | see below |
+| `risk.policies[].max_exposure.notional[].currency` | string | currency code | required | `USD` |
+| `risk.policies[].max_exposure.notional[].scale` | integer | decimal places the currency settles in | required | `2` |
+| `risk.policies[].max_exposure.notional[].amount` | string | decimal number, zero or above: gross value cap | required | `"50000"` |
+| `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
+| `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
+| `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
+| `notify.token_file` | string | path of a file holding the bearer token the receiver expects, read once at start | none | `/run/secrets/notify-token` |
 
 An example of the whole `data` section:
 
@@ -419,7 +469,18 @@ An example of the whole `risk` section:
     "reservations": 1024,
     "positions": 256,
     "windows": [{"scope": "node", "retention": 60000000000, "entries": 10000}]
-  }
+  },
+  "policy_version": 1,
+  "policies": [{
+    "rule": 1, "scope": "node", "instruments": ["ACME"],
+    "allowed_order_types": ["limit"], "allowed_phases": ["continuous"],
+    "position_rule": "long_only", "max_position": "1000", "max_order_quantity": "100",
+    "max_order_notional": [{"currency": "USD", "scale": 2, "amount": "50000"}],
+    "period": {"window": 60000000000, "quantity": "500",
+               "notional": [{"currency": "USD", "scale": 2, "amount": "100000"}]},
+    "collar_distance": "5", "rate": {"window": 60000000000, "max": 10},
+    "max_exposure": {"quantity": "1000", "notional": [{"currency": "USD", "scale": 2, "amount": "200000"}]}
+  }]
 }
 ```
 
