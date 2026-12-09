@@ -18,6 +18,15 @@ no stable API: a minor version may change any public item, and the entry says ho
   `risk_engine::PassedOrder` against the holds. Adds the `controls.*` settings (README
   configuration reference). `ids`: adds `PrincipalTag`, which `node` re-exports unchanged.
   `risk-engine`: exports `scope_of`. **Migration:** none.
+- `portfolio`: cash-movement accounting. `Book::admit_movement` applies a `CashMovement`
+  (`Deposit`, `Withdrawal`, `Interest`, `Dividend`, `Charge`, with an exact signed amount, own
+  `MovementId`, effective time and evidence) to cash and to per-currency category totals
+  (`movement_totals`, `MovementTotals::net`), all or nothing, through the path fills and fees
+  use. A repeat is a `Duplicate`; the same id with other contents is an `AccountingConflict`; a
+  zero amount or a sign that does not fit the kind is `InvalidCashMovement`. Fees and movements
+  share one identity table. `ids` gains `MovementId`. **Migration:** `Limits::fee_identities` is
+  renamed `accounting_identities` and `Capacity::FeeIdentities` is `AccountingIdentities`; the
+  limit now bounds fees and movements together.
 - `projections-postgres`: new crate. Read-side tables of positions, orders, executions and holds
   (`MIGRATION`, schema version 1) and a `Projector` that tails a stream's committed turns, applies
   each batch in one transaction with its cursor, reports its lag, and rebuilds from the journal at

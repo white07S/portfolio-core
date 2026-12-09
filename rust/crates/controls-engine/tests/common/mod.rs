@@ -259,7 +259,7 @@ pub fn risk() -> Risk {
             positions: 4,
             lots_per_position: 8,
             currencies: 2,
-            fee_identities: 4,
+            accounting_identities: 4,
             waiting_fees: 2,
         },
         vec![Balance::new(dec("1000000"), usd())],
