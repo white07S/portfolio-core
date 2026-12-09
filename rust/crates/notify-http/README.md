@@ -14,7 +14,7 @@ a failing receiver delays only its own progress.
   retries; the caller keeps the obligation and posts again with the same id. A redirect is a
   failure, not followed. Errors carry no body, header or URL.
 - **Credential.** With `notify.token_file` the token in that file is sent as `Authorization:
-  Bearer <token>`, read once when the `Notifier` is built and never shown in errors or `Debug`.
+  Bearer <token>`, read once when the `Notifier` is built (a file readable by group or others is refused) and never shown in errors or `Debug`.
 - **Minimum severity.** A notice below `notify.min_severity` is not sent and returns
   `Posted::BelowMinimum`.
 - **Transport.** `https`, or `http` only to a loopback address; anything else is refused when the

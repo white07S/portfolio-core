@@ -2,6 +2,7 @@
 #![allow(clippy::indexing_slicing, reason = "an index out of range fails the test")]
 //! The destination against a local receiver: stable ids, the field allow-list, and failures.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -239,8 +240,12 @@ async fn a_token_file_is_sent_as_a_bearer_token_and_never_shown() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     let path = dir.join("notify-http-token");
     std::fs::write(&path, "s3cret-token\n").unwrap();
+    let mode = |bits| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o664);
     let mut with_token = settings(&server.url, 2000, MinSeverity::Info);
     with_token.token_file = Some(path.to_str().unwrap().to_owned());
+    assert_eq!(Notifier::new(&with_token).err(), Some(ConfigError::BadToken));
+    mode(0o600);
     let notifier = Notifier::new(&with_token).unwrap();
     assert!(!format!("{notifier:?}").contains("s3cret-token"));
     notifier

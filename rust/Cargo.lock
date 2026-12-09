@@ -1339,12 +1339,15 @@ dependencies = [
 name = "notify-http"
 version = "0.1.0"
 dependencies = [
+ "cache",
+ "clock",
  "http-body-util",
  "hyper",
  "hyper-util",
  "ids",
  "journal",
  "node",
+ "node-runtime",
  "orders",
  "reqwest",
  "schemars",

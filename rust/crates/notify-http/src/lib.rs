@@ -38,7 +38,7 @@ pub enum ConfigError {
     PlaintextNotLoopback,
     #[error("notify.timeout must be above zero")]
     ZeroTimeout,
-    #[error("notify.token_file is unreadable, empty or not a valid token")]
+    #[error("notify.token_file is unreadable, readable by others, empty or not a valid token")]
     BadToken,
     #[error("the HTTP client could not be built")]
     Client,
@@ -126,7 +126,17 @@ impl Notifier {
     }
 }
 
+use std::os::unix::fs::PermissionsExt as _;
+
 fn read_token(path: &str) -> Result<reqwest::header::HeaderValue, ConfigError> {
+    // A credential another user can read is refused, as for every secret file of the node.
+    let mode = std::fs::metadata(path)
+        .map_err(|_| ConfigError::BadToken)?
+        .permissions()
+        .mode();
+    if mode & 0o077 != 0 {
+        return Err(ConfigError::BadToken);
+    }
     let token = std::fs::read_to_string(path).map_err(|_| ConfigError::BadToken)?;
     let token = token.trim();
     if token.is_empty() {

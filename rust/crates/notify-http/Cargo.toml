@@ -21,7 +21,10 @@ url = "2"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+cache.workspace = true
+clock.workspace = true
 journal = { workspace = true, features = ["test-support"] }
+node-runtime = { path = "../node-runtime" }
 orders.workspace = true
 schemars = "1"
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time", "sync"] }
