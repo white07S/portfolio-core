@@ -248,3 +248,12 @@ same message capacity if you drive a mailbox yourself.
 its record, the committed views, the send time and the runner's stop latch. It answers
 `Eligible` or `NeedsDisposition`. This crate defines the interface only;
 [`node-runtime`](../node-runtime/README.md#dispatch) calls it.
+
+## Data admission
+
+`MarketData::Observation` carries a record for [`data-engine`](../data-engine/README.md). Call
+`data_engine::admit` (and `select_revision` for `MarketData::InstrumentRevision`) from
+`Engines::data` with `ReceivedInput::source` and `now`; the data emitter is its `Output`. It
+publishes `DataFact::Admitted`, `DataFact::Refused` (never given to a strategy) or
+`DataFact::Accepted` for a selected revision, and asks for holds with `hold_code`. Use
+`data_engine::DataState` as the data partition; it is `Persist`.

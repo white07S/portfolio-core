@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod code;
+mod data;
 mod dispatch;
 mod durable;
 mod emit;
@@ -16,6 +17,7 @@ mod compile_fail;
 
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
+pub use data::{DataSnapshot, hold_code};
 pub use dispatch::{DispatchGuard, Eligibility};
 pub use durable::{
     Durable, DurableTurn, InputData, KernelData, NodeData, OutputData, Persist, RecordError, Recorder,

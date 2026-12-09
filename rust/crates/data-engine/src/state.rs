@@ -1,0 +1,313 @@
+//! The data partition: each configured stream's cursor, quality and latest observation, and the
+//! selected revision of each instrument.
+
+use std::sync::Arc;
+
+use clock::Timestamp;
+use ids::InstrumentId;
+use money::Price;
+use rust_decimal::Decimal;
+
+use crate::admit::{represented, skew};
+use crate::settings::{StreamRule, Tables};
+use crate::{Continuity, DataConfig, Defects, MissingRange, Observation, SettingsError, StreamKey, Value};
+
+/// The defects that stay with a stream until a recovery.
+pub(crate) const UNRESOLVED: Defects = Defects::GAP.with(Defects::CONFLICT).with(Defects::OUT_OF_ORDER);
+
+/// What the cache holds of one stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entry {
+    pub generation: u32,
+    /// The last accepted sequence number; the configured baseline before any.
+    pub sequence: u64,
+    /// The latest accepted observation.
+    pub latest: Option<Observation>,
+    /// The latest observation's defects and the stream's unresolved ones.
+    pub defects: Defects,
+    pub missing: Option<MissingRange>,
+    /// When `defects` or `missing` last changed.
+    pub changed_at: Option<Timestamp>,
+}
+
+impl Entry {
+    pub(crate) fn set_quality(&mut self, defects: Defects, missing: Option<MissingRange>, now: Timestamp) {
+        if (self.defects, self.missing) != (defects, missing) {
+            self.defects = defects;
+            self.missing = missing;
+            self.changed_at = Some(now);
+        }
+    }
+}
+
+/// A configured stream and what the cache holds of it.
+#[derive(Debug, Clone, Copy)]
+pub struct Stream<'a> {
+    pub key: StreamKey,
+    pub continuity: Continuity,
+    pub entry: &'a Entry,
+}
+
+/// Whether an observation is current under its calendar rule. Admission does not decide it; say
+/// [`Freshness::Unknown`] when you cannot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    Current,
+    Stale,
+    Unknown,
+}
+
+/// Why an instrument has no eligible reference price.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Unusable {
+    #[error("no reference is configured")]
+    NotConfigured,
+    #[error("no observation was accepted")]
+    NoObservation,
+    #[error("the observation is of another instrument revision")]
+    OldRevision,
+    #[error("the stream or its observation has a defect")]
+    Defective(Defects),
+    #[error("the quote has a side missing")]
+    OneSided,
+    #[error("the observation is not known to be current")]
+    NotFresh(Freshness),
+    #[error("the midpoint cannot be held exactly in a price")]
+    Midpoint,
+}
+
+/// Saved state that breaks a rule of the configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the saved data state does not fit the configuration")]
+pub struct StateRefused;
+
+/// The data partition. Only [`crate::admit`], [`crate::select_revision`] and
+/// [`DataState::restore`] change it.
+///
+/// A read view gives no way to change it:
+///
+/// ```compile_fail
+/// fn reader(state: cache::Read<'_, data_engine::DataState>) {
+///     let _: &mut data_engine::DataState = state.get();
+/// }
+/// ```
+///
+/// The cache entries cannot be written from outside:
+///
+/// ```compile_fail
+/// fn writer(state: &mut data_engine::DataState) {
+///     state.entries.clear();
+/// }
+/// ```
+#[derive(Debug)]
+pub struct DataState {
+    pub(crate) tables: Arc<Tables>,
+    /// One per configured stream, in the tables' order.
+    pub(crate) entries: Box<[Entry]>,
+    /// The selected revision of each configured instrument, in the tables' order.
+    pub(crate) selected: Box<[u32]>,
+}
+
+fn initial(rule: &StreamRule) -> Entry {
+    Entry {
+        generation: rule.generation,
+        sequence: rule.baseline,
+        latest: None,
+        defects: Defects::NONE,
+        missing: None,
+        changed_at: None,
+    }
+}
+
+fn reserved<T>(len: usize, values: impl Iterator<Item = T>) -> Result<Box<[T]>, SettingsError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| SettingsError::Memory)?;
+    out.extend(values);
+    Ok(out.into_boxed_slice())
+}
+
+impl cache::State for DataState {
+    type Config = DataConfig;
+    type Error = SettingsError;
+
+    fn try_new(config: &DataConfig) -> Result<Self, SettingsError> {
+        let tables = Arc::new(Tables::build(config)?);
+        let entries = reserved(tables.streams.len(), tables.streams.iter().map(initial))?;
+        let selected = reserved(
+            tables.instruments.len(),
+            tables.instruments.iter().map(|(_, revision)| *revision),
+        )?;
+        Ok(Self {
+            tables,
+            entries,
+            selected,
+        })
+    }
+
+    fn copy_from(&mut self, source: &Self) {
+        // Both banks come from one configuration, so the lengths agree.
+        for (into, from) in self.entries.iter_mut().zip(&source.entries) {
+            *into = *from;
+        }
+        for (into, from) in self.selected.iter_mut().zip(&source.selected) {
+            *into = *from;
+        }
+    }
+}
+
+impl DataState {
+    /// Every configured stream, in key order.
+    pub fn streams(&self) -> impl ExactSizeIterator<Item = Stream<'_>> {
+        self.tables
+            .streams
+            .iter()
+            .zip(&self.entries)
+            .map(|(rule, entry)| Stream {
+                key: rule.key,
+                continuity: rule.continuity,
+                entry,
+            })
+    }
+
+    #[must_use]
+    pub fn stream(&self, key: &StreamKey) -> Option<Stream<'_>> {
+        let index = self.tables.stream(key)?;
+        let rule = self.tables.streams.get(index)?;
+        Some(Stream {
+            key: rule.key,
+            continuity: rule.continuity,
+            entry: self.entries.get(index)?,
+        })
+    }
+
+    /// Every configured instrument with its selected revision, in id order.
+    pub fn revisions(&self) -> impl ExactSizeIterator<Item = (InstrumentId, u32)> {
+        self.tables
+            .instruments
+            .iter()
+            .zip(&self.selected)
+            .map(|((id, _), revision)| (*id, *revision))
+    }
+
+    #[must_use]
+    pub fn revision(&self, instrument: &InstrumentId) -> Option<u32> {
+        self.tables
+            .instrument(instrument)
+            .and_then(|index| self.selected.get(index))
+            .copied()
+    }
+
+    /// The stream configured to supply the instrument's reference price. There is no fallback.
+    #[must_use]
+    pub fn reference_stream(&self, instrument: &InstrumentId) -> Option<Stream<'_>> {
+        let rule = self
+            .tables
+            .references
+            .iter()
+            .find(|rule| rule.instrument == *instrument)?;
+        self.stream(&self.tables.streams.get(rule.stream)?.key)
+    }
+
+    /// The instrument's reference price, if its observation is eligible. `freshness` is your
+    /// verdict on the observation of [`Self::reference_stream`] at the time you decide.
+    ///
+    /// Eligibility does not depend on the stream's [`Continuity`]. A midpoint need not be on the
+    /// tick grid, but must be exact in a [`Price`].
+    pub fn reference(&self, instrument: &InstrumentId, freshness: Freshness) -> Result<Price, Unusable> {
+        let stream = self.reference_stream(instrument).ok_or(Unusable::NotConfigured)?;
+        let latest = stream.entry.latest.ok_or(Unusable::NoObservation)?;
+        if self.revision(instrument) != Some(latest.revision) {
+            return Err(Unusable::OldRevision);
+        }
+        let defects = stream.entry.defects.without(Defects::ONE_SIDED);
+        if !defects.is_empty() {
+            return Err(Unusable::Defective(defects));
+        }
+        let price = match latest.value {
+            Value::Trade(trade) => trade.price,
+            Value::Bar(bar, _) => bar.close,
+            Value::Quote(quote) => {
+                let (Some((bid, _)), Some((ask, _))) = (quote.bid, quote.ask) else {
+                    return Err(Unusable::OneSided);
+                };
+                midpoint(bid, ask)?
+            }
+        };
+        match freshness {
+            Freshness::Current => Ok(price),
+            Freshness::Stale | Freshness::Unknown => Err(Unusable::NotFresh(freshness)),
+        }
+    }
+
+    /// Replace the state with saved revisions and entries, in the order of [`Self::revisions`] and
+    /// [`Self::streams`], without allocating. Discard the state after a refusal.
+    pub fn restore(
+        &mut self,
+        revisions: impl ExactSizeIterator<Item = (InstrumentId, u32)>,
+        entries: impl ExactSizeIterator<Item = (StreamKey, Entry)>,
+    ) -> Result<(), StateRefused> {
+        if revisions.len() != self.selected.len() || entries.len() != self.entries.len() {
+            return Err(StateRefused);
+        }
+        let tables = &self.tables;
+        for ((into, (id, _)), (saved_id, revision)) in
+            self.selected.iter_mut().zip(&tables.instruments).zip(revisions)
+        {
+            if saved_id != *id || tables.definition(revision, id).is_none() {
+                return Err(StateRefused);
+            }
+            *into = revision;
+        }
+        for ((into, rule), (key, entry)) in self.entries.iter_mut().zip(&tables.streams).zip(entries) {
+            if key != rule.key || !fits(tables, rule, &entry) {
+                return Err(StateRefused);
+            }
+            *into = entry;
+        }
+        Ok(())
+    }
+}
+
+/// Whether admission could have left `entry` for the stream of `rule`.
+fn fits(tables: &Tables, rule: &StreamRule, entry: &Entry) -> bool {
+    let gap = entry.defects.contains(Defects::GAP);
+    if entry.generation != rule.generation
+        || gap != entry.missing.is_some()
+        || entry.missing.is_some_and(|range| range.first > range.last)
+    {
+        return false;
+    }
+    let own = entry.defects.without(UNRESOLVED);
+    let Some(latest) = entry.latest else {
+        return entry.sequence == rule.baseline && own.is_empty() && !gap;
+    };
+    let header = latest.value.header();
+    let expected = skew(rule, header.event_time, header.receive_time).map(|skewed| {
+        let one_sided =
+            matches!(latest.value, Value::Quote(quote) if quote.bid.is_none() || quote.ask.is_none());
+        let defects = if one_sided {
+            Defects::ONE_SIDED
+        } else {
+            Defects::NONE
+        };
+        defects.with(skewed)
+    });
+    latest.stream() == rule.key
+        && latest.generation == entry.generation
+        && latest.sequence == entry.sequence
+        && latest.sequence > rule.baseline
+        && tables
+            .definition(latest.revision, &rule.key.instrument)
+            .is_some_and(|definition| represented(definition, rule, &latest.value).is_ok())
+        && expected == Some(own)
+}
+
+/// Half the sum, exactly, or refused.
+fn midpoint(bid: Price, ask: Price) -> Result<Price, Unusable> {
+    // Both have at most nine places within the price range, so neither step rounds.
+    bid.to_decimal()
+        .checked_add(ask.to_decimal())
+        .and_then(|sum| sum.checked_mul(Decimal::new(5, 1)))
+        .and_then(|half| Price::from_decimal(half).ok())
+        .ok_or(Unusable::Midpoint)
+}

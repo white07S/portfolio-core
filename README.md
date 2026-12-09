@@ -30,6 +30,8 @@ The node is being built. What you can use today are its first building blocks:
 - `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
   processes on one machine;
 - `ids`: fixed-size identifiers, one type per kind, that never allocate;
+- `data-engine`: market-data admission: validators in a fixed order, a bounded cache of the latest
+  observations and eligible reference prices ([API and rules](rust/crates/data-engine/README.md));
 - `market-data`: fixed-size bar, quote and trade events with a common typed header
   ([API and examples](rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
@@ -295,6 +297,66 @@ cash currencies, each at least 1. Their memory is reserved there. There is no de
 increments and tier edges must fit the price/quantity range with at most nine decimal places
 (trailing zeros do not count).
 
+**data-engine** takes `DataConfig`: the `data` settings below, read with serde (unknown keys are
+refused), and the instrument definitions of each revision
+([rules](rust/crates/data-engine/README.md)). A script compares this table with the settings'
+schema in CI.
+
+**risk-engine** reads the `risk.capacity` keys when the node starts; startup rejects what cannot
+work. They are not yet covered by the schema check above.
+
+- `risk.capacity.reservations`: positive integer, required, for example `1024`. The most
+  working-order reservations held at once; a full table refuses a new order.
+- `risk.capacity.positions`: positive integer, required, for example `256`. The most
+  `(strategy, instrument)` pairs with booked totals.
+- `risk.capacity.windows`: list of `{scope, retention, entries}`, required, may be empty, for
+  example `[{scope: node, retention: 60000000000, entries: 10000}]`. One usage window per scope
+  (`node`, an account, a strategy or an instrument): `retention` is a positive duration in
+  nanoseconds and the longest window that can be asked about, `entries` the most unexpired
+  admissions. A full window refuses; nothing is evicted.
+
+### Configuration reference
+
+| Option | Type | Meaning | Default | Example |
+|---|---|---|---|---|
+| `data.capacity` | object | limits checked at startup | required | see below |
+| `data.capacity.instruments` | integer | most configured instruments (positive) | required | `10` |
+| `data.capacity.revisions` | integer | most loaded instrument revisions (positive) | required | `2` |
+| `data.capacity.streams` | integer | most streams, each holding one latest observation (positive) | required | `20` |
+| `data.streams` | array | the streams admitted; not empty | required | see below |
+| `data.streams[].source` | integer | source tag bound to the stream's ingress | required | `1` |
+| `data.streams[].instrument` | string | instrument id | required | `ACME` |
+| `data.streams[].revision` | integer | instrument revision selected at start; one per instrument | required | `1` |
+| `data.streams[].kind` | one of `quote`, `trade`, `bar` | event kind | required | `quote` |
+| `data.streams[].bar_interval` | integer | tag of the bar interval; required for bars, refused otherwise | none | `1` |
+| `data.streams[].continuity` | one of `native`, `ingress_counter` | who numbers the records: the source, or the adapter (continuity from the adapter to the node only) | required | `native` |
+| `data.streams[].generation` | integer | initial stream generation | required | `1` |
+| `data.streams[].baseline_sequence` | integer | sequence number already seen; the next record is one above | required | `0` |
+| `data.streams[].max_clock_skew` | integer | nanoseconds an event time may be ahead of its receive time, flagged | `0` | `1000000` |
+| `data.streams[].bounds` | object | inclusive limits of an acceptable record | required | see below |
+| `data.streams[].bounds.min_price` | string | lowest price, exact decimal | required | `1` |
+| `data.streams[].bounds.max_price` | string | highest price, exact decimal | required | `1000` |
+| `data.streams[].bounds.max_quantity` | string | largest quantity or bar volume, exact decimal | required | `10000` |
+| `data.references` | array | the reference price of each instrument, at most one each; may be empty | required | see below |
+| `data.references[].instrument` | string | instrument id | required | `ACME` |
+| `data.references[].source` | integer | source of the supplying stream; there is no fallback | required | `1` |
+| `data.references[].field` | one of `midpoint`, `trade_price`, `bar_close` | price taken: two-sided quote midpoint, trade price or bar close | required | `midpoint` |
+| `data.references[].bar_interval` | integer | bar interval; required for `bar_close`, refused otherwise | none | `1` |
+
+An example of the whole section:
+
+```json
+{
+  "capacity": {"instruments": 10, "revisions": 2, "streams": 20},
+  "streams": [
+    {"source": 1, "instrument": "ACME", "revision": 1, "kind": "quote",
+     "continuity": "native", "generation": 1, "baseline_sequence": 0,
+     "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}}
+  ],
+  "references": [{"instrument": "ACME", "source": 1, "field": "midpoint"}]
+}
+```
+
 ## Deployment
 
 These are libraries: there is nothing to deploy. A program depends on them at a pinned release,
@@ -307,16 +369,6 @@ repository is built and tested with. `session-uds` needs a Unix platform and Tok
 Until 1.0 there is no stable API: a minor version may change any public item, and the
 changelog says how. The public API is what the generated documentation shows. `rust_decimal`'s
 `Decimal` appears in public signatures, so its major version is part of this crate's.
-
-## Configuration reference
-
-Engine settings are part of the node's immutable manifest. Startup rejects what cannot work.
-
-| Key | Type | Meaning | Default | Example |
-|---|---|---|---|---|
-| `risk.capacity.reservations` | positive integer | The most working-order reservations held at once; a full table refuses a new order | Required | `1024` |
-| `risk.capacity.positions` | positive integer | The most `(strategy, instrument)` pairs with booked totals | Required | `256` |
-| `risk.capacity.windows` | list of `{scope, retention, entries}` | One usage window per scope (`node`, an account, a strategy or an instrument): `retention` is a positive duration in nanoseconds and the longest window that can be asked about, `entries` the most unexpired admissions. A full window refuses; nothing is evicted | Required, may be empty | `[{scope: node, retention: 60000000000, entries: 10000}]` |
 
 ## Roadmap
 

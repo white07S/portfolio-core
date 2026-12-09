@@ -3,6 +3,7 @@
 use std::fmt::Debug;
 
 use clock::Timestamp;
+use data_engine::{Admitted, Observation, Rejection};
 use ids::{ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
 use journal::{RecordSeq, SourceKey, TurnId};
 use market_data::{Bar, Quote, SourceTag, Trade};
@@ -64,6 +65,8 @@ pub struct PrincipalTag(pub u16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarketData {
+    /// A record for the data engine: a value with its revision and stream metadata.
+    Observation(Observation),
     Bar(Bar),
     Quote(Quote),
     Trade(Trade),
@@ -268,6 +271,10 @@ pub struct HoldChange {
 pub enum DataFact {
     Accepted(MarketData),
     Rejected(TurnError),
+    /// A record the data engine accepted, with its quality.
+    Admitted(Admitted),
+    /// A record or revision selection the data engine refused.
+    Refused(Rejection),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

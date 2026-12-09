@@ -58,10 +58,16 @@ jobs:
           valgrind --version
           cargo install cargo-deny --version 0.20.2 --locked
           cargo install gungraun-runner --version 0.20.1 --locked
+      - name: Script requirements
+        run: |
+          python3 -m venv "$RUNNER_TEMP/scripts"
+          "$RUNNER_TEMP/scripts/bin/pip" install --require-hashes -r ../scripts/requirements.txt
       - name: Dependency policy and coverage tests
         run: |
-          python3 -m unittest discover -s ../scripts -p 'test_*.py'
+          "$RUNNER_TEMP/scripts/bin/python" -m unittest discover -s ../scripts -p 'test_*.py'
           python3 ../scripts/check_decision_dependencies.py
+      - name: Configuration reference against the schema
+        run: '"$RUNNER_TEMP/scripts/bin/python" ../scripts/check_config_reference.py'
       - name: Instruction-count gate against committed limits
         run: cargo bench -p decision-checks --bench instructions --locked
       - name: Record wall-clock timings (no threshold)
