@@ -6,6 +6,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- CI and `just database-tests` also run the ignored database tests of `projections-postgres`,
+  against the same PostgreSQL as the journal and outbox tests. No migration needed.
 - `projections-postgres`: new crate. Read-side tables of positions, orders, executions and holds
   (`MIGRATION`, schema version 1) and a `Projector` that tails a stream's committed turns, applies
   each batch in one transaction with its cursor, reports its lag, and rebuilds from the journal at
