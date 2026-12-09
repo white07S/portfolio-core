@@ -85,7 +85,11 @@ fn a_missing_file_kind_means_no_events() {
 #[test]
 fn refuses_with_the_row() {
     let good = "1,AAA,1000,1,99.50,10,100.00,5\n";
-    let cases: [(&str, &str); 8] = [
+    let cases: [(&str, &str); 9] = [
+        (
+            "1,AAA,1000,2,1.00000000000000000000000000001,10,100.00,5\n",
+            "bid_price",
+        ),
         ("1,AAA,1000,2,abc,10,100.00,5\n", "bid_price"),
         ("1,AAA,1000,2,99.5,10,100.00\n", "wrong number"),
         ("9,AAA,1000,2,99.5,10,100.00,5\n", "source 9"),

@@ -73,8 +73,10 @@ pub fn read_recording(dir: &Path) -> Result<Recording, Refusal> {
     let mut events = Vec::new();
     for kind in &KINDS {
         let path = dir.join(kind.file);
-        if !path.exists() {
-            continue;
+        match path.try_exists() {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => return Err(refuse(&path, None, RefusalReason::Unreadable(e.to_string()))),
         }
         events.extend(read_events(&path, kind, &header)?);
     }
@@ -213,7 +215,9 @@ impl Row<'_> {
     }
 
     fn decimal(&self, column: &'static str) -> Result<Decimal, RefusalReason> {
-        self.parse(column, "a decimal number")
+        // Exact: a value beyond the decimal's precision is refused, never rounded.
+        let value = self.required(column)?;
+        Decimal::from_str_exact(value).map_err(|_| bad(column, value, "a decimal number held exactly"))
     }
 
     fn price(&self, column: &'static str) -> Result<Price, RefusalReason> {
