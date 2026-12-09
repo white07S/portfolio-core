@@ -2007,6 +2007,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim-venue"
+version = "0.1.0"
+dependencies = [
+ "clock",
+ "contracts",
+ "ids",
+ "instruments",
+ "market-data",
+ "money",
+ "orders",
+ "rust_decimal",
+ "thiserror",
+]
+
+[[package]]
 name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

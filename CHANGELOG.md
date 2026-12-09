@@ -6,6 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `sim-venue`: new crate, the matching core of the simulated venue. `SimVenue` takes commands and
+  recorded quotes and bars with the simulated time and returns timed order and execution
+  reports: quote fills at the touch, bar fills at the open or the limit capped by a
+  `participation` share of volume, partial fills, closing-auction orders filled at the
+  closing bar's close, and cancels at the order's deadline. Settings are given, never
+  defaulted (see the crate README). `instruments`: `InstrumentSpec::lot` returns the lot.
+  The orders-port adapter, fees and scripted faults are not part of it yet. **Migration:** none.
 - `venue-contract`: new crate, the contract suite for venue adapters. Implement `VenueHarness`
   for your venue, declare its `Behaviour` (so far: how a repeated send of one command id is
   answered), and call `run_all` from a test. The first checks cover acknowledgement and duplicate
