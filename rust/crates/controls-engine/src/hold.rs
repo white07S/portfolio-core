@@ -48,6 +48,8 @@ pub enum Reason {
     Shutdown,
     Fault(u16),
     Finding(u16),
+    /// A mandatory control timer fired later than allowed.
+    TimerLate,
 }
 
 /// How a hold ends: its condition clears, or an authorised operator releases it. Ordered from

@@ -141,6 +141,15 @@ discards the turn.
   `Fact::Command`. A command for which `Chain::is_cancel` is true is not judged.
 - Outputs are facts, notices and hold requests in delivery order, then the released commands.
 
+## Controls
+
+`controls_engine::ControlsState` can be controls' partition: it holds the fault hold, and a
+`ControlsEmitter` is the output of its detectors, which publishes each finding as `Fact::Finding`
+and each hold change as `Fact::Hold`. Call `ControlsState::arm_detectors` and `observe` from
+`controls`, and `fire_detector` when `controls_timer_owner` names the timer's detector. A finding
+made on a delivery after a command was staged has the command judged again. Subscribe controls
+only to what your detectors read.
+
 ## Timers and calendars
 
 `Node::select(now, external_queued)` says what the next turn consumes: `Selection::Timer` (admit

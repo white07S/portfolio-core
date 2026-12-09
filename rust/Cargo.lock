@@ -325,11 +325,14 @@ dependencies = [
  "cache",
  "clock",
  "contracts",
+ "data-engine",
  "ids",
  "instruments",
+ "market-data",
  "money",
  "orders",
  "portfolio",
+ "portfolio-engine",
  "risk-engine",
  "rust_decimal",
  "schemars",
@@ -337,6 +340,7 @@ dependencies = [
  "serde_json",
  "strategy-engine",
  "thiserror",
+ "timers",
 ]
 
 [[package]]
@@ -1424,6 +1428,7 @@ dependencies = [
  "cache",
  "clock",
  "contracts",
+ "controls-engine",
  "data-engine",
  "ids",
  "instruments",
@@ -1433,6 +1438,7 @@ dependencies = [
  "orders",
  "portfolio",
  "portfolio-engine",
+ "risk-engine",
  "rust_decimal",
  "serde",
  "serde_json",

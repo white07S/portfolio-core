@@ -1,0 +1,389 @@
+//! The controls partition composed into a node: its detectors run on facts and timers, and what
+//! they find stops commands that were already staged.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "tests fail by panicking and use small invented numbers"
+)]
+
+#[path = "../../controls-engine/tests/common/mod.rs"]
+mod common;
+#[allow(dead_code, reason = "shared with the data tests; this file uses some of it")]
+#[path = "../../data-engine/tests/common/mod.rs"]
+mod data;
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cache::{Read, State, Write};
+use clock::Timestamp;
+use controls_engine::{
+    Config, Context, Control, ControlId, ControlType, ControlsState, Detector, DetectorFault, Fact as Seen,
+    FactKind, Finding, Findings, Outcome, Register, Registration, ReleaseRule, Restriction, Severity,
+    Trigger,
+};
+use data_engine::{DataState, Defects, Freshness, QualityChange, StreamKey, StreamKind};
+use journal::{RecordSeq, TurnId};
+use market_data::SourceTag;
+use node::{
+    Chain, Code, CommandResult, ControlsEmitter, ControlsViews, DataViews, Engine, Engines, Event,
+    ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, MarketData, Node, NodeConfig, Output,
+    Partitions, ReceivedInput, RiskEmitter, RiskViews, StateConfig, Subscriptions, Tag, TurnError, Verdict,
+    controls_timer_owner,
+};
+use risk_engine::RiskScope;
+
+struct Empty;
+impl State for Empty {
+    type Config = ();
+    type Error = Infallible;
+    fn try_new((): &()) -> Result<Self, Infallible> {
+        Ok(Self)
+    }
+    fn copy_from(&mut self, _: &Self) {}
+}
+
+struct Fakes;
+impl Chain for Fakes {
+    type Intent = ();
+    type Passed = ();
+    type Cleared = ();
+    type Command = ();
+    fn is_cancel((): &()) -> bool {
+        false
+    }
+    fn command_id((): &()) -> ids::CommandId {
+        ids::CommandId::new("command-1").unwrap()
+    }
+}
+impl Partitions for Fakes {
+    type Data = DataState;
+    type Strategy = Empty;
+    type Risk = Empty;
+    type Controls = ControlsState;
+    type Execution = Empty;
+    type Portfolio = Empty;
+}
+
+/// Finds a stale stream on any quality fact, and fails on its timer.
+struct Probe;
+impl Detector for Probe {
+    fn name(&self) -> &str {
+        "probe"
+    }
+    fn version(&self) -> u32 {
+        3
+    }
+    fn evaluate(
+        &self,
+        _: &Context<'_>,
+        fact: Seen<'_>,
+        _: &mut [u8],
+        out: &mut Findings<'_>,
+    ) -> Result<(), DetectorFault> {
+        match fact {
+            Seen::Quality(change) => out.push(Outcome::Found(Finding {
+                scope: RiskScope::Instrument(change.stream.instrument),
+                severity: Severity::Warning,
+                reason: 4,
+                restriction: Restriction::Halt,
+                observed: [None, None],
+                limit: None,
+            })),
+            Seen::Data(_) | Seen::Accounting(_) | Seen::Order(_) | Seen::Control(_) | Seen::Timer { .. } => {
+                Err(DetectorFault)
+            }
+        }
+    }
+}
+
+fn quality() -> QualityChange {
+    QualityChange {
+        stream: StreamKey {
+            source: SourceTag::new(1),
+            instrument: data::acme(),
+            kind: StreamKind::Quote,
+        },
+        freshness: Freshness::Stale,
+        defects: Defects::NONE,
+        missing: None,
+    }
+}
+
+/// Execution stages a command for each market input; controls hears of the same input afterwards
+/// and judges the command at the final barrier.
+struct Wiring;
+
+fn fault<E>(_: E) -> TurnError {
+    TurnError {
+        code: Code::InvariantViolation,
+        scope: node::Scope::Node,
+        correlation: node::Correlation::default(),
+    }
+}
+
+impl Engines<Fakes> for Wiring {
+    fn execution(
+        &mut self,
+        _: &ReceivedInput,
+        _: Event<'_>,
+        _: Write<'_, Empty>,
+        _: ExecutionViews<'_, Fakes>,
+        mut out: ExecutionEmitter<'_, Fakes>,
+    ) -> Result<(), TurnError> {
+        out.command(()).map_err(fault)
+    }
+
+    fn controls(
+        &mut self,
+        received: &ReceivedInput,
+        _: Event<'_>,
+        mut state: Write<'_, ControlsState>,
+        views: ControlsViews<'_, Fakes>,
+        mut out: ControlsEmitter<'_, Fakes>,
+    ) -> Result<(), TurnError> {
+        let (state, data) = (state.get_mut(), views.data.get());
+        match &received.input {
+            Input::Timer(fired) => {
+                let owner = controls_timer_owner(fired.timer_id).ok_or_else(|| fault(()))?;
+                state
+                    .fire_detector(owner, fired.scheduled_at, data, received.now, &mut out)
+                    .map_err(fault)
+            }
+            Input::Market(MarketData::InstrumentRevision { .. }) => state
+                .observe(Seen::Quality(&quality()), data, received.now, &mut out)
+                .map_err(fault),
+            Input::Market(_)
+            | Input::Venue(_)
+            | Input::Operator(_)
+            | Input::Approval(_)
+            | Input::Lifecycle(_) => state.arm_detectors(received.now, &mut out).map_err(fault),
+        }
+    }
+
+    fn data(
+        &mut self,
+        _: &ReceivedInput,
+        _: Event<'_>,
+        _: Write<'_, DataState>,
+        _: DataViews<'_, Fakes>,
+        _: node::DataEmitter<'_, Fakes>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn check(
+        &mut self,
+        _: &ReceivedInput,
+        (): (),
+        _: Write<'_, Empty>,
+        _: RiskViews<'_, Fakes>,
+        _: RiskEmitter<'_, Fakes>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn clear(
+        &mut self,
+        _: &ReceivedInput,
+        (): (),
+        _: Write<'_, ControlsState>,
+        _: ControlsViews<'_, Fakes>,
+        _: ControlsEmitter<'_, Fakes>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn place(
+        &mut self,
+        _: &ReceivedInput,
+        (): (),
+        _: Write<'_, Empty>,
+        _: ExecutionViews<'_, Fakes>,
+        _: ExecutionEmitter<'_, Fakes>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn apply_hold(
+        &mut self,
+        _: &ReceivedInput,
+        _: HoldRequest,
+        _: Write<'_, ControlsState>,
+        _: ControlsViews<'_, Fakes>,
+        _: ControlsEmitter<'_, Fakes>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn preventative(
+        &mut self,
+        _: &ReceivedInput,
+        _: Write<'_, ControlsState>,
+        _: ControlsViews<'_, Fakes>,
+        _: ControlsEmitter<'_, Fakes>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn permit(
+        &mut self,
+        _: &ReceivedInput,
+        (): &(),
+        state: Read<'_, ControlsState>,
+        _: ControlsViews<'_, Fakes>,
+        _: ControlsEmitter<'_, Fakes>,
+    ) -> Result<Verdict, TurnError> {
+        // The startup hold stands in this test, so only the detector's own scope is asked.
+        let scope = RiskScope::Instrument(data::acme());
+        let found = state.get().holds().any(|hold| hold.key.scope() == scope);
+        Ok(if found {
+            Verdict::Refuse {
+                code: Code::TradingHalted,
+            }
+        } else {
+            Verdict::Permit
+        })
+    }
+}
+
+fn node() -> Node<Fakes> {
+    let mut register = common::controls();
+    register.push(Control {
+        kind: ControlType::Detective,
+        trigger: Trigger::Timer(Duration::from_nanos(10)),
+        ..common::control(20)
+    });
+    let controls = Config::new(
+        Arc::new(Register::new(register).unwrap()),
+        Arc::new(common::principals()),
+        NonZeroUsize::new(4).unwrap(),
+        &common::policies(&[1]),
+    )
+    .unwrap()
+    .with_detectors(
+        vec![Registration {
+            control: ControlId(20),
+            implementation: "probe".to_owned(),
+            scopes: vec![RiskScope::Node],
+            subscriptions: vec![FactKind::Quality],
+            parameters: BTreeMap::new(),
+            state_schema_version: 1,
+            restriction: Restriction::Halt,
+            release: ReleaseRule::Operator,
+            state_bytes: 0,
+            max_findings: 1,
+        }],
+        &[Arc::new(Probe)],
+        Duration::from_nanos(5),
+    )
+    .unwrap();
+    let mut subscriptions = Subscriptions::new();
+    for tag in [Tag::MarketInput, Tag::TimerInput, Tag::VenueInput] {
+        subscriptions.subscribe(tag, Engine::Controls).unwrap();
+    }
+    subscriptions
+        .subscribe(Tag::MarketInput, Engine::Execution)
+        .unwrap();
+    Node::try_new(NodeConfig {
+        messages: 16,
+        outputs: 16,
+        timer_burst_limit: None,
+        timer_late_after: Duration::from_secs(1),
+        subscriptions,
+        state: StateConfig {
+            timers: 2,
+            calendars: [].into(),
+            data: data::config(),
+            strategy: (),
+            risk: (),
+            controls,
+            execution: (),
+            portfolio: (),
+        },
+    })
+    .unwrap()
+}
+
+fn received(seq: u64, now: i64, input: Input) -> ReceivedInput {
+    ReceivedInput {
+        turn: TurnId::new(RecordSeq::new(seq).unwrap()).unwrap(),
+        now: Timestamp::from_unix_nanos(now),
+        source: SourceTag::new(1),
+        source_key: None,
+        input,
+    }
+}
+
+fn selected(revision: u32) -> Input {
+    Input::Market(MarketData::InstrumentRevision {
+        instrument: data::acme(),
+        revision,
+    })
+}
+
+#[test]
+fn a_late_finding_stops_a_staged_command() {
+    let mut node = node();
+    let candidate = node.step(&received(1, 1, selected(1)), &mut Wiring);
+    assert_eq!(candidate.fault(), None);
+    let facts: Vec<Fact> = candidate
+        .outputs()
+        .iter()
+        .map(|envelope| match envelope.output() {
+            Output::Fact(fact) => *fact,
+            other @ (Output::Command(()) | Output::Notice(_) | Output::HoldRequest(_)) => {
+                panic!("only facts leave this turn, not {other:?}")
+            }
+        })
+        .collect();
+    assert!(matches!(facts[0], Fact::Finding(finding) if finding.control == 20 && finding.reason == 4));
+    assert!(matches!(facts[1], Fact::Hold(change) if change.placed
+        && change.hold.reason == node::Reason::Finding(4)));
+    assert!(matches!(
+        facts[2],
+        Fact::Command {
+            result: CommandResult::Refused(Code::TradingHalted),
+            ..
+        }
+    ));
+    assert_eq!(facts.len(), 3);
+    // The new fact and hold reason have a journal form that reads back.
+    for fact in &facts {
+        let text = serde_json::to_string(&node::OutputData::<()>::Fact(*fact)).unwrap();
+        let read: node::OutputData<()> = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, node::OutputData::Fact(*fact));
+    }
+    // The facts are fixed-size and allocate nothing, in a turn that finds and refuses.
+    let again = received(1, 1, selected(1));
+    let counted = allocation_counter::measure(|| drop(node.step(&again, &mut Wiring)));
+    assert_eq!(counted.count_total, 0);
+}
+
+#[test]
+fn a_detectors_timer_is_armed_and_its_failure_halts_the_node() {
+    let mut node = node();
+    let start = Input::Venue(node::VenueFact::SessionStatus {
+        venue: ids::VenueId::new("XTST").unwrap(),
+        connected: true,
+    });
+    let candidate = node.step(&received(1, 1, start), &mut Wiring);
+    assert_eq!(candidate.fault(), None);
+    let next = candidate.turn().seq().checked_add(10).unwrap().get();
+    candidate.commit();
+    let node::Selection::Timer(fired) = node.select(Timestamp::from_unix_nanos(11), false) else {
+        panic!("the detector's timer is due")
+    };
+    assert_eq!(controls_timer_owner(fired.timer_id), Some(ControlId(20)));
+    // The probe fails on its timer: the turn is not applied and the kernel halts.
+    let candidate = node.step(&received(next, 11, Input::Timer(fired)), &mut Wiring);
+    assert!(candidate.fault().is_some());
+    candidate.commit();
+    node.read(|state| {
+        let views = state.get().views();
+        let controls = views.controls.get();
+        assert!(node::ControlsState::fault_hold(controls).is_some());
+    });
+}

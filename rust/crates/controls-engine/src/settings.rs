@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,6 +8,8 @@ use ids::PrincipalTag;
 use risk_engine::{Policies, RiskScope, RuleId, scope_of};
 use serde::Deserialize;
 
+use crate::detector::{Detector, FactKind, InvalidDetector, Registration};
+use crate::hold::{ReleaseRule, Restriction};
 use crate::principals::{InvalidPrincipals, Principal, Principals, Role};
 use crate::register::{
     Control, ControlId, ControlType, Enforcer, EvidenceSchema, InvalidRegister, LastTest, Mandatory,
@@ -15,7 +18,7 @@ use crate::register::{
 use crate::state::{Config, InvalidConfig};
 
 /// The `controls` section of a node's manifest, as far as this engine reads it. Unknown keys are
-/// refused. Detectors, approvals and timers are settings of the slices that add them.
+/// refused. Approvals are settings of the slice that adds them.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -23,6 +26,65 @@ pub struct Settings {
     pub register: Vec<ControlSettings>,
     pub principals: Vec<PrincipalSettings>,
     pub capacity: CapacitySettings,
+    #[serde(default)]
+    pub detectors: Vec<DetectorSettings>,
+    /// Nanoseconds a detector's timer may fire late before the node is halted.
+    pub timer_lateness: u64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FactSetting {
+    Data,
+    Quality,
+    Accounting,
+    Order,
+    Control,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RestrictionSetting {
+    ReduceOnly,
+    Halt,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseSetting {
+    Condition,
+    Operator,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DetectorCapacitySettings {
+    /// Bytes of state kept for the detector.
+    pub state_bytes: usize,
+    /// The most outcomes of one evaluation; positive.
+    pub max_findings: usize,
+}
+
+/// A detector. `id` is that of its register entry.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DetectorSettings {
+    pub id: u32,
+    pub implementation: String,
+    pub scopes: Vec<ScopeSettings>,
+    #[serde(default)]
+    pub subscriptions: Vec<FactSetting>,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, String>,
+    pub state_schema_version: u32,
+    pub restriction: RestrictionSetting,
+    pub release: ReleaseSetting,
+    pub capacity: DetectorCapacitySettings,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -165,6 +227,10 @@ pub enum InvalidSettings {
     Period { control: u32 },
     #[error("controls.principals[tag {tag}]: a scope is not valid for its kind")]
     BadScope { tag: u16 },
+    #[error("controls.detectors[id {id}]: a scope is not valid for its kind")]
+    BadDetectorScope { id: u32 },
+    #[error(transparent)]
+    Detector(#[from] InvalidDetector),
 }
 
 fn scope(setting: &ScopeSettings) -> Option<RiskScope> {
@@ -258,14 +324,56 @@ impl PrincipalSettings {
     }
 }
 
+impl DetectorSettings {
+    fn registration(&self) -> Result<Registration, InvalidSettings> {
+        Ok(Registration {
+            control: ControlId(self.id),
+            implementation: self.implementation.clone(),
+            scopes: self
+                .scopes
+                .iter()
+                .map(|setting| scope(setting).ok_or(InvalidSettings::BadDetectorScope { id: self.id }))
+                .collect::<Result<_, _>>()?,
+            subscriptions: self
+                .subscriptions
+                .iter()
+                .map(|kind| match kind {
+                    FactSetting::Data => FactKind::Data,
+                    FactSetting::Quality => FactKind::Quality,
+                    FactSetting::Accounting => FactKind::Accounting,
+                    FactSetting::Order => FactKind::Order,
+                    FactSetting::Control => FactKind::Control,
+                })
+                .collect(),
+            parameters: self.parameters.clone(),
+            state_schema_version: self.state_schema_version,
+            restriction: match self.restriction {
+                RestrictionSetting::ReduceOnly => Restriction::ReduceOnly,
+                RestrictionSetting::Halt => Restriction::Halt,
+            },
+            release: match self.release {
+                ReleaseSetting::Condition => ReleaseRule::Condition,
+                ReleaseSetting::Operator => ReleaseRule::Operator,
+            },
+            state_bytes: self.capacity.state_bytes,
+            max_findings: self.capacity.max_findings,
+        })
+    }
+}
+
 impl Settings {
     /// The partition's configuration, with the register and principals validated. `policies` are
     /// the ones the node's risk engine is built from; the register must cover each of their rules.
+    /// `implementations` are the application's detectors.
     ///
     /// # Errors
     /// Any problem in the register or the principals, a risk rule with no register entry, a
-    /// malformed scope or period, or a hold capacity of zero.
-    pub fn config(&self, policies: &Policies) -> Result<Config, InvalidSettings> {
+    /// malformed scope or period, a hold capacity of zero or a detector that cannot be activated.
+    pub fn config(
+        &self,
+        policies: &Policies,
+        implementations: &[Arc<dyn Detector>],
+    ) -> Result<Config, InvalidSettings> {
         let holds = NonZeroUsize::new(self.capacity.holds).ok_or(InvalidSettings::ZeroHolds)?;
         let controls = self
             .register
@@ -277,11 +385,21 @@ impl Settings {
             .iter()
             .map(PrincipalSettings::principal)
             .collect::<Result<Vec<_>, _>>()?;
+        let detectors = self
+            .detectors
+            .iter()
+            .map(DetectorSettings::registration)
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Config::new(
             Arc::new(Register::new(controls)?),
             Arc::new(Principals::new(principals)?),
             holds,
             policies,
+        )?
+        .with_detectors(
+            detectors,
+            implementations,
+            Duration::from_nanos(self.timer_lateness),
         )?)
     }
 }
@@ -311,7 +429,7 @@ mod tests {
         let mut controls: Vec<String> = mandatory.iter().zip(1..).map(|(m, id)| control(id, m)).collect();
         controls.push(extra_control.to_owned());
         format!(
-            r#"{{"capacity": {{"holds": {holds}}}, "register": [{}], "principals": [{principal}]}}"#,
+            r#"{{"timer_lateness": 5, "capacity": {{"holds": {holds}}}, "register": [{}], "principals": [{principal}]}}"#,
             controls.join(",")
         )
     }
@@ -350,7 +468,7 @@ mod tests {
     fn config(text: &str) -> Result<Config, InvalidSettings> {
         serde_json::from_str::<Settings>(text)
             .expect("settings")
-            .config(&policies(&[1]))
+            .config(&policies(&[1]), &[])
     }
 
     // The committed schema is what the README's configuration reference is checked against.
@@ -414,7 +532,7 @@ mod tests {
         // A risk rule the register does not cover.
         let settings = serde_json::from_str::<Settings>(&json(RISK_RULE, OPERATOR, 8)).unwrap();
         assert_eq!(
-            settings.config(&policies(&[1, 2])).unwrap_err(),
+            settings.config(&policies(&[1, 2]), &[]).unwrap_err(),
             InvalidSettings::Config(InvalidConfig::UncoveredRule { rule: RuleId(2) })
         );
         // Nobody could recover the node.
@@ -427,7 +545,7 @@ mod tests {
 
     #[test]
     fn unknown_keys_and_unsupported_enforcers_are_refused() {
-        let extra = json(RISK_RULE, OPERATOR, 8).replace("\"capacity\"", "\"detectors\": [], \"capacity\"");
+        let extra = json(RISK_RULE, OPERATOR, 8).replace("\"capacity\"", "\"approvals\": [], \"capacity\"");
         assert!(serde_json::from_str::<Settings>(&extra).is_err());
         let enforcer = RISK_RULE.replace("\"enforcer\": \"risk\"", "\"enforcer\": \"strategy\"");
         assert!(serde_json::from_str::<Settings>(&json(&enforcer, OPERATOR, 8)).is_err());

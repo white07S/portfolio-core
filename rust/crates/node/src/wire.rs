@@ -24,9 +24,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use timers::{Generation, TimerFired, TimerId};
 
 use crate::{
-    Approval, Code, CommandResult, Correlation, DataFact, Engine, Fact, HoldChange, HoldRequest, Input,
-    LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange, PrincipalTag, Reason,
-    ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity, StrategyTag, TradingState,
+    Approval, Code, CommandResult, Correlation, DataFact, Engine, Fact, Finding, HoldChange, HoldRequest,
+    Input, LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange, PrincipalTag,
+    Reason, ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity, StrategyTag, TradingState,
     TurnError, VenueFact,
 };
 
@@ -831,6 +831,7 @@ enum ReasonDef {
     Startup,
     Operator,
     Shutdown,
+    Finding(u16),
 }
 
 /// The version-1 form of a [`HoldRequest`].
@@ -947,6 +948,70 @@ enum ReconciliationResultDef {
     Incomplete,
 }
 
+/// A decimal as text, inside an option or an array.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct Exact(#[serde(with = "decimal")] Decimal);
+
+mod optional_decimal {
+    use rust_decimal::Decimal;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Exact;
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<Decimal>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.map(Exact).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Decimal>, D::Error> {
+        Ok(Option::<Exact>::deserialize(deserializer)?.map(|value| value.0))
+    }
+}
+
+mod observed {
+    use rust_decimal::Decimal;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Exact;
+
+    pub(super) fn serialize<S: Serializer>(
+        values: &[Option<Decimal>; 2],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        values.map(|value| value.map(Exact)).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[Option<Decimal>; 2], D::Error> {
+        Ok(<[Option<Exact>; 2]>::deserialize(deserializer)?.map(|value| value.map(|value| value.0)))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Finding", deny_unknown_fields)]
+struct FindingDef {
+    id: u64,
+    control: u32,
+    version: u32,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    #[serde(with = "SeverityDef")]
+    severity: Severity,
+    reason: u16,
+    #[serde(with = "RestrictionDef")]
+    restriction: Restriction,
+    #[serde(with = "observed")]
+    observed: [Option<Decimal>; 2],
+    #[serde(with = "optional_decimal")]
+    limit: Option<Decimal>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Fact", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum FactDef {
@@ -967,4 +1032,5 @@ pub(crate) enum FactDef {
         #[serde(with = "ReconciliationResultDef")]
         result: ReconciliationResult,
     },
+    Finding(#[serde(with = "FindingDef")] Finding),
 }

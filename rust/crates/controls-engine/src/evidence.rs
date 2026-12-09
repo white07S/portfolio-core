@@ -11,6 +11,7 @@ pub enum EvidenceKind {
     Pass,
     Refusal,
     Release,
+    Finding,
 }
 
 /// The decision, as a stable code. Text is rendered after commit.
@@ -32,11 +33,21 @@ pub enum DecisionCode {
     ReleaseFaultInputsUnresolved,
     ReleaseFaultTimersSuspended,
     ReleaseConditionNotCleared,
+    CalendarUnavailable,
+    PhaseUnavailable,
+    SessionUnavailable,
+    AuctionCutoff,
+    DataUnusable,
+    CommandExpired,
+    Unreconciled,
+    StaleProof,
+    FindingRaised,
+    ConditionCleared,
 }
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 26] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
@@ -53,6 +64,16 @@ impl DecisionCode {
         Self::ReleaseFaultInputsUnresolved,
         Self::ReleaseFaultTimersSuspended,
         Self::ReleaseConditionNotCleared,
+        Self::CalendarUnavailable,
+        Self::PhaseUnavailable,
+        Self::SessionUnavailable,
+        Self::AuctionCutoff,
+        Self::DataUnusable,
+        Self::CommandExpired,
+        Self::Unreconciled,
+        Self::StaleProof,
+        Self::FindingRaised,
+        Self::ConditionCleared,
     ];
 
     /// The name under which the code is persisted. A new meaning gets a new code.
@@ -75,6 +96,16 @@ impl DecisionCode {
             Self::ReleaseFaultInputsUnresolved => "release_fault_inputs_unresolved",
             Self::ReleaseFaultTimersSuspended => "release_fault_timers_suspended",
             Self::ReleaseConditionNotCleared => "release_condition_not_cleared",
+            Self::CalendarUnavailable => "calendar_unavailable",
+            Self::PhaseUnavailable => "phase_unavailable",
+            Self::SessionUnavailable => "session_unavailable",
+            Self::AuctionCutoff => "auction_cutoff",
+            Self::DataUnusable => "data_unusable",
+            Self::CommandExpired => "command_expired",
+            Self::Unreconciled => "unreconciled",
+            Self::StaleProof => "stale_proof",
+            Self::FindingRaised => "finding_raised",
+            Self::ConditionCleared => "condition_cleared",
         }
     }
 }

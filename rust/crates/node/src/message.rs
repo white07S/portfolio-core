@@ -11,6 +11,7 @@ use money::Size;
 use orders::{CommandOutcome, Execution, OrderEvent, Status};
 use portfolio::{Balance, ReportedPosition};
 use portfolio_engine::PortfolioChange;
+use rust_decimal::Decimal;
 use timers::{TimerFired, TimerId};
 
 use crate::{Code, Correlation, Scope, TurnError};
@@ -227,6 +228,8 @@ pub enum Reason {
     Startup,
     Operator,
     Shutdown,
+    /// A detector's finding, by its own reason number.
+    Finding(u16),
 }
 
 /// A request that controls turns, or does not turn, into a hold.
@@ -303,6 +306,24 @@ pub enum ReconciliationResult {
     Incomplete,
 }
 
+/// One occurrence of a detector's finding, as controls recorded it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Finding {
+    /// The finding's number, unique per node.
+    pub id: u64,
+    /// The detector's control id and implementation version.
+    pub control: u32,
+    pub version: u32,
+    pub scope: Scope,
+    pub severity: Severity,
+    pub reason: u16,
+    /// The restriction asked for.
+    pub restriction: Restriction,
+    /// The values observed, `None` where one was missing, and the limit they were judged against.
+    pub observed: [Option<Decimal>; 2],
+    pub limit: Option<Decimal>,
+}
+
 /// A fact to publish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
@@ -322,6 +343,7 @@ pub enum Fact {
         request_id: CommandId,
         result: ReconciliationResult,
     },
+    Finding(Finding),
 }
 
 /// Everything a turn can produce. `C` is the execution engine's [`Chain::Command`].

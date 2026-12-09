@@ -6,6 +6,22 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `controls-engine`: detectors and the mandatory checks. A `Detector` reads typed facts and its
+  own timer and returns bounded findings; controls validates them, records each and owns the
+  hold. `ControlsState::permission`, `clear` and `recheck` check reconciliation, holds, calendar
+  coverage, session phase and cut-off and reference data at both barriers; `clear` consumes a
+  `PassedOrder` and alone makes a `ClearedOrder`. Approval policies are not applied yet. New
+  settings `controls.detectors` and `controls.timer_lateness`. **Migration:**
+  `controls.timer_lateness` is required; `Settings::config` also takes your detector
+  implementations; `ControlsSnapshot` gains `detectors` and `next_finding`; `Reason` gains
+  `TimerLate`, `EvidenceKind` gains `Finding` and `DecisionCode` gains ten codes.
+- `node`: the controls mapping. `controls_engine::ControlsState` is a `node::ControlsState`,
+  the controls emitter is the detectors' output, and `controls_timer_owner` names the detector of
+  a timer. New `Fact::Finding`, `Reason::Finding` and `Tag::FindingFact`. The controls partition
+  is not `node::Persist` yet. `projections-postgres` stores the new
+  reason as `finding:<number>`. **Migration:** exhaustive matches on `Fact`, `Reason` and `Tag`
+  need an arm; a journal holding a finding is not readable by an earlier version.
+
 - `portfolio-engine`: new crate, the portfolio partition. `PortfolioState` holds one bounded
   `portfolio::Book` per configured venue and account with a revision for each, and is the
   `orders::FillBook` of the node. New `portfolio.books`, `portfolio.accounting_capacity` and

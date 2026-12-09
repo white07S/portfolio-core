@@ -358,6 +358,18 @@ fn phase() -> PhaseId {
 impl Risk {
     /// Risk's proof for a limit order on ACME. A sale of 10 reduces; a purchase does not.
     pub fn passed(&mut self, id: &str, side: OrderSide) -> PassedOrder {
+        self.passed_with(id, side, phase(), at(1000), at(5))
+    }
+
+    /// [`Self::passed`] in `phase`, with `deadline`, decided at `now`.
+    pub fn passed_with(
+        &mut self,
+        id: &str,
+        side: OrderSide,
+        phase: PhaseId,
+        deadline: Timestamp,
+        now: Timestamp,
+    ) -> PassedOrder {
         let proposal = Proposal {
             client_order_id: ClientOrderId::new(id).unwrap(),
             account: account(),
@@ -365,13 +377,13 @@ impl Risk {
             side,
             quantity: qty("10"),
             limit: price("100"),
-            phase: phase(),
-            deadline: at(1000),
+            phase,
+            deadline,
         };
         let spec =
             InstrumentSpec::new(dec("0.01"), dec("1"), Decimal::ZERO, usd(), PriceSign::Positive).unwrap();
         let view = View {
-            now: at(5),
+            now,
             spec,
             spec_revision: 1,
             marks: &self.marks,

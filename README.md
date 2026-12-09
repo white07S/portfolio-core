@@ -36,7 +36,8 @@ The node is being built. What you can use today are its first building blocks:
   timers and a coded emitter that refuses what a strategy may not ask for
   ([API and rules](rust/crates/strategy-engine/README.md));
 - `controls-engine`: the control register (validated at start, with test evidence), scoped holds
-  with their release rules and prerequisites, and the evidence of each decision;
+  with their release rules and prerequisites, read-only finding-only detectors, the mandatory
+  checks at both barriers and the evidence of each decision;
 - `portfolio-engine`: one bounded book per venue account in the node's state, booked through the
   one fill path, with the accounting fact of each booked fill
   ([API and rules](rust/crates/portfolio-engine/README.md));
@@ -348,11 +349,12 @@ with serde, unknown keys are refused); `OrdersClient::connect` takes its `orders
 and refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
 compares this table with the settings' schema in CI.
 
-**controls-engine** takes the `controls` settings below (register, principals and hold capacity),
+**controls-engine** takes the `controls` settings below (register, principals, hold capacity and
+detectors),
 read with serde (unknown keys are refused); `Settings::config` validates the register and the
-principals and takes the risk rules the register must cover, and a register that lacks a mandatory control, or has a required control without a
+principals and takes the risk rules the register must cover and your detector implementations, and a register that lacks a mandatory control, or has a required control without a
 passing test of its configured version, is refused. A script compares this table with the settings'
-schema in CI. Detectors, approvals and timers are settings of the slices that add them.
+schema in CI. Approvals are settings of the slice that adds them.
 
 **projections-postgres** takes `enabled`, `batch` and `statement_timeout_ms` (the `projections-postgres.*` rows below) as `Settings`
 (read with serde, unknown keys are refused) ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
@@ -465,6 +467,24 @@ refused) ([rules](rust/crates/portfolio-engine/README.md)).
 | `risk.policies[].max_exposure.notional[].scale` | integer | decimal places the currency settles in | required | `2` |
 | `risk.policies[].max_exposure.notional[].amount` | string | decimal number, zero or above: gross value cap | required | `"50000"` |
 | `controls.capacity` | object | limits checked at startup | required | see below |
+| `controls.timer_lateness` | integer | nanoseconds a detector's timer may fire late; later than that halts the node until an operator releases it | required | `1000000000` |
+| `controls.detectors` | array | read-only detectors (none when absent), each with a detective register entry that `controls` enforces; the entry holds its version, test evidence and, for a `timer` trigger, its period | none | see below |
+| `controls.detectors[].id` | integer | the id of its register entry | required | `20` |
+| `controls.detectors[].implementation` | string | the name of the implementation your application registers, in the register entry's version | required | `my-detector` |
+| `controls.detectors[].scopes` | array | what it sees and may restrict; `node` covers everything; not empty | required | `[{"scope": "node"}]` |
+| `controls.detectors[].scopes[].scope` | one of `node`, `account`, `strategy`, `instrument` | as for a principal's scope | required | `node` |
+| `controls.detectors[].scopes[].venue` | string | venue id; for `account` | none | `V1` |
+| `controls.detectors[].scopes[].account` | string | account id; for `account` | none | `A1` |
+| `controls.detectors[].scopes[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
+| `controls.detectors[].scopes[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `controls.detectors[].subscriptions` | array | any of `data`, `quality`, `accounting`, `order`, `control`; needed unless the register entry runs on a timer | none | `["quality"]` |
+| `controls.detectors[].parameters` | object | immutable named strings the implementation reads | `{}` | `{"limit": "5"}` |
+| `controls.detectors[].state_schema_version` | integer | version of the layout of its state; a snapshot of another is refused | required | `1` |
+| `controls.detectors[].restriction` | one of `reduce_only`, `halt` | the strictest hold its findings may ask for | required | `halt` |
+| `controls.detectors[].release` | one of `condition`, `operator` | how its holds are released | required | `operator` |
+| `controls.detectors[].capacity` | object | preallocated storage | required | see below |
+| `controls.detectors[].capacity.state_bytes` | integer | bytes of state kept for it | required | `64` |
+| `controls.detectors[].capacity.max_findings` | integer | most outcomes of one evaluation; more fails the turn (positive) | required | `4` |
 | `controls.capacity.holds` | integer | most ordinary holds in force at once; a full table refuses a new hold and the turn faults. The startup hold and the kernel's fault hold have slots of their own (positive) | required | `64` |
 | `controls.register` | array | every control and risk rule, one entry each; it must hold each mandatory control once | required | see below |
 | `controls.register[].id` | integer | the control's number, unique | required | `1` |
@@ -595,12 +615,18 @@ An example of the whole `risk` section:
 }
 ```
 
-An example of the `controls` section (the register is shortened to two entries here; a real one
+An example of the `controls` section (the register is shortened here; a real one
 lists all six mandatory controls):
 
 ```json
 {
   "capacity": {"holds": 64},
+  "timer_lateness": 1000000000,
+  "detectors": [
+    {"id": 20, "implementation": "my-detector", "scopes": [{"scope": "node"}],
+     "subscriptions": ["quality"], "state_schema_version": 1, "restriction": "halt",
+     "release": "operator", "capacity": {"state_bytes": 64, "max_findings": 4}}
+  ],
   "register": [
     {"id": 1, "risk": 1, "kind": "preventative", "owner": 7, "enforcer": "controls",
      "mandatory": "holds", "trigger": "both_barriers", "evidence_schema": 1,
@@ -608,7 +634,10 @@ lists all six mandatory controls):
      "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}},
     {"id": 10, "risk": 2, "kind": "preventative", "owner": 7, "enforcer": "risk",
      "risk_rule": 1, "trigger": "per_order", "evidence_schema": 2, "evidence_version": 1,
-     "version": 1, "required": false}
+     "version": 1, "required": false},
+    {"id": 20, "risk": 3, "kind": "detective", "owner": 7, "enforcer": "controls",
+     "trigger": "on_fact", "evidence_schema": 3, "evidence_version": 1, "version": 1,
+     "required": false}
   ],
   "principals": [{"tag": 1, "roles": ["release_hold"], "scopes": [{"scope": "node"}]}]
 }
