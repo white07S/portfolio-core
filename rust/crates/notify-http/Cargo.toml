@@ -18,6 +18,10 @@ thiserror.workspace = true
 url = "2"
 
 [dev-dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+journal = { workspace = true, features = ["test-support"] }
 orders.workspace = true
 schemars = "1"
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time", "sync"] }

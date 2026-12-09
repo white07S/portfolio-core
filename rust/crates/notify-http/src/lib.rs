@@ -38,6 +38,8 @@ pub enum ConfigError {
     PlaintextNotLoopback,
     #[error("notify.timeout must be above zero")]
     ZeroTimeout,
+    #[error("notify.token_file is unreadable, empty or not a valid token")]
+    BadToken,
     #[error("the HTTP client could not be built")]
     Client,
 }
@@ -63,16 +65,19 @@ pub struct Notifier {
     client: reqwest::Client,
     url: reqwest::Url,
     min_severity: MinSeverity,
+    /// `Bearer <token>`, marked sensitive so that no `Debug` output shows it.
+    authorization: Option<reqwest::header::HeaderValue>,
 }
 
 impl Notifier {
-    /// Checks the settings: an http or https URL, https unless the host is loopback, and a
-    /// positive timeout.
+    /// Checks the settings: an http or https URL, https unless the host is loopback, a
+    /// positive timeout, and a readable token file if one is named.
     pub fn new(settings: &Settings) -> Result<Self, ConfigError> {
         let url = settings.checked_url()?;
         if settings.timeout == 0 {
             return Err(ConfigError::ZeroTimeout);
         }
+        let authorization = settings.token_file.as_deref().map(read_token).transpose()?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(settings.timeout))
             .redirect(reqwest::redirect::Policy::none())
@@ -82,6 +87,7 @@ impl Notifier {
             client,
             url,
             min_severity: settings.min_severity,
+            authorization,
         })
     }
 
@@ -95,21 +101,22 @@ impl Notifier {
         }
         let id = notice_id(at.stream, at.seq);
         let body = payload::document(&id, notice);
-        let response = self
+        let mut request = self
             .client
             .post(self.url.clone())
             .header("Content-Type", "application/json")
             .header("Idempotency-Key", id)
-            .body(body)
-            .send()
-            .await
-            .map_err(|error| {
-                if error.is_timeout() {
-                    PostError::Timeout
-                } else {
-                    PostError::Transport
-                }
-            })?;
+            .body(body);
+        if let Some(authorization) = &self.authorization {
+            request = request.header(reqwest::header::AUTHORIZATION, authorization.clone());
+        }
+        let response = request.send().await.map_err(|error| {
+            if error.is_timeout() {
+                PostError::Timeout
+            } else {
+                PostError::Transport
+            }
+        })?;
         let status = response.status();
         if status.is_success() {
             Ok(Posted::Delivered)
@@ -117,6 +124,18 @@ impl Notifier {
             Err(PostError::Status(status.as_u16()))
         }
     }
+}
+
+fn read_token(path: &str) -> Result<reqwest::header::HeaderValue, ConfigError> {
+    let token = std::fs::read_to_string(path).map_err(|_| ConfigError::BadToken)?;
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(ConfigError::BadToken);
+    }
+    let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| ConfigError::BadToken)?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 impl MinSeverity {

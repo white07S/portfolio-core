@@ -349,6 +349,7 @@ script compares this table with the settings' schema in CI.
 | `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
 | `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
 | `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
+| `notify.token_file` | string | path of a file holding the bearer token the receiver expects, read once at start | none | `/run/secrets/notify-token` |
 
 
 An example of the whole `data` section:

@@ -15,6 +15,13 @@
       "format": "uint64",
       "minimum": 0
     },
+    "token_file": {
+      "description": "A file holding the bearer token the receiver expects. It is read once, when the\nnotifier is built; surrounding whitespace is dropped.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "url": {
       "description": "Where notices are posted.",
       "type": "string"

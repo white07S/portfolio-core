@@ -13,10 +13,12 @@ a failing receiver delays only its own progress.
 - **Failure.** `Notifier::post` returns `PostError::Status`, `Timeout` or `Transport` and never
   retries; the caller keeps the obligation and posts again with the same id. A redirect is a
   failure, not followed. Errors carry no body, header or URL.
+- **Credential.** With `notify.token_file` the token in that file is sent as `Authorization:
+  Bearer <token>`, read once when the `Notifier` is built and never shown in errors or `Debug`.
 - **Minimum severity.** A notice below `notify.min_severity` is not sent and returns
   `Posted::BelowMinimum`.
 - **Transport.** `https`, or `http` only to a loopback address; anything else is refused when the
   `Notifier` is built.
 
 Settings are in the root README's configuration reference (`notify.url`, `notify.timeout`,
-`notify.min_severity`). The crate is an adapter: no node crate depends on it.
+`notify.min_severity`, `notify.token_file`). The crate is an adapter: no node crate depends on it.

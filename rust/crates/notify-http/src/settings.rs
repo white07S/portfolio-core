@@ -27,6 +27,9 @@ pub struct Settings {
     /// Notices below this severity are not posted.
     #[serde(default)]
     pub min_severity: MinSeverity,
+    /// A file holding the bearer token the receiver expects. It is read once, when the
+    /// notifier is built; surrounding whitespace is dropped.
+    pub token_file: Option<String>,
 }
 
 impl Settings {

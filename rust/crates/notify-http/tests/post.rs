@@ -5,16 +5,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use http_body_util::BodyExt;
 use ids::{ClientOrderId, InstrumentId};
-use journal::{RecordSeq, StreamId};
+use journal::test_support::{PUBLISH, STREAM, append, codec, manifest, owed, pending, seq, turn};
+use journal::{Capacity, Deliveries, MemoryStore, Progress, RecordSeq, StreamId};
 use node::{Code, Correlation, Engine, Notice, Scope, Severity};
 use notify_http::{ConfigError, MinSeverity, NoticeAt, Notifier, PostError, Posted, Settings, notice_id};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
-type Seen = Arc<Mutex<Vec<String>>>;
+/// One request as the receiver parsed it.
+struct Request {
+    headers: hyper::HeaderMap,
+    body: Vec<u8>,
+}
+
+type Seen = Arc<Mutex<Vec<Request>>>;
 
 /// A local receiver. Dropping it stops it.
 struct Receiver {
@@ -23,8 +30,7 @@ struct Receiver {
     _tasks: JoinSet<()>,
 }
 
-/// Answers every request with `status` after `delay`, one connection at a time, recording the
-/// raw requests.
+/// Answers every request with `status` after `delay`, recording what hyper parsed.
 async fn receiver(status: u16, delay: Duration) -> Receiver {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/notices", listener.local_addr().unwrap());
@@ -32,33 +38,32 @@ async fn receiver(status: u16, delay: Duration) -> Receiver {
     let log = Arc::clone(&seen);
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            let mut request = Vec::new();
-            let mut chunk = [0_u8; 4096];
-            loop {
-                let n = socket.read(&mut chunk).await.unwrap_or(0);
-                request.extend_from_slice(&chunk[..n]);
-                let text = String::from_utf8_lossy(&request).into_owned();
-                let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-                    let length = head
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length: ")
-                                .map(str::to_owned)
-                        })
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                        .unwrap_or(0);
-                    body.len() >= length
+        let mut connections = JoinSet::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            let log = Arc::clone(&log);
+            let service =
+                hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                    let log = Arc::clone(&log);
+                    async move {
+                        let (parts, incoming) = request.into_parts();
+                        let body = incoming.collect().await?.to_bytes().to_vec();
+                        log.lock().await.push(Request {
+                            headers: parts.headers,
+                            body,
+                        });
+                        tokio::time::sleep(delay).await;
+                        let reply = hyper::Response::builder()
+                            .status(status)
+                            .body(http_body_util::Empty::<hyper::body::Bytes>::new())
+                            .unwrap();
+                        Ok::<_, hyper::Error>(reply)
+                    }
                 });
-                if n == 0 || complete {
-                    log.lock().await.push(text);
-                    break;
-                }
-            }
-            tokio::time::sleep(delay).await;
-            let reply = format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-            let _ = socket.write_all(reply.as_bytes()).await;
+            connections.spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(socket), service)
+                    .await;
+            });
         }
     });
     Receiver {
@@ -100,8 +105,8 @@ fn notice(severity: Severity, scope: Scope) -> Notice {
     }
 }
 
-fn body(request: &str) -> serde_json::Value {
-    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+fn body(request: &Request) -> serde_json::Value {
+    serde_json::from_slice(&request.body).unwrap()
 }
 
 #[tokio::test]
@@ -124,11 +129,7 @@ async fn a_repeat_of_the_same_record_has_the_same_id_and_another_record_does_not
         ids[0],
         notice_id(StreamId::new([7; 16]), RecordSeq::new(5).unwrap())
     );
-    assert!(
-        seen[0]
-            .to_ascii_lowercase()
-            .contains(&format!("idempotency-key: {}", ids[0]))
-    );
+    assert_eq!(seen[0].headers["idempotency-key"], ids[0].as_str());
 }
 
 #[tokio::test]
@@ -148,7 +149,8 @@ async fn the_document_holds_exactly_the_listed_fields() {
         .unwrap();
 
     let seen = seen.lock().await;
-    assert!(!seen[0].contains("ACCT-SECRET-9") && !seen[0].contains("VENUE1"));
+    let text = String::from_utf8(seen[0].body.clone()).unwrap();
+    assert!(!text.contains("ACCT-SECRET-9") && !text.contains("VENUE1"));
     assert_eq!(
         body(&seen[0]),
         serde_json::json!({
@@ -229,4 +231,108 @@ fn unknown_settings_keys_are_refused_and_the_minimum_defaults_to_warning() {
     assert!(bad.is_err());
     let ok: Settings = serde_json::from_str(r#"{"url":"http://127.0.0.1/","timeout":1}"#).unwrap();
     assert_eq!(ok.min_severity, MinSeverity::Warning);
+}
+
+#[tokio::test]
+async fn a_token_file_is_sent_as_a_bearer_token_and_never_shown() {
+    let server = receiver(200, Duration::ZERO).await;
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("notify-http-token");
+    std::fs::write(&path, "s3cret-token\n").unwrap();
+    let mut with_token = settings(&server.url, 2000, MinSeverity::Info);
+    with_token.token_file = Some(path.to_str().unwrap().to_owned());
+    let notifier = Notifier::new(&with_token).unwrap();
+    assert!(!format!("{notifier:?}").contains("s3cret-token"));
+    notifier
+        .post(at(1), &notice(Severity::Critical, Scope::Node))
+        .await
+        .unwrap();
+    assert_eq!(
+        server.seen.lock().await[0].headers["authorization"],
+        "Bearer s3cret-token"
+    );
+
+    std::fs::write(&path, "  \n").unwrap();
+    assert_eq!(Notifier::new(&with_token).err(), Some(ConfigError::BadToken));
+    with_token.token_file = Some(dir.join("no-such-token").to_str().unwrap().to_owned());
+    assert_eq!(Notifier::new(&with_token).err(), Some(ConfigError::BadToken));
+
+    // Without a token file no credential is sent.
+    let plain = Notifier::new(&settings(&server.url, 2000, MinSeverity::Info)).unwrap();
+    plain
+        .post(at(2), &notice(Severity::Critical, Scope::Node))
+        .await
+        .unwrap();
+    assert!(server.seen.lock().await[1].headers.get("authorization").is_none());
+}
+
+/// Posts every pending obligation of the destination in order, settling each one that is
+/// delivered, and stops at the first failure: the delivery projection's use of the notifier.
+async fn deliver(
+    store: &mut MemoryStore,
+    notifier: &Notifier,
+    notices: &[(u64, Notice)],
+) -> Result<(), PostError> {
+    for position in pending(store, PUBLISH).await {
+        let notice = &notices.iter().find(|(s, _)| seq(*s) == position).unwrap().1;
+        let at = NoticeAt {
+            stream: STREAM,
+            seq: position,
+        };
+        notifier.post(at, notice).await?;
+        store
+            .settle(owed(position.get(), PUBLISH), Progress::Acknowledged)
+            .await
+            .unwrap();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stalled_destination_delays_only_its_own_progress() {
+    let mut store = MemoryStore::new(
+        codec(),
+        &manifest(),
+        Capacity {
+            turns: 8,
+            bytes: 1 << 16,
+            obligations: 8,
+        },
+    )
+    .unwrap();
+    let notices = [
+        (2, notice(Severity::Critical, Scope::Node)),
+        (4, notice(Severity::Warning, Scope::Node)),
+    ];
+    append(&mut store, 0, &[turn(1, None, "in", "out")], &[owed(2, PUBLISH)])
+        .await
+        .unwrap();
+
+    // The destination does not answer: the post fails within the timeout, and the obligation
+    // stays pending.
+    let stalled = receiver(200, Duration::from_secs(5)).await;
+    let slow = Notifier::new(&settings(&stalled.url, 100, MinSeverity::Info)).unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), deliver(&mut store, &slow, &notices)).await;
+    assert_eq!(outcome, Ok(Err(PostError::Timeout)));
+    assert_eq!(pending(&mut store, PUBLISH).await, [seq(2)]);
+
+    // The journal keeps taking turns meanwhile; delivery was never in their way.
+    append(&mut store, 2, &[turn(3, None, "in", "out")], &[owed(4, PUBLISH)])
+        .await
+        .unwrap();
+    assert_eq!(pending(&mut store, PUBLISH).await, [seq(2), seq(4)]);
+
+    // Once the destination answers, both are delivered in order under their stable ids.
+    let healthy = receiver(200, Duration::ZERO).await;
+    let fast = Notifier::new(&settings(&healthy.url, 2000, MinSeverity::Info)).unwrap();
+    assert_eq!(deliver(&mut store, &fast, &notices).await, Ok(()));
+    assert!(pending(&mut store, PUBLISH).await.is_empty());
+    let ids: Vec<_> = healthy
+        .seen
+        .lock()
+        .await
+        .iter()
+        .map(|r| body(r)["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, [notice_id(STREAM, seq(2)), notice_id(STREAM, seq(4))]);
 }
