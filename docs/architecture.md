@@ -2215,7 +2215,7 @@ recognise stops the projector with a coded error rather than skipping records.
 | `store.pool` | Positive maximum connections | 4 |
 | `store.statement_timeout` | Positive duration bounding any statement | Required |
 | `projections.enabled` | Whether the projector runs | `false` |
-| `projections.batch` | Positive maximum records per transaction | 500 |
+| `projections.batch` | Positive maximum records applied in one transaction; a turn is never split, so a turn with more records is applied alone in its own transaction | 500 |
 
 **Migrations** are explicit, versioned and applied by a separate command run by an owner role;
 the node's role cannot alter schema. The node refuses to start against a schema version it does
