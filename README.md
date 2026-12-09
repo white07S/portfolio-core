@@ -304,6 +304,10 @@ refused), and the instrument definitions of each revision
 ([rules](rust/crates/data-engine/README.md)). A script compares this table with the settings'
 schema in CI.
 
+**risk-engine** takes `Settings`: the `risk` settings below, read with serde (unknown keys are
+refused); `Settings::config` builds the partition's capacities and rejects what cannot work. A
+script compares this table with the settings' schema in CI.
+
 ### Configuration reference
 
 | Option | Type | Meaning | Default | Example |
@@ -331,8 +335,20 @@ schema in CI.
 | `data.references[].source` | integer | source of the supplying stream; there is no fallback | required | `1` |
 | `data.references[].field` | one of `midpoint`, `trade_price`, `bar_close` | price taken: two-sided quote midpoint, trade price or bar close | required | `midpoint` |
 | `data.references[].bar_interval` | integer | bar interval; required for `bar_close`, refused otherwise | none | `1` |
+| `risk.capacity` | object | limits checked at startup | required | see below |
+| `risk.capacity.reservations` | integer | most working-order reservations held at once; a full table refuses a new order (positive) | required | `1024` |
+| `risk.capacity.positions` | integer | most `(strategy, instrument)` pairs with booked totals (positive) | required | `256` |
+| `risk.capacity.windows` | array | usage windows, at most one per scope; may be empty | required | see below |
+| `risk.capacity.windows[].scope` | one of `node`, `account`, `strategy`, `instrument` | what the window covers; it needs the fields named for it, and no others | required | `node` |
+| `risk.capacity.windows[].venue` | string | venue id; for `account` | none | `V1` |
+| `risk.capacity.windows[].account` | string | account id; for `account` | none | `A1` |
+| `risk.capacity.windows[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
+| `risk.capacity.windows[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `risk.capacity.windows[].retention` | integer | nanoseconds an admission stays; the longest window that can be asked about (positive) | required | `60000000000` |
+| `risk.capacity.windows[].entries` | integer | most unexpired admissions; a full window refuses, nothing is evicted (positive) | required | `10000` |
 
-An example of the whole section:
+
+An example of the whole `data` section:
 
 ```json
 {
@@ -343,6 +359,18 @@ An example of the whole section:
      "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}}
   ],
   "references": [{"instrument": "ACME", "source": 1, "field": "midpoint"}]
+}
+```
+
+An example of the whole `risk` section:
+
+```json
+{
+  "capacity": {
+    "reservations": 1024,
+    "positions": 256,
+    "windows": [{"scope": "node", "retention": 60000000000, "entries": 10000}]
+  }
 }
 ```
 
