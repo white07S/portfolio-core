@@ -33,10 +33,10 @@ use data_engine::{DataState, Defects, Freshness, QualityChange, StreamKey, Strea
 use journal::{RecordSeq, TurnId};
 use market_data::SourceTag;
 use node::{
-    Chain, Code, CommandResult, ControlsEmitter, ControlsViews, DataViews, Engine, Engines, Event,
-    ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, MarketData, Node, NodeConfig, Output,
-    Partitions, ReceivedInput, RiskEmitter, RiskViews, StateConfig, Subscriptions, Tag, TurnError, Verdict,
-    controls_timer_owner,
+    Chain, Code, CommandResult, ControlsEmitter, ControlsViews, DataViews, DecisionCode, Engine, Engines,
+    Event, EvidenceKind, ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, MarketData, Node,
+    NodeConfig, Output, Partitions, ReceivedInput, RiskEmitter, RiskViews, StateConfig, Subscriptions, Tag,
+    TurnError, Verdict, controls_timer_owner,
 };
 use risk_engine::RiskScope;
 
@@ -72,7 +72,7 @@ impl Partitions for Fakes {
     type Portfolio = Empty;
 }
 
-/// Finds a stale stream on any quality fact, and fails on its timer.
+/// Finds a stale stream on its first quality fact, clears it on later ones, and fails on its timer.
 struct Probe;
 impl Detector for Probe {
     fn name(&self) -> &str {
@@ -85,18 +85,24 @@ impl Detector for Probe {
         &self,
         _: &Context<'_>,
         fact: Seen<'_>,
-        _: &mut [u8],
+        state: &mut [u8],
         out: &mut Findings<'_>,
     ) -> Result<(), DetectorFault> {
         match fact {
-            Seen::Quality(change) => out.push(Outcome::Found(Finding {
-                scope: RiskScope::Instrument(change.stream.instrument),
-                severity: Severity::Warning,
-                reason: 4,
-                restriction: Restriction::Halt,
-                observed: [None, None],
-                limit: None,
-            })),
+            Seen::Quality(change) => {
+                let scope = RiskScope::Instrument(change.stream.instrument);
+                if std::mem::replace(&mut state[0], 1) != 0 {
+                    return out.push(Outcome::ConditionCleared { scope, reason: 4 });
+                }
+                out.push(Outcome::Found(Finding {
+                    scope,
+                    severity: Severity::Warning,
+                    reason: 4,
+                    restriction: Restriction::Halt,
+                    observed: [None, None],
+                    limit: None,
+                }))
+            }
             Seen::Data(_) | Seen::Accounting(_) | Seen::Order(_) | Seen::Control(_) | Seen::Timer { .. } => {
                 Err(DetectorFault)
             }
@@ -251,11 +257,11 @@ impl Engines<Fakes> for Wiring {
 
 fn node() -> Node<Fakes> {
     let mut register = common::controls();
-    register.push(Control {
+    register.extend([20, 21].map(|id| Control {
         kind: ControlType::Detective,
         trigger: Trigger::Timer(Duration::from_nanos(10)),
-        ..common::control(20)
-    });
+        ..common::control(id)
+    }));
     let controls = Config::new(
         Arc::new(Register::new(register).unwrap()),
         Arc::new(common::principals()),
@@ -264,18 +270,20 @@ fn node() -> Node<Fakes> {
     )
     .unwrap()
     .with_detectors(
-        vec![Registration {
-            control: ControlId(20),
-            implementation: "probe".to_owned(),
-            scopes: vec![RiskScope::Node],
-            subscriptions: vec![FactKind::Quality],
-            parameters: BTreeMap::new(),
-            state_schema_version: 1,
-            restriction: Restriction::Halt,
-            release: ReleaseRule::Operator,
-            state_bytes: 0,
-            max_findings: 1,
-        }],
+        [(20, ReleaseRule::Operator), (21, ReleaseRule::Condition)]
+            .map(|(id, release)| Registration {
+                control: ControlId(id),
+                implementation: "probe".to_owned(),
+                scopes: vec![RiskScope::Node],
+                subscriptions: vec![FactKind::Quality],
+                parameters: BTreeMap::new(),
+                state_schema_version: 1,
+                restriction: Restriction::Halt,
+                release,
+                state_bytes: 1,
+                max_findings: 1,
+            })
+            .into(),
         &[Arc::new(Probe)],
         Duration::from_nanos(5),
     )
@@ -294,7 +302,7 @@ fn node() -> Node<Fakes> {
         timer_late_after: Duration::from_secs(1),
         subscriptions,
         state: StateConfig {
-            timers: 2,
+            timers: 4,
             calendars: [].into(),
             data: data::config(),
             strategy: (),
@@ -339,17 +347,32 @@ fn a_late_finding_stops_a_staged_command() {
             }
         })
         .collect();
-    assert!(matches!(facts[0], Fact::Finding(finding) if finding.control == 20 && finding.reason == 4));
-    assert!(matches!(facts[1], Fact::Hold(change) if change.placed
-        && change.hold.reason == node::Reason::Finding(4)));
+    // Each detector's finding, hold and evidence. Same reason and scope, yet two holds.
+    for (control, found) in [(20, &facts[0..3]), (21, &facts[3..6])] {
+        let reason = node::Reason::Finding {
+            control,
+            number: Some(4),
+        };
+        assert!(
+            matches!(found[0], Fact::Finding(finding) if finding.control == control && finding.reason == Some(4))
+        );
+        assert!(matches!(found[1], Fact::Hold(change) if change.placed && change.hold.reason == reason));
+        assert!(
+            matches!(found[2], Fact::Evidence(record) if record.control == control
+            && record.version == 3
+            && record.cause == Some(reason)
+            && record.kind == EvidenceKind::Finding
+            && record.decision == DecisionCode::FindingRaised)
+        );
+    }
     assert!(matches!(
-        facts[2],
+        facts[6],
         Fact::Command {
             result: CommandResult::Refused(Code::TradingHalted),
             ..
         }
     ));
-    assert_eq!(facts.len(), 3);
+    assert_eq!(facts.len(), 7);
     // The new fact and hold reason have a journal form that reads back.
     for fact in &facts {
         let text = serde_json::to_string(&node::OutputData::<()>::Fact(*fact)).unwrap();
@@ -360,6 +383,41 @@ fn a_late_finding_stops_a_staged_command() {
     let again = received(1, 1, selected(1));
     let counted = allocation_counter::measure(|| drop(node.step(&again, &mut Wiring)));
     assert_eq!(counted.count_total, 0);
+}
+
+#[test]
+fn a_condition_release_is_published_with_its_evidence() {
+    let mut node = node();
+    node.step(&received(1, 1, selected(1)), &mut Wiring).commit();
+    // The second revision clears what the first one found; only detector 21 releases by itself.
+    let candidate = node.step(&received(100, 2, selected(2)), &mut Wiring);
+    assert_eq!(candidate.fault(), None);
+    let released: Vec<Fact> = candidate
+        .outputs()
+        .iter()
+        .filter_map(|envelope| match envelope.output() {
+            Output::Fact(fact @ (Fact::Hold(_) | Fact::Evidence(_))) => Some(*fact),
+            Output::Fact(_) | Output::Command(()) | Output::Notice(_) | Output::HoldRequest(_) => None,
+        })
+        .collect();
+    let reason = node::Reason::Finding {
+        control: 21,
+        number: Some(4),
+    };
+    assert!(matches!(released[0], Fact::Hold(change) if !change.placed && change.hold.reason == reason));
+    assert!(
+        matches!(released[1], Fact::Evidence(record) if record.control == 21
+        && record.version == 3
+        && record.cause == Some(reason)
+        && record.kind == EvidenceKind::Release
+        && record.decision == DecisionCode::ConditionCleared)
+    );
+    assert_eq!(released.len(), 2);
+    for fact in &released {
+        let text = serde_json::to_string(&node::OutputData::<()>::Fact(*fact)).unwrap();
+        let read: node::OutputData<()> = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, node::OutputData::Fact(*fact));
+    }
 }
 
 #[test]

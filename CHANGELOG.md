@@ -8,7 +8,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - `controls-engine`: detectors and the mandatory checks. A `Detector` reads typed facts and its
   own timer and returns bounded findings; controls validates them, records each and owns the
-  hold. `ControlsState::permission`, `clear` and `recheck` check reconciliation, holds, calendar
+  hold. A timer firing later than `controls.timer_lateness` is itself a critical finding. `ControlsState::permission`, `clear` and `recheck` check reconciliation, holds, calendar
   coverage, session phase and cut-off and reference data at both barriers; `clear` consumes a
   `PassedOrder` and alone makes a `ClearedOrder`. Approval policies are not applied yet. New
   settings `controls.detectors` and `controls.timer_lateness`. **Migration:**
@@ -17,9 +17,11 @@ no stable API: a minor version may change any public item, and the entry says ho
   `TimerLate`, `EvidenceKind` gains `Finding` and `DecisionCode` gains ten codes.
 - `node`: the controls mapping. `controls_engine::ControlsState` is a `node::ControlsState`,
   the controls emitter is the detectors' output, and `controls_timer_owner` names the detector of
-  a timer. New `Fact::Finding`, `Reason::Finding` and `Tag::FindingFact`. The controls partition
-  is not `node::Persist` yet. `projections-postgres` stores the new
-  reason as `finding:<number>`. **Migration:** exhaustive matches on `Fact`, `Reason` and `Tag`
+  a timer. Each finding, each hold change of a detector and the evidence of that change are facts:
+  new `Fact::Finding`, `Fact::Evidence`, `Reason::Finding`, `Tag::FindingFact` and
+  `Tag::EvidenceFact`. `Reason::Finding` names the detector, so two detectors' holds stay apart.
+  The controls partition is not `node::Persist` yet. `projections-postgres` stores the new reason
+  as `finding:<control>:<number>`, or `finding:<control>:timer_late` for a late timer. **Migration:** exhaustive matches on `Fact`, `Reason` and `Tag`
   need an arm; a journal holding a finding is not readable by an earlier version.
 
 - `portfolio-engine`: new crate, the portfolio partition. `PortfolioState` holds one bounded

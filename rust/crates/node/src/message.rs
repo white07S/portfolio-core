@@ -3,7 +3,9 @@
 use std::fmt::Debug;
 
 use clock::Timestamp;
+use controls_engine::{DecisionCode, EvidenceKind};
 use data_engine::{Admitted, Observation, QualityChange, Recovered, Rejection};
+use ids::PhaseId;
 use ids::{ClientOrderId, CommandId, InstrumentId, VenueId, VenueOrderId};
 use journal::{RecordSeq, SourceKey, TurnId};
 use market_data::{Bar, Quote, SourceTag, Trade};
@@ -228,8 +230,13 @@ pub enum Reason {
     Startup,
     Operator,
     Shutdown,
-    /// A detector's finding, by its own reason number.
-    Finding(u16),
+    /// A detector's finding. The detector's control id is part of the reason, so the holds of
+    /// two detectors stay two holds.
+    Finding {
+        control: u32,
+        /// The detector's own reason number; `None` when its timer fired too late.
+        number: Option<u16>,
+    },
 }
 
 /// A request that controls turns, or does not turn, into a hold.
@@ -316,12 +323,32 @@ pub struct Finding {
     pub version: u32,
     pub scope: Scope,
     pub severity: Severity,
-    pub reason: u16,
+    /// The detector's own reason number; `None` when its timer fired too late.
+    pub reason: Option<u16>,
     /// The restriction asked for.
     pub restriction: Restriction,
     /// The values observed, `None` where one was missing, and the limit they were judged against.
     pub observed: [Option<Decimal>; 2],
     pub limit: Option<Decimal>,
+}
+
+/// The record of one controls decision about a hold, as controls made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Evidence {
+    pub kind: EvidenceKind,
+    /// The control that decided, and its configured version.
+    pub control: u32,
+    pub version: u32,
+    /// The phase and session occurrence of the order, when the decision was about one.
+    pub phase: Option<PhaseId>,
+    pub scope: Scope,
+    /// The reason of the hold the decision concerns, if any.
+    pub cause: Option<Reason>,
+    pub decision: DecisionCode,
+    pub permission_epoch: u64,
+    pub rule_version: Option<u32>,
+    pub reference_revision: Option<u32>,
+    pub at: Timestamp,
 }
 
 /// A fact to publish.
@@ -344,6 +371,7 @@ pub enum Fact {
         result: ReconciliationResult,
     },
     Finding(Finding),
+    Evidence(Evidence),
 }
 
 /// Everything a turn can produce. `C` is the execution engine's [`Chain::Command`].

@@ -144,8 +144,10 @@ discards the turn.
 ## Controls
 
 `controls_engine::ControlsState` can be controls' partition: it holds the fault hold, and a
-`ControlsEmitter` is the output of its detectors, which publishes each finding as `Fact::Finding`
-and each hold change as `Fact::Hold`. Call `ControlsState::arm_detectors` and `observe` from
+`ControlsEmitter` is the output of its detectors, which publishes each finding as `Fact::Finding`,
+each hold change as `Fact::Hold` and the evidence of that change as `Fact::Evidence`. A
+composition can publish evidence of its own with `ControlsEmitter::evidence`. Size `outputs` and
+`messages` for three facts per finding. Call `ControlsState::arm_detectors` and `observe` from
 `controls`, and `fire_detector` when `controls_timer_owner` names the timer's detector. A finding
 made on a delivery after a command was staged has the command judged again. Subscribe controls
 only to what your detectors read.

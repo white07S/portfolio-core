@@ -24,6 +24,7 @@ pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
 pub use controls::controls_timer_owner;
+pub use controls_engine::{DecisionCode, EvidenceKind};
 pub use data::{DataSnapshot, hold_code};
 pub use dispatch::{DispatchGuard, Eligibility};
 pub use durable::{
@@ -36,8 +37,8 @@ pub use emit::{
 };
 pub use market_data::SourceTag;
 pub use message::{
-    Approval, Chain, CommandResult, DataFact, Delivery, Engine, Fact, Finding, HoldChange, HoldRequest,
-    Input, LifecycleInput, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, MarketData, Message, Notice,
+    Approval, Chain, CommandResult, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange,
+    HoldRequest, Input, LifecycleInput, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, MarketData, Message, Notice,
     OperatorCommand, OperatorInput, OrderChange, Output, OutputEnvelope, PrincipalTag, Reason, ReceivedInput,
     ReconciliationResult, ReconciliationRow, Restriction, Severity, TimerRequest, TradingState, VenueFact,
 };

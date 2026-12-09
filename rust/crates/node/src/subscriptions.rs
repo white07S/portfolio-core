@@ -25,9 +25,10 @@ pub enum Tag {
     CommandFact,
     ReconciliationFact,
     FindingFact,
+    EvidenceFact,
 }
 
-const TAGS: usize = Tag::FindingFact as usize + 1;
+const TAGS: usize = Tag::EvidenceFact as usize + 1;
 
 /// Delivery order: a subscriber's place is its position here.
 const ORDER: [Engine; 7] = [
@@ -64,6 +65,7 @@ impl Tag {
             Fact::Command { .. } => Self::CommandFact,
             Fact::Reconciliation { .. } => Self::ReconciliationFact,
             Fact::Finding(_) => Self::FindingFact,
+            Fact::Evidence(_) => Self::EvidenceFact,
         }
     }
 }

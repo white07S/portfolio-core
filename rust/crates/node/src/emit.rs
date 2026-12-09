@@ -6,8 +6,8 @@ use journal::TurnId;
 use portfolio_engine::PortfolioChange;
 
 use crate::{
-    Chain, Code, Correlation, DataFact, Delivery, Engine, Fact, Finding, HoldChange, HoldRequest, Input,
-    MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, Reason, Restriction, Scope,
+    Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange, HoldRequest,
+    Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, Reason, Restriction, Scope,
     Severity, TimerRequest, TurnError, controls_timer, data_timer, strategy_timer,
 };
 
@@ -274,6 +274,10 @@ impl<C: Chain> RiskEmitter<'_, C> {
 impl<C: Chain> ControlsEmitter<'_, C> {
     pub fn found(&mut self, finding: Finding) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::Finding(finding)))
+    }
+
+    pub fn evidence(&mut self, record: Evidence) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Evidence(record)))
     }
 
     pub fn cleared(&mut self, order: C::Cleared) -> Result<(), QueueFull> {

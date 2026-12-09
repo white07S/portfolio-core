@@ -2,12 +2,14 @@
 //! finding.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use clock::Timestamp;
 use data_engine::DataState;
 use risk_engine::RiskScope;
+use rust_decimal::Decimal;
 
-use crate::detector::{Context, Entry, Fact, Finding, Findings, Outcome, ScopedData};
+use crate::detector::{Context, Entry, Fact, Finding, Findings, Outcome, ScopedData, Severity};
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
 use crate::hold::{Hold, HoldChange, HoldKey, HoldRequest, Reason, ReleaseRule, Restriction, Source};
 use crate::register::ControlId;
@@ -19,7 +21,16 @@ pub struct FindingRecord {
     pub id: FindingId,
     pub control: ControlId,
     pub version: u32,
-    pub finding: Finding,
+    pub scope: RiskScope,
+    pub severity: Severity,
+    /// Why, as the reason of the hold it asks for: [`Reason::Finding`] with the detector's own
+    /// number, or [`Reason::TimerLate`].
+    pub cause: Reason,
+    pub restriction: Restriction,
+    /// The values observed, `None` where one was missing, and the limit they were judged against.
+    /// For a late timer, the lateness and the allowed lateness in nanoseconds.
+    pub observed: [Option<Decimal>; 2],
+    pub limit: Option<Decimal>,
     pub at: Timestamp,
 }
 
@@ -125,8 +136,9 @@ impl ControlsState {
         Ok(())
     }
 
-    /// The timer of detector `control` fired. A firing later than the configured lateness also
-    /// halts the node until an operator releases it. The timer is rearmed one period from `now`.
+    /// The timer of detector `control` fired. A firing later than the configured lateness is
+    /// also a critical finding of that detector, which halts the node until an operator releases
+    /// it. The timer is rearmed one period from `now`.
     ///
     /// # Errors
     /// [`WatchError`]; the turn is rolled back.
@@ -149,19 +161,27 @@ impl ControlsState {
         if let Some(next) = slot.armed {
             out.schedule_timer(control, next).map_err(WatchError::Output)?;
         }
-        if now.since(scheduled_at) > detectors.lateness() {
-            let request = HoldRequest {
-                key: HoldKey {
-                    source: Source::Control(control),
-                    scope: RiskScope::Node,
-                    reason: Reason::TimerLate,
-                },
+        let (late, allowed) = (now.since(scheduled_at), detectors.lateness());
+        if late > allowed {
+            let nanos = |duration: Duration| i64::try_from(duration.as_nanos()).ok().map(Decimal::from);
+            let record = FindingRecord {
+                id: self.take_finding_id()?,
+                control,
+                version: entry.version,
+                scope: RiskScope::Node,
+                severity: Severity::Critical,
+                cause: Reason::TimerLate,
                 restriction: Restriction::Halt,
-                release: ReleaseRule::Operator,
+                observed: [nanos(late), None],
+                limit: nanos(allowed),
+                at: now,
             };
-            let change = self.holds.place(request, now).map_err(WatchError::Hold)?;
-            let evidence = self.detector_evidence(entry, &change.hold, now);
-            out.hold_changed(change, evidence).map_err(WatchError::Output)?;
+            self.publish_finding(entry, record, ReleaseRule::Operator, out)?;
+            if let Some(position) = self.register.position(control)
+                && let Some(run) = self.last_runs.get_mut(position)
+            {
+                run.finding = Some(record.id);
+            }
         }
         self.evaluate(at, entry, Fact::Timer { scheduled_at }, data, now, out)
     }
@@ -237,29 +257,49 @@ impl ControlsState {
         if !in_scope || finding.restriction > entry.restriction {
             return Err(WatchError::NotAllowed(entry.control));
         }
-        let id = FindingId(self.next_finding);
-        self.next_finding = self.next_finding.checked_add(1).ok_or(WatchError::Exhausted)?;
-        let request = HoldRequest {
-            key: HoldKey {
-                source: Source::Control(entry.control),
-                scope: finding.scope,
-                reason: Reason::Finding(finding.reason),
-            },
-            restriction: finding.restriction,
-            release: entry.release,
-        };
-        let change = self.holds.place(request, now).map_err(WatchError::Hold)?;
-        out.finding(FindingRecord {
-            id,
+        let record = FindingRecord {
+            id: self.take_finding_id()?,
             control: entry.control,
             version: entry.version,
-            finding,
+            scope: finding.scope,
+            severity: finding.severity,
+            cause: Reason::Finding(finding.reason),
+            restriction: finding.restriction,
+            observed: finding.observed,
+            limit: finding.limit,
             at: now,
-        })
-        .map_err(WatchError::Output)?;
-        let evidence = self.detector_evidence(entry, &change.hold, now);
-        out.hold_changed(change, evidence).map_err(WatchError::Output)?;
+        };
+        self.publish_finding(entry, record, entry.release, out)?;
+        Ok(record.id)
+    }
+
+    fn take_finding_id<E>(&mut self) -> Result<FindingId, WatchError<E>> {
+        let id = FindingId(self.next_finding);
+        self.next_finding = self.next_finding.checked_add(1).ok_or(WatchError::Exhausted)?;
         Ok(id)
+    }
+
+    /// Places the hold a finding asks for and publishes the finding, the change and its evidence.
+    fn publish_finding<O: Output>(
+        &mut self,
+        entry: &Entry,
+        record: FindingRecord,
+        release: ReleaseRule,
+        out: &mut O,
+    ) -> Result<(), WatchError<O::Error>> {
+        let request = HoldRequest {
+            key: HoldKey {
+                source: Source::Control(record.control),
+                scope: record.scope,
+                reason: record.cause,
+            },
+            restriction: record.restriction,
+            release,
+        };
+        let change = self.holds.place(request, record.at).map_err(WatchError::Hold)?;
+        out.finding(record).map_err(WatchError::Output)?;
+        let evidence = self.detector_evidence(entry, &change.hold, record.at);
+        out.hold_changed(change, evidence).map_err(WatchError::Output)
     }
 
     /// Releases the condition hold of exactly this scope and reason, if there is one. An

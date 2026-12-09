@@ -7,11 +7,12 @@
 
 use clock::Timestamp;
 use contracts::OrderSide;
+use controls_engine::{DecisionCode, EvidenceKind};
 use data_engine::{
     Admitted, BarInterval, Continuity, Defects, Freshness, MissingRange, Observation, QualityChange,
     Recovered, Refusal, Rejection, StreamKey, StreamKind, Value,
 };
-use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
+use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, PhaseId, VenueId, VenueOrderId};
 use journal::RecordSeq;
 use journal::wire::{decimal, source, timestamp};
 use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
@@ -24,10 +25,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use timers::{Generation, TimerFired, TimerId};
 
 use crate::{
-    Approval, Code, CommandResult, Correlation, DataFact, Engine, Fact, Finding, HoldChange, HoldRequest,
-    Input, LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange, PrincipalTag,
-    Reason, ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity, StrategyTag, TradingState,
-    TurnError, VenueFact,
+    Approval, Code, CommandResult, Correlation, DataFact, Engine, Evidence, Fact, Finding, HoldChange,
+    HoldRequest, Input, LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange,
+    PrincipalTag, Reason, ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity, StrategyTag,
+    TradingState, TurnError, VenueFact,
 };
 
 /// A [`Code`] as its [`Code::wire_name`].
@@ -831,7 +832,7 @@ enum ReasonDef {
     Startup,
     Operator,
     Shutdown,
-    Finding(u16),
+    Finding { control: u32, number: Option<u16> },
 }
 
 /// The version-1 form of a [`HoldRequest`].
@@ -1003,13 +1004,118 @@ struct FindingDef {
     scope: Scope,
     #[serde(with = "SeverityDef")]
     severity: Severity,
-    reason: u16,
+    reason: Option<u16>,
     #[serde(with = "RestrictionDef")]
     restriction: Restriction,
     #[serde(with = "observed")]
     observed: [Option<Decimal>; 2],
     #[serde(with = "optional_decimal")]
     limit: Option<Decimal>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "EvidenceKind", rename_all = "snake_case")]
+enum EvidenceKindDef {
+    Pass,
+    Refusal,
+    Release,
+    Finding,
+}
+
+/// A [`DecisionCode`] as its [`DecisionCode::wire_name`].
+mod decision {
+    use controls_engine::DecisionCode;
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub(super) fn serialize<S: Serializer>(value: &DecisionCode, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.wire_name())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DecisionCode, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        DecisionCode::ALL
+            .into_iter()
+            .find(|code| code.wire_name() == name)
+            .ok_or_else(|| de::Error::custom("unknown decision code"))
+    }
+}
+
+mod optional_phase {
+    use ids::{ExecutionPhase, PhaseId, SessionId};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Phase {
+        session: u64,
+        occurrence: u64,
+        phase: ExecutionPhase,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<PhaseId>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value
+            .map(|id| Phase {
+                session: id.session.get(),
+                occurrence: id.occurrence,
+                phase: id.phase,
+            })
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<PhaseId>, D::Error> {
+        Ok(Option::<Phase>::deserialize(deserializer)?.map(|data| PhaseId {
+            session: SessionId::new(data.session),
+            occurrence: data.occurrence,
+            phase: data.phase,
+        }))
+    }
+}
+
+mod optional_reason {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Reason, ReasonDef};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Cause(#[serde(with = "ReasonDef")] Reason);
+
+    pub(super) fn serialize<S: Serializer>(value: &Option<Reason>, serializer: S) -> Result<S::Ok, S::Error> {
+        value.map(Cause).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Reason>, D::Error> {
+        Ok(Option::<Cause>::deserialize(deserializer)?.map(|cause| cause.0))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Evidence", deny_unknown_fields)]
+struct EvidenceDef {
+    #[serde(with = "EvidenceKindDef")]
+    kind: EvidenceKind,
+    control: u32,
+    version: u32,
+    #[serde(with = "optional_phase")]
+    phase: Option<PhaseId>,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    #[serde(with = "optional_reason")]
+    cause: Option<Reason>,
+    #[serde(with = "decision")]
+    decision: DecisionCode,
+    permission_epoch: u64,
+    rule_version: Option<u32>,
+    reference_revision: Option<u32>,
+    #[serde(with = "timestamp")]
+    at: Timestamp,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1033,4 +1139,5 @@ pub(crate) enum FactDef {
         result: ReconciliationResult,
     },
     Finding(#[serde(with = "FindingDef")] Finding),
+    Evidence(#[serde(with = "EvidenceDef")] Evidence),
 }

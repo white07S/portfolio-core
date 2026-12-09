@@ -56,6 +56,28 @@ fn restriction(restriction: HoldRestriction) -> Restriction {
     }
 }
 
+/// The node's reason for a hold of `source`. Only a detector places finding and lateness holds.
+fn reason(source: Source, reason: HoldReason) -> Reason {
+    let finding = |number| match source {
+        Source::Control(control) => Reason::Finding {
+            control: control.0,
+            number,
+        },
+        Source::Limit(_) | Source::Operator | Source::Strategy | Source::Kernel => {
+            Reason::Fault(Code::InvariantViolation)
+        }
+    };
+    match reason {
+        HoldReason::Startup => Reason::Startup,
+        HoldReason::Operator => Reason::Operator,
+        HoldReason::Strategy => Reason::Strategy,
+        HoldReason::Shutdown => Reason::Shutdown,
+        HoldReason::Fault(number) => Reason::Fault(fault_code(number)),
+        HoldReason::Finding(number) => finding(Some(number)),
+        HoldReason::TimerLate => finding(None),
+    }
+}
+
 fn change(change: controls_engine::HoldChange) -> HoldChange {
     let key = change.hold.key;
     HoldChange {
@@ -67,15 +89,7 @@ fn change(change: controls_engine::HoldChange) -> HoldChange {
                 Source::Kernel => Engine::Kernel,
             },
             scope: scope(key.scope()),
-            reason: match key.reason() {
-                HoldReason::Startup => Reason::Startup,
-                HoldReason::Operator => Reason::Operator,
-                HoldReason::Strategy => Reason::Strategy,
-                HoldReason::Shutdown => Reason::Shutdown,
-                HoldReason::Fault(number) => Reason::Fault(fault_code(number)),
-                HoldReason::Finding(number) => Reason::Finding(number),
-                HoldReason::TimerLate => Reason::Fault(Code::TimerLate),
-            },
+            reason: reason(key.source(), key.reason()),
             restriction: restriction(change.hold.restriction),
         },
         placed: change.kind != controls_engine::ChangeKind::Released,
@@ -105,32 +119,57 @@ impl ControlsState for Partition {
     }
 }
 
-/// A finding and each hold change become facts; a detector's timer is controls' timer of its id.
-/// The evidence of a hold change is not published yet.
+/// A finding, each hold change and the evidence of that change become facts; a detector's timer is
+/// controls' timer of its id.
 impl<C: Chain> Output for ControlsEmitter<'_, C> {
     type Error = QueueFull;
 
     fn finding(&mut self, record: FindingRecord) -> Result<(), QueueFull> {
-        let finding = record.finding;
         self.found(Finding {
             id: record.id.0,
             control: record.control.0,
             version: record.version,
-            scope: scope(finding.scope),
-            severity: match finding.severity {
+            scope: scope(record.scope),
+            severity: match record.severity {
                 FindingSeverity::Info => Severity::Info,
                 FindingSeverity::Warning => Severity::Warning,
                 FindingSeverity::Critical => Severity::Critical,
             },
-            reason: finding.reason,
-            restriction: restriction(finding.restriction),
-            observed: finding.observed,
-            limit: finding.limit,
+            reason: match record.cause {
+                HoldReason::Finding(number) => Some(number),
+                HoldReason::Startup
+                | HoldReason::Operator
+                | HoldReason::Strategy
+                | HoldReason::Shutdown
+                | HoldReason::Fault(_)
+                | HoldReason::TimerLate => None,
+            },
+            restriction: restriction(record.restriction),
+            observed: record.observed,
+            limit: record.limit,
         })
     }
 
-    fn hold_changed(&mut self, placed: controls_engine::HoldChange, _: Evidence) -> Result<(), QueueFull> {
-        ControlsEmitter::hold_changed(self, change(placed))
+    fn hold_changed(
+        &mut self,
+        placed: controls_engine::HoldChange,
+        record: Evidence,
+    ) -> Result<(), QueueFull> {
+        let changed = change(placed);
+        ControlsEmitter::hold_changed(self, changed)?;
+        self.evidence(crate::Evidence {
+            kind: record.kind,
+            control: record.control.0,
+            version: record.version,
+            phase: record.phase,
+            scope: scope(record.scope),
+            cause: record.cause.map(|_| changed.hold.reason),
+            decision: record.decision,
+            permission_epoch: record.permission_epoch,
+            rule_version: record.rule_version,
+            reference_revision: record.reference_revision,
+            at: record.at,
+        })
     }
 
     fn schedule_timer(&mut self, control: ControlId, deadline: Timestamp) -> Result<(), QueueFull> {

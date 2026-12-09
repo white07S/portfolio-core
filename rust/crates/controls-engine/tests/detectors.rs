@@ -284,6 +284,11 @@ fn timers_are_owned_rearmed_and_lateness_halts() {
         .unwrap();
     assert_eq!(sink.timers.last(), Some(&(ControlId(20), at(121))));
     assert!(
+        sink.findings
+            .iter()
+            .all(|record| record.cause != Reason::TimerLate)
+    );
+    assert!(
         sink.holds
             .iter()
             .all(|(change, _)| change.hold.key.reason() != Reason::TimerLate)
@@ -299,6 +304,27 @@ fn timers_are_owned_rearmed_and_lateness_halts() {
         (late.restriction, late.release, late.key.scope()),
         (Restriction::Halt, ReleaseRule::Operator, RiskScope::Node)
     );
+    // The lateness is a finding with its own occurrence number, kept as the last run's.
+    let record = *sink
+        .findings
+        .iter()
+        .find(|record| record.cause == Reason::TimerLate)
+        .unwrap();
+    assert_eq!(
+        (
+            record.control,
+            record.version,
+            record.scope,
+            record.severity,
+            record.at
+        ),
+        (ControlId(20), 3, RiskScope::Node, Severity::Critical, at(123))
+    );
+    assert_eq!(
+        (record.observed[0], record.limit),
+        (Some(2_000_000_000_u64.into()), Some(1_000_000_000_u64.into()))
+    );
+    assert_eq!(state.last_run(ControlId(20)).unwrap().finding, Some(record.id));
 }
 
 #[test]
