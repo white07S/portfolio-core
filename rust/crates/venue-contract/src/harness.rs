@@ -1,0 +1,141 @@
+//! What a venue implementation must offer for the suite to drive it.
+
+use clock::Timestamp;
+use contracts::OrderSide;
+use ids::{InstrumentId, PhaseId};
+use money::{Currency, Price, Quantity};
+use orders::{Command, CommandOutcome, Execution, OrderEvent, Scope};
+
+/// The venue's market for the one instrument, as the suite needs to place orders against it.
+/// `bid` is below `ask`; each side shows at least one `lot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Setup {
+    pub scope: Scope,
+    pub instrument: InstrumentId,
+    pub currency: Currency,
+    /// The phase every order of the suite is placed for; the venue must take orders in it.
+    pub phase: PhaseId,
+    /// Simulated time at which the venue starts.
+    pub start: Timestamp,
+    pub bid: Price,
+    pub ask: Price,
+    pub bid_size: Quantity,
+    pub ask_size: Quantity,
+    /// The smallest order quantity the venue accepts, and a valid step of it.
+    pub lot: Quantity,
+}
+
+impl Setup {
+    /// Checks that the market is usable: `bid` below `ask`, each size at least one `lot`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one plain record, each field named at the call"
+    )]
+    pub fn new(
+        scope: Scope,
+        instrument: InstrumentId,
+        currency: Currency,
+        phase: PhaseId,
+        start: Timestamp,
+        (bid, bid_size): (Price, Quantity),
+        (ask, ask_size): (Price, Quantity),
+        lot: Quantity,
+    ) -> Result<Self, InvalidSetup> {
+        if bid >= ask {
+            return Err(InvalidSetup::CrossedMarket);
+        }
+        if bid_size < lot || ask_size < lot {
+            return Err(InvalidSetup::SizeBelowLot);
+        }
+        Ok(Self {
+            scope,
+            instrument,
+            currency,
+            phase,
+            start,
+            bid,
+            ask,
+            bid_size,
+            ask_size,
+            lot,
+        })
+    }
+}
+
+/// A market the suite cannot test against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidSetup {
+    #[error("the bid must be below the ask")]
+    CrossedMarket,
+    #[error("each side must show at least one lot")]
+    SizeBelowLot,
+}
+
+/// What a venue reports, in the order it reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fact {
+    Order {
+        client_order_id: contracts::ClientOrderId,
+        event: OrderEvent,
+    },
+    Execution(Execution),
+}
+
+/// How a venue answers a command it has already received under the same command id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuplicateSend {
+    /// The second send is taken (`Success`) and is not a second order.
+    Idempotent,
+    /// The second send is definitively refused and is not a second order.
+    Refused,
+}
+
+/// The guarantees one venue implementation declares. The suite tests exactly the ones claimed;
+/// the node's recovery rules may rely on nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Behaviour {
+    pub duplicate_send: DuplicateSend,
+}
+
+impl Behaviour {
+    #[must_use]
+    pub fn new(duplicate_send: DuplicateSend) -> Self {
+        Self { duplicate_send }
+    }
+}
+
+/// A venue under test. The suite starts a fresh one for every check, sends commands, moves
+/// simulated time and reads back what the venue reported. An implementation for a simulator
+/// runs in process; one for a real adapter talks to a test account.
+pub trait VenueHarness: Sized {
+    /// Starts a venue trading `setup.instrument` with the market of `setup`, at `setup.start`.
+    fn start(setup: &Setup) -> Self;
+
+    fn behaviour(&self) -> Behaviour;
+
+    /// Sends one command. Its facts are read with [`Self::drain`].
+    fn send(&mut self, command: Command) -> CommandOutcome;
+
+    /// Moves simulated time forward to `to`; the venue does whatever becomes due.
+    fn advance(&mut self, to: Timestamp);
+
+    /// Everything the venue has reported since the last call, oldest first.
+    fn drain(&mut self) -> Vec<Fact>;
+}
+
+/// A side of the book for the suite's own use.
+pub(crate) fn touch(setup: &Setup, side: OrderSide) -> Price {
+    match side {
+        OrderSide::Buy => setup.ask,
+        OrderSide::Sell => setup.bid,
+    }
+}
+
+pub(crate) fn sized(setup: &Setup, side: OrderSide) -> Quantity {
+    match side {
+        OrderSide::Buy => setup.ask_size,
+        OrderSide::Sell => setup.bid_size,
+    }
+}

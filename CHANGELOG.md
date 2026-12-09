@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `venue-contract`: new crate, the contract suite for venue adapters. Implement `VenueHarness`
+  for your venue, declare its `Behaviour` (so far: how a repeated send of one command id is
+  answered), and call `run_all` from a test. The first checks cover acknowledgement and duplicate
+  sends, ids, fills against quantity, limit prices, cancel and refusal. Fault scripts and
+  queries are not part of it yet. **Migration:** none.
 - `risk-engine`: the checks and the proof. `RiskState::admit` runs the ordered checks (instrument,
   order kind and phase, instrument rule, position rule, cash, order size, period size, reference
   and price collar, order rate, exposure) against every covering `Policy`, and either refuses with
@@ -28,23 +33,6 @@ no stable API: a minor version may change any public item, and the entry says ho
   or proof yet. A fill after a release is booked with `book_unreserved_fill`. `ids`: new
   `StrategyTag`, the registration number of a strategy. The configuration reference gains the
   `risk.capacity` keys, with a schema. **Migration:** none.
-- `strategy-engine`: new crate for restricted strategy callbacks. A `Strategy` gets a `Context`,
-  its own bounded state bytes and an `Emitter` that places, modifies and cancels limit orders,
-  arms and cancels its own timers and asks for holds, and refuses what the registration or the
-  trading state does not allow with a coded disposition (`StrategyScope`, `UnsupportedIntent`,
-  `TradingHalted`, `InvalidTimer`, `IntentExpired`). Facts for a strategy can be queued and
-  delivered later through its own notification timer. The new `strategy` settings are in the
-  README's configuration reference. `node`: `Output` on the strategy emitter, `Persist` for
-  `StrategyState`, `refusal_code`, `Code::StrategyScope`, `UnsupportedIntent`, `TradingHalted`,
-  `InvalidTimer` and `IntentExpired`, and `Reason::Strategy` for a hold a strategy asked for;
-  `strategy-engine` and `node` re-export `StrategyTag` from `ids`. A
-  callback reads its own orders, the books of its registered accounts and its attributed
-  positions through `Context`, filled from `Inputs::views`, and raises coded notices with
-  `Emitter::notice` (`Output::notice`, `Code::StrategyNotice`). **Addition to the wire form:**
-  `Reason::Strategy` is written as `"strategy"` in a hold request, and `Code::StrategyNotice`
-  as `"strategy_notice"`. **Migration:** handle the
-  new variants of `Code` and `Reason` in exhaustive matches; existing journals read unchanged,
-  but older binaries cannot read a turn that holds any of the new variants.
 - `portfolio`: fee accounting. `Book::admit_fee` applies a fee through the same cash path as a
   fill when its execution is confirmed, and otherwise holds it in a fixed-capacity waiting table
   with a deadline; booking the fill applies the waiting fees in the same all-or-nothing step.
