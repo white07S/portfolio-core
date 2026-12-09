@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `venue-contract`: new crate, the contract suite for venue adapters. Implement `VenueHarness`
+  for your venue, declare its `Behaviour` (so far: how a repeated send of one command id is
+  answered), and call `run_all` from a test. The first checks cover acknowledgement and duplicate
+  sends, ids, fills against quantity, limit prices, cancel and refusal. Fault scripts and
+  queries are not part of it yet. **Migration:** none.
 - `data-engine`: new crate for data admission. `admit` checks a feed record (source, revision,
   shape and bounds, sequence, event time, clock skew) and keeps the latest observation of each
   stream; `DataState::reference` gives an eligible reference price, given your verdict on its
