@@ -175,7 +175,7 @@ impl VenueHarness for Fake {
                         code: RejectCode::Other,
                     };
                 }
-                if place.quantity < self.setup.lot {
+                if place.quantity < self.setup.lot || place.phase != self.setup.phase {
                     if self.flaw == Flaw::KeepsRefusedPlace {
                         self.place(place);
                     }
@@ -230,6 +230,10 @@ impl VenueHarness for Fake {
 /// A repeated place with `SecondOrderOnRepeat` is declared idempotent, so the fake answers
 /// `Success` and acknowledges again, the second order the suite must catch.
 fn setup() -> Setup {
+    setup_with_lot(Decimal::new(1, 0))
+}
+
+fn setup_with_lot(lot: Decimal) -> Setup {
     let usd = Currency::new("USD", 2).unwrap();
     let price = |hundredths: i64| Price::from_decimal(Decimal::new(hundredths, 2)).unwrap();
     let qty = |n: i64| Quantity::from_decimal(Decimal::new(n, 0)).unwrap();
@@ -245,7 +249,7 @@ fn setup() -> Setup {
         Timestamp::from_unix_millis(1_700_000_000_000),
         (price(2500), qty(5)),
         (price(2501), qty(3)),
-        qty(1),
+        Quantity::from_decimal(lot).unwrap(),
     )
     .unwrap()
 }
@@ -329,5 +333,19 @@ fn a_cancel_confirmed_with_another_command_id_fails_the_id_check() {
 #[test]
 fn a_refused_place_left_working_fails_the_refusal_check() {
     let failed = failed_checks::<Flawed<8>>();
+    assert!(failed.contains(&"refusal_is_definitive"), "{failed:?}");
+}
+
+/// With the smallest lot the setup accepts, half a lot may not be writable; the refusal check
+/// must still exercise a place refusal, through the foreign-session place.
+#[test]
+fn the_refusal_check_exercises_a_place_refusal_with_the_smallest_lot() {
+    let smallest = Decimal::new(1, 8);
+    let setup = setup_with_lot(smallest);
+    assert_eq!(run_all::<Fake>(&setup), []);
+    let failed: Vec<_> = run_all::<Flawed<8>>(&setup)
+        .into_iter()
+        .map(|v| v.check)
+        .collect();
     assert!(failed.contains(&"refusal_is_definitive"), "{failed:?}");
 }

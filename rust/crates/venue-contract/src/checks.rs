@@ -3,6 +3,7 @@
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, OrderSide};
+use ids::SessionId;
 use money::{Price, Quantity};
 use orders::{CancelOrder, Command, CommandOutcome, OrderEvent, PlaceOrder, Status};
 use std::time::Duration;
@@ -284,23 +285,46 @@ pub fn refusal_is_definitive<H: VenueHarness>(setup: &Setup) -> Result<(), Viola
     tracker.expect_status(Status::Filled)
 }
 
-/// A place below the smallest quantity the venue accepts is refused outright, or rejected with
-/// no fill; either way nothing is left working. Skipped when the lot cannot be halved.
+/// A place the venue must refuse leaves nothing behind: it is refused outright, or rejected with
+/// no fill, and nothing is left working. The case that always exists is a place for a phase of
+/// another session than the one the venue was started for; a place below the lot is added where
+/// half a lot can be written. A case that cannot be built fails the check; it never passes it.
 fn refused_place_leaves_nothing<H: VenueHarness>(setup: &Setup) -> Result<(), Violation> {
-    let Ok(small) = Quantity::from_decimal(
+    let mut run = Run::<H>::new("refusal_is_definitive", setup);
+    let mut foreign = run.place(OrderSide::Buy, setup.lot, touch(setup, OrderSide::Buy))?;
+    let other_session = setup
+        .phase
+        .session
+        .get()
+        .checked_add(1)
+        .ok_or_else(|| run.fail("suite bug: no session number other than the setup's"))?;
+    foreign.phase.session = SessionId::new(other_session);
+    refused_place_case::<H>(setup, foreign, "a place for another session")?;
+
+    let half = Quantity::from_decimal(
         setup
             .lot
             .to_decimal()
             .checked_div(rust_decimal::Decimal::TWO)
             .unwrap_or_default(),
-    ) else {
-        return Ok(());
-    };
-    if small >= setup.lot || small.to_decimal().is_zero() {
-        return Ok(());
+    );
+    if let Ok(small) = half
+        && small < setup.lot
+        && !small.to_decimal().is_zero()
+    {
+        let mut run = Run::<H>::new("refusal_is_definitive", setup);
+        let place = run.place(OrderSide::Buy, small, touch(setup, OrderSide::Buy))?;
+        refused_place_case::<H>(setup, place, "a place below the lot")?;
     }
+    Ok(())
+}
+
+fn refused_place_case<H: VenueHarness>(
+    setup: &Setup,
+    place: PlaceOrder,
+    what: &str,
+) -> Result<(), Violation> {
     let mut run = Run::<H>::new("refusal_is_definitive", setup);
-    let place = run.place(OrderSide::Buy, small, touch(setup, OrderSide::Buy))?;
     let mut tracker = Tracker::new(run.check, setup, &place)?;
     let outcome = run.venue.send(Command::Place(place.clone()));
     run.tick();
@@ -308,28 +332,30 @@ fn refused_place_leaves_nothing<H: VenueHarness>(setup: &Setup) -> Result<(), Vi
     match outcome {
         CommandOutcome::Refused { .. } => {
             if let Some(fact) = facts.first() {
-                return Err(run.fail(format!("a refused place left a fact behind: {fact:?}")));
+                return Err(run.fail(format!("{what} was refused but left a fact behind: {fact:?}")));
             }
         }
         CommandOutcome::Success => {
             tracker.absorb(facts)?;
             tracker.expect_status(Status::Rejected)?;
         }
-        other => return Err(run.fail(format!("a place below the lot was answered {other:?}"))),
+        other => return Err(run.fail(format!("{what} was answered {other:?}"))),
     }
     // Whatever the answer, nothing is working and nothing fills later.
     let cancel = run.cancel_of(&place)?;
     if matches!(run.venue.send(Command::Cancel(cancel)), CommandOutcome::Success) {
-        return Err(run.fail("a cancel of a refused place was accepted: the order was left working"));
+        return Err(run.fail(format!(
+            "a cancel of a refused place was accepted: {what} was left working"
+        )));
     }
     run.tick();
     for fact in run.venue.drain() {
         if matches!(fact, Fact::Execution(_)) {
-            return Err(run.fail("a refused place was filled"));
+            return Err(run.fail(format!("{what} was filled")));
         }
     }
     if tracker.order().fill_count() != 0 {
-        return Err(run.fail("a rejected place has fills"));
+        return Err(run.fail(format!("{what} has fills")));
     }
     Ok(())
 }
