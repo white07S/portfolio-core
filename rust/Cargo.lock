@@ -2566,6 +2566,19 @@ name = "venue-access"
 version = "0.1.0"
 
 [[package]]
+name = "venue-contract"
+version = "0.1.0"
+dependencies = [
+ "clock",
+ "contracts",
+ "ids",
+ "money",
+ "orders",
+ "rust_decimal",
+ "thiserror",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
