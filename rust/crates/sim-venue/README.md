@@ -11,7 +11,7 @@ separate steps and are not part of it yet.
 ## Use
 
 ```rust,ignore
-let config = sim_venue::Config::new(scope, instrument, spec, lot, participation)?;
+let config = sim_venue::Config::new(scope, instrument, spec, participation)?;
 let mut venue = sim_venue::SimVenue::new(config);
 
 let reply = venue.on_command(now, command)?;      // outcome and reports
@@ -29,7 +29,6 @@ There are no defaults; every setting is given.
 | `scope` | The venue and account named on every execution. |
 | `instrument` | The one instrument the venue trades; events for others are ignored. |
 | `spec` | The instrument's `InstrumentSpec`: tick, lot and minimum notional. Orders off its grids are refused. |
-| `lot` | The quantity step of `spec`; a bar's volume budget is rounded down to it. |
 | `participation` | Share of a bar's volume, in `(0, 1]`, that orders filling on an ordinary bar may take in total (rounded down to the lot). Closing-auction fills do not use it. |
 
 ## Fill rules
