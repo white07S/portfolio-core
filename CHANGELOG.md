@@ -12,6 +12,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   consumer (one delivery at a time, in stream order; a dropped link is a gap; TLS required off
   loopback). You supply the translation from an envelope to a node input. Adds the `facts.*`
   settings (README configuration reference). **Migration:** none.
+- Repository: build output (`target*/`, `node_modules/`, object and Rust library files) is
+  ignored at any level, and CI fails when git tracks it or a file larger than 5 MB.
 
 - `data-engine`, `node`: the data quality lifecycle. Each stream is judged against a
   `timers::Calendar`: a quote or trade is `Stale` once its age reaches `max_age` in an open
