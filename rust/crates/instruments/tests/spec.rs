@@ -107,3 +107,10 @@ fn notional_floor_is_checked() {
     );
     assert_eq!(spec.check_order(price, six), Ok(()));
 }
+
+#[test]
+fn the_lot_is_the_validated_step() {
+    let s = InstrumentSpec::new(dec("0.01"), dec("0.5"), dec("0"), usd(), PriceSign::Positive)
+        .expect("valid spec");
+    assert_eq!(s.lot(), dec("0.5"));
+}

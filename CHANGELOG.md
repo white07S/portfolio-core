@@ -12,6 +12,27 @@ no stable API: a minor version may change any public item, and the entry says ho
   any time. It reads the journal's tables and takes no writer lock. Fees are not projected, as
   the journal does not record them yet. **Migration:** none; apply `MIGRATION` after the journal
   migrations to use it.
+- `sim-venue`: new crate, the matching core of the simulated venue. `SimVenue` takes commands and
+  recorded quotes and bars with the simulated time and returns timed order and execution
+  reports: quote fills at the touch, bar fills at the open or the limit capped by a
+  `participation` share of volume, partial fills, closing-auction orders filled at the
+  closing bar's close, and cancels at the order's deadline. Settings are given, never
+  defaulted (see the crate README). `instruments`: `InstrumentSpec::lot` returns the lot.
+  The orders-port adapter, fees and scripted faults are not part of it yet. **Migration:** none.
+- `notify-http`: new crate, the notifier destination. `Notifier::post` sends one JSON document
+  per notice to `notify.url`, with the notice's stable id (`notice_id`, from its stream and
+  journal position) in the body and in an `Idempotency-Key` header, so a repeat is safe and the
+  receiver deduplicates. The document holds a fixed list of fields (id, severity, source engine,
+  code, scope kind and its strategy or instrument id, correlation ids); an account scope names
+  only its kind. `notify.token_file` names a file whose token is sent as a bearer
+  credential. Notices below `notify.min_severity` are not sent; a failure is returned with
+  its status or kind and never retried inside the crate. The configuration reference gains the
+  `notify` keys, with a schema. **Migration:** none.
+- `venue-contract`: new crate, the contract suite for venue adapters. Implement `VenueHarness`
+  for your venue, declare its `Behaviour` (so far: how a repeated send of one command id is
+  answered), and call `run_all` from a test. The first checks cover acknowledgement and duplicate
+  sends, ids, fills against quantity, limit prices, cancel and refusal. Fault scripts and
+  queries are not part of it yet. **Migration:** none.
 - `backtest`: new crate. `read_recording` reads a recorded history (a `recording.json` header
   and `quotes.csv`, `trades.csv`, `bars.csv`) into `market-data` events, refusing with the file
   and row whatever it cannot place. The format is documented in the crate's README. **Migration:**
@@ -23,23 +44,6 @@ no stable API: a minor version may change any public item, and the entry says ho
   or proof yet. A fill after a release is booked with `book_unreserved_fill`. `ids`: new
   `StrategyTag`, the registration number of a strategy. The configuration reference gains the
   `risk.capacity` keys, with a schema. **Migration:** none.
-- `strategy-engine`: new crate for restricted strategy callbacks. A `Strategy` gets a `Context`,
-  its own bounded state bytes and an `Emitter` that places, modifies and cancels limit orders,
-  arms and cancels its own timers and asks for holds, and refuses what the registration or the
-  trading state does not allow with a coded disposition (`StrategyScope`, `UnsupportedIntent`,
-  `TradingHalted`, `InvalidTimer`, `IntentExpired`). Facts for a strategy can be queued and
-  delivered later through its own notification timer. The new `strategy` settings are in the
-  README's configuration reference. `node`: `Output` on the strategy emitter, `Persist` for
-  `StrategyState`, `refusal_code`, `Code::StrategyScope`, `UnsupportedIntent`, `TradingHalted`,
-  `InvalidTimer` and `IntentExpired`, and `Reason::Strategy` for a hold a strategy asked for;
-  `strategy-engine` and `node` re-export `StrategyTag` from `ids`. A
-  callback reads its own orders, the books of its registered accounts and its attributed
-  positions through `Context`, filled from `Inputs::views`, and raises coded notices with
-  `Emitter::notice` (`Output::notice`, `Code::StrategyNotice`). **Addition to the wire form:**
-  `Reason::Strategy` is written as `"strategy"` in a hold request, and `Code::StrategyNotice`
-  as `"strategy_notice"`. **Migration:** handle the
-  new variants of `Code` and `Reason` in exhaustive matches; existing journals read unchanged,
-  but older binaries cannot read a turn that holds any of the new variants.
 - `portfolio`: fee accounting. `Book::admit_fee` applies a fee through the same cash path as a
   fill when its execution is confirmed, and otherwise holds it in a fixed-capacity waiting table
   with a deadline; booking the fill applies the waiting fees in the same all-or-nothing step.

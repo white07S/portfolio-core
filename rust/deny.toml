@@ -5,7 +5,7 @@
 multiple-versions = "allow"
 allow = [
     "bus", "cache", "clock", "contracts", "data-engine", "ids", "inbox", "instruments", "journal", "market-data", "money",
-    "node", "orders", "portfolio", "risk-engine", "session", "strategy-engine", "timers", "venue-access",
+    "node", "orders", "portfolio", "risk-engine", "session", "sim-venue", "strategy-engine", "timers", "venue-access", "venue-contract",
     "arrayvec", "autocfg", "num-traits", "rust_decimal",
     "thiserror", "thiserror-impl", "proc-macro2", "quote", "syn", "unicode-ident",
     "serde", "serde_core", "serde_derive", "serde_json", "memchr", "itoa", "zmij",
