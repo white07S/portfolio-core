@@ -53,6 +53,8 @@ The node is being built. What you can use today are its first building blocks:
   holds, and the projector that fills them from the journal ([tables and roles](rust/crates/projections-postgres/README.md));
 - `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
   delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));
+- `facts-nats`: a connector's facts from NATS JetStream into the node's inbox bridge, each bound
+  to its publisher, with what cannot be applied parked ([rules and setup](rust/crates/facts-nats/README.md));
 - `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
   sequencing and poison parking hooks ([API and examples](rust/crates/inbox/README.md));
 - `outbox`: events written with your state and relayed to a broker afterwards
@@ -353,6 +355,9 @@ schema in CI. Detectors, approvals and timers are settings of the slices that ad
 (read with serde, unknown keys are refused) ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
 the settings' schema in CI.
 
+**facts-nats** takes the `facts.*` settings below, read with serde as `FactsSettings` (unknown keys
+are refused) ([details](rust/crates/facts-nats/README.md)).
+
 **strategy-engine** takes the `strategy` settings below, read with serde (unknown keys are
 refused) ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
 implementations; the settings only register them.
@@ -493,6 +498,18 @@ implementations; the settings only register them.
 | `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
 | `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
 | `notify.token_file` | string | path of a file holding the bearer token the receiver expects, read once at start | none | `/run/secrets/notify-token` |
+| `facts.urls` | array | message broker addresses, `tls://`; `nats://` only to loopback, and no credentials in an address | required | `["nats://127.0.0.1:4222"]` |
+| `facts.stream` | string | JetStream stream the publishers write to; it must exist | required | `FACTS` |
+| `facts.consumer` | string | durable consumer name; created or updated on connect | required | `node` |
+| `facts.publishers` | array | the publishers; no two share a name or overlap in subjects | required | `[{"name": "connector", "subject": "facts.connector", "source_tag": 1}]` |
+| `facts.publishers[].name` | string | the `source` of its envelopes | required | `connector` |
+| `facts.publishers[].subject` | string | subject it publishes on, itself or below; the broker must permit it to this publisher alone | required | `facts.connector` |
+| `facts.publishers[].source_tag` | integer | the node's tag for it | required | `1` |
+| `facts.unknown_source_tag` | integer | tag under which a delivery on another subject is parked; no publisher may have it | `0` | `0` |
+| `facts.max_deliveries` | integer | failed attempts before a delivery is parked (positive) | `5` | `5` |
+| `facts.ack_wait` | integer | milliseconds before an unacknowledged delivery returns (positive) | required | `30000` |
+| `facts.user` | string | broker user name; without it the secret is used as a token | none | `node` |
+| `facts.secret_file` | string | file holding the password or token, readable by its owner only | none | `/run/secrets/facts` |
 
 An example of the whole `data` section:
 

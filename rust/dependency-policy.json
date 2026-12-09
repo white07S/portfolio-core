@@ -1,6 +1,6 @@
 {
   "pure": ["bus", "cache", "clock", "contracts", "controls-engine", "data-engine", "ids", "inbox", "instruments", "journal", "market-data", "money", "node", "orders", "portfolio", "risk-engine", "session", "strategy-engine", "timers", "venue-access", "venue-contract"],
-  "adapters": ["backtest", "connector-client", "connector-wire", "journal-postgres", "node-runtime", "notify-http", "outbox", "projections-postgres", "session-uds", "sim-venue"],
+  "adapters": ["backtest", "connector-client", "connector-wire", "facts-nats", "journal-postgres", "node-runtime", "notify-http", "outbox", "projections-postgres", "session-uds", "sim-venue"],
   "tooling": ["decision-checks"],
   "dependents": {"bus": ["node"], "inbox": [], "node": []}
 }

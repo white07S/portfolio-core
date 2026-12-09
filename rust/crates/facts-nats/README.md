@@ -1,0 +1,85 @@
+# facts-nats
+
+A connector is a separate process that holds the broker's session. What the broker says comes
+back to the node as [`contracts`](../contracts) envelopes on a message broker. This crate is the
+node's end: [`node_runtime::Inbound`](../node-runtime/README.md#inbox-admission) over NATS
+JetStream, so that the bridge admits each fact once, through the inbox.
+
+It decides nothing about a fact. The bridge acknowledges after the journal has committed, parks
+what cannot be applied, and stops on a reused identity.
+
+## Use
+
+```rust,no_run
+use facts_nats::{FactsInbound, NatsBroker, Settings};
+use node_runtime::Bridge;
+
+async fn bridge(settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
+    let broker = NatsBroker::connect(settings).await?;
+    // Your translation of a publisher's envelope into a node input.
+    let inbound = FactsInbound::new(settings, broker, |_source, _envelope| {
+        Err(inbox::PoisonReason::UnknownType)
+    })?;
+    let bridge = Bridge::new(inbound, settings.max_deliveries()?);
+    // Drive your runner with `bridge.turn` and `bridge.wait`.
+    # let _ = bridge;
+    Ok(())
+}
+```
+
+The translation is yours because an `order.*` event names only its client order id (and, for a
+fill, the execution, quantity, price and time). The account, instrument, side and currency of a
+`node::VenueFact`, and the rules its amounts are checked against, are in your program.
+`orders::Fill::from_event` and `orders::OrderEvent::from_event` do the conversion of amounts.
+Return a `PoisonReason` for what you cannot translate: it is parked, never dropped.
+
+## Publishers
+
+The source of a delivery is the publisher whose `subject` its subject is, or lies below. Nothing
+in the payload says who sent it, so **the broker must enforce the subjects**: give each publisher
+its own account, permitted to publish on its own subject (`facts.connector` and
+`facts.connector.>`) and nowhere else in the stream. An envelope's `source` must equal the
+publisher's `name`.
+
+A delivery on any other subject of the stream is parked under the source `unknown-publisher` and
+the tag `facts.unknown_source_tag`. As any parked input, it commits a fault, which halts the
+node.
+
+## Delivery
+
+| | |
+|---|---|
+| delivery id | the envelope's id, so an event published twice is admitted once; bytes that are not an envelope of that publisher get `stream:<sequence>:<stored time>` |
+| receipt reference | the stream sequence and the time the broker stored the message |
+| failed attempts | the broker's delivery count, less this one |
+| order | the stream's: the consumer has one delivery outstanding, and an unacknowledged one returns before the next |
+
+The delivery count also rises when a process ends before it acknowledges. A new delivery that
+has returned `facts.max_deliveries` times for that reason is parked; one already in the journal
+is acknowledged, whatever its count. Choose `facts.ack_wait` well above the time one turn takes
+to commit.
+
+When the connection drops, or reading the consumer fails, the bridge is told of a gap for every
+publisher, so that your engines reconcile.
+
+## Broker setup
+
+The stream must exist and hold the publishers' subjects. The durable consumer is created, or
+updated, on connect: explicit acknowledgement, all messages from the start of the stream, no
+subject filter, `max_ack_pending` 1 and unlimited `max_deliver`, so that the broker never gives a
+delivery up before the bridge has parked it. A consumer of the same name with a deliver policy
+that cannot change is refused. One node reads one consumer.
+
+Addresses other than loopback need `tls://`, with a certificate the system's roots verify.
+Servers that the broker advertises are not followed. The password or token is read once, from a
+file only its owner can read. The crate logs nothing.
+
+## Tests
+
+`cargo test -p facts-nats` runs the bridge against an in-process broker. The tests of
+`NatsBroker` need a server:
+
+```sh
+docker run -d --rm -p 127.0.0.1:54222:4222 nats:2 -js
+FACTS_TEST_NATS_URL=nats://127.0.0.1:54222 cargo test -p facts-nats -- --ignored
+```
