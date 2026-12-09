@@ -1,0 +1,5 @@
+source,instrument,event_time,sequence,bid_price,bid_size,ask_price,ask_size
+1,AAA,1000,1,99.50,10,100.00,5
+1,AAA,2000,2,99.75,10,100.25,5
+1,BBB,2000,1,20.00,100,,
+2,AAA,3000,,99.80,8,100.10,8
