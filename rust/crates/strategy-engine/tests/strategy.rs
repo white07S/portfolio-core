@@ -793,6 +793,8 @@ fn fixture() -> Fixture {
         positions: 1,
         lots_per_position: 1,
         currencies: 1,
+        fee_identities: 1,
+        waiting_fees: 1,
     };
     let main = portfolio::Book::new(Scope::new("XNAS", "main").unwrap(), limits, Vec::new()).unwrap();
     let other = portfolio::Book::new(Scope::new("XNAS", "other").unwrap(), limits, Vec::new()).unwrap();

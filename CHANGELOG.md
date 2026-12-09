@@ -23,6 +23,15 @@ no stable API: a minor version may change any public item, and the entry says ho
   as `"strategy_notice"`. **Migration:** handle the
   new variants of `Code` and `Reason` in exhaustive matches; existing journals read unchanged,
   but older binaries cannot read a turn that holds any of the new variants.
+- `portfolio`: fee accounting. `Book::admit_fee` applies a fee through the same cash path as a
+  fill when its execution is confirmed, and otherwise holds it in a fixed-capacity waiting table
+  with a deadline; booking the fill applies the waiting fees in the same all-or-nothing step.
+  Fees have their own ids and are deduplicated for good; a reused id with other contents is
+  `ApplyError::AccountingConflict`. New `applied_fees`, `waiting_amount`, `waiting_fees`,
+  `expire_fees`, `confirm_execution`; `ids` gains `FeeId` and `EvidenceId`. **Migration:**
+  `Limits` has two new required fields, `fee_identities` and `waiting_fees` (at least 1, the
+  second at most the first); `Capacity` and `ApplyError` have new variants, so handle them in
+  exhaustive matches. `portfolio` now depends on `clock`.
 - `data-engine`: new crate for data admission. `admit` checks a feed record (source, revision,
   shape and bounds, sequence, event time, clock skew) and keeps the latest observation of each
   stream; `DataState::reference` gives an eligible reference price, given your verdict on its

@@ -88,6 +88,18 @@ id! {
 }
 
 id! {
+    /// The identity of one fee, chosen by whoever reports it. A fee reported twice carries the
+    /// same id; it is independent of the execution the fee names.
+    FeeId, 64
+}
+
+id! {
+    /// A bounded reference to the source record that backs an accounting input, such as a venue
+    /// transaction or report row.
+    EvidenceId, 64
+}
+
+id! {
     /// The venue's identity of one order.
     VenueOrderId, 64
 }
