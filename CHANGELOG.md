@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `backtest`: new crate. `read_recording` reads a recorded history (a `recording.json` header
+  and `quotes.csv`, `trades.csv`, `bars.csv`) into `market-data` events, refusing with the file
+  and row whatever it cannot place. The format is documented in the crate's README. **Migration:**
+  none; no existing code uses it.
 - `risk-engine`: new crate, the risk engine's state partition. `RiskState` implements
   `cache::State` and holds bounded scoped reservations (made, filled, modified with the worse
   exposure held until settled, released once), usage windows that charge an admission to every
