@@ -11,7 +11,7 @@ use orders::{CancelOrder, Command, CommandOutcome, Execution, Fill, ModifyOrder,
 use portfolio::{ApplyError, Balance, ExecutionFee};
 use rust_decimal::Decimal;
 
-use crate::{Config, FeeSchedule, FeeTiming};
+use crate::{Config, FeeTiming};
 
 /// One thing the venue reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +75,10 @@ struct Entry {
     /// Bars that opened before this are not eligible for the order.
     placed_at: Timestamp,
     life: Life,
+    /// What the order has filled so far, and the fee already charged for it.
+    filled: Decimal,
+    filled_notional: Decimal,
+    charged: Decimal,
 }
 
 /// One side of the last quote, with what is left of its shown size.
@@ -272,6 +276,9 @@ impl SimVenue {
             deadline_ms: place.deadline_ms,
             placed_at: now,
             life: Life::Open(place.quantity),
+            filled: Decimal::ZERO,
+            filled_notional: Decimal::ZERO,
+            charged: Decimal::ZERO,
         });
         if let Some(entry) = self.orders.last_mut() {
             fill_from_touch(
@@ -504,44 +511,42 @@ fn fill(
     };
     *counter = counter.checked_add(1).ok_or(SimError::ExecutionCounter)?;
     let execution_id = ExecutionId::new(format!("sim-{counter}"))?;
-    let mut visible = now;
-    if let Some(schedule) = &config.fees {
-        let fee = fee_for(config, schedule, *counter, execution_id, qty, price, now)?;
-        let (fee_at, fill_at) = match schedule.timing {
-            FeeTiming::WithFill => (now, now),
-            FeeTiming::After(delay) => (now.plus(delay), now),
-            FeeTiming::Before(lead) => (now, now.plus(lead)),
-        };
-        visible = fill_at;
-        out.push(Timed {
-            at: fee_at,
-            report: Report::Fee(fee),
-        });
-    }
+    let fee = fee_for(config, entry, *counter, execution_id, qty, price, now)?;
+    let (fee_at, fill_at) = match config.fees.timing {
+        FeeTiming::WithFill => (now, now),
+        FeeTiming::After(delay) => (now.plus(delay), now),
+        FeeTiming::Before(lead) => (now, now.plus(lead)),
+    };
+    let execution = Report::Execution(Execution {
+        scope: config.scope,
+        instrument: config.instrument,
+        client_order_id: entry.id,
+        side: entry.side,
+        fill: Fill {
+            execution_id,
+            quantity: qty,
+            price,
+            executed_at: now,
+        },
+        currency: config.spec.settlement(),
+    });
+    // The execution is listed before its fee, so equal times keep that order.
     out.push(Timed {
-        at: visible,
-        report: Report::Execution(Execution {
-            scope: config.scope,
-            instrument: config.instrument,
-            client_order_id: entry.id,
-            side: entry.side,
-            fill: Fill {
-                execution_id,
-                quantity: qty,
-                price,
-                executed_at: now,
-            },
-            currency: config.spec.settlement(),
-        }),
+        at: fill_at,
+        report: execution,
+    });
+    out.push(Timed {
+        at: fee_at,
+        report: Report::Fee(fee),
     });
     Ok(())
 }
 
-/// The fee `schedule` charges for one execution: `rate` of its notional plus `per_fill`.
-/// Fee ids and evidence ids are numbered with the execution.
+/// What this execution adds to the order's fee under the schedule. Fee ids and evidence ids
+/// are numbered with the execution.
 fn fee_for(
     config: &Config,
-    schedule: &FeeSchedule,
+    entry: &mut Entry,
     counter: u64,
     execution: ExecutionId,
     qty: Quantity,
@@ -549,10 +554,22 @@ fn fee_for(
     now: Timestamp,
 ) -> Result<ExecutionFee, SimError> {
     let notional: Decimal = money::notional(price, qty).to_decimal()?;
-    let amount = notional
-        .checked_mul(schedule.rate)
-        .and_then(|charge| charge.checked_add(schedule.per_fill))
+    let filled = entry
+        .filled
+        .checked_add(qty.to_decimal())
         .ok_or(SimError::FeeAmount)?;
+    let filled_notional = entry
+        .filled_notional
+        .checked_add(notional)
+        .ok_or(SimError::FeeAmount)?;
+    let owed = config
+        .fees
+        .owed(filled, filled_notional)
+        .ok_or(SimError::FeeAmount)?;
+    let amount = owed.checked_sub(entry.charged).ok_or(SimError::FeeAmount)?;
+    entry.filled = filled;
+    entry.filled_notional = filled_notional;
+    entry.charged = owed;
     Ok(ExecutionFee::new(
         config.scope,
         FeeId::new(format!("sim-fee-{counter}"))?,

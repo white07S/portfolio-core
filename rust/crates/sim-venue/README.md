@@ -11,7 +11,7 @@ faults are a separate step and are not part of it yet.
 ## Use
 
 ```rust,ignore
-let config = sim_venue::Config::new(scope, instrument, spec, participation)?;
+let config = sim_venue::Config::new(scope, instrument, spec, participation, fees)?;
 let mut venue = sim_venue::SimVenue::new(config);
 
 let reply = venue.on_command(now, command)?;      // outcome and reports
@@ -53,22 +53,25 @@ There are no defaults; every setting is given.
 | `scope` | The venue and account named on every execution. |
 | `instrument` | The one instrument the venue trades; events for others are ignored. |
 | `spec` | The instrument's `InstrumentSpec`: tick, lot and minimum notional. Orders off its grids are refused. |
+| `fees` | The `FeeSchedule`, below. |
 | `participation` | Share of a bar's volume, in `(0, 1]`, that orders filling on an ordinary bar may take in total (rounded down to the lot). Closing-auction fills do not use it. |
 
 ## Fees
 
-`Config::with_fees(FeeSchedule::new(rate, per_fill, timing)?)` charges every execution. Without
-it no fee is reported. Each execution gets one `portfolio::ExecutionFee`, the book's own input,
+Every execution is charged under the `FeeSchedule` given to `Config::new`; there is no default,
+so a run without fees says so with a schedule of zeros. Each execution gets one `portfolio::ExecutionFee`, the book's own input,
 carrying its own fee id and evidence id (numbered with the execution) and the execution's id,
-in the instrument's settlement currency. The amount is `rate` times the execution's notional
-plus `per_fill`, exact and unrounded. `SimVenue` reports it as `Report::Fee`; `SimOrders` queues
+in the instrument's settlement currency. An order owes `per_unit` for each unit filled plus `rate` of the notional filled, and at least
+`minimum` once it has a fill; an execution is charged what that total grows by, so the charges of
+an order add up to its fee, exact and unrounded (a later fill can be charged zero). `SimVenue` reports it as `Report::Fee`; `SimOrders` queues
 it in `fees()`, a `TimedFacts<ExecutionFee>`, apart from the venue facts. A driver merges the
 two queues by visible time and takes a fact before a fee when the times are equal.
 
 | Setting | Meaning |
 |---|---|
-| `rate` | Share of the execution's notional, not negative. |
-| `per_fill` | Fixed charge per execution, not negative. |
+| `per_unit` | Fixed amount per unit filled, not negative. |
+| `rate` | Share of the filled notional, not negative. |
+| `minimum` | Least an order owes once it has a fill, charged once per order, not negative. |
 | `timing` | `WithFill`: visible with the execution, after it. `After(d)`: `d` after it. `Before(d)`: `d` above zero before it; the execution report is held back by `d`, so the fee reaches the book first and waits for its execution. |
 
 ## Fill rules

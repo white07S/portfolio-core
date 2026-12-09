@@ -25,8 +25,8 @@ pub struct Config {
     pub(crate) spec: InstrumentSpec,
     /// The largest share of a bar's volume that bar-filled orders may take in total, in `(0, 1]`.
     pub(crate) participation: Decimal,
-    /// What executions are charged; none when unset.
-    pub(crate) fees: Option<FeeSchedule>,
+    /// What executions are charged.
+    pub(crate) fees: FeeSchedule,
 }
 
 impl Config {
@@ -35,6 +35,7 @@ impl Config {
         instrument: InstrumentId,
         spec: InstrumentSpec,
         participation: Decimal,
+        fees: FeeSchedule,
     ) -> Result<Self, InvalidConfig> {
         if participation <= Decimal::ZERO || participation > Decimal::ONE {
             return Err(InvalidConfig::Participation);
@@ -44,14 +45,7 @@ impl Config {
             instrument,
             spec,
             participation,
-            fees: None,
+            fees,
         })
-    }
-
-    /// Charges `fees` on every execution. Without a schedule no fee is reported.
-    #[must_use]
-    pub fn with_fees(mut self, fees: FeeSchedule) -> Self {
-        self.fees = Some(fees);
-        self
     }
 }

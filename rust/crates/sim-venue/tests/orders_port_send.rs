@@ -38,7 +38,11 @@ use node_runtime::*;
 use orders::{Command, CommandOutcome, PlaceOrder};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sim_venue::{Config as VenueConfig, SimOrders, SimVenue};
+use sim_venue::{Config as VenueConfig, FeeSchedule, FeeTiming, SimOrders, SimVenue};
+/// A schedule that charges nothing, for tests that are not about fees.
+fn no_fees() -> FeeSchedule {
+    FeeSchedule::new(Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, FeeTiming::WithFill).unwrap()
+}
 
 const STREAM: StreamId = StreamId::new([1; 16]);
 const MANIFEST: ManifestId = ManifestId::new([2; 16]);
@@ -374,7 +378,7 @@ fn sim_orders() -> SimOrders {
         PriceSign::Positive,
     )
     .unwrap();
-    let config = VenueConfig::new(scope(), instrument, spec, Decimal::ONE).unwrap();
+    let config = VenueConfig::new(scope(), instrument, spec, Decimal::ONE, no_fees()).unwrap();
     let mut orders = SimOrders::new(SimVenue::new(config), start());
     let price = |hundredths| Price::from_decimal(Decimal::new(hundredths, 2)).unwrap();
     let size = |n| Quantity::from_decimal(Decimal::new(n, 0)).unwrap();

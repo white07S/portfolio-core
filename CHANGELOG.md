@@ -6,13 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- `sim-venue`: a fee schedule. `Config::with_fees(FeeSchedule)` charges each execution a rate of
-  its notional plus a fixed amount, reported as `Report::Fee(portfolio::ExecutionFee)` and queued
-  by `SimOrders::fees()`. `FeeTiming` places the fee with, after or before its execution, to
-  test a fee that reaches the book before its fill. `Report` and `TimedFacts` change:
-  `Report` has a new variant, so an exhaustive match needs an arm, and `TimedFacts` is generic
-  over its item (default `VenueFact`). The crate now depends on `portfolio`. **Migration:** none
-  unless you match `Report` exhaustively; without a schedule no fee is reported.
+- `sim-venue`: a fee schedule, required by `Config::new(scope, instrument, spec, participation,
+  fees)`. An order owes an amount per unit filled plus a rate of the notional filled, at least a
+  minimum per order; each execution is charged what that grows by, reported as
+  `Report::Fee(portfolio::ExecutionFee)` and queued by `SimOrders::fees()`. `FeeTiming` places the
+  fee with, after or before its execution, to test a fee that reaches the book before its fill.
+  `Report` and `TimedFacts` change: `Report` has a new variant, so an exhaustive match needs an
+  arm, and `TimedFacts` is generic over its item (default `VenueFact`). The crate now depends on
+  `portfolio`. **Migration:** pass a `FeeSchedule` to `Config::new` (zeros charge nothing, but
+  still report a zero fee per execution); match the new `Report` variant if you match exhaustively.
 - `projections-postgres`: new crate. Read-side tables of positions, orders, executions and holds
   (`MIGRATION`, schema version 1) and a `Projector` that tails a stream's committed turns, applies
   each batch in one transaction with its cursor, reports its lag, and rebuilds from the journal at

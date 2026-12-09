@@ -37,14 +37,10 @@ fn scope() -> Scope {
     Scope::new("example-venue", "ACC-0001").unwrap()
 }
 
-fn venue(fees: Option<FeeSchedule>) -> SimVenue {
+fn venue(fees: FeeSchedule) -> SimVenue {
     let spec = InstrumentSpec::new(d("0.01"), d("1"), d("0"), usd(), PriceSign::Positive).unwrap();
     let instrument = InstrumentId::new("EXAMPLE").unwrap();
-    let config = Config::new(scope(), instrument, spec, d("0.5")).unwrap();
-    SimVenue::new(match fees {
-        Some(fees) => config.with_fees(fees),
-        None => config,
-    })
+    SimVenue::new(Config::new(scope(), instrument, spec, d("0.5"), fees).unwrap())
 }
 
 /// Buys `quantity` at the ask of 10.00 and returns the reports of the quote that fills it.
@@ -97,16 +93,10 @@ fn execution_of(reports: &[Timed]) -> (Timestamp, ids::ExecutionId) {
 }
 
 #[test]
-fn no_schedule_reports_no_fee() {
-    let reports = buy_at_ask(&mut venue(None), "10");
-    assert!(reports.iter().all(|r| !matches!(r.report, Report::Fee(_))));
-}
-
-#[test]
-fn a_fee_is_a_rate_of_the_notional_plus_a_fixed_charge() {
-    // 10 at 10.00 is a notional of 100.00; 0.1 % of it is 0.10, plus 0.25 per fill.
-    let schedule = FeeSchedule::new(d("0.001"), d("0.25"), FeeTiming::WithFill).unwrap();
-    let reports = buy_at_ask(&mut venue(Some(schedule)), "10");
+fn a_fee_is_an_amount_per_unit_plus_a_rate_of_the_notional() {
+    // 10 at 10.00 is a notional of 100.00; 0.1 % of it is 0.10, plus 10 units at 0.025.
+    let schedule = FeeSchedule::new(d("0.025"), d("0.001"), d("0"), FeeTiming::WithFill).unwrap();
+    let reports = buy_at_ask(&mut venue(schedule), "10");
     let (at, fee) = fee_of(&reports);
     assert_eq!(fee.amount(), Balance::new(d("0.35"), usd()));
     assert_eq!(at, t(1));
@@ -118,23 +108,30 @@ fn a_fee_is_a_rate_of_the_notional_plus_a_fixed_charge() {
 #[test]
 fn a_fee_is_exact_and_not_rounded_to_the_currency() {
     // 3 at 10.00 is 30.00; 0.0003 of it is 0.009, below a cent.
-    let schedule = FeeSchedule::new(d("0.0003"), d("0"), FeeTiming::WithFill).unwrap();
-    let reports = buy_at_ask(&mut venue(Some(schedule)), "3");
+    let schedule = FeeSchedule::new(d("0"), d("0.0003"), d("0"), FeeTiming::WithFill).unwrap();
+    let reports = buy_at_ask(&mut venue(schedule), "3");
     assert_eq!(fee_of(&reports).1.amount().amount(), d("0.009"));
 }
 
 #[test]
 fn a_fee_follows_its_execution_when_both_are_visible_together() {
-    let schedule = FeeSchedule::new(d("0"), d("1"), FeeTiming::WithFill).unwrap();
-    let reports = buy_at_ask(&mut venue(Some(schedule)), "10");
+    let schedule = FeeSchedule::new(d("0"), d("0"), d("1"), FeeTiming::WithFill).unwrap();
+    let reports = buy_at_ask(&mut venue(schedule), "10");
     assert_eq!(fee_of(&reports).0, execution_of(&reports).0);
+    let position = |fee: bool| {
+        reports
+            .iter()
+            .position(|r| matches!(r.report, Report::Fee(_)) == fee)
+            .unwrap()
+    };
+    assert!(position(false) < position(true), "the execution is listed first");
 }
 
 #[test]
 fn a_late_fee_is_visible_after_its_execution() {
     let delay = Duration::from_secs(5);
-    let schedule = FeeSchedule::new(d("0"), d("1"), FeeTiming::After(delay)).unwrap();
-    let reports = buy_at_ask(&mut venue(Some(schedule)), "10");
+    let schedule = FeeSchedule::new(d("0"), d("0"), d("1"), FeeTiming::After(delay)).unwrap();
+    let reports = buy_at_ask(&mut venue(schedule), "10");
     assert_eq!(execution_of(&reports).0, t(1));
     assert_eq!(fee_of(&reports).0, t(6));
 }
@@ -142,18 +139,16 @@ fn a_late_fee_is_visible_after_its_execution() {
 #[test]
 fn an_early_fee_is_visible_before_its_execution() {
     let lead = Duration::from_secs(2);
-    let schedule = FeeSchedule::new(d("0"), d("1"), FeeTiming::Before(lead)).unwrap();
-    let reports = buy_at_ask(&mut venue(Some(schedule)), "10");
+    let schedule = FeeSchedule::new(d("0"), d("0"), d("1"), FeeTiming::Before(lead)).unwrap();
+    let reports = buy_at_ask(&mut venue(schedule), "10");
     assert_eq!(fee_of(&reports).0, t(1));
     assert_eq!(execution_of(&reports).0, t(3));
 }
 
-#[test]
-fn each_partial_fill_has_its_own_fee() {
-    let schedule = FeeSchedule::new(d("0"), d("1"), FeeTiming::WithFill).unwrap();
-    let mut venue = venue(Some(schedule));
-    // Only 100 are shown at the ask; the order is for 150.
-    let first = buy_at_ask(&mut venue, "150");
+/// Fills `quantity` at the ask in two quotes of 100 shown each, and returns each one's fee.
+fn fees_of_two_fills(schedule: FeeSchedule, quantity: &str) -> (ExecutionFee, ExecutionFee) {
+    let mut venue = venue(schedule);
+    let first = buy_at_ask(&mut venue, quantity);
     let header = Header::new(
         InstrumentId::new("EXAMPLE").unwrap(),
         SourceTag::new(1),
@@ -165,22 +160,52 @@ fn each_partial_fill_has_its_own_fee() {
         Quantity::from_decimal(d("100")).unwrap(),
     ));
     let second = venue.on_quote(t(2), &Quote::new(header, None, ask)).unwrap();
-    assert_ne!(fee_of(&first).1.id(), fee_of(&second).1.id());
-    assert_ne!(fee_of(&first).1.execution(), fee_of(&second).1.execution());
+    (fee_of(&first).1, fee_of(&second).1)
+}
+
+#[test]
+fn each_partial_fill_has_its_own_fee() {
+    let schedule = FeeSchedule::new(d("0.01"), d("0"), d("0"), FeeTiming::WithFill).unwrap();
+    let (first, second) = fees_of_two_fills(schedule, "150");
+    assert_ne!(first.id(), second.id());
+    assert_ne!(first.execution(), second.execution());
+    assert_eq!(first.amount().amount(), d("1.00"));
+    assert_eq!(second.amount().amount(), d("0.50"));
+}
+
+/// The minimum applies to the order, not to each execution: it is charged once and a later
+/// fill adds only what the order's fee grows by.
+#[test]
+fn a_minimum_is_charged_once_per_order() {
+    // 150 at 0.01 a unit is 1.50; the first 100 would cost 1.00, so 1.20 is owed after them.
+    let schedule = FeeSchedule::new(d("0.01"), d("0"), d("1.20"), FeeTiming::WithFill).unwrap();
+    let (first, second) = fees_of_two_fills(schedule, "150");
+    assert_eq!(first.amount().amount(), d("1.20"));
+    assert_eq!(second.amount().amount(), d("0.30"));
+
+    // The whole order is worth 1.50 at most; a minimum of 2.00 is charged once, not twice.
+    let schedule = FeeSchedule::new(d("0.01"), d("0"), d("2.00"), FeeTiming::WithFill).unwrap();
+    let (first, second) = fees_of_two_fills(schedule, "150");
+    assert_eq!(first.amount().amount(), d("2.00"));
+    assert_eq!(second.amount().amount(), d("0"));
 }
 
 #[test]
 fn a_schedule_must_not_be_negative_or_lead_by_nothing() {
     assert_eq!(
-        FeeSchedule::new(d("-0.001"), d("0"), FeeTiming::WithFill),
+        FeeSchedule::new(d("0"), d("-0.001"), d("0"), FeeTiming::WithFill),
         Err(InvalidFees::Negative)
     );
     assert_eq!(
-        FeeSchedule::new(d("0"), d("-1"), FeeTiming::WithFill),
+        FeeSchedule::new(d("-0.01"), d("0"), d("0"), FeeTiming::WithFill),
         Err(InvalidFees::Negative)
     );
     assert_eq!(
-        FeeSchedule::new(d("0"), d("0"), FeeTiming::Before(Duration::ZERO)),
+        FeeSchedule::new(d("0"), d("0"), d("-1"), FeeTiming::WithFill),
+        Err(InvalidFees::Negative)
+    );
+    assert_eq!(
+        FeeSchedule::new(d("0"), d("0"), d("0"), FeeTiming::Before(Duration::ZERO)),
         Err(InvalidFees::ZeroLead)
     );
 }
@@ -207,8 +232,14 @@ fn booked(fee: &ExecutionFee) -> ExecutionConfirmation {
 fn fee_before_fill_and_fill_before_fee_converge() {
     let grace = Duration::from_secs(60);
 
-    let early = FeeSchedule::new(d("0.001"), d("0.25"), FeeTiming::Before(Duration::from_secs(2))).unwrap();
-    let reports = buy_at_ask(&mut venue(Some(early)), "10");
+    let early = FeeSchedule::new(
+        d("0.025"),
+        d("0.001"),
+        d("0"),
+        FeeTiming::Before(Duration::from_secs(2)),
+    )
+    .unwrap();
+    let reports = buy_at_ask(&mut venue(early), "10");
     let (fee_at, fee) = fee_of(&reports);
     let (fill_at, _) = execution_of(&reports);
     assert!(fee_at < fill_at);
@@ -224,8 +255,8 @@ fn fee_before_fill_and_fill_before_fee_converge() {
     assert_eq!(fee_first.cash(), [Balance::new(d("1000"), usd())]);
     fee_first.confirm_execution(&booked(&fee)).unwrap();
 
-    let with = FeeSchedule::new(d("0.001"), d("0.25"), FeeTiming::WithFill).unwrap();
-    let reports = buy_at_ask(&mut venue(Some(with)), "10");
+    let with = FeeSchedule::new(d("0.025"), d("0.001"), d("0"), FeeTiming::WithFill).unwrap();
+    let reports = buy_at_ask(&mut venue(with), "10");
     let (fee_at, fee) = fee_of(&reports);
     let mut fill_first = book();
     let applied = fill_first
