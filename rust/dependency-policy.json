@@ -1,5 +1,5 @@
 {
-  "pure": ["bus", "cache", "clock", "contracts", "data-engine", "ids", "inbox", "instruments", "journal", "market-data", "money", "node", "orders", "portfolio", "risk-engine", "session", "strategy-engine", "timers", "venue-access", "venue-contract"],
+  "pure": ["bus", "cache", "clock", "contracts", "data-engine", "ids", "inbox", "instruments", "journal", "market-data", "money", "node", "orders", "portfolio", "risk-engine", "session", "timers", "venue-access", "venue-contract"],
   "adapters": ["backtest", "journal-postgres", "node-runtime", "outbox", "session-uds"],
   "tooling": ["decision-checks"],
   "dependents": {"bus": ["node"], "inbox": [], "node": []}
