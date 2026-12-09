@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "The `risk` section of a node's manifest. Unknown keys are refused.",
+  "type": "object",
+  "properties": {
+    "capacity": {
+      "$ref": "#/$defs/CapacitySettings"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "capacity"
+  ],
+  "$defs": {
+    "CapacitySettings": {
+      "description": "The `risk.capacity` settings.",
+      "type": "object",
+      "properties": {
+        "positions": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "reservations": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WindowSettings"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reservations",
+        "positions",
+        "windows"
+      ]
+    },
+    "ScopeKind": {
+      "description": "Which scope a window covers; the fields it needs are named in [`WindowSettings`].",
+      "type": "string",
+      "enum": [
+        "node",
+        "account",
+        "strategy",
+        "instrument"
+      ]
+    },
+    "WindowSettings": {
+      "description": "One usage window. `account` needs `venue` and `account`, `strategy` needs `strategy`,\n`instrument` needs `instrument`, `node` needs none; any other field is refused.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entries": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "instrument": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retention": {
+          "description": "Nanoseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "scope": {
+          "$ref": "#/$defs/ScopeKind"
+        },
+        "strategy": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "venue": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "retention",
+        "entries"
+      ]
+    }
+  }
+}

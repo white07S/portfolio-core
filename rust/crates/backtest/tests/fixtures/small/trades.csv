@@ -1,0 +1,4 @@
+source,instrument,event_time,sequence,price,quantity,aggressor
+1,AAA,1500,1,100.00,2,buy
+1,AAA,2000,2,99.75,1,sell
+2,BBB,2500,,20.00,3,unknown
