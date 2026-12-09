@@ -59,9 +59,7 @@ pub enum Engine {
     Kernel,
 }
 
-/// An authenticated principal, mapped to a tag at the port.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PrincipalTag(pub u16);
+pub use ids::PrincipalTag;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarketData {

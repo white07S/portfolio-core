@@ -6,6 +6,18 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `controls-engine`: new crate, the controls partition. `Register::new` validates the control
+  register (unique ids, owners, enforcers, the six mandatory controls each once, and passing test
+  evidence for the configured version of every required control). `ControlsState` keeps holds
+  scoped to the node, an account, a strategy or an instrument, each with a release rule
+  (`Condition` or `Operator`), merges repeat requests, starts the node halted and has reserved
+  slots for the startup and fault holds. A hold is released by its id; the startup and fault holds
+  need every recorded prerequisite and an authorised principal, and a condition release needs
+  the control's later passing run. A released hold still makes older clearances stale, and a
+  snapshot restores the whole state. A release returns evidence either way. `decide` reads
+  `risk_engine::PassedOrder` against the holds. Adds the `controls.*` settings (README
+  configuration reference). `ids`: adds `PrincipalTag`, which `node` re-exports unchanged.
+  `risk-engine`: exports `scope_of`. **Migration:** none.
 - `sim-venue`, `venue-contract`: scripted faults. `Script` is a list of `(Match, Action)` entries
   (`Match::Command(n)`, `Match::Place(n)`, `Match::Order(id)`) added with `SimVenue::script` or `SimOrders::script`;
   the actions are `Reject`, `Unknown { applied }`, `Delay`, `PartialFills`, `Duplicate`,

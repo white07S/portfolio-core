@@ -82,7 +82,7 @@ mod usage;
 pub use check::{Check, Denial, Mark, RuleRefusal, View};
 pub use config::{
     CapacitySettings, Config, InvalidConfig, InvalidPolicy, PolicyError, PolicySettings, ScopeKind, Settings,
-    WindowConfig, WindowSettings,
+    WindowConfig, WindowSettings, scope_of,
 };
 pub use passed::PassedOrder;
 pub use policy::{
