@@ -758,8 +758,15 @@ impl Strategy for Reader {
     }
 }
 
-#[test]
-fn a_callback_reads_its_own_orders_its_permitted_books_and_its_attribution() {
+/// Own and foreign orders, a permitted and a foreign book, and attributed positions.
+struct Fixture {
+    placed: [PlacedOrder; 2],
+    main: portfolio::Book,
+    other: portfolio::Book,
+    attribution: [AttributedPosition; 3],
+}
+
+fn fixture() -> Fixture {
     let place = |id: &str| {
         let place = orders::PlaceOrder::new(
             ids::CommandId::new("c-1").unwrap(),
@@ -789,23 +796,33 @@ fn a_callback_reads_its_own_orders_its_permitted_books_and_its_attribution() {
     };
     let main = portfolio::Book::new(Scope::new("XNAS", "main").unwrap(), limits, Vec::new()).unwrap();
     let other = portfolio::Book::new(Scope::new("XNAS", "other").unwrap(), limits, Vec::new()).unwrap();
-    let books = [&main, &other];
     let position = |strategy| AttributedPosition {
         strategy: StrategyTag(strategy),
         account: Scope::new("XNAS", "main").unwrap(),
         instrument: acme(),
         quantity: decimal("3"),
     };
-    let attribution = [position(2), position(1), position(1)];
+    Fixture {
+        placed,
+        main,
+        other,
+        attribution: [position(2), position(1), position(1)],
+    }
+}
+
+#[test]
+fn a_callback_reads_its_own_orders_its_permitted_books_and_its_attribution() {
+    let fixture = fixture();
+    let books = [&fixture.main, &fixture.other];
     let data = data();
     let inputs = Inputs {
         now: at(100),
         trading: Trading::Open,
         data: &data,
         views: Views {
-            orders: &placed,
+            orders: &fixture.placed,
             books: &books,
-            attribution: &attribution,
+            attribution: &fixture.attribution,
         },
     };
     let mut state = state();
@@ -857,4 +874,41 @@ fn a_notice_counts_against_the_callbacks_emissions() {
         observe(&mut state, 2, &Chatty, Trading::Open, 100, &mut out),
         Err(Error::OutputBudget)
     );
+}
+
+#[test]
+fn reading_the_views_and_raising_notices_allocates_nothing() {
+    let fixture = fixture();
+    let books = [&fixture.main, &fixture.other];
+    let data = data();
+    let inputs = Inputs {
+        now: at(100),
+        trading: Trading::Open,
+        data: &data,
+        views: Views {
+            orders: &fixture.placed,
+            books: &books,
+            attribution: &fixture.attribution,
+        },
+    };
+    let mut state = state();
+    let mut out = Recorder {
+        records: Vec::with_capacity(64),
+        limit: None,
+    };
+    let observation = admitted("ACME");
+    let info = allocation_counter::measure(|| {
+        deliver(
+            &mut state,
+            StrategyTag(2),
+            &Reader,
+            &inputs,
+            Event::Observation(&observation),
+            &mut out,
+        )
+        .unwrap();
+    });
+    assert_eq!(info.count_total, 0);
+    assert_eq!(state.strategy(StrategyTag(2)).unwrap().state, [1, 1, 0, 1]);
+    assert_eq!(out.records.len(), 1);
 }
