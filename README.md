@@ -54,6 +54,11 @@ The node is being built. What you can use today are its first building blocks:
 - `outbox`: events written with your state and relayed to a broker afterwards
   ([API and examples](rust/crates/outbox/README.md));
 - `venue-access`: read-only and read-write connection modes with a startup agreement check.
+- `venue-contract`: the contract suite a venue adapter runs in its own tests: a `VenueHarness` to
+  implement, a declared `Behaviour`, and checks for ids, fills, limit prices, cancel and refusal
+  ([API and example](rust/crates/venue-contract/README.md));
+- `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
+  rules, partial fills, closing auctions and deadlines ([rules](rust/crates/sim-venue/README.md)).
 
 Nothing here depends on a particular broker, account, host or deployment: what differs between
 programs comes in through constructors, configuration and interfaces.
@@ -369,6 +374,10 @@ implementations; the settings only register them.
 | `risk.capacity.windows[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
 | `risk.capacity.windows[].retention` | integer | nanoseconds an admission stays; the longest window that can be asked about (positive) | required | `60000000000` |
 | `risk.capacity.windows[].entries` | integer | most unexpired admissions; a full window refuses, nothing is evicted (positive) | required | `10000` |
+| `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
+| `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
+| `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
+| `notify.token_file` | string | path of a file holding the bearer token the receiver expects, read once at start | none | `/run/secrets/notify-token` |
 
 An example of the whole `data` section:
 

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "The `notify` settings. Unknown keys are refused.",
+  "type": "object",
+  "properties": {
+    "min_severity": {
+      "description": "Notices below this severity are not posted.",
+      "$ref": "#/$defs/MinSeverity",
+      "default": "warning"
+    },
+    "timeout": {
+      "description": "Milliseconds to wait for one post to be answered.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "token_file": {
+      "description": "A file holding the bearer token the receiver expects. It is read once, when the\nnotifier is built; surrounding whitespace is dropped.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "url": {
+      "description": "Where notices are posted.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "url",
+    "timeout"
+  ],
+  "$defs": {
+    "MinSeverity": {
+      "description": "The lowest severity that is posted.",
+      "type": "string",
+      "enum": [
+        "info",
+        "warning",
+        "critical"
+      ]
+    }
+  }
+}

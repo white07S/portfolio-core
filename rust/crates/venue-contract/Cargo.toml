@@ -1,0 +1,20 @@
+[package]
+name = "venue-contract"
+description = "The contract suite every venue adapter must pass: a harness trait and checks generic over it. No venue logic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+clock.workspace = true
+contracts.workspace = true
+ids.workspace = true
+money.workspace = true
+orders.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
