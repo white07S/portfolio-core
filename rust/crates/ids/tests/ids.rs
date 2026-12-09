@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, InvalidId, VenueId, VenueOrderId};
+use ids::{
+    AccountId, ClientOrderId, CommandId, EvidenceId, ExecutionId, FeeId, InstrumentId, InvalidId, VenueId,
+    VenueOrderId,
+};
 use proptest::prelude::*;
 
 macro_rules! kind {
@@ -68,6 +71,8 @@ macro_rules! kind {
 }
 
 kind!(execution, ExecutionId, 64);
+kind!(fee, FeeId, 64);
+kind!(evidence, EvidenceId, 64);
 kind!(venue_order, VenueOrderId, 64);
 kind!(account, AccountId, 32);
 kind!(instrument, InstrumentId, 32);

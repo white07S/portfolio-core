@@ -1,6 +1,6 @@
 # portfolio
 
-Pure, deterministic fill accounting for one venue/account. No clocks, connections or storage.
+Pure, deterministic fill and fee accounting for one venue/account. No clocks, connections or storage.
 A fill reaches a `Book` only through `orders::NewExecution::apply`, which updates the order,
 the book's positions, cash, FIFO cost basis and realized profit, and the
 `orders::ExecutionLedger`, or none of them if the order or the book refuses. The book accepts partial fills,
@@ -24,7 +24,7 @@ let spec = InstrumentSpec::new(Decimal::new(1, 2), Decimal::ONE,
     Decimal::ZERO, usd, PriceSign::Positive)?;
 let scope = Scope::new("example-venue", "ACC-0001")?;
 let opening = vec![Balance::new(Decimal::from(1000), usd)];
-let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4 };
+let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4, fee_identities: 64, waiting_fees: 16 };
 let mut book = Book::new(scope.clone(), limits, opening.clone())?;
 let execution = Execution {
     scope, instrument: InstrumentId::new("EXAMPLE")?,
@@ -72,7 +72,7 @@ replaying their fills, each with its order.
 
 Each instrument nets to one signed quantity. FIFO lots preserve execution prices, and a fill
 crossing zero closes old lots before opening the remainder at the new price. Negative prices
-are supported when the supplied `money::Price` allows them. Fees, transfers, corporate actions,
+are supported when the supplied `money::Price` allows them. Transfers, corporate actions,
 contract multipliers and tax accounting are outside this API; cash is opening cash plus signed
 price-times-quantity for accepted fills. Instruments must already be normalized into these
 units. For each currency, realized profit minus signed open cost basis equals cash minus
@@ -80,6 +80,36 @@ opening cash. All operations use `money`'s exact checked arithmetic. Overflow or
 rounding is refused; **there is no rounding site in this crate**. `Balance` holds unrounded
 currency-aware totals; the caller uses `Money::settle(total, currency, explicit_mode)` at its
 settlement boundary. A currency code must keep the same scale throughout a book.
+
+## Fees
+
+An `ExecutionFee` has its own `FeeId`, the `ExecutionId` it names, a nonnegative exact amount,
+an effective time and an `EvidenceId`. `Book::admit_fee(fee, now, grace, association)` does
+one of these, all or nothing:
+
+| Fee | Result |
+|---|---|
+| New, and `association` (an `ExecutionConfirmation`: `from_ledger` asks the ledger, which records only applied executions; `from_evidence` is the caller's assertion naming an `EvidenceId`. An execution that was merely admitted gives none) confirms the execution | `Applied`: debits cash and adds to `applied_fees()` through the same checked path as a fill |
+| New, no confirmation | `Waiting { deadline }`, deadline `now + grace`; cash and totals unchanged, `waiting_amount(currency)` counts it |
+| Same id, identical contents | `Duplicate`: nothing changes, the deadline does not restart |
+| Same id, different contents | `ApplyError::AccountingConflict`; the original stands |
+
+A fee never reapplies its fill and never changes quantity, lots or gross profit. Identity is
+checked before the association, so a duplicate stays a duplicate after the ledger has dropped
+its fill. A fee dated after `now` is `NotEffective`; one in another scope is `ScopeMismatch`.
+
+Booking a fill (`NewExecution::apply`) applies every fee waiting for that execution, overdue
+ones too, in fee-id order, in the same all-or-nothing step: if the fill or any fee fails, the
+fill, the fees and the waiting entries are as before. Read `waiting_for(execution)` beforehand
+to know which fees it will apply. For an execution booked earlier, `confirm_execution` does
+the same from retained evidence. `expire_fees(now, f)` marks waiting fees whose deadline is
+`now` or earlier overdue, once, in deadline then fee-id order, and calls `f` for each; an
+overdue fee stays deducted until its execution is booked. `next_fee_deadline()` is the one
+deadline to arm a timer for. The book holds no clock: `now` and `grace` are arguments.
+
+For each currency, `cash - opening cash = realized profit - signed open cost basis -
+applied fees`. Waiting fees are not in it: they are an availability deduction, not a posting.
+Copy, restore and equality include the identities, waiting entries and totals.
 
 ## Capacity
 
@@ -89,14 +119,16 @@ settlement boundary. A currency code must keep the same scale throughout a book.
 |---|---|
 | `positions` | instruments with a position; one that returns to flat keeps its place and realized profit |
 | `lots_per_position` | open FIFO lots in each position |
-| `currencies` | cash currencies, those of the opening cash included |
+| `currencies` | cash currencies, those of the opening cash included; applied-fee totals use the same |
+| `fee_identities` | fees the book remembers, applied and waiting; none is ever evicted |
+| `waiting_fees` | fees waiting for their execution, overdue ones included; at most `fee_identities` |
 
 There is no default. Lot memory grows with `positions * lots_per_position`, for each book.
-A fill that would exceed a limit is refused with `ApplyError::CapacityReached`, naming the
+A fill or fee that would exceed a limit is refused with `ApplyError::CapacityReached`, naming the
 limit, and changes nothing: nothing is evicted or merged to make room. The lot limit applies to
 what is open after the fill, so a fill that closes lots can succeed in a full position.
 
-After construction, booking a fill and `copy_from` (between two books with the same limits) do
+After construction, booking a fill, admitting a fee, `expire_fees`, `confirm_execution` and `copy_from` (between two books with the same limits) do
 not allocate. `clone` does, and so do snapshots and reconciliation, which build reports outside
 the accounting storage. Replay with the same limits: smaller ones can refuse a fill that was
 accepted before.
@@ -111,7 +143,7 @@ use std::time::Duration;
 use orders::{ExecutionLedger, Scope};
 use portfolio::{Book, Limits, Snapshot, Report, Reconciliation, ForeignPolicy};
 let scope = Scope::new("example-venue", "ACC-0001")?;
-let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4 };
+let limits = Limits { positions: 16, lots_per_position: 64, currencies: 4, fee_identities: 64, waiting_fees: 16 };
 let book = Book::new(scope.clone(), limits, vec![])?;
 let ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
 assert_eq!(book.reconcile(&ledger, Report::Missing)?, Reconciliation::Missing);

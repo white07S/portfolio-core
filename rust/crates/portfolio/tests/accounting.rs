@@ -64,6 +64,8 @@ const LIMITS: Limits = Limits {
     positions: 8,
     lots_per_position: 128,
     currencies: 4,
+    fee_identities: 16,
+    waiting_fees: 8,
 };
 
 /// A book with the ledger its fills pass through.
@@ -588,6 +590,8 @@ fn limited(positions: usize, lots_per_position: usize, currencies: usize) -> Tra
         positions,
         lots_per_position,
         currencies,
+        fee_identities: 16,
+        waiting_fees: 8,
     };
     tracked.book = Book::new(scope(), limits, vec![]).unwrap();
     tracked
@@ -639,6 +643,8 @@ fn limits_are_checked_when_the_book_is_built() {
             positions,
             lots_per_position,
             currencies,
+            fee_identities: 16,
+            waiting_fees: 8,
         };
         Book::new(scope(), limits, opening)
     };
