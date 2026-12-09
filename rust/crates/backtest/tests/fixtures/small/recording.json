@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "instruments": ["AAA", "BBB"],
+  "sources": [
+    {"tag": 1, "name": "feed-one", "continuity": "native"},
+    {"tag": 2, "name": "feed-two", "continuity": "ingress_counter"}
+  ]
+}

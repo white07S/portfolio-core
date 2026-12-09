@@ -1,0 +1,26 @@
+[package]
+name = "backtest"
+description = "Reads a recorded market-data history from CSV files and refuses what it cannot place, with the row."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+clock.workspace = true
+csv = "1.4"
+data-engine = { path = "../data-engine" }
+ids.workspace = true
+market-data = { path = "../market-data" }
+money.workspace = true
+rust_decimal.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
