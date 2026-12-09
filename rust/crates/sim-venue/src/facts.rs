@@ -8,20 +8,20 @@ use node::VenueFact;
 /// Facts in the order of their visible time; facts with the same time keep the order they
 /// were queued in. Nothing leaves before its time, so a driver can merge this queue with
 /// other sources by [`TimedFacts::next_at`].
-#[derive(Debug, Default)]
-pub struct TimedFacts {
-    queue: BTreeMap<(Timestamp, u64), VenueFact>,
+#[derive(Debug)]
+pub struct TimedFacts<T = VenueFact> {
+    queue: BTreeMap<(Timestamp, u64), T>,
     queued: u64,
 }
 
-impl TimedFacts {
+impl<T> TimedFacts<T> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Queues `fact` to become visible at `at`.
-    pub fn push(&mut self, at: Timestamp, fact: VenueFact) {
+    pub fn push(&mut self, at: Timestamp, fact: T) {
         // A counter that wraps would reorder equal times after 2^64 facts.
         self.queue.insert((at, self.queued), fact);
         self.queued = self.queued.saturating_add(1);
@@ -34,7 +34,7 @@ impl TimedFacts {
     }
 
     /// The earliest fact that is visible at `now`, with its time.
-    pub fn pop_due(&mut self, now: Timestamp) -> Option<(Timestamp, VenueFact)> {
+    pub fn pop_due(&mut self, now: Timestamp) -> Option<(Timestamp, T)> {
         let (&(at, _), _) = self.queue.first_key_value()?;
         if at > now {
             return None;
@@ -50,5 +50,14 @@ impl TimedFacts {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
+    }
+}
+
+impl<T> Default for TimedFacts<T> {
+    fn default() -> Self {
+        Self {
+            queue: BTreeMap::new(),
+            queued: 0,
+        }
     }
 }

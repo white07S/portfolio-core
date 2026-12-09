@@ -2,6 +2,8 @@
 //! chosen by the caller.
 
 use ids::InstrumentId;
+
+use crate::FeeSchedule;
 use instruments::InstrumentSpec;
 use orders::Scope;
 use rust_decimal::Decimal;
@@ -23,6 +25,8 @@ pub struct Config {
     pub(crate) spec: InstrumentSpec,
     /// The largest share of a bar's volume that bar-filled orders may take in total, in `(0, 1]`.
     pub(crate) participation: Decimal,
+    /// What executions are charged.
+    pub(crate) fees: FeeSchedule,
 }
 
 impl Config {
@@ -31,6 +35,7 @@ impl Config {
         instrument: InstrumentId,
         spec: InstrumentSpec,
         participation: Decimal,
+        fees: FeeSchedule,
     ) -> Result<Self, InvalidConfig> {
         if participation <= Decimal::ZERO || participation > Decimal::ONE {
             return Err(InvalidConfig::Participation);
@@ -40,6 +45,7 @@ impl Config {
             instrument,
             spec,
             participation,
+            fees,
         })
     }
 }
