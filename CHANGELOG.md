@@ -45,6 +45,9 @@ no stable API: a minor version may change any public item, and the entry says ho
   positions through `Context`, filled from `Inputs::views`, and raises coded notices with
   `Emitter::notice` (`Output::notice`, `Code::StrategyNotice`). **Addition to the wire form:**
   `Reason::Strategy` is written as `"strategy"` in a hold request, and `Code::StrategyNotice`
+  as `"strategy_notice"`. **Migration:** handle the
+  new variants of `Code` and `Reason` in exhaustive matches; existing journals read unchanged,
+  but older binaries cannot read a turn that holds any of the new variants.
 - `backtest`: new crate. `read_recording` reads a recorded history (a `recording.json` header
   and `quotes.csv`, `trades.csv`, `bars.csv`) into `market-data` events, refusing with the file
   and row whatever it cannot place. The format is documented in the crate's README. **Migration:**
