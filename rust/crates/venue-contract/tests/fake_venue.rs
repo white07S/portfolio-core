@@ -35,6 +35,10 @@ enum Flaw {
     CancelsFilled,
     /// Every execution is reported twice.
     RepeatsExecution,
+    /// A cancel is confirmed with the id of the earlier place command.
+    ConfirmsWrongCommand,
+    /// A place below the lot is refused, yet the order is kept working.
+    KeepsRefusedPlace,
 }
 
 struct Order {
@@ -171,6 +175,14 @@ impl VenueHarness for Fake {
                         code: RejectCode::Other,
                     };
                 }
+                if place.quantity < self.setup.lot {
+                    if self.flaw == Flaw::KeepsRefusedPlace {
+                        self.place(place);
+                    }
+                    return CommandOutcome::Refused {
+                        code: RejectCode::Other,
+                    };
+                }
                 self.place(place);
                 CommandOutcome::Success
             }
@@ -191,7 +203,11 @@ impl VenueHarness for Fake {
                 self.event(
                     id,
                     OrderEvent::CommandConfirmed {
-                        command_id: cancel.command_id,
+                        command_id: if self.flaw == Flaw::ConfirmsWrongCommand {
+                            self.sent[0]
+                        } else {
+                            cancel.command_id
+                        },
                     },
                 );
                 CommandOutcome::Success
@@ -255,6 +271,8 @@ flawed_harness! {
     4 => Flaw::SecondOrderOnRepeat,
     5 => Flaw::CancelsFilled,
     6 => Flaw::RepeatsExecution,
+    7 => Flaw::ConfirmsWrongCommand,
+    8 => Flaw::KeepsRefusedPlace,
 }
 
 fn failed_checks<H: VenueHarness>() -> Vec<&'static str> {
@@ -300,4 +318,16 @@ fn cancelling_a_filled_order_fails_the_refusal_check() {
 fn a_repeated_execution_fails_the_fill_checks() {
     let failed = failed_checks::<Flawed<6>>();
     assert!(failed.contains(&"fills_sum_to_quantity"), "{failed:?}");
+}
+
+#[test]
+fn a_cancel_confirmed_with_another_command_id_fails_the_id_check() {
+    let failed = failed_checks::<Flawed<7>>();
+    assert!(failed.contains(&"ids_round_trip"), "{failed:?}");
+}
+
+#[test]
+fn a_refused_place_left_working_fails_the_refusal_check() {
+    let failed = failed_checks::<Flawed<8>>();
+    assert!(failed.contains(&"refusal_is_definitive"), "{failed:?}");
 }

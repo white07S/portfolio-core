@@ -95,13 +95,37 @@ impl<'a, H: VenueHarness> Run<'a, H> {
     /// Cancels `place`, which must be working, and follows the facts to a cancelled order.
     fn cancelled(&mut self, place: &PlaceOrder, tracker: &mut Tracker<'a>) -> Result<(), Violation> {
         let cancel = self.cancel_of(place)?;
-        tracker.sent(cancel.command_id);
+        let cancel_id = cancel.command_id;
+        tracker.sent(cancel_id);
         let outcome = self.venue.send(Command::Cancel(cancel));
         if outcome != CommandOutcome::Success {
             return Err(self.fail(format!("a cancel of a working order was answered {outcome:?}")));
         }
         self.tick();
-        tracker.absorb(self.venue.drain())?;
+        let facts = self.venue.drain();
+        // The confirmation must name this cancel; the id of another command sent earlier is
+        // not a round trip.
+        let mut confirmed = false;
+        for fact in &facts {
+            if let Fact::Order {
+                event:
+                    OrderEvent::CommandConfirmed { command_id } | OrderEvent::CommandRefused { command_id, .. },
+                ..
+            } = fact
+            {
+                if *command_id != cancel_id {
+                    return Err(self.fail(format!(
+                        "a cancel sent as {} was answered with command id {command_id}",
+                        cancel_id
+                    )));
+                }
+                confirmed = true;
+            }
+        }
+        if !confirmed {
+            return Err(self.fail(format!("the cancel {} was never confirmed", cancel_id)));
+        }
+        tracker.absorb(facts)?;
         tracker.expect_status(Status::Cancelled)
     }
 }
@@ -233,6 +257,8 @@ pub fn refusal_is_definitive<H: VenueHarness>(setup: &Setup) -> Result<(), Viola
         return Err(run.fail(format!("a refused cancel left a fact behind: {fact:?}")));
     }
 
+    refused_place_leaves_nothing::<H>(setup)?;
+
     let mut run = Run::<H>::new("refusal_is_definitive", setup);
     let place = run.place(OrderSide::Buy, setup.lot, setup.ask)?;
     let mut tracker = run.placed(&place)?;
@@ -256,6 +282,56 @@ pub fn refusal_is_definitive<H: VenueHarness>(setup: &Setup) -> Result<(), Viola
         }
     }
     tracker.expect_status(Status::Filled)
+}
+
+/// A place below the smallest quantity the venue accepts is refused outright, or rejected with
+/// no fill; either way nothing is left working. Skipped when the lot cannot be halved.
+fn refused_place_leaves_nothing<H: VenueHarness>(setup: &Setup) -> Result<(), Violation> {
+    let Ok(small) = Quantity::from_decimal(
+        setup
+            .lot
+            .to_decimal()
+            .checked_div(rust_decimal::Decimal::TWO)
+            .unwrap_or_default(),
+    ) else {
+        return Ok(());
+    };
+    if small >= setup.lot || small.to_decimal().is_zero() {
+        return Ok(());
+    }
+    let mut run = Run::<H>::new("refusal_is_definitive", setup);
+    let place = run.place(OrderSide::Buy, small, touch(setup, OrderSide::Buy))?;
+    let mut tracker = Tracker::new(run.check, setup, &place)?;
+    let outcome = run.venue.send(Command::Place(place.clone()));
+    run.tick();
+    let facts = run.venue.drain();
+    match outcome {
+        CommandOutcome::Refused { .. } => {
+            if let Some(fact) = facts.first() {
+                return Err(run.fail(format!("a refused place left a fact behind: {fact:?}")));
+            }
+        }
+        CommandOutcome::Success => {
+            tracker.absorb(facts)?;
+            tracker.expect_status(Status::Rejected)?;
+        }
+        other => return Err(run.fail(format!("a place below the lot was answered {other:?}"))),
+    }
+    // Whatever the answer, nothing is working and nothing fills later.
+    let cancel = run.cancel_of(&place)?;
+    if matches!(run.venue.send(Command::Cancel(cancel)), CommandOutcome::Success) {
+        return Err(run.fail("a cancel of a refused place was accepted: the order was left working"));
+    }
+    run.tick();
+    for fact in run.venue.drain() {
+        if matches!(fact, Fact::Execution(_)) {
+            return Err(run.fail("a refused place was filled"));
+        }
+    }
+    if tracker.order().fill_count() != 0 {
+        return Err(run.fail("a rejected place has fills"));
+    }
+    Ok(())
 }
 
 type Check = fn(&Setup) -> Result<(), Violation>;
