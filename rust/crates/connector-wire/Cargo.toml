@@ -11,9 +11,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-rust_decimal.workspace = true
-serde.workspace = true
-jiff.workspace = true
+rust_decimal = { workspace = true, features = ["serde-str"] }
+serde = { workspace = true, features = ["derive"] }
+jiff = { workspace = true, features = ["serde"] }
 thiserror.workspace = true
 
 [dev-dependencies]

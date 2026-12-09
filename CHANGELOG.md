@@ -6,6 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `connector-wire`: new crate, the serde types of a broker connector's two HTTP interfaces under
+  the `v1` path: execution (positions, account, open orders, executions, order lookup, errors)
+  and data (daily bars, contract details, trading hours, errors). Amounts, prices and quantities
+  are exact decimals written as JSON text (a JSON number is refused), every type refuses unknown
+  fields, and golden fixtures of made-up data pin the wire form. It does no I/O and is listed
+  as an adapter in the dependency policy. Adds the workspace dependency `jiff` (time stamps and
+  dates) and the `serde-str` feature of `rust_decimal` for this crate only. **Migration:** none.
 - `portfolio`: cash-movement accounting. `Book::admit_movement` applies a `CashMovement`
   (`Deposit`, `Withdrawal`, `Interest`, `Dividend`, `Charge`, with an exact signed amount, own
   `MovementId`, effective time and evidence) to cash and to per-currency category totals
