@@ -141,16 +141,19 @@ impl SimOrders {
     }
 }
 
-impl OrdersPort<Command> for SimOrders {
-    fn identity(&self, command: &Command) -> CommandIdentity {
+/// The node's command data is plain serialisable data, not [`Command`] itself; any type that
+/// converts to a [`Command`] can be sent.
+impl<C: Clone + Into<Command>> OrdersPort<C> for SimOrders {
+    fn identity(&self, command: &C) -> CommandIdentity {
+        let command: Command = command.clone().into();
         CommandIdentity {
             command_id: *command.command_id(),
             client_order_id: *command.client_order_id(),
         }
     }
 
-    fn send(&mut self, dispatch: Dispatch<Command>) {
-        self.take(dispatch.record(), dispatch.command().clone());
+    fn send(&mut self, dispatch: Dispatch<C>) {
+        self.take(dispatch.record(), dispatch.command().clone().into());
     }
 
     fn poll_result(&mut self, _: &mut Context<'_>) -> Poll<SendResult> {

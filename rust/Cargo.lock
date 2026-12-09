@@ -2283,6 +2283,7 @@ dependencies = [
 name = "sim-venue"
 version = "0.1.0"
 dependencies = [
+ "cache",
  "clock",
  "contracts",
  "ids",
@@ -2294,6 +2295,7 @@ dependencies = [
  "node-runtime",
  "orders",
  "rust_decimal",
+ "serde",
  "thiserror",
  "venue-contract",
 ]

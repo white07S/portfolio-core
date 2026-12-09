@@ -25,4 +25,6 @@ thiserror.workspace = true
 workspace = true
 
 [dev-dependencies]
+cache.workspace = true
+serde.workspace = true
 venue-contract = { path = "../venue-contract" }

@@ -12,7 +12,8 @@
 //! the adapter's own conversion of reports to venue facts.
 //!
 //! A [`node_runtime::Dispatch`] can only be made by the runtime, so these tests reach the
-//! port's `send` through the same private step it uses.
+//! port's `send` through the same private step it uses. `tests/orders_port_send.rs` drives
+//! `send` itself, through a runner.
 
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -105,7 +106,7 @@ impl VenueHarness for Harness {
         let Poll::Ready(SendResult {
             record: back,
             transport,
-        }) = self.orders.poll_result(&mut context)
+        }) = OrdersPort::<Command>::poll_result(&mut self.orders, &mut context)
         else {
             panic!("a send left no result");
         };
@@ -225,7 +226,10 @@ fn the_port_names_the_ids_and_has_no_result_before_a_send() {
     assert_eq!(identity.command_id, CommandId::new("cmd-7").unwrap());
     assert_eq!(identity.client_order_id, ClientOrderId::new("ord-7").unwrap());
     let mut context = Context::from_waker(Waker::noop());
-    assert!(matches!(orders.poll_result(&mut context), Poll::Pending));
+    assert!(matches!(
+        OrdersPort::<Command>::poll_result(&mut orders, &mut context),
+        Poll::Pending
+    ));
 }
 
 #[test]
@@ -234,7 +238,7 @@ fn a_send_queues_its_result_under_its_record_and_a_stopped_venue_answers_not_sen
     let mut context = Context::from_waker(Waker::noop());
     let deadline = start().plus(Duration::from_secs(10));
     orders.take(RecordSeq::FIRST, buy(1, 2501, deadline));
-    let Poll::Ready(result) = orders.poll_result(&mut context) else {
+    let Poll::Ready(result) = OrdersPort::<Command>::poll_result(&mut orders, &mut context) else {
         panic!("no result");
     };
     assert_eq!(result.record, RecordSeq::FIRST);
@@ -242,13 +246,16 @@ fn a_send_queues_its_result_under_its_record_and_a_stopped_venue_answers_not_sen
         result.transport,
         Transport::Called(CommandOutcome::Success)
     ));
-    assert!(matches!(orders.poll_result(&mut context), Poll::Pending));
+    assert!(matches!(
+        OrdersPort::<Command>::poll_result(&mut orders, &mut context),
+        Poll::Pending
+    ));
     assert!(orders.facts().next_at().is_some());
 
     // The same command id again, after the venue stopped, is not sent.
     orders.broken = Some(crate::SimError::ExecutionCounter);
     orders.take(RecordSeq::FIRST, buy(2, 2501, deadline));
-    let Poll::Ready(result) = orders.poll_result(&mut context) else {
+    let Poll::Ready(result) = OrdersPort::<Command>::poll_result(&mut orders, &mut context) else {
         panic!("no result");
     };
     assert!(matches!(result.transport, Transport::NotSent(_)));
