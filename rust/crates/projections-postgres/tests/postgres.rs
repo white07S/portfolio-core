@@ -33,6 +33,7 @@ fn codec() -> Codec {
 
 fn settings(batch: usize) -> Settings {
     Settings {
+        enabled: true,
         batch: NonZeroUsize::new(batch).unwrap(),
         statement_timeout_ms: NonZeroU32::new(10_000).unwrap(),
     }
@@ -460,6 +461,7 @@ async fn a_timeout_beyond_what_postgres_accepts_is_refused() {
         codec(),
         STREAM,
         Settings {
+            enabled: true,
             batch: NonZeroUsize::MIN,
             statement_timeout_ms: NonZeroU32::new(u32::MAX).unwrap(),
         },

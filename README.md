@@ -318,8 +318,8 @@ schema in CI.
 refused); `Settings::config` builds the partition's capacities and rejects what cannot work. A
 script compares this table with the settings' schema in CI.
 
-**projections-postgres** takes `batch` and `statement_timeout` (the two `projections-postgres.*` rows below) as `Settings`
-(read with serde, unknown keys are refused), with no defaults ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
+**projections-postgres** takes `enabled`, `batch` and `statement_timeout_ms` (the `projections-postgres.*` rows below) as `Settings`
+(read with serde, unknown keys are refused) ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
 the settings' schema in CI.
 
 **strategy-engine** takes the `strategy` settings below, read with serde (unknown keys are
@@ -353,7 +353,8 @@ implementations; the settings only register them.
 | `data.references[].source` | integer | source of the supplying stream; there is no fallback | required | `1` |
 | `data.references[].field` | one of `midpoint`, `trade_price`, `bar_close` | price taken: two-sided quote midpoint, trade price or bar close | required | `midpoint` |
 | `data.references[].bar_interval` | integer | bar interval; required for `bar_close`, refused otherwise | none | `1` |
-| `projections-postgres.batch` | integer | most journal records the projector applies in one transaction; a larger turn is applied alone (positive) | required | `500` |
+| `projections-postgres.enabled` | boolean | whether the composition runs the projector | `false` | `true` |
+| `projections-postgres.batch` | integer | most journal records the projector applies in one transaction; a larger turn is applied alone (positive) | `500` | `500` |
 | `projections-postgres.statement_timeout_ms` | integer | milliseconds bounding each projector statement; zero is refused (positive) | required | `10000` |
 | `strategy.registrations` | array | the registered strategies, in ascending tag order; may be empty, which is observation-only operation | required | see below |
 | `strategy.registrations[].tag` | integer | compact identity of the strategy; unique | required | `1` |

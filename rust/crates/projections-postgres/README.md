@@ -38,6 +38,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 async fn run(connection: PgConnection, codec: Codec, stream: StreamId) -> Result<(), Error> {
     let settings = Settings {
+        enabled: true,
         batch: NonZeroUsize::new(500).unwrap_or(NonZeroUsize::MIN),
         statement_timeout_ms: NonZeroU32::new(10_000).unwrap_or(NonZeroU32::MIN),
     };
@@ -57,7 +58,7 @@ it does not know, and a stored turn it cannot decode stops the projector with
 `Error::Unrecognised`; it never skips a record.
 
 The projector only reads the journal's tables and never takes the journal's writer lock, so it
-runs beside the node, on a connection and role of its own. `Settings` (`batch` and `statement_timeout_ms`, no defaults, unknown keys refused) is an argument
+runs beside the node, on a connection and role of its own. `Settings` (`enabled`, default `false`, which the composition reads to decide whether to run the projector; `batch`, default 500; and the required `statement_timeout_ms`; unknown keys refused) is an argument
 of the composition that runs it, and may be read with serde. `statement_timeout_ms` is at least one,
 because PostgreSQL reads zero as no limit; `open` refuses more than `2147483647`.
 

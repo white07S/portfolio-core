@@ -46,12 +46,20 @@ pub enum Error {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Whether the composition runs the projector. Off unless set; `Projector` itself does not read it.
+    #[serde(default)]
+    pub enabled: bool,
     /// The most journal records applied in one transaction. A turn is applied whole, so a turn
-    /// with more records than this is applied alone.
+    /// with more records than this is applied alone. Defaults to 500.
+    #[serde(default = "default_batch")]
     pub batch: NonZeroUsize,
     /// Bounds every statement, in milliseconds. At least one, because PostgreSQL reads zero as no
     /// bound; `open` refuses more than `i32::MAX`, the most PostgreSQL accepts.
     pub statement_timeout_ms: NonZeroU32,
+}
+
+fn default_batch() -> NonZeroUsize {
+    NonZeroUsize::new(500).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// Applies the committed turns of one stream to the read-side tables, in order. It only reads
@@ -398,5 +406,12 @@ mod tests {
         assert!(parse(r#"{"batch": 5, "statement_timeout_ms": 0}"#).is_err());
         assert!(parse(r#"{"batch": 0, "statement_timeout_ms": 1}"#).is_err());
         assert!(parse(r#"{"batch": 5, "statement_timeout_ms": 1, "other": 1}"#).is_err());
+    }
+
+    #[test]
+    fn enabled_defaults_to_false_and_batch_to_500() {
+        let settings = serde_json::from_str::<Settings>(r#"{"statement_timeout_ms": 1000}"#).unwrap();
+        assert!(!settings.enabled);
+        assert_eq!(settings.batch.get(), 500);
     }
 }

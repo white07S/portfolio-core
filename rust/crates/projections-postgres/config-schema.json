@@ -5,10 +5,16 @@
   "type": "object",
   "properties": {
     "batch": {
-      "description": "The most journal records applied in one transaction. A turn is applied whole, so a turn\nwith more records than this is applied alone.",
+      "description": "The most journal records applied in one transaction. A turn is applied whole, so a turn\nwith more records than this is applied alone. Defaults to 500.",
       "type": "integer",
       "format": "uint",
+      "default": 500,
       "minimum": 1
+    },
+    "enabled": {
+      "description": "Whether the composition runs the projector. Off unless set; `Projector` itself does not read it.",
+      "type": "boolean",
+      "default": false
     },
     "statement_timeout_ms": {
       "description": "Bounds every statement, in milliseconds. At least one, because PostgreSQL reads zero as no\nbound; `open` refuses more than `i32::MAX`, the most PostgreSQL accepts.",
@@ -19,7 +25,6 @@
   },
   "additionalProperties": false,
   "required": [
-    "batch",
     "statement_timeout_ms"
   ]
 }
