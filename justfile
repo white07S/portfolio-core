@@ -20,8 +20,8 @@ decision-instructions:
 decision-wall-clock:
     cd rust && cargo bench -p decision-checks --bench wall_clock --locked
 
-# The contract tests that need PostgreSQL (journal-postgres, projections-postgres) and PostgreSQL plus NATS with
-# JetStream (outbox), against throwaway containers on local ports 55433 and 54222. Needs Docker.
+# The contract tests that need PostgreSQL (journal-postgres, projections-postgres), PostgreSQL plus
+# NATS with JetStream (outbox) and NATS with JetStream alone (facts-nats), against throwaway containers on local ports 55433 and 54222. Needs Docker.
 # Keep the image digests in step with .github/workflows/ci.yml.
 database-tests:
     #!/usr/bin/env bash
@@ -37,4 +37,5 @@ database-tests:
     OUTBOX_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres \
     PROJECTIONS_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres \
     OUTBOX_TEST_NATS_URL=127.0.0.1:54222 \
-    cargo test -p journal-postgres -p outbox -p projections-postgres --locked -- --ignored --test-threads=1
+    FACTS_TEST_NATS_URL=nats://127.0.0.1:54222 \
+    cargo test -p journal-postgres -p outbox -p projections-postgres -p facts-nats --locked -- --ignored --test-threads=1

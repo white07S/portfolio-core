@@ -23,7 +23,12 @@ no stable API: a minor version may change any public item, and the entry says ho
   release has carried it yet: a record in the earlier form is refused, so a journal written
   before must be replayed with the build that wrote it. An engine that books fills moves that
   from `Engines::execution` to `Engines::fill`.
-
+- `facts-nats`: new crate. `FactsInbound` implements the node bridge's `Inbound` over a `Broker`:
+  a delivery's publisher comes from its subject, never from its payload, and an unknown publisher,
+  a malformed envelope or one naming another publisher is parked. `NatsBroker` is the JetStream
+  consumer (one delivery at a time, in stream order; a dropped link is a gap; TLS required off
+  loopback). You supply the translation from an envelope to a node input. Adds the `facts.*`
+  settings (README configuration reference). **Migration:** none.
 - `orders`, `contracts`: a place command and its order carry the venue, account and instrument
   they are for. `PlaceOrder` has `scope` and `instrument`, `Order` exposes `scope()` and
   `instrument()`, and a fill for another venue, account or instrument is refused
@@ -36,7 +41,6 @@ no stable API: a minor version may change any public item, and the entry says ho
   `venue`, `account` and `instrument`. Its version 2 is amended in place, as no release has
   carried it: a record in the earlier form is refused, never read with a default, so upgrade
   publishers and readers together, with no earlier place still waiting to be read.
-
 - Repository: build output (`target*/`, `node_modules/`, object and Rust library files) is
   ignored at any level, and CI fails when git tracks it or a file larger than 5 MB.
 

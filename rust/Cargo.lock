@@ -640,6 +640,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "facts-nats"
+version = "0.1.0"
+dependencies = [
+ "async-nats",
+ "cache",
+ "clock",
+ "contracts",
+ "futures-util",
+ "ids",
+ "inbox",
+ "instruments",
+ "journal",
+ "money",
+ "node",
+ "node-runtime",
+ "orders",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
