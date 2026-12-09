@@ -1,15 +1,19 @@
 use std::collections::VecDeque;
+use std::time::Duration;
 
+use clock::Timestamp;
 use contracts::OrderSide;
-use money::{arithmetic::exact_add, notional};
+use money::{Currency, MoneyError, arithmetic::exact_add, notional};
 use rust_decimal::Decimal;
 
-use ids::InstrumentId;
+use ids::{ExecutionId, FeeId, InstrumentId};
 
 use orders::{Booking, FillBook, Scope};
 
+use crate::fee::{Waiting, post};
 use crate::position::Lot;
 use crate::{ApplyError, Balance, Capacity, Position};
+use crate::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
 
 /// The most a [`Book`] holds, set when it is built. Every limit is required and above zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +25,11 @@ pub struct Limits {
     pub lots_per_position: usize,
     /// Cash currencies, those of the opening cash included.
     pub currencies: usize,
+    /// Fees the book remembers, applied and waiting. A fee is never forgotten, so that an old
+    /// redelivery cannot be applied twice; when the table is full a new fee is refused.
+    pub fee_identities: usize,
+    /// Fees waiting for their execution, overdue ones included. At most `fee_identities`.
+    pub waiting_fees: usize,
 }
 
 /// One venue/account book. Its state must be reconstructed by replay before accepting new
@@ -37,6 +46,16 @@ pub struct Book {
     /// Lot storage for the positions not yet opened.
     spare: Vec<VecDeque<Lot>>,
     pub(crate) cash: Vec<Balance>,
+    /// Applied fee totals, one balance per currency that has had a fee applied.
+    fee_totals: Vec<Balance>,
+    /// Every admitted fee, sorted by fee id.
+    fees: Vec<ExecutionFee>,
+    /// Fees not yet applied, sorted by fee id.
+    waiting: Vec<Waiting>,
+    /// Scratch copies of `cash` and `fee_totals`: an update is made here and swapped in once
+    /// every check has passed. Not part of the book's state.
+    stage_cash: Vec<Balance>,
+    stage_fees: Vec<Balance>,
 }
 
 impl Book {
@@ -67,9 +86,19 @@ impl Book {
             positions,
             lots_per_position,
             currencies,
+            fee_identities,
+            waiting_fees,
         } = limits;
-        if positions == 0 || lots_per_position == 0 || currencies == 0 {
+        if positions == 0
+            || lots_per_position == 0
+            || currencies == 0
+            || fee_identities == 0
+            || waiting_fees == 0
+        {
             return Err(ApplyError::ZeroCapacity);
+        }
+        if waiting_fees > fee_identities {
+            return Err(ApplyError::WaitingFeesExceedIdentities);
         }
         // Refuse a total no address space holds before reserving it piece by piece.
         positions
@@ -83,11 +112,21 @@ impl Book {
             positions: Vec::new(),
             spare: Vec::new(),
             cash: Vec::new(),
+            fee_totals: Vec::new(),
+            fees: Vec::new(),
+            waiting: Vec::new(),
+            stage_cash: Vec::new(),
+            stage_fees: Vec::new(),
         };
         let too_large = |_| ApplyError::CapacityTooLarge;
         book.positions.try_reserve_exact(positions).map_err(too_large)?;
         book.spare.try_reserve_exact(positions).map_err(too_large)?;
         book.cash.try_reserve_exact(currencies).map_err(too_large)?;
+        book.fee_totals.try_reserve_exact(currencies).map_err(too_large)?;
+        book.stage_cash.try_reserve_exact(currencies).map_err(too_large)?;
+        book.stage_fees.try_reserve_exact(currencies).map_err(too_large)?;
+        book.fees.try_reserve_exact(fee_identities).map_err(too_large)?;
+        book.waiting.try_reserve_exact(waiting_fees).map_err(too_large)?;
         for _ in 0..positions {
             let mut lots = VecDeque::new();
             lots.try_reserve_exact(lots_per_position).map_err(too_large)?;
@@ -112,6 +151,12 @@ impl Book {
         }
         self.cash.clear();
         self.cash.extend_from_slice(&source.cash);
+        self.fee_totals.clear();
+        self.fee_totals.extend_from_slice(&source.fee_totals);
+        self.fees.clear();
+        self.fees.extend_from_slice(&source.fees);
+        self.waiting.clear();
+        self.waiting.extend_from_slice(&source.waiting);
     }
 
     pub fn scope(&self) -> &Scope {
@@ -132,6 +177,220 @@ impl Book {
     }
     pub fn cash(&self) -> &[Balance] {
         &self.cash
+    }
+    /// Fees applied so far, one balance per currency; waiting fees are not in it. Together with
+    /// the book's realized profit and cost basis, this closes the cash identity:
+    /// `cash - opening cash = realized profit - signed open cost basis - applied fees`.
+    pub fn applied_fees(&self) -> &[Balance] {
+        &self.fee_totals
+    }
+    /// How many fees the book remembers, out of [`Limits::fee_identities`].
+    pub fn fee_count(&self) -> usize {
+        self.fees.len()
+    }
+    /// An admitted fee and where it stands.
+    pub fn fee(&self, id: &FeeId) -> Option<(&ExecutionFee, FeeStatus)> {
+        let index = self.fees.binary_search_by(|held| held.id().cmp(id)).ok()?;
+        let fee = self.fees.get(index)?;
+        let status = match self.waiting.iter().find(|w| w.fee == *id) {
+            None => FeeStatus::Applied,
+            Some(w) if w.overdue => FeeStatus::Overdue,
+            Some(_) => FeeStatus::Waiting,
+        };
+        Some((fee, status))
+    }
+    /// Fees waiting for their execution, overdue ones included, in fee-id order.
+    pub fn waiting_fees(&self) -> impl Iterator<Item = WaitingFee<'_>> {
+        self.waiting.iter().filter_map(|w| {
+            let fee = self.fee_record(&w.fee)?;
+            Some(WaitingFee {
+                fee,
+                admitted_at: w.admitted_at,
+                deadline: w.deadline,
+                status: if w.overdue {
+                    FeeStatus::Overdue
+                } else {
+                    FeeStatus::Waiting
+                },
+            })
+        })
+    }
+    /// The fees waiting for `execution`, in fee-id order: the ones booking it applies.
+    pub fn waiting_for<'a>(&'a self, execution: &'a ExecutionId) -> impl Iterator<Item = &'a ExecutionFee> {
+        self.waiting
+            .iter()
+            .filter(move |w| w.execution == *execution)
+            .filter_map(|w| self.fee_record(&w.fee))
+    }
+    /// The exact sum of the waiting fees in `currency`, overdue ones included. Risk deducts it
+    /// from available cash; it is not a posting, and is gone once the fees are applied.
+    pub fn waiting_amount(&self, currency: Currency) -> Result<Balance, ApplyError> {
+        let mut total = Decimal::ZERO;
+        for fee in self.waiting_fees().map(|w| w.fee.amount()) {
+            if fee.currency().code() == currency.code() {
+                fee.check_currency(currency)?;
+                total = exact_add(total, fee.amount())?;
+            }
+        }
+        Ok(Balance::new(total, currency))
+    }
+    /// The earliest deadline of a fee that is waiting and not yet overdue.
+    pub fn next_fee_deadline(&self) -> Option<Timestamp> {
+        self.waiting
+            .iter()
+            .filter(|w| !w.overdue)
+            .map(|w| w.deadline)
+            .min()
+    }
+
+    fn fee_record(&self, id: &FeeId) -> Option<&ExecutionFee> {
+        let index = self.fees.binary_search_by(|held| held.id().cmp(id)).ok()?;
+        self.fees.get(index)
+    }
+
+    /// Admit `fee` at `now`. A fee already admitted is a [`FeeDisposition::Duplicate`] when
+    /// identical and an [`ApplyError::AccountingConflict`] otherwise, whatever the execution
+    /// ledger still holds. A new fee whose execution `association` confirms is applied at
+    /// once; without one it waits, and is overdue `grace` after `now`. Nothing changes on an
+    /// error.
+    pub fn admit_fee(
+        &mut self,
+        fee: ExecutionFee,
+        now: Timestamp,
+        grace: Duration,
+        association: Option<&ExecutionConfirmation>,
+    ) -> Result<FeeDisposition, ApplyError> {
+        if *fee.scope() != self.scope {
+            return Err(ApplyError::ScopeMismatch);
+        }
+        let slot = match self.fees.binary_search_by(|held| held.id().cmp(&fee.id())) {
+            Ok(index) => {
+                return if self.fees.get(index) == Some(&fee) {
+                    Ok(FeeDisposition::Duplicate)
+                } else {
+                    Err(ApplyError::AccountingConflict)
+                };
+            }
+            Err(slot) => slot,
+        };
+        if fee.effective_at() > now {
+            return Err(ApplyError::NotEffective);
+        }
+        if let Some(confirmation) = association
+            && (confirmation.scope != self.scope || confirmation.execution != fee.execution())
+        {
+            return Err(ApplyError::AssociationMismatch);
+        }
+        if self.fees.len() >= self.limits.fee_identities {
+            return Err(ApplyError::CapacityReached(Capacity::FeeIdentities));
+        }
+        if association.is_some() {
+            self.reload_stage();
+            self.post_fee(&fee)?;
+            self.commit_stage(None);
+            self.fees.insert(slot, fee);
+            return Ok(FeeDisposition::Applied);
+        }
+        if self.waiting.len() >= self.limits.waiting_fees {
+            return Err(ApplyError::CapacityReached(Capacity::WaitingFees));
+        }
+        let deadline = now.plus(grace);
+        if deadline.since(now) != grace {
+            return Err(MoneyError::Overflow.into());
+        }
+        let entry = Waiting {
+            fee: fee.id(),
+            execution: fee.execution(),
+            admitted_at: now,
+            deadline,
+            overdue: false,
+        };
+        let at = self
+            .waiting
+            .binary_search_by(|w| w.fee.cmp(&entry.fee))
+            .unwrap_or_else(|at| at);
+        self.fees.insert(slot, fee);
+        self.waiting.insert(at, entry);
+        Ok(FeeDisposition::Waiting { deadline })
+    }
+
+    /// Apply every fee waiting for the confirmed execution, in fee-id order, through the same
+    /// cash path a fill uses, and return how many. All or none: on an error nothing changes.
+    /// Booking the execution does this already; call it for an execution booked earlier whose
+    /// retained evidence confirms it.
+    pub fn confirm_execution(&mut self, confirmation: &ExecutionConfirmation) -> Result<usize, ApplyError> {
+        if confirmation.scope != self.scope {
+            return Err(ApplyError::ScopeMismatch);
+        }
+        self.reload_stage();
+        let applied = self.post_waiting_for(&confirmation.execution)?;
+        self.commit_stage(Some(&confirmation.execution));
+        Ok(applied)
+    }
+
+    /// Mark every waiting fee whose deadline is `now` or earlier overdue, once, and call
+    /// `overdue` for each in deadline then fee-id order. The fees stay deducted and waiting
+    /// for their execution.
+    pub fn expire_fees(&mut self, now: Timestamp, mut overdue: impl FnMut(&ExecutionFee)) {
+        while let Some(index) = self
+            .waiting
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.overdue && w.deadline <= now)
+            .min_by_key(|(_, w)| (w.deadline, w.fee))
+            .map(|(index, _)| index)
+        {
+            let Some(entry) = self.waiting.get_mut(index) else {
+                break;
+            };
+            entry.overdue = true;
+            let id = entry.fee;
+            if let Some(fee) = self.fee_record(&id) {
+                overdue(fee);
+            }
+        }
+    }
+
+    fn reload_stage(&mut self) {
+        self.stage_cash.clear();
+        self.stage_cash.extend_from_slice(&self.cash);
+        self.stage_fees.clear();
+        self.stage_fees.extend_from_slice(&self.fee_totals);
+    }
+
+    /// Debit `fee` in the staged cash and add it to the staged fee total.
+    fn post_fee(&mut self, fee: &ExecutionFee) -> Result<(), ApplyError> {
+        let amount = fee.amount();
+        let limit = self.limits.currencies;
+        post(&mut self.stage_cash, limit, amount.currency(), -amount.amount())?;
+        post(&mut self.stage_fees, limit, amount.currency(), amount.amount())
+    }
+
+    /// Stage every waiting fee for `execution`, in fee-id order. Returns how many.
+    fn post_waiting_for(&mut self, execution: &ExecutionId) -> Result<usize, ApplyError> {
+        let limit = self.limits.currencies;
+        let mut applied = 0_usize;
+        for entry in self.waiting.iter().filter(|w| w.execution == *execution) {
+            let index = self
+                .fees
+                .binary_search_by(|held| held.id().cmp(&entry.fee))
+                .map_err(|_| ApplyError::BrokenState)?;
+            let amount = self.fees.get(index).ok_or(ApplyError::BrokenState)?.amount();
+            post(&mut self.stage_cash, limit, amount.currency(), -amount.amount())?;
+            post(&mut self.stage_fees, limit, amount.currency(), amount.amount())?;
+            applied = applied.saturating_add(1);
+        }
+        Ok(applied)
+    }
+
+    /// Make the staged cash and fee totals the book's, and drop the waiting entries of
+    /// `applied`. Cannot fail: every check came before it.
+    fn commit_stage(&mut self, applied: Option<&ExecutionId>) {
+        std::mem::swap(&mut self.cash, &mut self.stage_cash);
+        std::mem::swap(&mut self.fee_totals, &mut self.stage_fees);
+        if let Some(execution) = applied {
+            self.waiting.retain(|w| w.execution != *execution);
+        }
     }
 
     /// Where `instrument` is, or where it would be inserted.
@@ -154,6 +413,11 @@ impl Clone for Book {
             positions: Vec::with_capacity(self.limits.positions),
             spare,
             cash: Vec::with_capacity(self.limits.currencies),
+            fee_totals: Vec::with_capacity(self.limits.currencies),
+            fees: Vec::with_capacity(self.limits.fee_identities),
+            waiting: Vec::with_capacity(self.limits.waiting_fees),
+            stage_cash: Vec::with_capacity(self.limits.currencies),
+            stage_fees: Vec::with_capacity(self.limits.currencies),
         };
         book.copy_from(self);
         book
@@ -167,6 +431,9 @@ impl PartialEq for Book {
             && self.limits == other.limits
             && self.positions == other.positions
             && self.cash == other.cash
+            && self.fee_totals == other.fee_totals
+            && self.fees == other.fees
+            && self.waiting == other.waiting
     }
 }
 
@@ -184,31 +451,25 @@ impl FillBook for Book {
         if execution.scope != self.scope {
             return Err(ApplyError::ScopeMismatch);
         }
-        let cash_index = self
-            .cash
-            .iter()
-            .position(|b| b.currency().code() == execution.currency.code());
-        let previous_cash = match cash_index.and_then(|i| self.cash.get(i)) {
-            Some(balance) => {
-                balance.check_currency(execution.currency)?;
-                balance.amount()
-            }
-            None => Decimal::ZERO,
-        };
         let amount = notional(execution.fill.price, execution.fill.quantity).to_decimal()?;
         let delta = match execution.side {
             OrderSide::Buy => -amount,
             OrderSide::Sell => amount,
         };
-        let cash = Balance::new(exact_add(previous_cash, delta)?, execution.currency);
+        // Fill and waiting fees post to one staged copy, so they stand or fall together.
+        self.reload_stage();
+        post(
+            &mut self.stage_cash,
+            self.limits.currencies,
+            execution.currency,
+            delta,
+        )?;
+        self.post_waiting_for(&execution.fill.execution_id)?;
         let found = self.find(&execution.instrument);
         // `VecDeque::new` does not allocate: this stands in for a position not yet opened.
         let flat = Position::flat(execution.currency, VecDeque::new());
         let held = found.ok().and_then(|i| self.positions.get(i));
         let change = held.map_or(&flat, |(_, position)| position).plan(execution)?;
-        if cash_index.is_none() && self.cash.len() >= self.limits.currencies {
-            return Err(ApplyError::CapacityReached(Capacity::Currencies));
-        }
         if change.lots > self.limits.lots_per_position {
             return Err(ApplyError::CapacityReached(Capacity::Lots));
         }
@@ -228,11 +489,7 @@ impl FillBook for Book {
         if let Some((_, position)) = self.positions.get_mut(index) {
             position.commit(change);
         }
-        if let Some(balance) = cash_index.and_then(|i| self.cash.get_mut(i)) {
-            *balance = cash;
-        } else {
-            self.cash.push(cash);
-        }
+        self.commit_stage(Some(&execution.fill.execution_id));
         Ok(())
     }
 }

@@ -1,10 +1,12 @@
 #![doc = include_str!("../README.md")]
 
 mod book;
+mod fee;
 mod position;
 mod reconcile;
 
 pub use book::{Book, Limits};
+pub use fee::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
 pub use position::Position;
 pub use reconcile::{
     Difference, ForeignPolicy, Reconciliation, Report, ReportedPosition, Snapshot, SnapshotError,
@@ -50,6 +52,10 @@ pub enum Capacity {
     Positions,
     Lots,
     Currencies,
+    /// Fees remembered: [`Limits::fee_identities`].
+    FeeIdentities,
+    /// Fees waiting for their execution: [`Limits::waiting_fees`].
+    WaitingFees,
 }
 
 /// Why a book cannot be opened or refuses a fill. A refusal changes nothing. Retain the input
@@ -62,6 +68,21 @@ pub enum ApplyError {
     Arithmetic(#[from] MoneyError),
     #[error("duplicate opening cash currency")]
     DuplicateCurrency,
+    #[error("a fee amount must not be negative")]
+    InvalidFee,
+    /// The input is dated after `now`. Submit it again once it is effective.
+    #[error("the input is not yet effective")]
+    NotEffective,
+    /// Same id, different contents. The original stands. Halt and reconcile.
+    #[error("an id was reused with different contents")]
+    AccountingConflict,
+    #[error("the confirmation names another execution or scope than the fee")]
+    AssociationMismatch,
+    #[error("a book cannot wait for more fees than it remembers")]
+    WaitingFeesExceedIdentities,
+    /// A waiting entry has no fee record: the book was corrupted. Halt.
+    #[error("the book's fee tables disagree")]
+    BrokenState,
     #[error("every limit of a book must be above zero")]
     ZeroCapacity,
     #[error("the memory for the book's limits cannot be reserved")]
