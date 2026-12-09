@@ -1,0 +1,8 @@
+{"executions":[
+  {"execution_id":"0001.0001","client_order_id":"cli-0001","broker_order_id":11,"perm_id":900000001,
+   "account":"ACC-0001","conid":1000001,"symbol":"ACME","side":"buy","shares":"4","price":"99.25",
+   "exchange":"EXCH1","time":"20261207 09:31:02 EST","commission":"1.00","commission_currency":"USD"},
+  {"execution_id":"0001.0002","client_order_id":"","broker_order_id":13,"perm_id":900000003,
+   "account":"ACC-0001","conid":1000002,"symbol":"WIDG","side":"sell","shares":"1.5","price":"20.15",
+   "exchange":"EXCH2","time":"20261207 10:00:00 EST","commission":null,"commission_currency":null}
+]}

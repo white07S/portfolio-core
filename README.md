@@ -61,6 +61,8 @@ The node is being built. What you can use today are its first building blocks:
 - `venue-contract`: the contract suite a venue adapter runs in its own tests: a `VenueHarness` to
   implement, a declared `Behaviour`, and checks for ids, fills, limit prices, cancel and refusal
   ([API and example](rust/crates/venue-contract/README.md));
+- `connector-wire`: the message types of a broker connector's two HTTP interfaces (read-only
+  execution and market data), with exact decimals, `deny_unknown_fields` and a version path;
 - `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
   rules, partial fills, closing auctions and deadlines ([rules](rust/crates/sim-venue/README.md)).
 
