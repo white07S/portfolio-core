@@ -9,8 +9,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `portfolio-engine`: new crate, the portfolio partition. `PortfolioState` holds one bounded
   `portfolio::Book` per configured venue and account with a revision for each, and is the
   `orders::FillBook` of the node. New `portfolio.books`, `portfolio.accounting_capacity` and
-  `portfolio.waiting_fee_capacity` settings. It has no snapshot form yet, so a node using it does
-  not implement `node::Durable`.
+  `portfolio.waiting_fee_capacity` settings.
+- `portfolio`, `node`: snapshots of the books. New `Book::restore` with `RestoredPosition`, which
+  replaces a book's cash and positions after checking its rules and limits, and
+  `Position::lots`. `PortfolioState` is `node::Persist` (`PortfolioSnapshot`), so a node using it
+  can be `Durable`.
 - `node`: the booking bridge. New `Engines::fill`, called for every execution input before its
   subscribers, with the new `Books` and `FillViews`; `booking_code` maps a refused booking to a
   `Code`. The accounting fact `PortfolioChange` is now `portfolio-engine`'s and adds the order,

@@ -286,6 +286,9 @@ to take the fault path, which also undoes everything the turn had changed. `Book
 by the node and `apply` consumes it, so no other call can write the books and a call books at
 most one execution. Do not book from `Engines::execution`.
 
+`PortfolioState` is `Persist` (`PortfolioSnapshot`): a snapshot keeps each book's cash,
+positions, lots and revision.
+
 ## Strategies
 
 `strategy_engine::deliver` runs one registered strategy; call it from `Engines::strategy` with

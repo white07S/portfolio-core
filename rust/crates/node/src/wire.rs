@@ -61,14 +61,14 @@ pub mod code {
 /// `price`, `quantity` and `size`: exact decimal text, checked by the type's constructor.
 macro_rules! amount {
     ($module:ident, $type:ident) => {
-        mod $module {
+        pub(crate) mod $module {
             use super::*;
 
-            pub(super) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
+            pub(crate) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
                 decimal::serialize(&value.to_decimal(), serializer)
             }
 
-            pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
+            pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
                 $type::from_decimal(decimal::deserialize(deserializer)?).map_err(de::Error::custom)
             }
         }
@@ -98,15 +98,15 @@ mod optional_price {
 /// Adapts a foreign type that is built by a constructor, through a data struct with its fields.
 macro_rules! through {
     ($module:ident, $type:ty, $data:ident, $take:expr, $build:expr) => {
-        mod $module {
+        pub(crate) mod $module {
             use super::*;
 
-            pub(super) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
+            pub(crate) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
                 let take: fn(&$type) -> $data = $take;
                 take(value).serialize(serializer)
             }
 
-            pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
+            pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
                 let build: fn($data) -> Result<$type, D::Error> = $build;
                 build($data::deserialize(deserializer)?)
             }

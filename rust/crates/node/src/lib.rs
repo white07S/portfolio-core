@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod booking;
+mod books;
 mod code;
 mod data;
 mod dispatch;
@@ -18,6 +19,7 @@ pub mod wire;
 mod compile_fail;
 
 pub use booking::{Books, booking_code};
+pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
 pub use data::{DataSnapshot, hold_code};

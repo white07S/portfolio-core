@@ -24,14 +24,15 @@ use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
-use journal::{Disposition, RecordSeq, TurnId};
+use journal::{Codec, Disposition, Limits, ManifestId, RecordSeq, StreamId, TurnId};
 use market_data::SourceTag;
 use money::Currency;
 use node::{
-    Books, Chain, Code, ControlsEmitter, ControlsViews, Correlation, Engine, Engines, Event,
-    ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig, OrderChange,
-    Output, Partitions, PortfolioChange, ReceivedInput, RiskEmitter, RiskViews, Scope, StateConfig,
-    Subscriptions, Tag, TurnError, VenueFact, Verdict, booking_code,
+    Books, Chain, Code, ControlsEmitter, ControlsViews, Correlation, Durable, Engine, Engines, Event,
+    ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig, NodeData,
+    OrderChange, Output, Partitions, Persist, PortfolioChange, ReceivedInput, RestoreError, RiskEmitter,
+    RiskViews, Scope, StateConfig, StateRefused, Subscriptions, Tag, TurnError, VenueFact, Verdict,
+    booking_code, decode_snapshot,
 };
 use orders::{
     Admission, Execution, ExecutionLedger, Fill, FillRefused, Order, OrderEvent, PlaceOrder, Status,
@@ -87,6 +88,27 @@ fn working_order(id: &str, instrument: &str) -> Order {
 }
 
 struct Test;
+
+impl Durable for Test {
+    type CommandData = ();
+    fn command_data((): &()) {}
+}
+
+/// The other partitions save nothing here: these tests snapshot the books.
+macro_rules! unsaved {
+    ($($partition:ty),*) => {$(
+        impl Persist for $partition {
+            type Data = ();
+            fn empty_data(&self) {}
+            fn save(&self, (): &mut ()) {}
+            fn restore(&mut self, (): &()) -> Result<(), StateRefused> {
+                Ok(())
+            }
+        }
+    )*};
+}
+
+unsaved!(Counter, Holds, Working);
 
 impl Chain for Test {
     type Intent = ();
@@ -509,4 +531,124 @@ fn a_turn_with_a_fill_does_not_allocate() {
     });
     assert_eq!(counted.count_total, 0);
     assert_eq!(committed(&node).4, 2);
+}
+
+const STREAM: StreamId = StreamId::new([1; 16]);
+const MANIFEST: ManifestId = ManifestId::new([2; 16]);
+
+fn codec() -> Codec {
+    Codec::new(Limits::new(8, 65_536, 65_536).unwrap())
+}
+
+/// A node that holds two lots of one instrument and one of another.
+fn traded() -> Node<Test> {
+    let (mut node, mut engines) = (node(2, 8), Booker::default());
+    for fill in [
+        execution("exec-1", "ACME", 2, 10),
+        execution("exec-2", "ACME", 1, 12),
+        execution("exec-3", "OTHER", 2, 7),
+    ] {
+        let (disposition, _) = turn(&mut node, &filled(&fill), &mut engines);
+        assert_eq!(disposition, Disposition::Applied);
+    }
+    node
+}
+
+fn encoded(node: &Node<Test>, data: &mut NodeData<Test>, bytes: &mut [u8]) -> usize {
+    let snapshot = node.snapshot(STREAM, MANIFEST, data).unwrap();
+    codec().encode_snapshot(&snapshot, bytes).unwrap()
+}
+
+fn books_equal(left: &Node<Test>, right: &Node<Test>) -> bool {
+    left.read(|left| {
+        right.read(|right| left.get().views().portfolio.get() == right.get().views().portfolio.get())
+    })
+}
+
+#[test]
+fn a_snapshot_restores_the_books_and_revisions() {
+    let source = traded();
+    let (mut data, mut bytes) = (source.empty_data(), vec![0; 65_536]);
+    let mut len = 0;
+    let counted = allocation_counter::measure(|| len = encoded(&source, &mut data, &mut bytes));
+    assert_eq!(counted.count_total, 0);
+
+    let mut scratch = vec![0; bytes.len()];
+    let snapshot = decode_snapshot(codec(), &bytes[..len], &mut scratch).unwrap();
+    let mut restored = node(2, 8);
+    let counted = allocation_counter::measure(|| {
+        restored.restore(STREAM, MANIFEST, &snapshot).unwrap();
+    });
+    assert_eq!(counted.count_total, 0);
+    assert!(books_equal(&source, &restored));
+    assert_eq!(committed(&restored).4, 3);
+
+    // A node restored from the books books the next fill alike. Its order and ledger were
+    // not saved here, so it takes a new instrument's.
+    let next = execution("exec-4", "OTHER", 1, 15);
+    let mut source = source;
+    let expected = accounting(&turn(&mut source, &filled(&next), &mut Booker::default()).1);
+    let actual = accounting(&turn(&mut restored, &filled(&next), &mut Booker::default()).1);
+    assert_eq!(
+        (actual.quantity, actual.cash, actual.realized, actual.revision),
+        (
+            expected.quantity,
+            expected.cash,
+            expected.realized,
+            expected.revision
+        )
+    );
+}
+
+#[test]
+fn saved_books_that_break_a_rule_or_capacity_are_refused() {
+    let source = traded();
+    let (mut data, mut bytes) = (source.empty_data(), vec![0; 65_536]);
+    let len = encoded(&source, &mut data, &mut bytes);
+    let good: serde_json::Value =
+        serde_json::from_slice(&serde_json::to_vec(&data.portfolio).unwrap()).unwrap();
+    let book = &good["books"][0];
+    let changed = |path: &str, value: serde_json::Value| {
+        let mut bad = good.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        bad
+    };
+    let mut swapped = book["positions"].clone();
+    swapped.as_array_mut().unwrap().reverse();
+    let cases = [
+        changed("/books/0/scope/account", "ACC-0002".into()),
+        changed("/books", serde_json::json!([])),
+        changed("/books/0/revision", 1.into()),
+        changed("/books/0/cash", serde_json::json!([])),
+        changed(
+            "/books/0/cash",
+            serde_json::json!([book["cash"][0], book["cash"][0]]),
+        ),
+        changed("/books/0/positions", swapped),
+        changed("/books/0/positions/0/quantity", "5".into()),
+        changed("/books/0/positions/0/lots", 9.into()),
+        changed("/books/0/lots/0/quantity", "0".into()),
+    ];
+    let mut target = node(2, 8);
+    for (index, bad) in cases.into_iter().enumerate() {
+        let mut other = source.empty_data();
+        let snapshot = source.snapshot(STREAM, MANIFEST, &mut other).unwrap();
+        let mut document = serde_json::to_value(snapshot).unwrap();
+        document["state"]["portfolio"] = bad;
+        let snapshot = serde_json::from_str(&document.to_string()).unwrap();
+        assert!(
+            matches!(
+                target.restore(STREAM, MANIFEST, &snapshot),
+                Err(RestoreError::Partition {
+                    engine: Engine::Portfolio
+                })
+            ),
+            "case {index}"
+        );
+        assert_eq!(committed(&target).4, 0, "case {index}");
+    }
+    // A book with less room refuses what a larger one saved.
+    let mut scratch = vec![0; bytes.len()];
+    let snapshot = decode_snapshot(codec(), &bytes[..len], &mut scratch).unwrap();
+    assert!(node(1, 8).restore(STREAM, MANIFEST, &snapshot).is_err());
 }

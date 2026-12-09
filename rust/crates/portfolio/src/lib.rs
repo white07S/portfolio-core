@@ -6,7 +6,7 @@ mod movement;
 mod position;
 mod reconcile;
 
-pub use book::{Book, Limits};
+pub use book::{Book, Limits, RestoredPosition};
 pub use fee::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
 pub use movement::{CashMovement, MovementDisposition, MovementKind, MovementTotals};
 pub use position::Position;

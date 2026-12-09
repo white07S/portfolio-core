@@ -31,5 +31,12 @@ books, a repeated venue and account, an invalid opening balance, and any limit t
 refuses. All of the books' storage is reserved there: booking and `copy_from` do not allocate.
 
 A book starts flat with its opening cash. To adopt holdings that already exist, replay the
-orders and executions that made them. This crate has no snapshot form of the books yet, so a
-node with this partition does not implement `node::Durable`.
+orders and executions that made them.
+
+## Snapshots
+
+`PortfolioState` is `node::Persist`, so a node with this partition can be `node::Durable`. The
+saved form holds every book's cash, positions, FIFO lots and revision. Restoring goes through
+`restore_book`, which uses `Book::restore`: the configured books must all be there, in order,
+within their limits, or the node refuses the snapshot. Fees and cash movements are not part of
+the form, because no input of the node adds them to these books.
