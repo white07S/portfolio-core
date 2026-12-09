@@ -1,7 +1,7 @@
 use clock::Timestamp;
 use risk_engine::{Owner, RiskScope, RuleId};
 
-use crate::register::ControlId;
+use crate::register::{ControlId, Register};
 use crate::state::PlaceError;
 
 /// How much a hold restricts. Ordered from the least to the most strict.
@@ -111,18 +111,17 @@ impl HoldRequest {
 }
 
 /// The right to ask for holds in the name of one control, one covered risk rule or the strategy,
-/// and to record that control's runs and ask for the release of its holds. The controls state
-/// hands one out from its register ([`ControlsState::control_emitter`](crate::ControlsState::control_emitter),
-/// [`rule_emitter`](crate::ControlsState::rule_emitter),
-/// [`strategy_emitter`](crate::ControlsState::strategy_emitter)); there is no other way to make
-/// one, so a hold's source cannot be claimed by anyone else.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// and to record that control's runs and ask for the release of its holds. It is neither `Clone`
+/// nor `Copy` and has no public constructor: [`Emitters`] holds exactly one per source, made when
+/// the controls state is built, and gives each out once. A hold's source cannot be claimed by
+/// anyone who was not handed its emitter.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Emitter {
     source: Source,
 }
 
 impl Emitter {
-    pub(crate) fn new(source: Source) -> Self {
+    fn new(source: Source) -> Self {
         Self { source }
     }
 
@@ -149,6 +148,58 @@ impl Emitter {
             restriction,
             release,
         }
+    }
+}
+
+/// Every emitter of one controls state: one per control of the register, one per risk rule it
+/// covers and one for the strategy. The composition takes each out and gives it to the code that
+/// owns that control or rule; a take returns the emitter at most once, so no one can ask again.
+#[derive(Debug)]
+pub struct Emitters {
+    controls: Vec<(ControlId, Option<Emitter>)>,
+    rules: Vec<(RuleId, Option<Emitter>)>,
+    strategy: Option<Emitter>,
+}
+
+impl Emitters {
+    pub(crate) fn of(register: &Register) -> Self {
+        Self {
+            controls: register
+                .controls()
+                .iter()
+                .map(|control| (control.id, Some(Emitter::new(Source::Control(control.id)))))
+                .collect(),
+            rules: register
+                .controls()
+                .iter()
+                .filter_map(|control| control.risk_rule)
+                .map(|rule| (rule, Some(Emitter::new(Source::Limit(rule)))))
+                .collect(),
+            strategy: Some(Emitter::new(Source::Strategy)),
+        }
+    }
+
+    /// The emitter of the register's control `control`: none if there is no such control or it was
+    /// taken already.
+    pub fn take_control(&mut self, control: ControlId) -> Option<Emitter> {
+        self.controls
+            .iter_mut()
+            .find(|(id, _)| *id == control)
+            .and_then(|(_, emitter)| emitter.take())
+    }
+
+    /// The emitter of the covered risk rule `rule`: none if the register does not cover it or it
+    /// was taken already.
+    pub fn take_rule(&mut self, rule: RuleId) -> Option<Emitter> {
+        self.rules
+            .iter_mut()
+            .find(|(id, _)| *id == rule)
+            .and_then(|(_, emitter)| emitter.take())
+    }
+
+    /// The emitter for strategies' holds, which only an operator releases: none if taken already.
+    pub fn take_strategy(&mut self) -> Option<Emitter> {
+        self.strategy.take()
     }
 }
 
@@ -292,18 +343,14 @@ impl Holds {
         }
     }
 
-    /// Writes the table into `out`, which was made for a table of the same size. Nothing is
+    /// Writes the table into `out`, which was made from a table of the same size. Nothing is
     /// allocated.
-    pub(crate) fn snapshot_into(&self, out: &mut HoldsSnapshot) -> Result<(), InvalidSnapshot> {
-        if out.slots.len() != self.slots.len() || out.released.len() != self.released.len() {
-            return Err(InvalidSnapshot::Shape);
-        }
-        out.slots.copy_from_slice(&self.slots);
-        out.released.copy_from_slice(&self.released);
+    pub(crate) fn snapshot_into(&self, out: &mut HoldsSnapshot) {
+        out.slots.clone_from(&self.slots);
+        out.released.clone_from(&self.released);
         out.epoch = self.epoch;
         out.floor = self.floor;
         out.next_id = self.next_id;
-        Ok(())
     }
 
     /// Rebuilds the table with `ordinary` ordinary slots from a snapshot, checking that it could

@@ -47,7 +47,7 @@
 //! released hold still makes older clearances stale: the table remembers what each freed slot
 //! last restricted, and once a slot is reused every clearance older than that is stale.
 //! [`ControlsState::snapshot`] and [`ControlsState::restore`] carry the whole state across a
-//! restart; [`ControlsState::snapshot_into`] refreshes a snapshot without allocating.
+//! restart; taking one refreshes a buffer made at construction and never allocates.
 //!
 //! # Orders
 //!
@@ -57,8 +57,10 @@
 //! checks and the detectors are later slices.
 //!
 //! A hold's source cannot be claimed: [`HoldKey`] and [`HoldRequest`] have no public fields, and
-//! the only way to build a request is an [`Emitter`], which the state hands out for one control
-//! of the register, one covered risk rule, or the strategy.
+//! the only way to build a request is an [`Emitter`]. Building the state ([`ControlsState::new`],
+//! [`ControlsState::restore`]) returns beside it one [`Emitters`] bundle, with an emitter for every
+//! control, every covered risk rule and the strategy; the composition takes each out once and gives
+//! it to the code that owns it. An emitter is not `Clone` and the state has no lookup for one.
 //!
 //! ```compile_fail,E0451
 //! use controls_engine::{HoldKey, HoldRequest, Reason, ReleaseRule, Restriction, Source};
@@ -75,6 +77,20 @@
 //!         restriction: Restriction::Halt,
 //!         release: ReleaseRule::Condition,
 //!     }
+//! }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn lookup(state: &controls_engine::ControlsState) {
+//!     let _ = state.control_emitter(controls_engine::ControlId(1));
+//!     let _ = state.rule_emitter(risk_engine::RuleId(1));
+//!     let _ = state.strategy_emitter();
+//! }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn copy(emitter: &controls_engine::Emitter) -> controls_engine::Emitter {
+//!     emitter.clone()
 //! }
 //! ```
 //!
@@ -97,8 +113,8 @@ mod state;
 pub use evidence::{DecisionCode, Evidence, EvidenceKind};
 pub use gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
 pub use hold::{
-    ChangeKind, CountersExhausted, Emitter, Hold, HoldChange, HoldId, HoldKey, HoldRequest, HoldsSnapshot,
-    InvalidSnapshot, Reason, ReleaseRule, Released, Restriction, Source, TradingState,
+    ChangeKind, CountersExhausted, Emitter, Emitters, Hold, HoldChange, HoldId, HoldKey, HoldRequest,
+    HoldsSnapshot, InvalidSnapshot, Reason, ReleaseRule, Released, Restriction, Source, TradingState,
 };
 pub use principals::{InvalidPrincipals, Principal, Principals, Role};
 pub use register::{

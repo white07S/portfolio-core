@@ -9,8 +9,8 @@ use risk_engine::{Owner, PassedOrder, Policies, RiskScope, RuleId};
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
 use crate::gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
 use crate::hold::{
-    CountersExhausted, Emitter, FAULT, Hold, HoldChange, HoldId, HoldKey, HoldRequest, Holds, HoldsSnapshot,
-    InvalidSnapshot, Reason, ReleaseRule, Restriction, STARTUP, Source, TradingState,
+    CountersExhausted, Emitter, Emitters, FAULT, Hold, HoldChange, HoldId, HoldKey, HoldRequest, Holds,
+    HoldsSnapshot, InvalidSnapshot, Reason, ReleaseRule, Restriction, STARTUP, Source, TradingState,
 };
 use crate::principals::{Principals, Role};
 use crate::register::{ControlId, Mandatory, Register};
@@ -225,6 +225,8 @@ pub struct ControlsState {
     last_runs: Vec<LastRun>,
     startup: StartupGate,
     fault: FaultGate,
+    /// What [`Self::snapshot`] refreshes and returns.
+    image: ControlsSnapshot,
 }
 
 fn startup_request() -> HoldRequest {
@@ -258,6 +260,12 @@ impl State for ControlsState {
         holds
             .place_reserved(STARTUP, startup_request(), Timestamp::from_unix_nanos(i64::MIN))
             .map_err(|_| InvalidConfig::Counters)?;
+        let image = ControlsSnapshot {
+            holds: holds.snapshot(),
+            last_runs: last_runs.clone(),
+            startup: StartupGate::default(),
+            fault: FaultGate::default(),
+        };
         Ok(Self {
             register: Arc::clone(&config.register),
             principals: Arc::clone(&config.principals),
@@ -266,6 +274,7 @@ impl State for ControlsState {
             last_runs,
             startup: StartupGate::default(),
             fault: FaultGate::default(),
+            image,
         })
     }
 
@@ -278,6 +287,17 @@ impl State for ControlsState {
 }
 
 impl ControlsState {
+    /// A new partition and the one bundle of its emitters. Use this for the partition that places
+    /// holds; the [`State`] constructor makes copies for banks and has none.
+    ///
+    /// # Errors
+    /// See [`InvalidConfig`].
+    pub fn new(config: &Config) -> Result<(Self, Emitters), InvalidConfig> {
+        let state = Self::try_new(config)?;
+        let emitters = Emitters::of(&state.register);
+        Ok((state, emitters))
+    }
+
     /// The holds in force: the startup and fault holds first, then ordinary ones in slot order.
     pub fn holds(&self) -> impl Iterator<Item = &Hold> {
         self.holds.iter()
@@ -300,29 +320,6 @@ impl ControlsState {
     #[must_use]
     pub fn restricted_since(&self, owner: &Owner, epoch: u64) -> bool {
         self.holds.restricted_since(owner, epoch)
-    }
-
-    /// The right to act for the register's control `control`, or none if it has no such entry.
-    #[must_use]
-    pub fn control_emitter(&self, control: ControlId) -> Option<Emitter> {
-        self.register
-            .get(control)
-            .map(|entry| Emitter::new(Source::Control(entry.id)))
-    }
-
-    /// The right to act for the risk rule `rule`, or none if the register does not cover it.
-    #[must_use]
-    pub fn rule_emitter(&self, rule: RuleId) -> Option<Emitter> {
-        self.register
-            .for_rule(rule)
-            .map(|_| Emitter::new(Source::Limit(rule)))
-    }
-
-    /// The right to ask for holds in a strategy's name. A strategy's holds are released only by
-    /// an operator.
-    #[must_use]
-    pub fn strategy_emitter(&self) -> Emitter {
-        Emitter::new(Source::Strategy)
     }
 
     /// Asks for a hold on behalf of a control, a limit or a strategy. `request` must have been
@@ -537,40 +534,25 @@ impl ControlsState {
     }
 
     /// The logical state, to be written durably and given back to [`Self::restore`] after a
-    /// restart. Holds, epochs, last runs and the release prerequisites are all in it. This
-    /// allocates the snapshot; take it once at start-up and refresh it with
-    /// [`Self::snapshot_into`].
-    #[must_use]
-    pub fn snapshot(&self) -> ControlsSnapshot {
-        ControlsSnapshot {
-            holds: self.holds.snapshot(),
-            last_runs: self.last_runs.clone(),
-            startup: self.startup,
-            fault: self.fault,
-        }
+    /// restart. Holds, epochs, last runs and the release prerequisites are all in it. It is
+    /// refreshed in a buffer made at construction, so taking it never allocates.
+    pub fn snapshot(&mut self) -> &ControlsSnapshot {
+        self.holds.snapshot_into(&mut self.image.holds);
+        self.image.last_runs.clone_from(&self.last_runs);
+        self.image.startup = self.startup;
+        self.image.fault = self.fault;
+        &self.image
     }
 
-    /// Writes the logical state into `out`, a snapshot of a partition of this configuration
-    /// (from [`Self::snapshot`]), without allocating.
-    ///
-    /// # Errors
-    /// [`InvalidSnapshot::Shape`] for a snapshot of another size. `out` may be half written.
-    pub fn snapshot_into(&self, out: &mut ControlsSnapshot) -> Result<(), InvalidSnapshot> {
-        self.holds.snapshot_into(&mut out.holds)?;
-        if out.last_runs.len() != self.last_runs.len() {
-            return Err(InvalidSnapshot::Shape);
-        }
-        out.last_runs.copy_from_slice(&self.last_runs);
-        out.startup = self.startup;
-        out.fault = self.fault;
-        Ok(())
-    }
-
-    /// Rebuilds a partition from a snapshot made under the same register and capacity.
+    /// Rebuilds a partition from a snapshot made under the same register and capacity, with a new
+    /// bundle of emitters: whoever restores takes the place of the code that held the old ones.
     ///
     /// # Errors
     /// A snapshot of another size, or one no partition could have produced.
-    pub fn restore(config: &Config, snapshot: &ControlsSnapshot) -> Result<Self, InvalidSnapshot> {
+    pub fn restore(
+        config: &Config,
+        snapshot: &ControlsSnapshot,
+    ) -> Result<(Self, Emitters), InvalidSnapshot> {
         let mut state = Self::try_new(config).map_err(|_| InvalidSnapshot::Shape)?;
         if snapshot.last_runs.len() != state.last_runs.len() {
             return Err(InvalidSnapshot::Shape);
@@ -579,7 +561,8 @@ impl ControlsState {
         state.last_runs.copy_from_slice(&snapshot.last_runs);
         state.startup = snapshot.startup;
         state.fault = snapshot.fault;
-        Ok(state)
+        let emitters = Emitters::of(&state.register);
+        Ok((state, emitters))
     }
 
     /// Whether the holds in force allow `order`: a halt stops everything, reduce-only stops an

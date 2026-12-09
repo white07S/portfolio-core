@@ -17,9 +17,9 @@ use cache::State;
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{
-    Config, Control, ControlId, ControlType, ControlsState, Emitter, Enforcer, EvidenceSchema, HoldId,
-    HoldRequest, LastRun, LastTest, Mandatory, Principal, Principals, Reason, Register, ReleaseRule,
-    Restriction, Role, RunResult, StartupPrerequisite, Trigger,
+    Config, Control, ControlId, ControlType, ControlsSnapshot, ControlsState, Emitter, Emitters, Enforcer,
+    EvidenceSchema, HoldId, HoldRequest, LastRun, LastTest, Mandatory, Principal, Principals, Reason,
+    Register, ReleaseRule, Restriction, Role, RunResult, StartupPrerequisite, Trigger,
 };
 use ids::{ExecutionPhase, InstrumentId, PhaseId, PrincipalTag, SessionId, StrategyTag};
 use instruments::{InstrumentSpec, PriceSign};
@@ -176,15 +176,22 @@ pub fn startup_id(state: &ControlsState) -> HoldId {
 
 /// The emitter of control 10, which enforces risk rule 1.
 pub fn ten() -> Emitter {
-    ControlsState::try_new(&config(1))
-        .unwrap()
-        .control_emitter(ControlId(10))
-        .unwrap()
+    emitters(1).take_control(ControlId(10)).unwrap()
+}
+
+/// The emitters of a partition built from `config(holds)`.
+pub fn emitters(holds: usize) -> Emitters {
+    ControlsState::new(&config(holds)).unwrap().1
+}
+
+/// A snapshot of `state`, owned.
+pub fn snap(state: &mut ControlsState) -> ControlsSnapshot {
+    state.snapshot().clone()
 }
 
 /// The control ran and passed at `secs`.
 pub fn passes(state: &mut ControlsState, control: u32, secs: i64) {
-    let emitter = state.control_emitter(ControlId(control)).unwrap();
+    let emitter = emitters(1).take_control(ControlId(control)).unwrap();
     assert!(state.record_run(
         &emitter,
         LastRun {

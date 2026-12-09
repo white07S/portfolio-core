@@ -11,8 +11,8 @@ mod common;
 
 use cache::{Banks, State};
 use common::{
-    DESK, OPERATOR, account, at, config, config_with_control, instrument, owner, passes, ready, request,
-    risk, running, startup_id, ten,
+    DESK, OPERATOR, account, at, config, config_with_control, emitters, instrument, owner, passes, ready,
+    request, risk, running, snap, startup_id, ten,
 };
 use contracts::OrderSide;
 use controls_engine::{
@@ -332,8 +332,8 @@ fn a_late_release_of_a_gone_hold_does_not_remove_its_successor() {
 fn only_known_sources_ask_for_holds_and_an_operator_needs_its_role() {
     let mut state = running(4);
     let control = ten();
-    let rule = state.rule_emitter(risk_engine::RuleId(1)).unwrap();
-    let strategy = state.strategy_emitter();
+    let rule = emitters(4).take_rule(risk_engine::RuleId(1)).unwrap();
+    let strategy = emitters(4).take_strategy().unwrap();
     // The kernel's reasons are the kernel's own.
     for reason in [Reason::Startup, Reason::Fault(1)] {
         assert_eq!(
@@ -346,11 +346,12 @@ fn only_known_sources_ask_for_holds_and_an_operator_needs_its_role() {
         );
     }
     // A control or a rule the register does not have gets no emitter.
-    assert!(state.control_emitter(ControlId(99)).is_none());
-    assert!(state.rule_emitter(risk_engine::RuleId(9)).is_none());
+    let mut bundle = emitters(4);
+    assert!(bundle.take_control(ControlId(99)).is_none());
+    assert!(bundle.take_rule(risk_engine::RuleId(9)).is_none());
     // An emitter of another register's control is not accepted here.
-    let other = ControlsState::try_new(&config_with_control(99)).unwrap();
-    let foreign = other.control_emitter(ControlId(99)).unwrap();
+    let (_, mut other) = ControlsState::new(&config_with_control(99)).unwrap();
+    let foreign = other.take_control(ControlId(99)).unwrap();
     assert_eq!(
         state.place(
             &foreign,
@@ -431,7 +432,7 @@ fn only_known_sources_ask_for_holds_and_an_operator_needs_its_role() {
 fn the_emitter_of_one_control_cannot_update_or_release_the_hold_of_another() {
     let mut state = running(4);
     let a = ten();
-    let rule = state.rule_emitter(risk_engine::RuleId(1)).unwrap();
+    let rule = emitters(4).take_rule(risk_engine::RuleId(1)).unwrap();
     let held = state
         .place(
             &a,
@@ -473,7 +474,7 @@ fn the_emitter_of_one_control_cannot_update_or_release_the_hold_of_another() {
     let d = state.release_condition(&rule, held.hold.id, at(6));
     assert_eq!(d.result, Err(ReleaseError::NotOwner));
     assert_eq!(d.evidence.decision, DecisionCode::ReleaseNotOwner);
-    let strategy = state.strategy_emitter();
+    let strategy = emitters(4).take_strategy().unwrap();
     assert_eq!(
         state.release_condition(&strategy, held.hold.id, at(6)).result,
         Err(ReleaseError::NotOwner)
@@ -482,7 +483,7 @@ fn the_emitter_of_one_control_cannot_update_or_release_the_hold_of_another() {
     assert!(state.release_condition(&a, held.hold.id, at(6)).result.is_ok());
 
     // A control's pass is recorded for that control alone.
-    let kernel_side = state.control_emitter(ControlId(4)).unwrap();
+    let kernel_side = emitters(4).take_control(ControlId(4)).unwrap();
     assert!(state.record_run(&kernel_side, LastRun::default()));
     assert!(!state.record_run(&strategy, LastRun::default()));
     assert_eq!(
@@ -682,12 +683,12 @@ fn the_last_run_of_each_control_is_tracked() {
     let emitter = ten();
     assert!(state.record_run(&emitter, run));
     assert_eq!(state.last_run(ControlId(10)), Some(run));
-    assert!(!state.record_run(&state.strategy_emitter(), run));
+    assert!(!state.record_run(&emitters(4).take_strategy().unwrap(), run));
     // The control that enforces a risk rule records its runs under the rule too.
-    let rule = state.rule_emitter(risk_engine::RuleId(1)).unwrap();
+    let rule = emitters(4).take_rule(risk_engine::RuleId(1)).unwrap();
     assert!(state.record_run(&rule, LastRun::default()));
     assert_eq!(state.last_run(ControlId(10)), Some(LastRun::default()));
-    assert!(state.control_emitter(ControlId(77)).is_none());
+    assert!(emitters(4).take_control(ControlId(77)).is_none());
     assert_eq!(state.last_run(ControlId(77)), None);
 }
 
@@ -836,9 +837,9 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
     state.record_fault(FaultPrerequisite::Reconciliation, true);
     passes(&mut state, 10, 6);
 
-    let snapshot = state.snapshot();
-    let restored = ControlsState::restore(&config(3), &snapshot).unwrap();
-    assert_eq!(restored.snapshot(), snapshot);
+    let snapshot = snap(&mut state);
+    let (mut restored, _) = ControlsState::restore(&config(3), &snapshot).unwrap();
+    assert_eq!(snap(&mut restored), snapshot);
     assert_eq!(restored.epoch(), state.epoch());
     assert_eq!(
         restored.holds().copied().collect::<Vec<_>>(),
@@ -849,7 +850,6 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
     // What was stale before the restart is stale after it.
     assert!(restored.restricted_since(&owner("ACME"), 0));
     // The restored node goes on: the next hold gets a fresh id.
-    let mut restored = restored;
     let next = restored
         .place(
             &ten(),
@@ -861,25 +861,27 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
 
     // Another size, or contents no partition could have made, are refused.
     assert_eq!(
-        ControlsState::restore(&config(4), &snapshot).unwrap_err(),
+        ControlsState::restore(&config(4), &snapshot)
+            .map(|_| ())
+            .unwrap_err(),
         InvalidSnapshot::Shape
     );
     let mut bad = snapshot.clone();
     bad.holds.floor = bad.holds.epoch + 1;
     assert_eq!(
-        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        ControlsState::restore(&config(3), &bad).map(|_| ()).unwrap_err(),
         InvalidSnapshot::Counters
     );
     let mut bad = snapshot.clone();
     bad.holds.slots.swap(0, 2);
     assert_eq!(
-        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        ControlsState::restore(&config(3), &bad).map(|_| ()).unwrap_err(),
         InvalidSnapshot::ReservedSlot
     );
     let mut bad = snapshot;
     bad.last_runs.pop();
     assert_eq!(
-        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        ControlsState::restore(&config(3), &bad).map(|_| ()).unwrap_err(),
         InvalidSnapshot::Shape
     );
 }
@@ -896,14 +898,14 @@ fn a_snapshot_with_ids_that_could_repeat_is_refused() {
             )
             .unwrap();
     }
-    let snapshot = state.snapshot();
+    let snapshot = snap(&mut state);
     assert!(ControlsState::restore(&config(3), &snapshot).is_ok());
 
     // The next id must be above every id in the table, or a new hold would repeat one.
     let mut bad = snapshot.clone();
     bad.holds.next_id -= 1;
     assert_eq!(
-        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        ControlsState::restore(&config(3), &bad).map(|_| ()).unwrap_err(),
         InvalidSnapshot::Counters,
         "the highest id equals the next id"
     );
@@ -913,7 +915,7 @@ fn a_snapshot_with_ids_that_could_repeat_is_refused() {
     let first = bad.holds.slots[2].unwrap().id;
     bad.holds.slots[3].as_mut().unwrap().id = first;
     assert_eq!(
-        ControlsState::restore(&config(3), &bad).unwrap_err(),
+        ControlsState::restore(&config(3), &bad).map(|_| ()).unwrap_err(),
         InvalidSnapshot::Duplicate
     );
 }
@@ -930,10 +932,10 @@ fn a_counter_that_cannot_advance_refuses_instead_of_repeating_an_id_or_epoch() {
         .unwrap();
 
     // The id counter is at its end: a new hold would need an id that cannot be followed.
-    let mut snapshot = state.snapshot();
+    let mut snapshot = snap(&mut state);
     snapshot.holds.next_id = u64::MAX;
-    let mut spent = ControlsState::restore(&config(3), &snapshot).unwrap();
-    let before = spent.snapshot();
+    let (mut spent, _) = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let before = snap(&mut spent);
     assert_eq!(
         spent.place(
             &ten(),
@@ -943,7 +945,7 @@ fn a_counter_that_cannot_advance_refuses_instead_of_repeating_an_id_or_epoch() {
         Err(PlaceError::Exhausted(CountersExhausted))
     );
     assert_eq!(spent.apply_fault_hold(1, at(3)), Err(CountersExhausted));
-    assert_eq!(spent.snapshot(), before, "a refusal changes nothing");
+    assert_eq!(snap(&mut spent), before, "a refusal changes nothing");
     // A hold that is already there is still updated: it keeps its id.
     let again = spent
         .place(
@@ -955,10 +957,10 @@ fn a_counter_that_cannot_advance_refuses_instead_of_repeating_an_id_or_epoch() {
     assert_eq!(again.hold.id, held.hold.id);
 
     // The epoch is at its end: no new restriction can be told from the last.
-    let mut snapshot = state.snapshot();
+    let mut snapshot = snap(&mut state);
     snapshot.holds.epoch = u64::MAX;
-    let mut spent = ControlsState::restore(&config(3), &snapshot).unwrap();
-    let before = spent.snapshot();
+    let (mut spent, _) = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let before = snap(&mut spent);
     assert_eq!(
         spent.place(
             &ten(),
@@ -967,14 +969,13 @@ fn a_counter_that_cannot_advance_refuses_instead_of_repeating_an_id_or_epoch() {
         ),
         Err(PlaceError::Exhausted(CountersExhausted))
     );
-    assert_eq!(spent.snapshot(), before);
+    assert_eq!(snap(&mut spent), before);
     assert_eq!(spent.epoch(), u64::MAX);
 }
 
 #[test]
-fn a_snapshot_is_refreshed_without_allocating() {
+fn taking_a_snapshot_does_not_allocate() {
     let mut state = running(3);
-    let mut out = state.snapshot();
     state
         .place(
             &ten(),
@@ -984,14 +985,27 @@ fn a_snapshot_is_refreshed_without_allocating() {
         .unwrap();
     state.apply_fault_hold(3, at(3)).unwrap();
     passes(&mut state, 10, 4);
-    let mut result = Ok(());
-    let allocated = allocation_counter::measure(|| result = state.snapshot_into(&mut out));
-    assert_eq!(result, Ok(()));
+    let mut epoch = 0;
+    let allocated = allocation_counter::measure(|| epoch = state.snapshot().holds.epoch);
     assert_eq!(allocated.count_total, 0);
-    assert_eq!(out, state.snapshot());
-    assert!(ControlsState::restore(&config(3), &out).is_ok());
+    assert_eq!(epoch, state.epoch());
+    let image = snap(&mut state);
+    let (restored, _) = ControlsState::restore(&config(3), &image).unwrap();
+    assert_eq!(restored.epoch(), state.epoch());
+}
 
-    // A snapshot of another size is refused rather than reshaped.
-    let mut small = running(2).snapshot();
-    assert_eq!(state.snapshot_into(&mut small), Err(InvalidSnapshot::Shape));
+#[test]
+fn an_emitter_is_taken_once_and_never_looked_up_again() {
+    let (_, mut bundle) = ControlsState::new(&config(2)).unwrap();
+    assert!(bundle.take_control(ControlId(10)).is_some());
+    assert!(bundle.take_control(ControlId(10)).is_none());
+    assert!(bundle.take_rule(risk_engine::RuleId(1)).is_some());
+    assert!(bundle.take_rule(risk_engine::RuleId(1)).is_none());
+    assert!(bundle.take_strategy().is_some());
+    assert!(bundle.take_strategy().is_none());
+    // A restored partition has a bundle of its own.
+    let mut state = running(2);
+    let image = snap(&mut state);
+    let (_, mut restored) = ControlsState::restore(&config(2), &image).unwrap();
+    assert!(restored.take_control(ControlId(10)).is_some());
 }
