@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "The `portfolio` section of a node's manifest. Unknown keys are refused.",
+  "type": "object",
+  "properties": {
+    "accounting_capacity": {
+      "description": "[`Limits::accounting_identities`] of every book.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "books": {
+      "description": "One book per venue and account; not empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BookSettings"
+      }
+    },
+    "waiting_fee_capacity": {
+      "description": "[`Limits::waiting_fees`] of every book.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "books",
+    "accounting_capacity",
+    "waiting_fee_capacity"
+  ],
+  "$defs": {
+    "BookSettings": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/$defs/LimitSettings"
+        },
+        "opening_cash": {
+          "description": "The cash the book opens with. It must be given; an empty list is zero cash.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CashSettings"
+          }
+        },
+        "venue": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "venue",
+        "account",
+        "opening_cash",
+        "limits"
+      ]
+    },
+    "CashSettings": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "description": "A decimal number as text; it may be negative.",
+          "type": "string"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "scale": {
+          "description": "Decimal places the currency settles in.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "scale",
+        "amount"
+      ]
+    },
+    "LimitSettings": {
+      "type": "object",
+      "properties": {
+        "currencies": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "lots_per_position": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "positions": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "positions",
+        "lots_per_position",
+        "currencies"
+      ]
+    }
+  }
+}

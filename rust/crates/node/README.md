@@ -3,8 +3,8 @@
 The composition layer of a trading node: its closed message sets, fixed-size turn errors, the
 state built from the engines' partitions, the emitters the engines write to and the turn that
 runs them, with the fault path of a failed turn, and the timers: which turn comes next and what
-happens at the end of a calendar's coverage. It does no I/O. Direct fill booking from execution to
-portfolio is not built yet, and [`node-runtime`](../node-runtime/README.md) stores the turns; see
+happens at the end of a calendar's coverage. It does no I/O;
+[`node-runtime`](../node-runtime/README.md) stores the turns. See
 [the design](../../../docs/architecture.md#node).
 
 ## What you supply
@@ -268,6 +268,23 @@ delivers arms no timer. It publishes
 `DataFact::Quality` for closure, expiry, a missed bar or an uncovered time, and asks for holds
 with `Code::StaleData`, `Code::CalendarUnavailable` or `Code::IngressGap`. The snapshot keeps
 each stream's last verdict and the armed deadline.
+
+## Booking fills
+
+For every `Input::Venue(VenueFact::Execution(..))` the node calls `Engines::fill`, whatever is
+subscribed, before any subscriber hears of the input. Execution gets its own write handle and
+`node::Books`: admit the execution to your `orders::ExecutionLedger` and, if it is new, call
+`Books::apply` with the order. That is `orders::NewExecution::apply` over
+[`portfolio-engine`](../portfolio-engine/README.md)'s `PortfolioState`, which must be your
+portfolio partition: ledger, order and book change together or not at all. When `fill` returns,
+the node publishes what was booked as `Fact::Portfolio`, with the position, cash, realized profit
+and revision read from the book.
+
+Subscribers of the input, and of the facts that follow it, therefore read the booked state. A
+refusal changes and publishes nothing; return it as a `TurnError` (`booking_code` gives the code)
+to take the fault path, which also undoes everything the turn had changed. `Books` is made only
+by the node and `apply` consumes it, so no other call can write the books and a call books at
+most one execution. Do not book from `Engines::execution`.
 
 ## Strategies
 

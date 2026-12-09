@@ -4,13 +4,13 @@ use std::fmt::Debug;
 
 use clock::Timestamp;
 use data_engine::{Admitted, Observation, QualityChange, Recovered, Rejection};
-use ids::{ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
+use ids::{ClientOrderId, CommandId, InstrumentId, VenueId, VenueOrderId};
 use journal::{RecordSeq, SourceKey, TurnId};
 use market_data::{Bar, Quote, SourceTag, Trade};
 use money::Size;
 use orders::{CommandOutcome, Execution, OrderEvent, Status};
 use portfolio::{Balance, ReportedPosition};
-use rust_decimal::Decimal;
+use portfolio_engine::PortfolioChange;
 use timers::{TimerFired, TimerId};
 
 use crate::{Code, Correlation, Scope, TurnError};
@@ -288,15 +288,6 @@ pub struct OrderChange {
     pub client_order_id: ClientOrderId,
     pub status: Status,
     pub filled: Size,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PortfolioChange {
-    pub scope: orders::Scope,
-    pub instrument: InstrumentId,
-    pub execution_id: ExecutionId,
-    /// The signed position after booking.
-    pub quantity: Decimal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

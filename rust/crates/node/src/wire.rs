@@ -18,15 +18,16 @@ use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
 use money::{Currency, Price, Quantity, Size};
 use orders::{CommandOutcome, Execution, Fill, OrderEvent, RejectCode, Status};
 use portfolio::{Balance, ReportedPosition};
+use portfolio_engine::PortfolioChange;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use timers::{Generation, TimerFired, TimerId};
 
 use crate::{
     Approval, Code, CommandResult, Correlation, DataFact, Engine, Fact, HoldChange, HoldRequest, Input,
-    LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange, PortfolioChange,
-    PrincipalTag, Reason, ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity, StrategyTag,
-    TradingState, TurnError, VenueFact,
+    LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange, PrincipalTag, Reason,
+    ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity, StrategyTag, TradingState,
+    TurnError, VenueFact,
 };
 
 /// A [`Code`] as its [`Code::wire_name`].
@@ -916,8 +917,19 @@ struct PortfolioChangeDef {
     scope: orders::Scope,
     instrument: InstrumentId,
     execution_id: ExecutionId,
+    client_order_id: ClientOrderId,
+    side: OrderSide,
+    #[serde(with = "quantity")]
+    filled: Quantity,
+    #[serde(with = "price")]
+    price: Price,
     #[serde(with = "decimal")]
     quantity: Decimal,
+    #[serde(with = "balance")]
+    cash: Balance,
+    #[serde(with = "balance")]
+    realized: Balance,
+    revision: u64,
 }
 
 #[derive(Serialize, Deserialize)]

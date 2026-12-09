@@ -6,6 +6,21 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `portfolio-engine`: new crate, the portfolio partition. `PortfolioState` holds one bounded
+  `portfolio::Book` per configured venue and account with a revision for each, and is the
+  `orders::FillBook` of the node. New `portfolio.books`, `portfolio.accounting_capacity` and
+  `portfolio.waiting_fee_capacity` settings. It has no snapshot form yet, so a node using it does
+  not implement `node::Durable`.
+- `node`: the booking bridge. New `Engines::fill`, called for every execution input before its
+  subscribers, with the new `Books` and `FillViews`; `booking_code` maps a refused booking to a
+  `Code`. The accounting fact `PortfolioChange` is now `portfolio-engine`'s and adds the order,
+  side, filled quantity, price, cash, realized profit and book revision; an output envelope grows
+  accordingly. **Migration:** the journal form of the `portfolio` fact gains `client_order_id`,
+  `side`, `filled`, `price`, `cash`, `realized` and `revision`. It is amended in place, as no
+  release has carried it yet: a record in the earlier form is refused, so a journal written
+  before must be replayed with the build that wrote it. An engine that books fills moves that
+  from `Engines::execution` to `Engines::fill`.
+
 - `data-engine`, `node`: the data quality lifecycle. Each stream is judged against a
   `timers::Calendar`: a quote or trade is `Stale` once its age reaches `max_age` in an open
   session and `Closed`, with no hold, outside one; a bar stream must deliver each expected bar by

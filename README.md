@@ -37,6 +37,9 @@ The node is being built. What you can use today are its first building blocks:
   ([API and rules](rust/crates/strategy-engine/README.md));
 - `controls-engine`: the control register (validated at start, with test evidence), scoped holds
   with their release rules and prerequisites, and the evidence of each decision;
+- `portfolio-engine`: one bounded book per venue account in the node's state, booked through the
+  one fill path, with the accounting fact of each booked fill
+  ([API and rules](rust/crates/portfolio-engine/README.md));
 - `market-data`: fixed-size bar, quote and trade events with a common typed header
   ([API and examples](rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
@@ -348,6 +351,9 @@ the settings' schema in CI.
 refused) ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
 implementations; the settings only register them.
 
+**portfolio-engine** takes the `portfolio` settings below, read with serde (unknown keys are
+refused) ([rules](rust/crates/portfolio-engine/README.md)).
+
 ### Configuration reference
 
 | Option | Type | Meaning | Default | Example |
@@ -474,6 +480,19 @@ implementations; the settings only register them.
 | `controls.principals[].scopes[].account` | string | account id; for `account` | none | `A1` |
 | `controls.principals[].scopes[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
 | `controls.principals[].scopes[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `portfolio.books` | array | one book per venue and account; not empty | required | see below |
+| `portfolio.books[].venue` | string | venue id | required | `XNAS` |
+| `portfolio.books[].account` | string | account id | required | `main` |
+| `portfolio.books[].opening_cash` | array | the cash the book opens with, one entry per currency; an empty list is zero cash | required | `[{"currency": "USD", "scale": 2, "amount": "10000"}]` |
+| `portfolio.books[].opening_cash[].currency` | string | currency code | required | `USD` |
+| `portfolio.books[].opening_cash[].scale` | integer | decimal places the currency settles in | required | `2` |
+| `portfolio.books[].opening_cash[].amount` | string | decimal number; may be negative | required | `"10000"` |
+| `portfolio.books[].limits` | object | what the book may hold, reserved at startup | required | see below |
+| `portfolio.books[].limits.positions` | integer | most instruments with a position, flat ones included (positive) | required | `100` |
+| `portfolio.books[].limits.lots_per_position` | integer | most open FIFO lots in one position (positive) | required | `64` |
+| `portfolio.books[].limits.currencies` | integer | most cash currencies, opening ones included (positive) | required | `4` |
+| `portfolio.accounting_capacity` | integer | most fees and cash movements each book remembers; none is evicted (positive) | required | `10000` |
+| `portfolio.waiting_fee_capacity` | integer | most fees each book holds waiting for their execution (positive, at most `accounting_capacity`) | required | `100` |
 | `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
 | `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
 | `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
@@ -504,6 +523,20 @@ An example of the `strategy` section:
      "parameters": {"depth": "5"},
      "capacity": {"state_bytes": 64, "pending": 8, "timers": 2, "emissions": 8}}
   ]
+}
+```
+
+An example of the whole `portfolio` section:
+
+```json
+{
+  "books": [
+    {"venue": "XNAS", "account": "main",
+     "opening_cash": [{"currency": "USD", "scale": 2, "amount": "10000"}],
+     "limits": {"positions": 100, "lots_per_position": 64, "currencies": 4}}
+  ],
+  "accounting_capacity": 10000,
+  "waiting_fee_capacity": 100
 }
 ```
 

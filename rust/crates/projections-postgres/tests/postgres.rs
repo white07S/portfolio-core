@@ -18,6 +18,7 @@ use node::{
     PortfolioChange, Reason, Restriction, Scope, SourceTag, TradingState, VenueFact,
 };
 use orders::{Execution, Fill, Status};
+use portfolio::Balance;
 use projections_postgres::{Error, Projector, Settings};
 use rust_decimal::Decimal;
 use sqlx::postgres::PgConnectOptions;
@@ -202,7 +203,14 @@ fn booked(id: &str, position: i64) -> Output {
         scope: scope(),
         instrument: InstrumentId::new("ACME").unwrap(),
         execution_id: ExecutionId::new(id).unwrap(),
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        side: OrderSide::Buy,
+        filled: Quantity::from_decimal(Decimal::ONE).unwrap(),
+        price: Price::from_decimal(Decimal::TEN).unwrap(),
         quantity: Decimal::from(position),
+        cash: Balance::new(Decimal::from(1000), Currency::new("USD", 2).unwrap()),
+        realized: Balance::new(Decimal::ZERO, Currency::new("USD", 2).unwrap()),
+        revision: 1,
     }))
 }
 

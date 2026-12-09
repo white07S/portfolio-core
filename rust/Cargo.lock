@@ -1376,6 +1376,7 @@ dependencies = [
  "money",
  "orders",
  "portfolio",
+ "portfolio-engine",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -1614,6 +1615,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "portfolio-engine"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "cache",
+ "clock",
+ "contracts",
+ "ids",
+ "instruments",
+ "money",
+ "orders",
+ "portfolio",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1691,6 +1712,7 @@ dependencies = [
  "node",
  "orders",
  "outbox",
+ "portfolio",
  "rust_decimal",
  "schemars",
  "serde",

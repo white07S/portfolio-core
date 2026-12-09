@@ -19,6 +19,7 @@ market-data = { path = "../market-data" }
 money.workspace = true
 orders.workspace = true
 portfolio = { path = "../portfolio" }
+portfolio-engine = { path = "../portfolio-engine" }
 rust_decimal.workspace = true
 serde = { workspace = true, features = ["derive"] }
 strategy-engine = { path = "../strategy-engine" }
