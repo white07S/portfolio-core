@@ -10,9 +10,13 @@ use instruments::Instrument;
 use market_data::SourceTag;
 use money::{Price, Quantity, Size};
 
-use crate::settings::StreamRule;
+use crate::fresh::{bar_missed, evaluate, expected, overtaken_due, overtakes};
+use crate::settings::{FreshnessRule, StreamRule};
 use crate::state::UNRESOLVED;
-use crate::{Admitted, Cause, DataState, Defects, MissingRange, Observation, Refusal, Rejection, Value};
+use crate::{
+    Admitted, Cause, DataState, Defects, Entry, Freshness, MissingRange, Observation, QualityChange,
+    Recovered, Refusal, Rejection, Value,
+};
 
 /// Where admission writes. Your composition implements it.
 pub trait Output {
@@ -26,6 +30,16 @@ pub trait Output {
 
     /// Ask for a halt of the instrument, or of the node when `None`. A request, not a hold.
     fn hold(&mut self, instrument: Option<InstrumentId>, cause: Cause) -> Result<(), Self::Error>;
+
+    /// A stream's quality changed with time, not with a record.
+    fn quality(&mut self, change: QualityChange) -> Result<(), Self::Error>;
+
+    /// A stream started a new generation from a baseline.
+    fn recovered(&mut self, recovered: Recovered) -> Result<(), Self::Error>;
+
+    /// Arm the engine's one timer at `deadline`, replacing an earlier one, or cancel it for
+    /// `None`. It is asked only when the deadline changes; see [`check`].
+    fn timer(&mut self, deadline: Option<Timestamp>) -> Result<(), Self::Error>;
 }
 
 /// What the validators found in a record they accept.
@@ -52,6 +66,12 @@ pub fn admit<O: Output>(
     let instrument = observation.value.header().instrument;
     match validate(state, bound, now, observation) {
         Ok(verdict) => {
+            // Time has passed since the last judgement. Record what it did first, so that a bar
+            // owed before this record stays missed however late the record is.
+            // At a deadline itself the order of the inputs decides, and this record came first,
+            // so only what happened strictly before `now` counts.
+            let before = Timestamp::from_unix_nanos(now.unix_nanos().saturating_sub(1));
+            refresh(state, verdict.stream, before, out)?;
             let (Some(rule), Some(entry)) = (
                 state.tables.streams.get(verdict.stream),
                 state.entries.get_mut(verdict.stream),
@@ -69,20 +89,40 @@ pub fn admit<O: Output>(
             if verdict.gap.is_some() {
                 defects = defects.with(Defects::GAP);
             }
-            entry.set_quality(defects, missing, now);
+            // An expected bar this one leaves behind is missed at its own deadline, not before.
+            if !defects.contains(Defects::MISSING_BAR) {
+                entry.overtaken = entry
+                    .overtaken
+                    .or_else(|| overtakes(rule, &state.tables.calendar, entry, observation));
+            }
+            let missed = overtaken_due(rule, entry, now);
+            if missed {
+                defects = defects.with(Defects::MISSING_BAR);
+                entry.overtaken = None;
+            }
             entry.sequence = observation.sequence;
             entry.latest = Some(*observation);
+            let freshness = evaluate(rule, &state.tables.calendar, entry, now);
+            entry.set_quality(defects, missing, freshness, now);
             let continuity = rule.continuity;
+            let age_rule = matches!(rule.freshness, FreshnessRule::Age { .. });
             out.admitted(Admitted {
                 observation: *observation,
                 continuity,
                 defects,
                 missing,
+                freshness,
             })?;
             if verdict.gap.is_some() {
                 out.hold(Some(instrument), Cause::Gap)?;
             }
-            Ok(())
+            if missed {
+                out.hold(Some(instrument), Cause::MissingBar)?;
+            }
+            if let Some(cause) = freshness_cause(freshness, age_rule) {
+                out.hold(Some(instrument), cause)?;
+            }
+            rearm(state, now, out)
         }
         Err((reason, stream)) => {
             let defect = if reason == Refusal::DuplicateConflict {
@@ -95,12 +135,97 @@ pub fn admit<O: Output>(
             if let (Some(defect), Some(entry)) =
                 (defect, stream.and_then(|index| state.entries.get_mut(index)))
             {
-                entry.set_quality(entry.defects.with(defect), entry.missing, now);
+                entry.set_quality(entry.defects.with(defect), entry.missing, entry.freshness, now);
             }
             let position = Some((observation.generation, observation.sequence));
             refuse(state, reason, bound, instrument, position, out)
         }
     }
+}
+
+/// Judge every stream against the calendar at `now`, for a timer that fired or any other turn
+/// that wants the quality to be current. It reports what changed, asks for holds, and keeps the
+/// engine's timer at the next time something can change. It is idempotent: a second call at the
+/// same time reports nothing.
+///
+/// Call it for every timer input, and once at start, so that silence past expiry, a missed bar,
+/// a session boundary or the end of coverage is noticed even when no data arrives. A late timer
+/// is harmless: the verdict is computed from `now`.
+pub fn check<O: Output>(
+    mut state: Write<'_, DataState>,
+    now: Timestamp,
+    out: &mut O,
+) -> Result<(), O::Error> {
+    let state = state.get_mut();
+    for index in 0..state.entries.len() {
+        refresh(state, index, now, out)?;
+    }
+    rearm(state, now, out)
+}
+
+/// The hold a freshness verdict asks for, if any. Closed asks for none. A bar that is late has
+/// already asked as a missing bar.
+pub(crate) fn freshness_cause(freshness: Freshness, age_rule: bool) -> Option<Cause> {
+    match freshness {
+        Freshness::Stale if age_rule => Some(Cause::Stale),
+        Freshness::Unknown => Some(Cause::CalendarUnavailable),
+        Freshness::Stale | Freshness::Current | Freshness::Closed | Freshness::NoData => None,
+    }
+}
+
+/// Ask for the timer the entries now need, if it is not the one already asked for.
+pub(crate) fn rearm<O: Output>(state: &mut DataState, now: Timestamp, out: &mut O) -> Result<(), O::Error> {
+    let next = state.next_deadline(now);
+    if next == state.armed {
+        return Ok(());
+    }
+    state.armed = next;
+    out.timer(next)
+}
+
+/// Record what time did to one stream since it was last judged.
+fn refresh<O: Output>(
+    state: &mut DataState,
+    index: usize,
+    now: Timestamp,
+    out: &mut O,
+) -> Result<(), O::Error> {
+    let (Some(rule), Some(entry)) = (state.tables.streams.get(index), state.entries.get_mut(index)) else {
+        return Ok(());
+    };
+    let calendar = &state.tables.calendar;
+    let missed = !entry.defects.contains(Defects::MISSING_BAR) && bar_missed(rule, calendar, entry, now);
+    let freshness = evaluate(rule, calendar, entry, now);
+    let defects = if missed {
+        entry.defects.with(Defects::MISSING_BAR)
+    } else {
+        entry.defects
+    };
+    let (before, was) = (entry.freshness, entry.defects);
+    if missed {
+        entry.overtaken = None;
+    }
+    entry.set_quality(defects, entry.missing, freshness, now);
+    if defects == was && freshness == before {
+        return Ok(());
+    }
+    let (key, instrument) = (rule.key, rule.key.instrument);
+    let age_rule = matches!(rule.freshness, FreshnessRule::Age { .. });
+    out.quality(QualityChange {
+        stream: key,
+        freshness,
+        defects,
+        missing: entry.missing,
+    })?;
+    if missed {
+        out.hold(Some(instrument), Cause::MissingBar)?;
+    }
+    if freshness != before
+        && let Some(cause) = freshness_cause(freshness, age_rule)
+    {
+        out.hold(Some(instrument), cause)?;
+    }
+    Ok(())
 }
 
 /// Select a preloaded definition of an instrument.
@@ -135,7 +260,7 @@ pub fn select_revision<O: Output>(
     refuse(state, reason, bound, instrument, None, out)
 }
 
-fn refuse<O: Output>(
+pub(crate) fn refuse<O: Output>(
     state: &DataState,
     reason: Refusal,
     source: SourceTag,
@@ -162,9 +287,11 @@ fn refuse<O: Output>(
         | Refusal::TimeRegression
         | Refusal::FutureData => true,
         Refusal::DataBounds
+        | Refusal::StaleGeneration
         | Refusal::InvalidShape
         | Refusal::DuplicateData
-        | Refusal::BarRevisionUnsupported => false,
+        | Refusal::BarRevisionUnsupported
+        | Refusal::UnexpectedBar => false,
     };
     if holds {
         out.hold(known_instrument.then_some(instrument), Cause::Refused(reason))?;
@@ -181,6 +308,49 @@ fn validate(
     now: Timestamp,
     observation: &Observation,
 ) -> Result<Verdict, Refused> {
+    let (index, rule, entry) = locate(state, bound, observation)?;
+    let at = |reason| (reason, Some(index));
+
+    // Sequence and duplicates. A new generation needs a recovery, which this does not do.
+    if observation.generation != entry.generation {
+        return Err(at(Refusal::OutOfOrder));
+    }
+    if observation.sequence == entry.sequence
+        && let Some(latest) = &entry.latest
+    {
+        return Err(at(if latest.same_contents(observation) {
+            Refusal::DuplicateData
+        } else {
+            Refusal::DuplicateConflict
+        }));
+    }
+    let skipped = observation
+        .sequence
+        .checked_sub(entry.sequence)
+        .and_then(|ahead| ahead.checked_sub(1))
+        .ok_or(at(Refusal::OutOfOrder))?;
+    let gap = (skipped > 0).then(|| MissingRange {
+        // `sequence` is at least two above the cursor, so neither saturates.
+        first: entry.sequence.saturating_add(1),
+        last: observation.sequence.saturating_sub(1),
+    });
+
+    event_order(entry, observation).map_err(at)?;
+    let own = time_bounds(rule, observation, now).map_err(at)?;
+    Ok(Verdict {
+        stream: index,
+        own,
+        gap,
+    })
+}
+
+/// The first rows of the table: the stream the record belongs to, its revision, its shape, its
+/// bounds and, for a bar, the calendar. Returns the stream's position, rule and entry.
+pub(crate) fn locate<'a>(
+    state: &'a DataState,
+    bound: SourceTag,
+    observation: &Observation,
+) -> Result<(usize, &'a StreamRule, &'a Entry), Refused> {
     let tables = &state.tables;
     let header = observation.value.header();
 
@@ -212,57 +382,44 @@ fn validate(
 
     // Representation and bounds.
     represented(definition, rule, &observation.value).map_err(at)?;
-
-    // Sequence and duplicates. A new generation needs a recovery, which this does not do.
-    if observation.generation != entry.generation {
-        return Err(at(Refusal::OutOfOrder));
+    if !expected(rule, &tables.calendar, &observation.value) {
+        return Err(at(Refusal::UnexpectedBar));
     }
-    if observation.sequence == entry.sequence
-        && let Some(latest) = &entry.latest
-    {
-        return Err(at(if latest.same_contents(observation) {
-            Refusal::DuplicateData
-        } else {
-            Refusal::DuplicateConflict
-        }));
-    }
-    let skipped = observation
-        .sequence
-        .checked_sub(entry.sequence)
-        .and_then(|ahead| ahead.checked_sub(1))
-        .ok_or(at(Refusal::OutOfOrder))?;
-    let gap = (skipped > 0).then(|| MissingRange {
-        // `sequence` is at least two above the cursor, so neither saturates.
-        first: entry.sequence.saturating_add(1),
-        last: observation.sequence.saturating_sub(1),
-    });
+    Ok((index, rule, entry))
+}
 
-    // Event-time order.
+/// Event-time order within the stream.
+pub(crate) fn event_order(entry: &Entry, observation: &Observation) -> Result<(), Refusal> {
+    let header = observation.value.header();
     if let Some(latest) = &entry.latest {
         let last = latest.value.header().event_time;
         if header.event_time < last {
-            return Err(at(Refusal::TimeRegression));
+            return Err(Refusal::TimeRegression);
         }
         if header.event_time == last && matches!(observation.value, Value::Bar(..)) {
-            return Err(at(Refusal::BarRevisionUnsupported));
+            return Err(Refusal::BarRevisionUnsupported);
         }
     }
+    Ok(())
+}
 
-    // Time bounds.
+/// Receive time and skew. Returns the observation's own defects: skew and a missing quote side.
+pub(crate) fn time_bounds(
+    rule: &StreamRule,
+    observation: &Observation,
+    now: Timestamp,
+) -> Result<Defects, Refusal> {
+    let header = observation.value.header();
     if header.receive_time > now {
-        return Err(at(Refusal::FutureData));
+        return Err(Refusal::FutureData);
     }
-    let mut own = skew(rule, header.event_time, header.receive_time).ok_or(at(Refusal::FutureData))?;
+    let mut own = skew(rule, header.event_time, header.receive_time).ok_or(Refusal::FutureData)?;
     if let Value::Quote(quote) = observation.value
         && (quote.bid.is_none() || quote.ask.is_none())
     {
         own = own.with(Defects::ONE_SIDED);
     }
-    Ok(Verdict {
-        stream: index,
-        own,
-        gap,
-    })
+    Ok(own)
 }
 
 /// The skew flag of an event time, or `None` beyond the allowed skew.

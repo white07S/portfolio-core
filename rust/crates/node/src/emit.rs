@@ -7,7 +7,7 @@ use journal::TurnId;
 use crate::{
     Chain, Code, Correlation, DataFact, Delivery, Engine, Fact, HoldChange, HoldRequest, Input,
     MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, PortfolioChange, Reason,
-    Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, strategy_timer,
+    Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, data_timer, strategy_timer,
 };
 
 /// Where emitters write.
@@ -175,6 +175,7 @@ macro_rules! timer_methods {
 
 timer_methods!(StrategyEmitter, strategy_timer);
 timer_methods!(ControlsEmitter, controls_timer);
+timer_methods!(DataEmitter, data_timer);
 
 /// Declares an emitter with what every engine may do: ask for a hold and give notice.
 macro_rules! emitter {

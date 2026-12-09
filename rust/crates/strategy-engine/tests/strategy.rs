@@ -75,6 +75,7 @@ fn data() -> DataState {
         r#"{"capacity":{"instruments":1,"revisions":1,"streams":1},
         "streams":[{"source":1,"instrument":"ACME","revision":1,"kind":"quote",
         "continuity":"native","generation":1,"baseline_sequence":0,
+        "venue":"XTST","max_age":1000,
         "bounds":{"min_price":"1","max_price":"100","max_quantity":"10"}}],
         "references":[]}"#,
     )
@@ -85,7 +86,30 @@ fn data() -> DataState {
             revision: 1,
             instruments: InstrumentSet::new(vec![instrument]).unwrap(),
         }]),
+        calendar: Arc::new(calendar()),
     })
+    .unwrap()
+}
+
+fn calendar() -> timers::Calendar {
+    let span = |start, end| timers::Interval {
+        start: at(start),
+        end: at(end),
+    };
+    let session = timers::SessionId::new(1);
+    timers::Calendar::new(
+        1,
+        span(0, 1_000_000),
+        vec![timers::SessionIntervals {
+            id: session,
+            intervals: vec![span(0, 500_000)],
+        }],
+        vec![timers::Listing {
+            venue: ids::VenueId::new("XTST").unwrap(),
+            instrument: acme(),
+            session,
+        }],
+    )
     .unwrap()
 }
 
@@ -106,6 +130,7 @@ fn admitted(instrument: &str) -> Admitted {
         continuity: Continuity::Native,
         defects: Defects::NONE,
         missing: None,
+        freshness: data_engine::Freshness::Current,
     }
 }
 
