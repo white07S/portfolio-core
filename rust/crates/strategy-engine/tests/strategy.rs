@@ -796,6 +796,8 @@ fn fixture() -> Fixture {
         let place = orders::PlaceOrder::new(
             ids::CommandId::new("c-1").unwrap(),
             order(id),
+            Scope::new("XNAS", "main").unwrap(),
+            acme(),
             OrderSide::Buy,
             Quantity::from_decimal(decimal("1")).unwrap(),
             None,

@@ -103,6 +103,8 @@ fn place(n: u32, side: OrderSide, q: &str, limit: &str, phase: PhaseId, deadline
     Command::Place(PlaceOrder::new(
         CommandId::new(format!("cmd-{n}")).unwrap(),
         ClientOrderId::new(format!("ord-{n}")).unwrap(),
+        Scope::new("example-venue", "ACC-0001").unwrap(),
+        instrument(),
         side,
         qty(q),
         Some(px(limit)),
@@ -506,6 +508,8 @@ fn orders_off_the_grids_are_refused_and_leave_nothing_working() {
         let command = Command::Place(PlaceOrder::new(
             CommandId::new("cmd-1").unwrap(),
             id(1),
+            Scope::new("example-venue", "ACC-0001").unwrap(),
+            instrument(),
             side,
             Quantity::from_decimal(d(q)).unwrap(),
             Some(Price::from_decimal(d(limit)).unwrap()),
@@ -527,6 +531,8 @@ fn a_market_order_and_a_repeated_order_id_are_refused() {
     let market = Command::Place(PlaceOrder::new(
         CommandId::new("cmd-1").unwrap(),
         id(1),
+        Scope::new("example-venue", "ACC-0001").unwrap(),
+        instrument(),
         Buy,
         qty("1"),
         None,
@@ -540,6 +546,40 @@ fn a_market_order_and_a_repeated_order_id_are_refused() {
     );
     let again = place(2, Buy, "1", "1.00", continuous(), 100);
     assert_eq!(send(&mut v, t(0), again).0, refused(RejectCode::Other));
+}
+
+#[test]
+fn a_place_for_another_scope_or_instrument_is_refused() {
+    let own = || Scope::new("example-venue", "ACC-0001").unwrap();
+    let other = InstrumentId::new("OTHER").unwrap();
+    let cases = [
+        (
+            Scope::new("other-venue", "ACC-0001").unwrap(),
+            instrument(),
+            RejectCode::NotPermitted,
+        ),
+        (
+            Scope::new("example-venue", "ACC-0002").unwrap(),
+            instrument(),
+            RejectCode::NotPermitted,
+        ),
+        (own(), other, RejectCode::UnknownInstrument),
+    ];
+    for (scope, instrument, code) in cases {
+        let mut v = venue();
+        let Command::Place(mut wrong) = place(1, Buy, "1", "25.00", continuous(), 100) else {
+            panic!("a place");
+        };
+        wrong.scope = scope;
+        wrong.instrument = instrument;
+        let (outcome, reports) = send(&mut v, t(0), Command::Place(wrong));
+        assert_eq!(outcome, refused(code));
+        assert_eq!(reports, []);
+        assert_eq!(
+            send(&mut v, t(0), cancel(1, 1)).0,
+            refused(RejectCode::UnknownOrder)
+        );
+    }
 }
 
 fn cancel(n: u32, order: u32) -> Command {

@@ -17,7 +17,8 @@
 //!
 //! Each check starts a fresh venue with [`VenueHarness::start`], so checks do not depend on one
 //! another and a failure names its check. The first checks cover acknowledgement and duplicate
-//! sends, ids, fills against quantity, limit prices, cancel and refusal.
+//! sends, ids, fills against quantity, limit prices, cancel and refusal, including a place for
+//! another venue, account or instrument.
 //!
 //! # Faults
 //!
@@ -41,8 +42,8 @@ mod harness;
 mod track;
 
 pub use checks::{
-    cancel_working_order, fills_sum_to_quantity, ids_round_trip, limit_price_respected,
-    partial_fill_then_cancel, place_acknowledged_once, refusal_is_definitive, run_all,
+    cancel_working_order, fills_sum_to_quantity, foreign_place_is_refused, ids_round_trip,
+    limit_price_respected, partial_fill_then_cancel, place_acknowledged_once, refusal_is_definitive, run_all,
 };
 pub use faults::{
     Faults, Ran, run_faults, scripted_cancel_race, scripted_conflict, scripted_delay, scripted_disconnect,

@@ -11,6 +11,8 @@
 //!
 //! [`PlaceOrder`], [`ModifyOrder`] and [`CancelOrder`] each have their own [`contracts::CommandId`]
 //! and name the same [`contracts::ClientOrderId`]. A command is sent again only under its own id.
+//! A place also carries its [`Scope`] (venue and account) and instrument, which the [`Order`]
+//! keeps; a modify or cancel is tied to them by the client order id.
 //! Every command has a deadline in Unix epoch milliseconds; [`Command::is_expired`] takes `now`
 //! as an argument, because this crate reads no clock.
 //!
@@ -52,6 +54,7 @@
 //! fill reaches an order or a book. [`NewExecution::apply`] checks the order, has the book
 //! (a [`FillBook`]) book the fill, and only then changes the order and records the id. A refusal
 //! changes nothing and is returned as [`FillRefused`]: keep the execution and reconcile.
+//! The execution's scope and instrument must be the order's.
 //!
 //! The ledger holds a bounded number of entries for a retention horizon; see
 //! [`ExecutionLedger`]. After a restart, [`ExecutionLedger::restore`] refills it.
@@ -102,6 +105,8 @@
 //! let place = PlaceOrder::new(
 //!     CommandId::new("cmd-1")?,
 //!     ClientOrderId::new("ord-1")?,
+//!     Scope::new("example-venue", "ACC-0001")?,
+//!     InstrumentId::new("EXAMPLE")?,
 //!     OrderSide::Buy,
 //!     spec.quantity(Decimal::new(10, 0))?,
 //!     Some(spec.price(Decimal::new(2501, 2))?),
@@ -114,8 +119,8 @@
 //! let mut ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
 //! let now = Timestamp::from_unix_millis(1_700_000_001_000);
 //! let execution = Execution {
-//!     scope: Scope::new("example-venue", "ACC-0001")?,
-//!     instrument: InstrumentId::new("EXAMPLE")?,
+//!     scope: place.scope,
+//!     instrument: place.instrument,
 //!     client_order_id: place.client_order_id,
 //!     side: place.side,
 //!     fill: Fill {

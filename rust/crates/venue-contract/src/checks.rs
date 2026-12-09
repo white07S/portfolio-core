@@ -3,9 +3,9 @@
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, OrderSide};
-use ids::SessionId;
+use ids::{InstrumentId, SessionId};
 use money::{Price, Quantity};
-use orders::{CancelOrder, Command, CommandOutcome, OrderEvent, PlaceOrder, Status};
+use orders::{CancelOrder, Command, CommandOutcome, OrderEvent, PlaceOrder, Scope, Status};
 use std::time::Duration;
 
 use crate::harness::{sized, touch};
@@ -65,6 +65,8 @@ impl<'a, H: VenueHarness> Run<'a, H> {
         Ok(PlaceOrder::new(
             command_id,
             client_order_id,
+            self.setup.scope,
+            self.setup.instrument,
             side,
             quantity,
             Some(limit),
@@ -308,7 +310,12 @@ fn refused_place_leaves_nothing<H: VenueHarness>(setup: &Setup) -> Result<(), Vi
         .checked_add(1)
         .ok_or_else(|| run.fail("suite bug: no session number other than the setup's"))?;
     foreign.phase.session = SessionId::new(other_session);
-    refused_place_case::<H>(setup, foreign, "a place for another session")?;
+    refused_place_case::<H>(
+        "refusal_is_definitive",
+        setup,
+        foreign,
+        "a place for another session",
+    )?;
 
     let half = Quantity::from_decimal(
         setup
@@ -323,17 +330,18 @@ fn refused_place_leaves_nothing<H: VenueHarness>(setup: &Setup) -> Result<(), Vi
     {
         let mut run = Run::<H>::new("refusal_is_definitive", setup);
         let place = run.place(OrderSide::Buy, small, touch(setup, OrderSide::Buy))?;
-        refused_place_case::<H>(setup, place, "a place below the lot")?;
+        refused_place_case::<H>("refusal_is_definitive", setup, place, "a place below the lot")?;
     }
     Ok(())
 }
 
 fn refused_place_case<H: VenueHarness>(
+    check: &'static str,
     setup: &Setup,
     place: PlaceOrder,
     what: &str,
 ) -> Result<(), Violation> {
-    let mut run = Run::<H>::new("refusal_is_definitive", setup);
+    let mut run = Run::<H>::new(check, setup);
     let mut tracker = Tracker::new(run.check, setup, &place)?;
     let outcome = run.venue.send(Command::Place(place.clone()));
     run.tick();
@@ -369,12 +377,50 @@ fn refused_place_case<H: VenueHarness>(
     Ok(())
 }
 
+/// A place for another venue, account or instrument than the venue serves is refused: a venue
+/// takes both from the place and never replaces them with its own.
+pub fn foreign_place_is_refused<H: VenueHarness>(setup: &Setup) -> Result<(), Violation> {
+    const CHECK: &str = "foreign_place_is_refused";
+    let bug = |e: ids::InvalidId| Violation::new(CHECK, format!("suite bug: {e}"));
+    // Two names each, so that one of them is not the setup's own.
+    let other = |own: &str, first: &'static str, second: &'static str| {
+        if own == first { second } else { first }
+    };
+    let venue = setup.scope.venue();
+    let account = setup.scope.account();
+    let foreign_venue = Scope::new(
+        other(venue.as_str(), "other-venue", "another-venue"),
+        account.as_str(),
+    )
+    .map_err(bug)?;
+    let foreign_account = Scope::new(
+        venue.as_str(),
+        other(account.as_str(), "OTHER-ACCOUNT", "ANOTHER-ACCOUNT"),
+    )
+    .map_err(bug)?;
+    let foreign_instrument =
+        InstrumentId::new(other(setup.instrument.as_str(), "OTHER", "ANOTHER")).map_err(bug)?;
+
+    for (scope, instrument, what) in [
+        (foreign_venue, setup.instrument, "a place for another venue"),
+        (foreign_account, setup.instrument, "a place for another account"),
+        (setup.scope, foreign_instrument, "a place for another instrument"),
+    ] {
+        let mut run = Run::<H>::new(CHECK, setup);
+        let mut place = run.place(OrderSide::Buy, setup.lot, touch(setup, OrderSide::Buy))?;
+        place.scope = scope;
+        place.instrument = instrument;
+        refused_place_case::<H>(CHECK, setup, place, what)?;
+    }
+    Ok(())
+}
+
 type Check = fn(&Setup) -> Result<(), Violation>;
 
 /// Runs every check against a fresh venue of type `H` and returns all violations. An empty
 /// result means the venue honours the contract it declares.
 pub fn run_all<H: VenueHarness>(setup: &Setup) -> Vec<Violation> {
-    let checks: [Check; 7] = [
+    let checks: [Check; 8] = [
         place_acknowledged_once::<H>,
         ids_round_trip::<H>,
         fills_sum_to_quantity::<H>,
@@ -382,6 +428,7 @@ pub fn run_all<H: VenueHarness>(setup: &Setup) -> Vec<Violation> {
         limit_price_respected::<H>,
         cancel_working_order::<H>,
         refusal_is_definitive::<H>,
+        foreign_place_is_refused::<H>,
     ];
     checks.iter().filter_map(|check| check(setup).err()).collect()
 }

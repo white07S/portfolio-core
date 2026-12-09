@@ -75,11 +75,14 @@ fn execution(id: &str, scope: Scope, instrument: &str, side: OrderSide) -> Execu
     }
 }
 
-fn order(side: OrderSide) -> Order {
+/// The order that `execution` fills.
+fn order(execution: &Execution) -> Order {
     Order::new(&PlaceOrder::new(
         CommandId::new("command-1").unwrap(),
-        ClientOrderId::new("order-1").unwrap(),
-        side,
+        execution.client_order_id,
+        execution.scope,
+        execution.instrument,
+        execution.side,
         spec().quantity(Decimal::from(100)).unwrap(),
         None,
         PhaseId {
@@ -139,9 +142,9 @@ fn panic_duplicate() -> ! {
 
 #[test]
 fn a_fill_changes_the_book_of_its_account_and_reports_the_books_values() {
-    let (mut state, mut ledger, mut order, mut facts) =
-        (state(), ledger(), order(OrderSide::Buy), Facts::default());
+    let (mut state, mut ledger, mut facts) = (state(), ledger(), Facts::default());
     let first = execution("exec-1", account(), "ACME", OrderSide::Buy);
+    let mut order = order(&first);
     assert_eq!(
         apply(&mut state, &mut ledger, &mut order, first, &mut facts).unwrap(),
         Applied::Changed
@@ -171,12 +174,11 @@ fn a_fill_changes_the_book_of_its_account_and_reports_the_books_values() {
 
 #[test]
 fn a_refused_booking_changes_nothing_and_reports_nothing() {
-    let (mut state, mut ledger, mut order, mut facts) =
-        (state(), ledger(), order(OrderSide::Buy), Facts::default());
+    let (mut state, mut ledger, mut facts) = (state(), ledger(), Facts::default());
     let unknown = Scope::new("XNAS", "ACC-0009").unwrap();
     let one_position = Scope::new("XNYS", "ACC-0002").unwrap();
     let held = execution("exec-1", one_position, "FIRST", OrderSide::Buy);
-    apply(&mut state, &mut ledger, &mut order, held, &mut facts).unwrap();
+    apply(&mut state, &mut ledger, &mut order(&held), held, &mut facts).unwrap();
 
     for (execution, error) in [
         (
@@ -188,6 +190,7 @@ fn a_refused_booking_changes_nothing_and_reports_nothing() {
             BookingError::Book(ApplyError::CapacityReached(Capacity::Positions)),
         ),
     ] {
+        let mut order = order(&execution);
         let before = (order.clone(), ledger.len(), state.revision(&one_position));
         facts.last = None;
         let refused = apply(&mut state, &mut ledger, &mut order, execution, &mut facts);
@@ -203,13 +206,13 @@ fn a_refused_booking_changes_nothing_and_reports_nothing() {
 
 #[test]
 fn a_refused_fact_is_an_error() {
-    let (mut state, mut ledger, mut order) = (state(), ledger(), order(OrderSide::Buy));
+    let (mut state, mut ledger) = (state(), ledger());
     let mut facts = Facts {
         full: true,
         ..Facts::default()
     };
     let first = execution("exec-1", account(), "ACME", OrderSide::Buy);
-    let refused = apply(&mut state, &mut ledger, &mut order, first, &mut facts);
+    let refused = apply(&mut state, &mut ledger, &mut order(&first), first, &mut facts);
     assert!(matches!(refused, Err(FillError::Output(Full))));
 }
 
@@ -264,13 +267,14 @@ fn settings_are_checked_at_startup() {
 fn booking_and_copying_do_not_allocate_and_a_copy_removes_what_the_source_lacks() {
     let empty = state();
     let (mut booked, mut copy) = (state(), state());
-    let (mut ledger, mut order, mut facts) = (ledger(), order(OrderSide::Buy), Facts::default());
+    let (mut ledger, mut facts) = (ledger(), Facts::default());
     let fills = [
         execution("exec-1", account(), "ACME", OrderSide::Buy),
         execution("exec-2", account(), "OTHER", OrderSide::Buy),
-    ];
+    ]
+    .map(|execution| (order(&execution), execution));
     let counted = allocation_counter::measure(|| {
-        for execution in fills {
+        for (mut order, execution) in fills {
             apply(&mut booked, &mut ledger, &mut order, execution, &mut facts).unwrap();
         }
         copy.copy_from(&booked);

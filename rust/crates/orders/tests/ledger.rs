@@ -54,9 +54,15 @@ fn execution(id: &str, executed: i64) -> Execution {
 }
 
 fn order() -> Order {
+    order_for(scope(), InstrumentId::new("EXAMPLE").unwrap())
+}
+
+fn order_for(scope: Scope, instrument: InstrumentId) -> Order {
     Order::new(&PlaceOrder::new(
         CommandId::new("cmd-1").unwrap(),
         ClientOrderId::new("ord-1").unwrap(),
+        scope,
+        instrument,
         OrderSide::Buy,
         Quantity::from_decimal(Decimal::TEN).unwrap(),
         None,
@@ -95,7 +101,8 @@ fn commit(ledger: &mut ExecutionLedger, execution: Execution, now: i64) {
     let Admission::New(new) = ledger.admit(execution, at(now)).unwrap() else {
         panic!("expected a new execution")
     };
-    new.apply(&mut order(), &mut Count::default()).unwrap();
+    let mut order = order_for(new.execution().scope, new.execution().instrument);
+    new.apply(&mut order, &mut Count::default()).unwrap();
 }
 
 #[test]
@@ -165,6 +172,34 @@ fn a_refusal_by_either_side_changes_nothing_and_leaves_the_id_new() {
         Ok(Applied::Changed)
     );
     assert_eq!((live.fill_count(), book.booked, ledger.len()), (1, 1, 1));
+}
+
+#[test]
+fn a_fill_for_another_venue_or_account_is_refused() {
+    for (venue, account) in [("other-venue", "ACC-0001"), ("example-venue", "ACC-0002")] {
+        let mut fill = execution("e1", 0);
+        fill.scope = Scope::new(venue, account).unwrap();
+        assert_mismatch(fill, InvalidReason::OtherScope);
+    }
+}
+
+#[test]
+fn a_fill_for_another_instrument_is_refused() {
+    let mut fill = execution("e1", 0);
+    fill.instrument = InstrumentId::new("OTHER").unwrap();
+    assert_mismatch(fill, InvalidReason::OtherInstrument);
+}
+
+/// Neither the order's totals, nor the book, nor the ledger changes.
+fn assert_mismatch(fill: Execution, reason: InvalidReason) {
+    let (mut ledger, mut live, mut book) = (ledger(1), order(), Count::default());
+    assert_eq!(
+        present(&mut ledger, &mut live, &mut book, fill),
+        Err(FillRefused::Order(reason))
+    );
+    assert_eq!(live, order());
+    assert_eq!(book.booked, 0);
+    assert!(ledger.is_empty());
 }
 
 #[test]

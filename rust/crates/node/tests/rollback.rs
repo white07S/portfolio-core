@@ -20,7 +20,7 @@
 mod booking;
 mod engines;
 
-use booking::{Booker, FillsConfig, Test, error, execution, received};
+use booking::{Booker, FillsConfig, Test, error, execution, order, received};
 use clock::Timestamp;
 use journal::Disposition;
 use node::{
@@ -95,7 +95,11 @@ fn a_fill_the_book_cannot_take_rolls_the_whole_turn_back() {
 
     // The book has no room for a second position.
     let second = execution("exec-2", "SECOND");
-    let candidate = node.step(&received(second.clone()), &mut Booker::default());
+    let mut engines = Booker {
+        order: Some(order("SECOND", 10)),
+        ..Booker::default()
+    };
+    let candidate = node.step(&received(second.clone()), &mut engines);
     assert_eq!(candidate.disposition(), Disposition::NotApplied);
     assert_eq!(candidate.fault(), Some(error(Code::CapacityReached, &second)));
     assert_faulted(candidate.outputs(), Code::CapacityReached, &second);

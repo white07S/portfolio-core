@@ -42,6 +42,11 @@
 //! is refused with [`DecodeError::UnsupportedVersion`] and never read with defaults. This crate
 //! has no version 1 reader or writer for them, so upgrade the publishers and readers of these
 //! two events together, with no version 1 command still waiting to be read.
+//!
+//! **`order.place` now also requires `venue`, `account` and `instrument`.** No release carried
+//! version 2, so it is amended in place: a record without them is refused with
+//! [`DecodeError::InvalidData`] and never read with a default. Upgrade publishers and readers
+//! together, with no earlier command still waiting to be read.
 
 mod envelope;
 mod events;
@@ -55,5 +60,7 @@ pub use events::{
 };
 /// The order ids, from the `ids` crate: [`ClientOrderId::new`] and the others refuse with
 /// [`InvalidId`].
-pub use ids::{ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InvalidId};
+pub use ids::{
+    AccountId, ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InstrumentId, InvalidId, VenueId,
+};
 pub use name::{EventId, InvalidName, Source, Subject};

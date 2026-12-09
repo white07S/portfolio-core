@@ -158,7 +158,7 @@ job against service containers. To run them locally, with Docker and [`just`](ht
 just database-tests
 ```
 
-It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox
+It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox -p projections-postgres
 --locked -- --ignored --test-threads=1` against them and stops them.
 
 ## How it works
@@ -588,6 +588,14 @@ These are libraries: there is nothing to deploy. A program depends on them at a 
 by release tag or by `rev` as in the quick start, and commits its `Cargo.lock`. The minimum supported
 Rust version is 1.97 (edition 2024); `rust/rust-toolchain.toml` pins the toolchain this
 repository is built and tested with. `session-uds` needs a Unix platform and Tokio.
+
+## Contributing
+
+How to build, test and propose a change is in [`CONTRIBUTING.md`](CONTRIBUTING.md). CI also
+fails, on pull requests and on `main`, when git tracks build output (anything inside a folder
+named `target*` or `node_modules`, or an `*.o`, `*.rlib` or `*.rmeta` file) or a file larger
+than 5 MB. It names the paths; run `just tracked-files` to run the check and its tests
+locally.
 
 ## Stability
 

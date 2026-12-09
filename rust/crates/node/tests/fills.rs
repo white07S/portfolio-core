@@ -42,9 +42,10 @@ use wiring::Holds;
 
 use engines::Counter;
 
-/// Execution's partition: one order and the ledger.
+/// Execution's partition: an order for `ACME`, one for `OTHER` and the ledger.
 struct Working {
     order: Order,
+    other: Order,
     ledger: ExecutionLedger,
 }
 
@@ -54,27 +55,35 @@ impl State for Working {
 
     fn try_new((): &()) -> Result<Self, Self::Error> {
         Ok(Self {
-            order: Order::new(&PlaceOrder::new(
-                CommandId::new("command-1").unwrap(),
-                ClientOrderId::new("order-1").unwrap(),
-                OrderSide::Buy,
-                spec().quantity(Decimal::from(3)).unwrap(),
-                None,
-                PhaseId {
-                    session: SessionId::new(1),
-                    occurrence: 1,
-                    phase: ExecutionPhase::Continuous,
-                },
-                1_000,
-            )),
+            order: working_order("order-1", "ACME"),
+            other: working_order("order-2", "OTHER"),
             ledger: ExecutionLedger::new(8, Duration::from_secs(60)).unwrap(),
         })
     }
 
     fn copy_from(&mut self, source: &Self) {
         self.order.clone_from(&source.order);
+        self.other.clone_from(&source.other);
         self.ledger.copy_from(&source.ledger);
     }
+}
+
+fn working_order(id: &str, instrument: &str) -> Order {
+    Order::new(&PlaceOrder::new(
+        CommandId::new("command-1").unwrap(),
+        ClientOrderId::new(id).unwrap(),
+        account(),
+        InstrumentId::new(instrument).unwrap(),
+        OrderSide::Buy,
+        spec().quantity(Decimal::from(3)).unwrap(),
+        None,
+        PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::Continuous,
+        },
+        1_000,
+    ))
 }
 
 struct Test;
@@ -131,7 +140,12 @@ impl Engines<Test> for Booker {
                 ..Correlation::default()
             },
         };
-        let Working { order, ledger } = state.get_mut();
+        let Working { order, other, ledger } = state.get_mut();
+        let order = if execution.client_order_id == *other.client_order_id() {
+            other
+        } else {
+            order
+        };
         let admitted = ledger
             .admit(execution.clone(), received.now)
             .map_err(|refused| failed(Code::from(&refused)))?;
@@ -294,7 +308,12 @@ fn execution(id: &str, instrument: &str, quantity: i64, price: i64) -> Execution
     Execution {
         scope: account(),
         instrument: InstrumentId::new(instrument).unwrap(),
-        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        client_order_id: ClientOrderId::new(if instrument == "OTHER" {
+            "order-2"
+        } else {
+            "order-1"
+        })
+        .unwrap(),
         side: OrderSide::Buy,
         fill: Fill {
             execution_id: ExecutionId::new(id).unwrap(),

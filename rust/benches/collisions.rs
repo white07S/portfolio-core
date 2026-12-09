@@ -66,6 +66,8 @@ impl FullLedger {
         let place = PlaceOrder::new(
             CommandId::new("command-1").unwrap(),
             ClientOrderId::new("order-1").unwrap(),
+            Scope::new("example-venue", "ACC-0001").unwrap(),
+            InstrumentId::new("EXAMPLE").unwrap(),
             OrderSide::Buy,
             Quantity::from_decimal(Decimal::from(CAPACITY + 1)).unwrap(),
             None,

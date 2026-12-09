@@ -105,6 +105,8 @@ fn place(n: u32, side: OrderSide, q: &str, limit: &str, phase: PhaseId, deadline
     Command::Place(PlaceOrder::new(
         CommandId::new(format!("cmd-{n}")).unwrap(),
         ClientOrderId::new(format!("ord-{n}")).unwrap(),
+        Scope::new("example-venue", "ACC-0001").unwrap(),
+        instrument(),
         side,
         qty(q),
         Some(px(limit)),

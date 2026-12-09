@@ -460,6 +460,13 @@ impl SimVenue {
         quirks: Quirks,
         out: &mut Vec<Timed>,
     ) -> Result<CommandOutcome, SimError> {
+        // The instance is one account trading one instrument.
+        if place.scope != self.config.scope {
+            return Ok(refused(RejectCode::NotPermitted));
+        }
+        if place.instrument != self.config.instrument {
+            return Ok(refused(RejectCode::UnknownInstrument));
+        }
         if self.orders.iter().any(|e| e.id == place.client_order_id) {
             return Ok(refused(RejectCode::Other));
         }

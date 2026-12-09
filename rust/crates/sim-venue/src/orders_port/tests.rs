@@ -230,6 +230,8 @@ fn buy(n: u32, limit: i64, deadline: Timestamp) -> Command {
     Command::Place(PlaceOrder::new(
         CommandId::new(format!("cmd-{n}")).unwrap(),
         ClientOrderId::new(format!("ord-{n}")).unwrap(),
+        scope(),
+        instrument(),
         contracts::OrderSide::Buy,
         qty(5),
         Some(px(limit)),

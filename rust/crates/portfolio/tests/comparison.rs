@@ -84,6 +84,8 @@ fn fixture() -> (Book, ExecutionLedger, Snapshot) {
         let mut order = Order::new(&PlaceOrder::new(
             CommandId::new(format!("place-{id}")).unwrap(),
             execution.client_order_id,
+            scope(),
+            InstrumentId::new(instrument).unwrap(),
             execution.side,
             execution.fill.quantity,
             None,

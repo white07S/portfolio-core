@@ -21,6 +21,22 @@ no stable API: a minor version may change any public item, and the entry says ho
   before must be replayed with the build that wrote it. An engine that books fills moves that
   from `Engines::execution` to `Engines::fill`.
 
+- `orders`, `contracts`: a place command and its order carry the venue, account and instrument
+  they are for. `PlaceOrder` has `scope` and `instrument`, `Order` exposes `scope()` and
+  `instrument()`, and a fill for another venue, account or instrument is refused
+  (`InvalidReason::OtherScope`, `OtherInstrument`) without changing the order, book or ledger.
+  `contracts` re-exports `VenueId`, `AccountId` and `InstrumentId`. `sim-venue` refuses a place
+  that is not for its own scope (`NotPermitted`) or instrument (`UnknownInstrument`), and
+  `venue-contract` checks that every venue refuses such a place (`foreign_place_is_refused`, part
+  of `run_all`). **Migration:** `PlaceOrder::new` takes the scope and the instrument after the
+  client order id, and a match on `InvalidReason` needs the two new arms. `order.place` requires
+  `venue`, `account` and `instrument`. Its version 2 is amended in place, as no release has
+  carried it: a record in the earlier form is refused, never read with a default, so upgrade
+  publishers and readers together, with no earlier place still waiting to be read.
+
+- Repository: build output (`target*/`, `node_modules/`, object and Rust library files) is
+  ignored at any level, and CI fails when git tracks it or a file larger than 5 MB.
+
 - `data-engine`, `node`: the data quality lifecycle. Each stream is judged against a
   `timers::Calendar`: a quote or trade is `Stale` once its age reaches `max_age` in an open
   session and `Closed`, with no hold, outside one; a bar stream must deliver each expected bar by
@@ -72,6 +88,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   fields, and golden fixtures of made-up data pin the wire form. It does no I/O and is listed
   as an adapter in the dependency policy. Adds the workspace dependency `jiff` (time stamps and
   dates) and the `serde-str` feature of `rust_decimal` for this crate only. **Migration:** none.
+- CI and `just database-tests` also run the ignored database tests of `projections-postgres`,
+  against the same PostgreSQL as the journal and outbox tests. No migration needed.
 - `sim-venue`: a fee schedule, required by `Config::new(scope, instrument, spec, participation,
   fees)`. An order owes an amount per unit filled plus a rate of the notional filled, at least a
   minimum per order; each execution is charged what that grows by, reported as

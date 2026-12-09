@@ -162,8 +162,20 @@ mod tests {
         let order_id = ClientOrderId::new("order-1").unwrap();
         let command = CommandId::new("command-1").unwrap();
         let modify = ModifyOrder::new(command, order_id, Some(quantity), None, phase, 1_000).unwrap();
+        let scope = orders::Scope::new("example-venue", "ACC-0001").unwrap();
+        let instrument = ids::InstrumentId::new("EXAMPLE").unwrap();
         assert_no_allocations(|| {
-            let place = PlaceOrder::new(command, order_id, OrderSide::Buy, quantity, None, phase, 1_000);
+            let place = PlaceOrder::new(
+                command,
+                order_id,
+                scope,
+                instrument,
+                OrderSide::Buy,
+                quantity,
+                None,
+                phase,
+                1_000,
+            );
             let committed = Order::new(black_box(&place));
             let mut working = committed.clone();
             working.check_modify_phase(black_box(&modify)).unwrap();
@@ -185,6 +197,8 @@ mod tests {
         let place = PlaceOrder::new(
             CommandId::new("command-1").unwrap(),
             ClientOrderId::new("order-1").unwrap(),
+            orders::Scope::new("example-venue", "ACC-0001").unwrap(),
+            ids::InstrumentId::new("EXAMPLE").unwrap(),
             OrderSide::Buy,
             Quantity::from_decimal(Decimal::ONE).unwrap(),
             None,
@@ -598,12 +612,14 @@ mod tests {
         ];
         // Closes every lot and opens one on the other side.
         let flip = execution("10", "AAA", Sell, 5, "USD");
-        let order = |side| {
+        let order = |side, instrument| {
             let command = CommandId::new("place-1").unwrap();
             let quantity = Quantity::from_decimal(Decimal::ONE).unwrap();
             Order::new(&PlaceOrder::new(
                 command,
                 order_id,
+                scope,
+                instrument,
                 side,
                 quantity,
                 None,
@@ -615,15 +631,15 @@ mod tests {
                 1000,
             ))
         };
-        let mut orders = [order(Buy), order(Sell)];
         let mut ledger = ExecutionLedger::new(64, Duration::from_secs(60)).unwrap();
         let mut book = |book: &mut Book, execution: Execution| {
-            let order = &mut orders[usize::from(execution.side == Sell)];
+            // An order takes fills of its own instrument only.
+            let mut order = order(execution.side, execution.instrument);
             let now = Timestamp::from_unix_nanos(0);
             let Ok(Admission::New(new)) = ledger.admit(execution, now) else {
                 return None;
             };
-            Some(new.apply(order, book).map(drop))
+            Some(new.apply(&mut order, book).map(drop))
         };
         assert_no_allocations(|| {
             for fill in fills {

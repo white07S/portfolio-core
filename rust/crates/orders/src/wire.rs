@@ -13,6 +13,7 @@ use money::{Price, Quantity};
 use rust_decimal::Decimal;
 
 use crate::command::{CancelOrder, Command, EmptyModify, ModifyOrder, PlaceOrder};
+use crate::ledger::Scope;
 use crate::order::{Fill, OrderEvent};
 
 /// Why an event is not a command or an order event this crate can use.
@@ -77,6 +78,8 @@ impl Command {
             Event::OrderPlace(e) => Ok(Self::Place(PlaceOrder::new(
                 e.command_id,
                 e.client_order_id,
+                Scope::from_ids(e.venue, e.account),
+                e.instrument,
                 e.side,
                 quantity("quantity", &e.quantity, spec)?,
                 opt_price("limit_price", e.limit_price.as_ref(), spec)?,
@@ -110,6 +113,9 @@ impl Command {
             Self::Place(c) => Event::OrderPlace(OrderPlace {
                 command_id: c.command_id,
                 client_order_id: c.client_order_id,
+                venue: c.scope.venue(),
+                account: c.scope.account(),
+                instrument: c.instrument,
                 side: c.side,
                 quantity: c.quantity.to_decimal().to_string(),
                 limit_price: c.limit_price.map(|p| p.to_decimal().to_string()),
