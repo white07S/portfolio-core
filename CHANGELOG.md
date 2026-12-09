@@ -15,6 +15,13 @@ no stable API: a minor version may change any public item, and the entry says ho
   variant `Session`, and `venue_contract::Fact` (now `non_exhaustive`) has `Fee` and `Session`;
   an exhaustive match on either needs arms. A harness that does not override `inject` needs no
   change.
+- `connector-wire`: new crate, the serde types of a broker connector's two HTTP interfaces under
+  the `v1` path: execution (positions, account, open orders, executions, order lookup, errors)
+  and data (daily bars, contract details, trading hours, errors). Amounts, prices and quantities
+  are exact decimals written as JSON text (a JSON number is refused), every type refuses unknown
+  fields, and golden fixtures of made-up data pin the wire form. It does no I/O and is listed
+  as an adapter in the dependency policy. Adds the workspace dependency `jiff` (time stamps and
+  dates) and the `serde-str` feature of `rust_decimal` for this crate only. **Migration:** none.
 - `sim-venue`: a fee schedule, required by `Config::new(scope, instrument, spec, participation,
   fees)`. An order owes an amount per unit filled plus a rate of the notional filled, at least a
   minimum per order; each execution is charged what that grows by, reported as
