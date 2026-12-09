@@ -1,0 +1,85 @@
+# strategy-engine
+
+Restricted callbacks for trading strategies. It does no I/O and reads no clock: the node gives a
+strategy one event at a time, the bytes of its own state and an `Emitter`, and judges everything
+the strategy asks for. Nothing allocates after construction.
+
+The application composes the implementations (a type that implements `Strategy`) and registers
+each under a tag in the `strategy` settings. There is no plugin loading. Strategies are called in
+ascending tag order, as the partition lists them.
+
+## What a callback gets
+
+A `Context` holds `now`, the strategy's tag and immutable `parameters`, the trading permission
+(`Trading::Open`, `ReduceOnly` or `Halted`), a read-only `DataState` and the `Event`: an accepted
+observation of one of its instruments, one of its timers, or a fact about one of its orders. It
+also gets its own state as a byte slice, as large as `capacity.state_bytes`, and an `Emitter`.
+It gets no clock, storage, network, random source, other strategy's state, bank or proof. A
+`Context` and an `Emitter` can be made only here. Rust cannot stop an implementation from
+reading a clock or a socket by itself: that takes contract tests and review. `testing::Probe` is
+a deterministic strategy and `testing::Recorder` an `Output` that keeps what it is given; run
+your strategies through the same checks.
+
+Facts reach a strategy while trading is halted, so it can keep its state and cancel. A fact the
+node learns of while it finalizes a turn is queued with `record_disposition` (no strategy code
+runs) and delivered later, one per firing of the strategy's notification timer, which is armed
+for the earliest time after `now`.
+
+## What it may ask for
+
+| Request | Refusal |
+|---|---|
+| `place`: a limit order for an account, instrument, side, quantity, limit price, phase/session and deadline | `StrategyScope` (account or instrument not registered), `UnsupportedIntent` (closing auction without `closing_auction`), `TradingHalted`, `IntentExpired` (deadline not after `now`) |
+| `modify` the quantity, limit and deadline of an order | `TradingHalted`, `IntentExpired` |
+| `cancel` an order | never refused |
+| `schedule_timer` / `cancel_timer` of one of its own timers | `InvalidTimer`: not after `now`, or not one of its timers |
+| `request_hold` of `ReduceOnly` or `Halt` | none; a request is never permission to trade |
+
+The registered tag, never one the strategy names, is on every intent. A market price cannot be
+proposed. A refusal is a `Disposition::Refused` the callback may look at, and a coded output;
+it commits. The emitter keeps a failed output or a spent `capacity.emissions` and `deliver` then
+returns an `Error`: roll the turn back. So does a callback that returns `StrategyFault`.
+
+## Timers
+
+A strategy's timer `local` (below `capacity.timers`) is the node timer `timer_number(tag, local)`.
+It cannot name another strategy's timer or the notification timer, `NOTIFICATION_TIMER`. A
+firing that does not match the deadline the strategy armed is an error.
+
+## State
+
+`StrategyState` is a `cache::State`: it reserves the state bytes, timer slots and pending facts
+of every registration at construction and `copy_from` copies all of them, counters and queued
+facts included, without allocating. `restore` takes saved strategies, which must be exactly the
+registered ones with the same `state_schema_version`, and changes nothing if one does not fit.
+
+## What a callback reads
+
+Besides market data, the context gives three read-only views, filled from `Inputs::views`:
+`orders` (the orders the strategy placed), `accounts` (the book of each account the strategy is
+registered for; another account's book is `None`) and `attribution` (the positions risk
+attributes to the strategy). The attribution is empty until the node composes the risk engine's
+attributed positions. A strategy raises its own coded notice with `Emitter::notice`.
+
+Not built yet: data/account-fact subscriptions in the settings (the node's `Subscriptions`
+choose what is delivered).
+
+## Configuration
+
+See the README at the repository root, "Configuration reference", under `strategy.`.
+
+```rust
+use strategy_engine::{Settings, StrategyState, StrategyTag};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let settings: Settings = serde_json::from_str(
+    r#"{"registrations": [{"tag": 1, "implementation": "example", "version": 1,
+        "state_schema_version": 1,
+        "accounts": [{"venue": "XNAS", "account": "main"}], "instruments": ["ACME"],
+        "capacity": {"state_bytes": 8, "pending": 2, "timers": 1, "emissions": 4}}]}"#,
+)?;
+let state = <StrategyState as cache::State>::try_new(&settings)?;
+assert_eq!(state.strategy(StrategyTag(1)).map(|view| view.state.len()), Some(8));
+# Ok(())
+# }
+```

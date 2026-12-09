@@ -21,6 +21,7 @@ orders.workspace = true
 portfolio = { path = "../portfolio" }
 rust_decimal.workspace = true
 serde = { workspace = true, features = ["derive"] }
+strategy-engine = { path = "../strategy-engine" }
 thiserror.workspace = true
 timers.workspace = true
 

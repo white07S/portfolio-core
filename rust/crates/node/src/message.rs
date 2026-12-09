@@ -222,6 +222,8 @@ pub enum Restriction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     Fault(Code),
+    /// A strategy asked for it.
+    Strategy,
     Startup,
     Operator,
     Shutdown,

@@ -761,6 +761,7 @@ enum RestrictionDef {
 #[serde(remote = "Reason", rename_all = "snake_case")]
 enum ReasonDef {
     Fault(#[serde(with = "code")] Code),
+    Strategy,
     Startup,
     Operator,
     Shutdown,
@@ -820,7 +821,7 @@ enum DataFactDef {
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Status", rename_all = "snake_case")]
-enum StatusDef {
+pub(crate) enum StatusDef {
     WaitingForApproval,
     PendingNew,
     Working,
