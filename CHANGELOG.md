@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `backtest`: new crate. `read_recording` reads a recorded history (a `recording.json` header
+  and `quotes.csv`, `trades.csv`, `bars.csv`) into `market-data` events, refusing with the file
+  and row whatever it cannot place. The format is documented in the crate's README. **Migration:**
+  none; no existing code uses it.
 - `data-engine`: new crate for data admission. `admit` checks a feed record (source, revision,
   shape and bounds, sequence, event time, clock skew) and keeps the latest observation of each
   stream; `DataState::reference` gives an eligible reference price, given your verdict on its
