@@ -321,6 +321,22 @@ fn the_cash_identity_closes_with_fees_and_movements() {
 }
 
 #[test]
+fn the_net_survives_partial_sums_beyond_the_decimal_range() {
+    let max = Decimal::MAX.to_string();
+    let mut b = book();
+    for (id, kind, amount) in [
+        ("m1", Deposit, max.clone()),
+        ("m2", Withdrawal, format!("-{max}")),
+        ("m3", Interest, "1".to_string()),
+    ] {
+        b.admit_movement(movement_in(id, kind, &amount, eur()).unwrap(), secs(0))
+            .unwrap();
+    }
+    assert_eq!(cash(&b, eur()), dec("1"));
+    assert_eq!(totals(&b, eur()).net().unwrap(), dec("1"));
+}
+
+#[test]
 fn replaying_the_history_in_any_order_and_copying_give_one_book() {
     let history = [
         movement("m1", Deposit, "10"),

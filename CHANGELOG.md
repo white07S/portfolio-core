@@ -15,6 +15,12 @@ no stable API: a minor version may change any public item, and the entry says ho
   share one identity table. `ids` gains `MovementId`. **Migration:** `Limits::fee_identities` is
   renamed `accounting_identities` and `Capacity::FeeIdentities` is `AccountingIdentities`; the
   limit now bounds fees and movements together.
+- `projections-postgres`: new crate. Read-side tables of positions, orders, executions and holds
+  (`MIGRATION`, schema version 1) and a `Projector` that tails a stream's committed turns, applies
+  each batch in one transaction with its cursor, reports its lag, and rebuilds from the journal at
+  any time. It reads the journal's tables and takes no writer lock. Fees are not projected, as
+  the journal does not record them yet. **Migration:** none; apply `MIGRATION` after the journal
+  migrations to use it.
 - `portfolio`: bounded reconciliation. `Comparison` is a resumable cursor whose `advance` visits a
   chosen number of rows and reports borrowed `Finding`s to a visitor without allocating;
   `Book::reconcile` and `reconcile_with` now collect its output, with unchanged results.

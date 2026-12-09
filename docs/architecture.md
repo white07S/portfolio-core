@@ -2215,7 +2215,7 @@ recognise stops the projector with a coded error rather than skipping records.
 | `store.pool` | Positive maximum connections | 4 |
 | `store.statement_timeout` | Positive duration bounding any statement | Required |
 | `projections.enabled` | Whether the projector runs | `false` |
-| `projections.batch` | Positive maximum records per transaction | 500 |
+| `projections.batch` | Positive maximum records applied in one transaction; a turn is never split, so a turn with more records is applied alone in its own transaction | 500 |
 
 **Migrations** are explicit, versioned and applied by a separate command run by an owner role;
 the node's role cannot alter schema. The node refuses to start against a schema version it does
@@ -2526,6 +2526,7 @@ below are what validation accepts.
 | `ExecutionId` | venue | 64 | the longest documented one found is CME iLink 3 `ExecID`, 40 bytes; the rest leaves room for an adapter to add a date or instrument scope. A UUID (36) and a 64-bit number (20 digits) fit |
 | `VenueOrderId` (new) | venue | 64 | the same bound as `ExecutionId` |
 | `FeeId` (new) | the venue, or whoever reports the fee | 64 | the same bound as `ExecutionId` |
+| `MovementId` (new) | the venue, or whoever reports the movement | 64 | the same bound as `ExecutionId` |
 | `EvidenceId` (new) | the venue, or whoever reports the record | 64 | the same bound as `ExecutionId` |
 | `AccountId` | venue | 32 | this project's bound: no documented maximum was found |
 | `InstrumentId` | venue or program | 32 | an OCC option symbol is 21 characters and an ISIN 12 |

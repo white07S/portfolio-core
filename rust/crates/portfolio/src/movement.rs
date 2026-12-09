@@ -163,9 +163,34 @@ impl MovementTotals {
 
     /// `deposits - withdrawals + interest + dividends - charges`: the change of cash that
     /// movements account for.
+    ///
+    /// Terms of opposite sign are added alternately, so a partial sum only leaves the range of
+    /// `Decimal` when the exact net does.
     pub fn net(&self) -> Result<Decimal, ApplyError> {
-        let add = money::arithmetic::exact_add;
-        let credits = add(add(self.deposits, self.interest)?, self.dividends)?;
-        Ok(add(credits, -add(self.withdrawals, self.charges)?)?)
+        let mut terms = [
+            Some(self.deposits),
+            Some(-self.withdrawals),
+            Some(self.interest),
+            Some(self.dividends),
+            Some(-self.charges),
+        ];
+        let mut sum = Decimal::ZERO;
+        loop {
+            // The next unused term that pulls `sum` toward zero, else any unused one.
+            let toward_zero = terms
+                .iter_mut()
+                .find(|t| t.is_some_and(|v| v.is_sign_negative() != sum.is_sign_negative()));
+            let next = match toward_zero {
+                Some(slot) => slot,
+                None => match terms.iter_mut().find(|t| t.is_some()) {
+                    Some(slot) => slot,
+                    None => break,
+                },
+            };
+            if let Some(term) = next.take() {
+                sum = money::arithmetic::exact_add(sum, term)?;
+            }
+        }
+        Ok(sum)
     }
 }

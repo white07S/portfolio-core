@@ -47,6 +47,8 @@ The node is being built. What you can use today are its first building blocks:
   retention horizon; journal replay uses the separate, allocating `restore` method;
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
+- `projections-postgres`: rebuildable read-side tables of positions, orders, executions and
+  holds, and the projector that fills them from the journal ([tables and roles](rust/crates/projections-postgres/README.md));
 - `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
   delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));
 - `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
@@ -316,6 +318,10 @@ schema in CI.
 refused); `Settings::config` builds the partition's capacities and rejects what cannot work. A
 script compares this table with the settings' schema in CI.
 
+**projections-postgres** takes `enabled`, `batch` and `statement_timeout_ms` (the `projections-postgres.*` rows below) as `Settings`
+(read with serde, unknown keys are refused) ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
+the settings' schema in CI.
+
 **strategy-engine** takes the `strategy` settings below, read with serde (unknown keys are
 refused) ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
 implementations; the settings only register them.
@@ -347,6 +353,9 @@ implementations; the settings only register them.
 | `data.references[].source` | integer | source of the supplying stream; there is no fallback | required | `1` |
 | `data.references[].field` | one of `midpoint`, `trade_price`, `bar_close` | price taken: two-sided quote midpoint, trade price or bar close | required | `midpoint` |
 | `data.references[].bar_interval` | integer | bar interval; required for `bar_close`, refused otherwise | none | `1` |
+| `projections-postgres.enabled` | boolean | whether the composition runs the projector | `false` | `true` |
+| `projections-postgres.batch` | integer | most journal records the projector applies in one transaction; a larger turn is applied alone (positive) | `500` | `500` |
+| `projections-postgres.statement_timeout_ms` | integer | milliseconds bounding each projector statement; zero is refused (positive) | required | `10000` |
 | `strategy.registrations` | array | the registered strategies, in ascending tag order; may be empty, which is observation-only operation | required | see below |
 | `strategy.registrations[].tag` | integer | compact identity of the strategy; unique | required | `1` |
 | `strategy.registrations[].implementation` | string | name of the implementation the application composes for the tag; not empty | required | `mean-reversion` |
