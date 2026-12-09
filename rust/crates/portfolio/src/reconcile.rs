@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Bound;
 
 use money::Currency;
 use rust_decimal::Decimal;
@@ -168,6 +169,256 @@ impl Reconciliation {
     }
 }
 
+/// One result of comparing a book with a report, borrowed from the book, the report and the
+/// ledger, so that producing it allocates nothing. [`Difference`] and the three execution lists
+/// of [`Reconciliation::Compared`] are its owned form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finding<'a> {
+    Position {
+        instrument: InstrumentId,
+        book: Decimal,
+        venue: Decimal,
+    },
+    Cash {
+        currency: Currency,
+        book: Decimal,
+        venue: Decimal,
+    },
+    PositionCurrency {
+        instrument: InstrumentId,
+        book: Currency,
+        venue: Currency,
+    },
+    CashCurrency {
+        book: Currency,
+        venue: Currency,
+    },
+    ConflictingExecution {
+        book: &'a Execution,
+        venue: &'a Execution,
+    },
+    /// Reported, unknown to the ledger, and not excused by the policy.
+    Foreign(&'a Execution),
+    /// Reported, unknown to the ledger, and excluded by the policy.
+    Excluded(&'a Execution),
+    /// Reported, unknown to the ledger, and pre-adopted by the policy.
+    PreAdopted(&'a Execution),
+}
+
+/// Whether a [`Comparison`] has visited everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// Call [`Comparison::advance`] again.
+    More,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    BookPositions,
+    VenuePositions,
+    BookCash,
+    VenueCash,
+    Executions,
+    Done,
+}
+
+/// A resumable comparison of a book with a complete report. It owns only its place, so it is
+/// `Copy`, and `advance` allocates nothing: a turn visits at most a chosen number of rows, and
+/// a later turn continues from where it stopped.
+///
+/// The book, ledger and report must not change between calls; the caller freezes them (for
+/// example by capturing a copy of the book) for the whole comparison. Starting a new comparison
+/// is the way to react to a change. The findings come in the order [`Book::reconcile_with`]
+/// reports them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comparison {
+    stage: Stage,
+    /// Rows of the current stage already visited, for the stages walked by index.
+    index: usize,
+    /// The last venue-only position visited; the next one is the first key after it.
+    after: Option<InstrumentId>,
+}
+
+impl Default for Comparison {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Comparison {
+    pub fn new() -> Self {
+        Self {
+            stage: Stage::BookPositions,
+            index: 0,
+            after: None,
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.stage == Stage::Done
+    }
+
+    /// Visit the next at most `max_rows` rows (book positions, reported positions, cash rows of
+    /// either side, reported executions), calling `visit` for each finding. One row yields at
+    /// most two findings. `policy` is called only for otherwise foreign executions.
+    pub fn advance(
+        &mut self,
+        book: &Book,
+        ledger: &ExecutionLedger,
+        snapshot: &Snapshot,
+        max_rows: usize,
+        policy: impl Fn(&Execution) -> ForeignPolicy,
+        mut visit: impl FnMut(Finding<'_>),
+    ) -> Result<Progress, SnapshotError> {
+        if snapshot.scope != book.scope {
+            return Err(SnapshotError::ScopeMismatch);
+        }
+        let mut budget = max_rows;
+        while budget > 0 && self.stage != Stage::Done {
+            if self.visit_row(book, ledger, snapshot, &policy, &mut visit) {
+                budget = budget.saturating_sub(1);
+            } else {
+                // The stage is finished; moving to the next visits no row.
+                self.stage = self.next_stage();
+                self.index = 0;
+                self.after = None;
+            }
+        }
+        Ok(if self.stage == Stage::Done {
+            Progress::Done
+        } else {
+            Progress::More
+        })
+    }
+
+    fn next_stage(&self) -> Stage {
+        match self.stage {
+            Stage::BookPositions => Stage::VenuePositions,
+            Stage::VenuePositions => Stage::BookCash,
+            Stage::BookCash => Stage::VenueCash,
+            Stage::VenueCash => Stage::Executions,
+            Stage::Executions | Stage::Done => Stage::Done,
+        }
+    }
+
+    /// Visit the next row of the current stage; false when the stage has none left.
+    fn visit_row<'a>(
+        &mut self,
+        book: &'a Book,
+        ledger: &'a ExecutionLedger,
+        snapshot: &'a Snapshot,
+        policy: &impl Fn(&Execution) -> ForeignPolicy,
+        visit: &mut impl FnMut(Finding<'a>),
+    ) -> bool {
+        match self.stage {
+            Stage::BookPositions => {
+                let Some((instrument, position)) = book.positions().nth(self.index) else {
+                    return false;
+                };
+                self.index = self.index.saturating_add(1);
+                let row = snapshot.positions.get(&instrument);
+                let venue = row.map_or(Decimal::ZERO, |r| r.quantity);
+                if position.quantity() != venue {
+                    visit(Finding::Position {
+                        instrument,
+                        book: position.quantity(),
+                        venue,
+                    });
+                }
+                if let Some(row) = row
+                    && position.cost_basis().currency() != row.currency
+                {
+                    visit(Finding::PositionCurrency {
+                        instrument,
+                        book: position.cost_basis().currency(),
+                        venue: row.currency,
+                    });
+                }
+            }
+            Stage::VenuePositions => {
+                let lower = self.after.map_or(Bound::Unbounded, Bound::Excluded);
+                let Some((instrument, row)) = snapshot.positions.range((lower, Bound::Unbounded)).next()
+                else {
+                    return false;
+                };
+                self.after = Some(*instrument);
+                if book.position(instrument).is_none() && !row.quantity.is_zero() {
+                    visit(Finding::Position {
+                        instrument: *instrument,
+                        book: Decimal::ZERO,
+                        venue: row.quantity,
+                    });
+                }
+            }
+            Stage::BookCash => {
+                let Some(balance) = book.cash.get(self.index) else {
+                    return false;
+                };
+                self.index = self.index.saturating_add(1);
+                let row = snapshot
+                    .cash
+                    .iter()
+                    .find(|r| r.currency().code() == balance.currency().code());
+                let venue = row.map_or(Decimal::ZERO, |r| r.amount());
+                if balance.amount() != venue {
+                    visit(Finding::Cash {
+                        currency: balance.currency(),
+                        book: balance.amount(),
+                        venue,
+                    });
+                }
+                if let Some(row) = row
+                    && balance.currency() != row.currency()
+                {
+                    visit(Finding::CashCurrency {
+                        book: balance.currency(),
+                        venue: row.currency(),
+                    });
+                }
+            }
+            Stage::VenueCash => {
+                let Some(row) = snapshot.cash.get(self.index) else {
+                    return false;
+                };
+                self.index = self.index.saturating_add(1);
+                if !book
+                    .cash
+                    .iter()
+                    .any(|b| b.currency().code() == row.currency().code())
+                    && !row.amount().is_zero()
+                {
+                    visit(Finding::Cash {
+                        currency: row.currency(),
+                        book: Decimal::ZERO,
+                        venue: row.amount(),
+                    });
+                }
+            }
+            Stage::Executions => {
+                let Some(execution) = snapshot.executions.get(self.index) else {
+                    return false;
+                };
+                self.index = self.index.saturating_add(1);
+                match ledger.get(&execution.scope, &execution.fill.execution_id) {
+                    Some(previous) if previous != execution => visit(Finding::ConflictingExecution {
+                        book: previous,
+                        venue: execution,
+                    }),
+                    Some(_) => {}
+                    None => visit(match policy(execution) {
+                        ForeignPolicy::Foreign => Finding::Foreign(execution),
+                        ForeignPolicy::Excluded => Finding::Excluded(execution),
+                        ForeignPolicy::PreAdopted => Finding::PreAdopted(execution),
+                    }),
+                }
+            }
+            Stage::Done => return false,
+        }
+        true
+    }
+}
+
 impl Book {
     /// Compare without mutation. Reported executions are looked up in `ledger`; by default
     /// every one it does not hold is foreign, including one it has dropped as older than its
@@ -182,6 +433,8 @@ impl Book {
 
     /// Policy is called only for otherwise foreign executions. Persist its decisions
     /// with the report if reconciliation must be reproduced during recovery.
+    ///
+    /// This collects the findings of one complete [`Comparison`], and allocates to do so.
     pub fn reconcile_with(
         &self,
         ledger: &ExecutionLedger,
@@ -193,94 +446,58 @@ impl Book {
             Report::Incomplete => return Ok(Reconciliation::Incomplete),
             Report::Complete(snapshot) => snapshot,
         };
-        if snapshot.scope != self.scope {
-            return Err(SnapshotError::ScopeMismatch);
-        }
         let mut differences = Vec::new();
-        for (instrument, position) in self.positions() {
-            let row = snapshot.positions.get(&instrument);
-            let venue = row.map_or(Decimal::ZERO, |r| r.quantity);
-            if position.quantity() != venue {
-                differences.push(Difference::Position {
-                    instrument,
-                    book: position.quantity(),
-                    venue,
-                });
-            }
-            if let Some(row) = row
-                && position.cost_basis().currency() != row.currency
-            {
-                differences.push(Difference::PositionCurrency {
-                    instrument,
-                    book: position.cost_basis().currency(),
-                    venue: row.currency,
-                });
-            }
-        }
-        for (instrument, row) in &snapshot.positions {
-            if self.position(instrument).is_none() && !row.quantity.is_zero() {
-                differences.push(Difference::Position {
-                    instrument: *instrument,
-                    book: Decimal::ZERO,
-                    venue: row.quantity,
-                });
-            }
-        }
-        for balance in &self.cash {
-            let row = snapshot
-                .cash
-                .iter()
-                .find(|r| r.currency().code() == balance.currency().code());
-            let venue = row.map_or(Decimal::ZERO, |r| r.amount());
-            if balance.amount() != venue {
-                differences.push(Difference::Cash {
-                    currency: balance.currency(),
-                    book: balance.amount(),
-                    venue,
-                });
-            }
-            if let Some(row) = row
-                && balance.currency() != row.currency()
-            {
-                differences.push(Difference::CashCurrency {
-                    book: balance.currency(),
-                    venue: row.currency(),
-                });
-            }
-        }
-        for row in &snapshot.cash {
-            if !self
-                .cash
-                .iter()
-                .any(|b| b.currency().code() == row.currency().code())
-                && !row.amount().is_zero()
-            {
-                differences.push(Difference::Cash {
-                    currency: row.currency(),
-                    book: Decimal::ZERO,
-                    venue: row.amount(),
-                });
-            }
-        }
         let mut foreign_executions = Vec::new();
         let mut excluded = Vec::new();
         let mut pre_adopted = Vec::new();
-        for execution in &snapshot.executions {
-            match ledger.get(&execution.scope, &execution.fill.execution_id) {
-                Some(previous) if previous != execution => {
+        Comparison::new().advance(
+            self,
+            ledger,
+            snapshot,
+            usize::MAX,
+            policy,
+            |finding| match finding {
+                Finding::Position {
+                    instrument,
+                    book,
+                    venue,
+                } => differences.push(Difference::Position {
+                    instrument,
+                    book,
+                    venue,
+                }),
+                Finding::Cash {
+                    currency,
+                    book,
+                    venue,
+                } => differences.push(Difference::Cash {
+                    currency,
+                    book,
+                    venue,
+                }),
+                Finding::PositionCurrency {
+                    instrument,
+                    book,
+                    venue,
+                } => differences.push(Difference::PositionCurrency {
+                    instrument,
+                    book,
+                    venue,
+                }),
+                Finding::CashCurrency { book, venue } => {
+                    differences.push(Difference::CashCurrency { book, venue })
+                }
+                Finding::ConflictingExecution { book, venue } => {
                     differences.push(Difference::ConflictingExecution {
-                        book: Box::new(previous.clone()),
-                        venue: Box::new(execution.clone()),
+                        book: Box::new(book.clone()),
+                        venue: Box::new(venue.clone()),
                     })
                 }
-                Some(_) => {}
-                None => match policy(execution) {
-                    ForeignPolicy::Foreign => foreign_executions.push(execution.clone()),
-                    ForeignPolicy::Excluded => excluded.push(execution.clone()),
-                    ForeignPolicy::PreAdopted => pre_adopted.push(execution.clone()),
-                },
-            }
-        }
+                Finding::Foreign(e) => foreign_executions.push(e.clone()),
+                Finding::Excluded(e) => excluded.push(e.clone()),
+                Finding::PreAdopted(e) => pre_adopted.push(e.clone()),
+            },
+        )?;
         Ok(Reconciliation::Compared {
             differences,
             foreign_executions,

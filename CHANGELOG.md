@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `portfolio`: bounded reconciliation. `Comparison` is a resumable cursor whose `advance` visits a
+  chosen number of rows and reports borrowed `Finding`s to a visitor without allocating;
+  `Book::reconcile` and `reconcile_with` now collect its output, with unchanged results.
+  Adds `Comparison`, `Finding` and `Progress`. No migration needed.
 - `portfolio`: fee accounting. `Book::admit_fee` applies a fee through the same cash path as a
   fill when its execution is confirmed, and otherwise holds it in a fixed-capacity waiting table
   with a deadline; booking the fill applies the waiting fees in the same all-or-nothing step.
