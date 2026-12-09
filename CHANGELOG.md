@@ -6,6 +6,18 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `strategy-engine`: new crate for restricted strategy callbacks. A `Strategy` gets a `Context`,
+  its own bounded state bytes and an `Emitter` that places, modifies and cancels limit orders,
+  arms and cancels its own timers and asks for holds, and refuses what the registration or the
+  trading state does not allow with a coded disposition (`StrategyScope`, `UnsupportedIntent`,
+  `TradingHalted`, `InvalidTimer`, `IntentExpired`). Facts for a strategy can be queued and
+  delivered later through its own notification timer. The new `strategy` settings are in the
+  README's configuration reference. `node`: `Output` on the strategy emitter, `Persist` for
+  `StrategyState`, `refusal_code`, `Code::StrategyScope`, `UnsupportedIntent`, `TradingHalted`,
+  `InvalidTimer` and `IntentExpired`, and `Reason::Strategy` for a hold a strategy asked for;
+  `StrategyTag` is now defined in `strategy-engine` and re-exported. **Migration:** handle the
+  new variants of `Code` and `Reason` in exhaustive matches; existing journals read unchanged,
+  but older binaries cannot read a turn that holds any of the new variants.
 - `data-engine`: new crate for data admission. `admit` checks a feed record (source, revision,
   shape and bounds, sequence, event time, clock skew) and keeps the latest observation of each
   stream; `DataState::reference` gives an eligible reference price, given your verdict on its

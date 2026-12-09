@@ -8,6 +8,7 @@ mod emit;
 mod message;
 mod schedule;
 mod state;
+mod strategy;
 mod subscriptions;
 mod turn;
 pub mod wire;
@@ -39,5 +40,6 @@ pub use state::{
     ControlsState, ControlsViews, DataViews, ExecutionViews, Kernel, NodeState, Partitions, PortfolioViews,
     RiskViews, StateConfig, StateError, StrategyViews, Views,
 };
+pub use strategy::{StrategySnapshot, refusal_code};
 pub use subscriptions::{SubscriptionError, Subscriptions, Tag};
 pub use turn::{Candidate, Engines, Event, Node, NodeConfig, NodeError, Verdict};
