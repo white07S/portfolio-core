@@ -64,7 +64,7 @@ def options(schema, prefix, root=None):
             default = "none"
         described = value | {"$defs": root.get("$defs", {})}
         # What is written at the key says more than what is written at the shared definition.
-        if "description" in declared:
+        if declared.get("description", "").strip():
             described["description"] = declared["description"]
         found[path] = (type_name(value), default, described)
         if value.get("type") == "object":

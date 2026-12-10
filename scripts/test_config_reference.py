@@ -103,6 +103,7 @@ class ConfigReference(unittest.TestCase):
             ({"description": "at the key"}, {"description": "at the definition"}, "at the key"),
             ({}, {}, None),
             ({"description": " "}, {}, None),
+            ({"description": " "}, {"description": "at the definition"}, "at the definition"),
         ]:
             with self.subTest(key=key, definition=definition):
                 schema = {
