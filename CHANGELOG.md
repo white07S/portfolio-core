@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node-runtime`: engine replay acceptance tests. Traces of the production chain with data gaps,
+  a weekend, a closing auction, diverging sources, waiting fees, an unmarked instrument,
+  approvals and a send of unknown outcome are restarted from a snapshot and from genesis and
+  must go on alike, with no allocation in any turn. **Migration:** none; no code outside tests
+  changes.
 - `node`: the production chain has its dispatch guard, `Production::dispatch_guard`
   ([what it checks](rust/crates/node/README.md#dispatch-guard)). A command it holds is closed as
   never sent, which releases its reservation. `Code::StaleClearance` is new.

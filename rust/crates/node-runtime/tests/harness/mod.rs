@@ -1,0 +1,553 @@
+//! A node and its production chain driven by the commit runner over a journal in memory, with
+//! fake ports, shared by the tests that run it live and restart it from what it committed.
+
+#![allow(
+    dead_code,
+    unreachable_pub,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::result_large_err,
+    reason = "shared by test files, each using some; tests fail by panicking"
+)]
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::num::NonZeroUsize;
+use std::pin::pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+use crate::chain::common::{OPERATOR, account, instrument};
+use crate::chain::market::{AUCTION, CONTINUOUS, ns};
+use crate::chain::{REOPENED, Setup, compose, data, ms, usd};
+use clock::{Clock, Timestamp};
+use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+use controls_engine::{Reason as HoldReason, TradingState};
+use data_engine::Value;
+use execution_engine::SendState;
+use journal::{
+    BuildId, Capacity, Codec, Destination, Disposition, Limits, Manifest, ManifestData, ManifestId,
+    MemoryStore, StreamId,
+};
+use market_data::{Header, Quote};
+use money::{Price, Quantity, Size};
+use node::{
+    CommandData, DurableTurn, Engine, Input, MarketData, Node, OperatorCommand, OperatorInput, OutputData,
+    Production, ProductionChain, ProductionGuard, Reason, ReconciliationRow, Scope, SourceTag, VenueFact,
+};
+use node_runtime::{
+    Arrivals, CommandIdentity, Config, Dispatch, Dispatched, Dispatcher, External, OrdersPort, Release,
+    RestoreFrom, Runner, SendResult, Turned, restore,
+};
+use orders::{Execution, Fill, Status};
+use portfolio::Balance;
+use risk_engine::RiskScope;
+use rust_decimal::Decimal;
+use strategy_engine::{Context as Called, Emitter, Proposal, Strategy, StrategyFault};
+
+pub(crate) const STREAM: StreamId = StreamId::new([1; 16]);
+pub(crate) const MANIFEST: ManifestId = ManifestId::new([2; 16]);
+pub(crate) const OWN: SourceTag = SourceTag::new(0);
+pub(crate) const FEED: SourceTag = SourceTag::new(1);
+/// The bids of a quote at which [`Quoted`] proposes an order of its instrument: a buy or a sale
+/// in continuous trading, a buy in the closing auction and a buy after the weekend.
+pub(crate) const BUY_NOW: &str = "9.99";
+pub(crate) const SELL_NOW: &str = "9.98";
+pub(crate) const AUCTION_NOW: &str = "9.97";
+pub(crate) const REOPENED_NOW: &str = "9.96";
+
+/// A strategy that decides from its input and its own saved byte alone, so that a replay
+/// proposes what the live run did.
+pub(crate) struct Quoted;
+
+impl Strategy for Quoted {
+    fn on_event<O: strategy_engine::Output>(
+        &self,
+        context: &Called<'_>,
+        state: &mut [u8],
+        out: &mut Emitter<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        let strategy_engine::Event::Observation(admitted) = context.event else {
+            return Ok(());
+        };
+        let Value::Quote(quote) = admitted.observation.value else {
+            return Ok(());
+        };
+        let Some((bid, _)) = quote.bid else {
+            return Ok(());
+        };
+        let at = |text: &str| bid == Price::from_decimal(text.parse().unwrap()).unwrap();
+        let (side, phase) = if at(BUY_NOW) {
+            (OrderSide::Buy, CONTINUOUS)
+        } else if at(SELL_NOW) {
+            (OrderSide::Sell, CONTINUOUS)
+        } else if at(AUCTION_NOW) {
+            (OrderSide::Buy, AUCTION)
+        } else if at(REOPENED_NOW) {
+            (OrderSide::Buy, REOPENED)
+        } else {
+            return Ok(());
+        };
+        let id = ["a", "b", "c", "d", "e", "f", "g", "h"][usize::from(state[0])];
+        state[0] += 1;
+        out.place(Proposal {
+            client_order_id: ClientOrderId::new(id).unwrap(),
+            account: account(),
+            instrument: quote.header.instrument,
+            side,
+            quantity: Quantity::from_decimal(Decimal::ONE).unwrap(),
+            // A sale priced above the reference is not proved to reduce anything.
+            limit: Price::from_decimal(Decimal::from(if side == OrderSide::Sell { 9 } else { 10 })).unwrap(),
+            phase,
+            deadline: ns(9_000_000_000),
+        })?;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Wound(pub(crate) Rc<Cell<i64>>);
+
+impl Clock for Wound {
+    fn now(&self) -> Timestamp {
+        ms(self.0.get())
+    }
+}
+
+/// The records of what was committed.
+pub(crate) struct Released(pub(crate) Vec<OutputData<CommandData>>);
+
+impl Release<CommandData> for Released {
+    fn destination(&self, _: &OutputData<CommandData>) -> Option<Destination> {
+        None
+    }
+
+    fn release(&mut self, turn: &DurableTurn<CommandData>) {
+        self.0
+            .extend(turn.outputs().iter().map(|record| record.payload().clone()));
+    }
+}
+
+/// The fake orders port.
+#[derive(Default)]
+pub(crate) struct Port {
+    pub(crate) sent: Vec<CommandData>,
+    pub(crate) results: VecDeque<SendResult>,
+}
+
+impl OrdersPort<CommandData> for Port {
+    fn identity(&self, command: &CommandData) -> CommandIdentity {
+        let (command_id, client_order_id) = match command {
+            CommandData::Place {
+                command_id,
+                client_order_id,
+                ..
+            }
+            | CommandData::Cancel {
+                command_id,
+                client_order_id,
+                ..
+            } => (*command_id, *client_order_id),
+        };
+        CommandIdentity {
+            command_id,
+            client_order_id,
+        }
+    }
+
+    fn send(&mut self, dispatch: Dispatch<CommandData>) {
+        self.sent.push(dispatch.command().clone());
+    }
+
+    fn poll_result(&mut self, _: &mut Context<'_>) -> Poll<SendResult> {
+        self.results.pop_front().map_or(Poll::Pending, Poll::Ready)
+    }
+}
+
+pub(crate) const ORDERS: Destination = Destination(1);
+
+#[derive(Default)]
+pub(crate) struct Feed(VecDeque<External>);
+
+impl Arrivals for Feed {
+    fn poll_input(&mut self, _: &mut Context<'_>) -> Poll<External> {
+        self.0.pop_front().map_or(Poll::Pending, Poll::Ready)
+    }
+
+    fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
+        Poll::Pending
+    }
+}
+
+pub(crate) fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+    }
+}
+
+pub(crate) fn limits() -> Limits {
+    Limits::new(64, 4 * 1024, 256 * 1024).unwrap()
+}
+
+pub(crate) fn config() -> Config {
+    Config {
+        stream: STREAM,
+        manifest: MANIFEST,
+        source: OWN,
+        limits: limits(),
+        ingress: NonZeroUsize::new(4).unwrap(),
+    }
+}
+
+pub(crate) fn manifest() -> Manifest<u32, (), (), (), ()> {
+    let id = BuildId::new("example").unwrap();
+    Manifest::new(
+        STREAM,
+        MANIFEST,
+        ManifestData {
+            configuration: 1,
+            definitions: (),
+            calendar: (),
+            initial_balances: (),
+            strategy_id: id,
+            build_id: id,
+            initial_counters: (),
+        },
+    )
+}
+
+pub(crate) fn store() -> MemoryStore {
+    let capacity = Capacity {
+        turns: 512,
+        bytes: 4 * 1024 * 1024,
+        obligations: 64,
+    };
+    MemoryStore::new(Codec::new(limits()), &manifest(), capacity).unwrap()
+}
+
+pub(crate) type Sending = Dispatcher<CommandData, Released, Port, ProductionGuard>;
+
+pub(crate) type Subject = Runner<ProductionChain, Production<Quoted>, MemoryStore, Wound, Sending>;
+
+/// A running node, its clock and its feed.
+pub(crate) struct Process {
+    pub(crate) runner: Subject,
+    pub(crate) clock: Wound,
+    pub(crate) feed: Feed,
+    pub(crate) quotes: u64,
+    pub(crate) setup: Setup,
+}
+
+impl Process {
+    pub(crate) fn over(
+        node: Node<ProductionChain>,
+        chain: Production<Quoted>,
+        journal: MemoryStore,
+        at: i64,
+    ) -> Self {
+        let clock = Wound(Rc::new(Cell::new(at)));
+        let released = Released(Vec::with_capacity(4096));
+        let capacity = NonZeroUsize::new(8).unwrap();
+        let guard = chain.dispatch_guard();
+        let released = Dispatcher::try_new(released, Port::default(), guard, ORDERS, capacity).unwrap();
+        let runner = Runner::try_new(node, chain, journal, clock.clone(), released, config()).unwrap();
+        Self {
+            runner,
+            clock,
+            feed: Feed::default(),
+            quotes: 0,
+            setup: Setup::default(),
+        }
+    }
+
+    pub(crate) fn new(setup: Setup) -> Self {
+        let (node, chain) = compose(setup, None, Quoted);
+        let mut process = Self::over(node, chain, store(), 100);
+        process.setup = setup;
+        process
+    }
+
+    /// A new process over the journal of this one, which is gone.
+    pub(crate) fn restart(mut self, from: RestoreFrom) -> Self {
+        let mut journal = std::mem::replace(self.runner.journal_mut(), store());
+        let (node, chain) = compose(self.setup, None, Quoted);
+        let (node, chain) = run(restore(node, chain, &mut journal, &manifest(), &config(), from)).unwrap();
+        let mut next = Self::over(node, chain, journal, self.clock.0.get() + 10);
+        next.quotes = self.quotes;
+        next.setup = self.setup;
+        next
+    }
+
+    /// One turn, which must be applied if there is one. What it released.
+    pub(crate) fn turn(&mut self) -> Option<Vec<OutputData<CommandData>>> {
+        let before = self.runner.release_mut().inner_mut().0.len();
+        let mut turned = None;
+        let allocated = allocation_counter::measure(|| {
+            turned = Some(run(self.runner.turn(&mut self.feed)));
+        });
+        // Every turn of every test that uses this harness, restored or not.
+        assert_eq!(allocated.count_total, 0);
+        match turned.unwrap().unwrap() {
+            Turned::Idle => None,
+            Turned::Committed { disposition, .. } => {
+                assert_eq!(disposition, Disposition::Applied);
+                Some(self.runner.release_mut().inner_mut().0[before..].to_vec())
+            }
+            other @ (Turned::ShutDown | Turned::AlreadyRecorded { .. }) => panic!("{other:?}"),
+        }
+    }
+
+    /// Every turn there is to run. What they released.
+    pub(crate) fn drain(&mut self) -> Vec<OutputData<CommandData>> {
+        let mut released = Vec::new();
+        while let Some(outputs) = self.turn() {
+            released.extend(outputs);
+        }
+        released
+    }
+
+    pub(crate) fn push(&mut self, at: i64, input: Input) {
+        self.push_from(FEED, at, input);
+    }
+
+    pub(crate) fn push_from(&mut self, source: SourceTag, at: i64, input: Input) {
+        self.clock.0.set(at);
+        self.feed.0.push_back(External::new(source, None, input).unwrap());
+    }
+
+    pub(crate) fn step(&mut self, at: i64, input: Input) -> Vec<OutputData<CommandData>> {
+        self.push(at, input);
+        self.drain()
+    }
+
+    pub(crate) fn quote_input(&mut self, at: i64, bid: &str) -> Input {
+        self.quotes += 1;
+        let quote = data::quote(self.quotes, at * 1_000_000, bid, "10");
+        Input::Market(MarketData::Observation(quote))
+    }
+
+    pub(crate) fn quote(&mut self, at: i64, bid: &str) -> Vec<OutputData<CommandData>> {
+        let input = self.quote_input(at, bid);
+        self.step(at, input)
+    }
+
+    pub(crate) fn operator(command: OperatorCommand, id: &str) -> Input {
+        Input::Operator(OperatorInput {
+            command_id: CommandId::new(id).unwrap(),
+            principal: OPERATOR,
+            command,
+        })
+    }
+
+    pub(crate) fn report(&mut self, scope: orders::Scope, id: &str, at: i64) {
+        self.report_with(scope, id, at, None);
+    }
+
+    pub(crate) fn report_with(
+        &mut self,
+        scope: orders::Scope,
+        id: &str,
+        at: i64,
+        open: Option<ReconciliationRow>,
+    ) {
+        let request_id = CommandId::new(id).unwrap();
+        self.step(at, Self::operator(OperatorCommand::Reconcile { scope }, id));
+        let cash = ReconciliationRow::Cash(Balance::new(Decimal::from(1_000), usd()));
+        let rows: Vec<_> = open.into_iter().chain([cash]).collect();
+        let count = rows.len() as u64;
+        for row in rows {
+            let fact = VenueFact::ReconciliationRow {
+                request_id,
+                scope,
+                row,
+            };
+            self.step(at, Input::Venue(fact));
+        }
+        let end = VenueFact::ReconciliationEnd {
+            request_id,
+            scope,
+            rows: count,
+            cutoff: ms(at),
+            complete: true,
+        };
+        self.step(at, Input::Venue(end));
+    }
+
+    /// Started, reconciled and released by the operator.
+    pub(crate) fn active() -> Self {
+        Self::activated(Setup::default())
+    }
+
+    pub(crate) fn activated(setup: Setup) -> Self {
+        let mut process = Self::new(setup);
+        process.drain();
+        let venue = ids::VenueId::new("V1").unwrap();
+        let session = VenueFact::SessionStatus {
+            venue,
+            connected: true,
+        };
+        process.step(100, Input::Venue(session));
+        process.quote(100, "10");
+        if setup.second {
+            // Every stream needs a record before start-up can be released.
+            let at = 100_000_000;
+            let header = Header::new(instrument("OTHER"), FEED, data::at(at), data::at(at));
+            let quote = Quote::new(header, data::level("10"), data::level("10"));
+            let observation = data::record(Value::Quote(quote), 7, 1);
+            process.step(100, Input::Market(MarketData::Observation(observation)));
+        }
+        process.report(account(), "report-1", 110);
+        process.report(orders::Scope::new("V1", "A2").unwrap(), "report-2", 111);
+        let release = OperatorCommand::ReleaseHold {
+            source: Engine::Kernel,
+            scope: Scope::Node,
+            reason: Reason::Startup,
+        };
+        process.step(112, Self::operator(release, "release-1"));
+        assert_eq!(process.trading(), TradingState::Active);
+        process
+    }
+
+    /// Three working orders and a kill of the node, up to the first cancel of its sweep.
+    pub(crate) fn in_a_sweep() -> Self {
+        let mut process = Self::active();
+        for at in [200, 201, 202] {
+            assert_eq!(commands(&process.quote(at, BUY_NOW)), 1);
+        }
+        let kill = OperatorCommand::Kill { scope: Scope::Node };
+        // What is due by then runs first.
+        process.clock.0.set(300);
+        process.drain();
+        process.push(300, Self::operator(kill, "kill-1"));
+        assert_eq!(commands(&process.turn().unwrap()), 0);
+        // The runner asks for the sweep by itself.
+        assert_eq!(commands(&process.turn().unwrap()), 1);
+        process
+    }
+
+    pub(crate) fn trading(&self) -> TradingState {
+        self.runner
+            .node()
+            .read(|state| state.get().views().controls.get().state_at(RiskScope::Node))
+    }
+
+    pub(crate) fn holds(&self) -> Vec<HoldReason> {
+        self.runner.node().read(|state| {
+            let controls = state.get().views().controls;
+            controls.get().holds().map(|hold| hold.key.reason()).collect()
+        })
+    }
+
+    /// The committed state as the bytes of its snapshot.
+    pub(crate) fn document(&self) -> Vec<u8> {
+        let node = self.runner.node();
+        let mut data = node.empty_data();
+        let snapshot = node.snapshot(STREAM, MANIFEST, &mut data).unwrap();
+        let mut bytes = vec![0; limits().snapshot_bytes()];
+        let len = Codec::new(limits())
+            .encode_snapshot(&snapshot, &mut bytes)
+            .unwrap();
+        bytes.truncate(len);
+        bytes
+    }
+}
+
+pub(crate) fn commands(outputs: &[OutputData<CommandData>]) -> usize {
+    outputs
+        .iter()
+        .filter(|output| matches!(output, OutputData::Command(_)))
+        .count()
+}
+
+pub(crate) fn filled(order: &str, execution: &str, at: i64) -> Input {
+    filled_of("ACME", order, execution, at)
+}
+
+pub(crate) fn filled_of(name: &str, order: &str, execution: &str, at: i64) -> Input {
+    Input::Venue(VenueFact::Execution(Execution {
+        scope: account(),
+        instrument: instrument(name),
+        client_order_id: ClientOrderId::new(order).unwrap(),
+        side: OrderSide::Buy,
+        fill: Fill {
+            execution_id: ExecutionId::new(execution).unwrap(),
+            quantity: Quantity::from_decimal(Decimal::ONE).unwrap(),
+            price: Price::from_decimal(Decimal::from(10)).unwrap(),
+            executed_at: ms(at),
+        },
+        currency: usd(),
+    }))
+}
+
+impl Process {
+    pub(crate) fn dispatch(&mut self) -> Dispatched {
+        run(self.runner.dispatch()).unwrap()
+    }
+
+    pub(crate) fn sent(&mut self) -> usize {
+        self.runner.release_mut().port_mut().sent.len()
+    }
+
+    pub(crate) fn status(&self, id: &str) -> Option<Status> {
+        let id = ClientOrderId::new(id).unwrap();
+        self.runner.node().read(|state| {
+            let execution = state.get().views().execution;
+            execution.get().order(&id).map(|tracked| tracked.order().status())
+        })
+    }
+
+    pub(crate) fn place_send(&self, id: &str) -> Option<SendState> {
+        let id = ClientOrderId::new(id).unwrap();
+        self.runner.node().read(|state| {
+            let execution = state.get().views().execution;
+            execution
+                .get()
+                .order(&id)
+                .and_then(|tracked| tracked.place())
+                .map(|place| place.send)
+        })
+    }
+
+    /// Reconcile both accounts, with `working` as the first one's open order, and release the
+    /// start-up hold.
+    pub(crate) fn release_startup(&mut self, working: Option<&str>) {
+        let at = self.clock.0.get() + 10;
+        let venue = ids::VenueId::new("V1").unwrap();
+        let session = VenueFact::SessionStatus {
+            venue,
+            connected: true,
+        };
+        self.step(at, Input::Venue(session));
+        self.quote(at, "10");
+        let open = working.map(|id| ReconciliationRow::Order {
+            client_order_id: ClientOrderId::new(id).unwrap(),
+            venue_order_id: ids::VenueOrderId::new("venue-1").unwrap(),
+            quantity: Quantity::from_decimal(Decimal::ONE).unwrap(),
+            filled: Size::ZERO,
+            phase: CONTINUOUS,
+        });
+        self.report_with(account(), "report-3", at + 1, open);
+        let other = orders::Scope::new("V1", "A2").unwrap();
+        self.report_with(other, "report-4", at + 2, None);
+        let release = OperatorCommand::ReleaseHold {
+            source: Engine::Kernel,
+            scope: Scope::Node,
+            reason: Reason::Startup,
+        };
+        self.step(at + 3, Self::operator(release, "release-2"));
+    }
+
+    pub(crate) fn reservations(&self) -> usize {
+        self.runner
+            .node()
+            .read(|state| state.get().views().risk.get().reservations().len())
+    }
+}
