@@ -266,6 +266,7 @@ mod tests {
     #[test]
     fn the_execution_engine_reads_every_behaviour_table_as_written() {
         use super::{BehaviourSetting, DuplicateSendSetting};
+        use crate::{ListedVenue, check_declared_behaviour};
 
         for duplicate_send in [DuplicateSendSetting::Idempotent, DuplicateSendSetting::Refused] {
             for absence_is_final in [false, true] {
@@ -273,15 +274,29 @@ mod tests {
                     duplicate_send,
                     absence_is_final,
                 };
-                let table = serde_json::to_value(written).unwrap();
-                let read: execution_engine::BehaviourSetting = serde_json::from_value(table.clone()).unwrap();
-                let guarantees = execution_engine::VenueGuarantees::from(read);
-                assert_eq!(guarantees.absence_is_final, absence_is_final, "{table}");
-                assert_eq!(
-                    guarantees.idempotent_resend,
-                    duplicate_send == DuplicateSendSetting::Idempotent,
-                    "{table}"
-                );
+                let full = serde_json::to_value(written).unwrap();
+                let mut tables = vec![full.clone()];
+                // A manifest may leave out what is false.
+                if !absence_is_final {
+                    let mut short = full;
+                    short.as_object_mut().unwrap().remove("absence_is_final").unwrap();
+                    tables.push(short);
+                }
+                for table in tables {
+                    let entry = serde_json::json!({"venue": "V1", "behaviour": table});
+                    let engine: execution_engine::VenueSettings =
+                        serde_json::from_value(entry.clone()).unwrap();
+                    let guarantees = execution_engine::VenueGuarantees::from(engine.behaviour);
+                    assert_eq!(guarantees.absence_is_final, absence_is_final, "{entry}");
+                    assert_eq!(
+                        guarantees.idempotent_resend,
+                        duplicate_send == DuplicateSendSetting::Idempotent,
+                        "{entry}"
+                    );
+                    // The start-up check reads the same entry as the same declaration.
+                    let listed: ListedVenue = serde_json::from_value(entry).unwrap();
+                    assert_eq!(check_declared_behaviour("V1", written, &[listed]), Ok(()));
+                }
             }
         }
     }

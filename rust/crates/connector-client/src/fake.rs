@@ -37,9 +37,21 @@ pub enum Script {
     Raw { status: u16, body: String },
 }
 
+/// What [`FakeConnector::broker`] was given.
+type Decide = dyn FnMut(&CommandRequest) -> Option<Script> + Send;
+
+struct Broker(Box<Decide>);
+
+impl std::fmt::Debug for Broker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Broker")
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     script: VecDeque<Script>,
+    broker: Option<Broker>,
     /// Every command id seen, with its body and answer.
     recorded: HashMap<CommandId, (CommandRequest, Result<(), CommandError>)>,
     /// The accepted commands, each once, in the order they came.
@@ -95,6 +107,13 @@ impl FakeConnector {
         self.shared.state.lock().await.script.push_back(script);
     }
 
+    /// Puts a broker behind the connector: it says what happens to a write that no [`Script`]
+    /// is queued for, and `None` accepts it. A command id the connector has recorded does not
+    /// reach it again.
+    pub async fn broker(&self, broker: impl FnMut(&CommandRequest) -> Option<Script> + Send + 'static) {
+        self.shared.state.lock().await.broker = Some(Broker(Box::new(broker)));
+    }
+
     pub async fn accepted(&self) -> Vec<CommandRequest> {
         self.shared.state.lock().await.accepted.clone()
     }
@@ -109,6 +128,13 @@ impl FakeConnector {
     /// not filter by `since`.
     pub async fn execution(&self, execution: Execution) {
         self.shared.state.lock().await.executions.push(execution);
+    }
+
+    /// Replaces every held order and execution.
+    pub async fn replace_book(&self, orders: Vec<Order>, executions: Vec<Execution>) {
+        let mut state = self.shared.state.lock().await;
+        state.orders = orders;
+        state.executions = executions;
     }
 
     /// Queues what happens to a coming read of the execution interface; each entry is used
@@ -275,7 +301,13 @@ async fn write(shared: &Shared, command: CommandRequest) -> Reply {
     let command_id = *command.command_id();
     let mut state = shared.state.lock().await;
     state.writes = state.writes.saturating_add(1);
-    let script = state.script.pop_front();
+    let mut script = state.script.pop_front();
+    if script.is_none()
+        && !state.recorded.contains_key(&command_id)
+        && let Some(Broker(broker)) = &mut state.broker
+    {
+        script = broker(&command);
+    }
     if let Some(Script::Raw { status, body }) = script {
         return reply(status, body);
     }

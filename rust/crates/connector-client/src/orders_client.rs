@@ -106,7 +106,7 @@ impl OrdersClient {
     }
 
     /// The body of [`OrdersPort::send`].
-    fn start(&mut self, record: RecordSeq, command: &Command) {
+    pub(crate) fn start(&mut self, record: RecordSeq, command: &Command) {
         if let Some(waker) = self.waker.take() {
             waker.wake();
         }

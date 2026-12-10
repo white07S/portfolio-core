@@ -65,6 +65,22 @@ node as an input.
   `query_timeout` bounds all of it. A question that fails gives no answer, only a fault: keep
   your own time limit.
 
+## One venue, one declaration
+
+A manifest declares the venue's behaviour twice: `orders_client.behaviour`, which this crate's
+query client follows, and `execution.venues[].behaviour`, which alone decides whether the
+execution engine finds a command safe to send again. Call `check_declared_behaviour` at start-up,
+once for each connector client, before the node runs:
+
+```rust,ignore
+// The manifest's `execution.venues`, read as `ListedVenue`.
+connector_client::check_declared_behaviour("V1", orders_client.behaviour, &venues)?;
+```
+
+It refuses a manifest in which `execution.venues` does not list the venue whose orders go to
+the connector (`NotListed`), or lists it with another behaviour (`Differs`). The venue is your
+argument, as the client takes each place's venue from its command.
+
 ## Bars
 
 `DataClient::start` takes the `data_client` settings, the preloaded instrument revisions, the
@@ -144,8 +160,15 @@ it cannot ask the broker.
 
 With the `test-support` feature, `fake::FakeConnector` is a connector on a loopback port that
 keeps commands in memory and can be told to refuse, stay silent, hang up or answer anything.
+A `broker` closure can decide the same for each new command.
 Its execution interface answers from the orders and executions it is given.
 `fake::FakeDataConnector` does the same for the data interface.
+
+The [`venue-contract`](../venue-contract/README.md) suite runs against `OrdersClient` and
+`QueryClient` in this crate's tests, with the fake connector in front of the simulated venue.
+One recovery check is skipped, `unknown_cancel_is_answered`: the execution interface looks up
+orders and does not say what became of a modify or cancel command, so the node learns that only
+from the facts the connector publishes, or from a report.
 
 Settings are in the root README's configuration reference (`orders_client.*`,
 `data_client.*`, `session.*`). The crate is an

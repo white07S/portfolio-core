@@ -45,6 +45,7 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 connector-client = { path = ".", features = ["test-support"] }
 execution-engine = { path = "../execution-engine" }
 schemars = "1"
+sim-venue = { path = "../sim-venue" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "time", "io-util", "sync"] }
 
