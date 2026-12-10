@@ -6,6 +6,7 @@ equal to the types it reads. The options of `<name>-engine`, `<name>-file`, `<na
 sections, and its options are listed under those names.
 An example cell holds a string as it is and any other value as JSON. An object or array may say
 "see below" instead; the section's JSON blocks must then satisfy a schema.
+Every option needs a description in its schema, at the key or at the definition the key refers to.
 """
 
 import json
@@ -61,7 +62,11 @@ def options(schema, prefix, root=None):
             default = json.dumps(declared["default"])
         else:
             default = "none"
-        found[path] = (type_name(value), default, value | {"$defs": root.get("$defs", {})})
+        described = value | {"$defs": root.get("$defs", {})}
+        # What is written at the key says more than what is written at the shared definition.
+        if declared.get("description", "").strip():
+            described["description"] = declared["description"]
+        found[path] = (type_name(value), default, described)
         if value.get("type") == "object":
             found |= options(value, path, root)
         elif value.get("type") == "array":
@@ -147,6 +152,9 @@ def differences(readme, schemas):
         value = json.loads(block)
         if not any(Draft202012Validator(schema).is_valid(value) for schema in schemas.values()):
             problems.append(f"JSON block {number}: does not satisfy any schema")
+    problems += [f"{option}: no description in the schema"
+                 for option, (_, _, schema) in expected.items()
+                 if not schema.get("description", "").strip()]
     problems += [f"{option}: missing from the README" for option in sorted(set(expected) - listed)]
     return problems
 

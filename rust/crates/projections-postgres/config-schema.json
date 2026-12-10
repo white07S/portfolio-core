@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "audit": {
-      "description": "The audit log, which [`AuditProjector`] writes.",
+      "description": "The audit log.",
       "$ref": "#/$defs/AuditSettings",
       "default": {
         "enabled": false,

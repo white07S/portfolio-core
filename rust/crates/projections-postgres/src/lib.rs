@@ -75,7 +75,7 @@ pub struct Settings {
     /// Bounds every statement, in milliseconds. At least one, because PostgreSQL reads zero as no
     /// bound; `open` refuses more than `i32::MAX`, the most PostgreSQL accepts.
     pub statement_timeout_ms: NonZeroU32,
-    /// The audit log, which [`AuditProjector`] writes.
+    /// The audit log.
     #[serde(default)]
     pub audit: AuditSettings,
 }

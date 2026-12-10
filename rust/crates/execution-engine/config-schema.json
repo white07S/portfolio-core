@@ -5,6 +5,7 @@
   "type": "object",
   "properties": {
     "capacity": {
+      "description": "The limits reserved at startup.",
       "$ref": "#/$defs/CapacitySettings"
     },
     "closed_order_retention": {
@@ -28,6 +29,7 @@
       "type": "string"
     },
     "ledger": {
+      "description": "The memory of applied executions, so that one is not applied twice.",
       "$ref": "#/$defs/LedgerSettings"
     },
     "venues": {

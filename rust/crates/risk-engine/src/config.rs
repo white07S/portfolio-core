@@ -75,6 +75,7 @@ impl Config {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Limits checked at startup.
     pub capacity: CapacitySettings,
     /// The version recorded in every proof, so a decision names the rules it was made under.
     pub policy_version: u32,
@@ -98,7 +99,9 @@ pub enum InvalidPolicy {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CurrencyAmount {
+    /// Currency code.
     pub currency: String,
+    /// Decimal places the currency settles in.
     pub scale: u32,
     /// A decimal number as text, zero or above.
     pub amount: String,
@@ -132,9 +135,13 @@ pub enum PositionRuleSetting {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PeriodSettings {
-    /// Nanoseconds.
+    /// Nanoseconds of the rolling window; positive, and kept by a usage window of the same scope.
     pub window: u64,
+    /// The most quantity admitted per instrument in the window, this order included, as decimal
+    /// text.
     pub quantity: String,
+    /// The most absolute order value admitted per currency in the window; a currency not listed
+    /// allows none.
     pub notional: Vec<CurrencyAmount>,
 }
 
@@ -142,8 +149,9 @@ pub struct PeriodSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RateSettings {
-    /// Nanoseconds.
+    /// Nanoseconds of the rolling window; positive, and kept by a usage window of the same scope.
     pub window: u64,
+    /// The most admissions in the window, this one included.
     pub max: u32,
 }
 
@@ -151,7 +159,11 @@ pub struct RateSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExposureSettings {
+    /// The largest absolute endpoint of an instrument's possible position, from positions and
+    /// reservations, as decimal text.
     pub quantity: String,
+    /// The gross value cap per currency over positions and reservations; a currency not listed
+    /// allows none.
     pub notional: Vec<CurrencyAmount>,
 }
 
@@ -160,22 +172,43 @@ pub struct ExposureSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PolicySettings {
+    /// The rule number, unique; named in every refusal it causes.
     pub rule: u32,
+    /// What the rule covers; it needs the fields named for it, and no others.
     pub scope: ScopeKind,
+    /// Venue id; for `account`.
     pub venue: Option<String>,
+    /// Account id; for `account`.
     pub account: Option<String>,
+    /// Strategy registration number; for `strategy`.
     pub strategy: Option<u16>,
+    /// Instrument id; for `instrument`.
     pub instrument: Option<String>,
+    /// The instruments the rule covers; an order for an instrument no rule covers is refused. Not
+    /// empty.
     pub instruments: Vec<String>,
+    /// The order kinds allowed; empty denies every order.
     pub allowed_order_types: Vec<OrderKindSetting>,
+    /// The execution phases allowed; empty denies every order.
     pub allowed_phases: Vec<PhaseKind>,
+    /// `long_only` keeps the position at or above zero even if every open sell fills; `long_short`
+    /// allows a short one.
     pub position_rule: PositionRuleSetting,
+    /// The largest absolute position per instrument, zero or above, as decimal text.
     pub max_position: String,
+    /// The largest quantity of one order, zero or above, as decimal text.
     pub max_order_quantity: String,
+    /// The largest absolute price times quantity of one order, per currency; a currency not listed
+    /// allows none.
     pub max_order_notional: Vec<CurrencyAmount>,
+    /// Caps on the quantity and value admitted in a rolling window, this order included.
     pub period: PeriodSettings,
+    /// The largest absolute distance of a limit price from the reference price, zero or above, as
+    /// decimal text.
     pub collar_distance: String,
+    /// The most admissions in a rolling window, this one included.
     pub rate: RateSettings,
+    /// Caps on the worst case of positions and reservations.
     pub max_exposure: ExposureSettings,
 }
 
@@ -184,12 +217,16 @@ pub struct PolicySettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CapacitySettings {
+    /// The most working-order reservations held at once; a full table refuses a new order.
+    /// Positive.
     pub reservations: usize,
+    /// The most strategy and instrument pairs with booked totals; positive.
     pub positions: usize,
+    /// The usage windows, at most one per scope; may be empty.
     pub windows: Vec<WindowSettings>,
 }
 
-/// Which scope a window covers; the fields it needs are named in [`WindowSettings`].
+/// How wide a rule or a window is.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -206,13 +243,19 @@ pub enum ScopeKind {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WindowSettings {
+    /// What the window covers; it needs the fields named for it, and no others.
     pub scope: ScopeKind,
+    /// Venue id; for `account`.
     pub venue: Option<String>,
+    /// Account id; for `account`.
     pub account: Option<String>,
+    /// Strategy registration number; for `strategy`.
     pub strategy: Option<u16>,
+    /// Instrument id; for `instrument`.
     pub instrument: Option<String>,
-    /// Nanoseconds.
+    /// Nanoseconds an admission stays; the longest window that can be asked about. Positive.
     pub retention: u64,
+    /// The most unexpired admissions; a full window refuses, nothing is evicted. Positive.
     pub entries: usize,
 }
 

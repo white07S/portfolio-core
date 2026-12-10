@@ -29,9 +29,9 @@ pub struct ConnectorClientSettings {
 pub struct SessionSettings {
     /// The Unix socket the connector accepts the session on.
     pub endpoint: String,
-    /// The heartbeat interval: whole seconds.
+    /// Milliseconds between heartbeats, in whole seconds from 1000 to 3600000.
     pub heartbeat: u64,
-    /// Bounds the logon of each connection.
+    /// Milliseconds bounding the logon of each connection, from 1000 to 300000.
     pub timeout: u64,
     /// The venue whose status the facts report.
     pub venue: String,
@@ -123,14 +123,15 @@ pub struct DataClientSettings {
     pub endpoint: String,
     /// How the client authenticates.
     pub auth: Auth,
-    /// Bounds one call.
+    /// Milliseconds bounding one call; above zero.
     pub request_timeout: u64,
-    /// Bounds everything done for one bar of one stream: calls, backoff and busy waits.
+    /// Milliseconds bounding everything done for one bar of one stream: calls, backoff and busy
+    /// waits. Above zero.
     pub deadline: u64,
     /// How a failed read is tried again.
     #[serde(default)]
     pub retry: RetrySettings,
-    /// The bar streams to ask for.
+    /// The bar streams to ask for; at least one.
     pub streams: Vec<DataStreamSettings>,
 }
 
@@ -139,11 +140,12 @@ pub struct DataClientSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct RetrySettings {
-    /// Calls of one read, the first included.
+    /// Calls of one read, the first included; `busy` answers are not counted. Above zero.
     pub max_attempts: u32,
-    /// No backoff is shorter than this; the backoff doubles from it, with jitter.
+    /// Milliseconds no backoff or `busy` wait is shorter than; the backoff doubles from it, with
+    /// jitter. Above zero.
     pub min_backoff: u64,
-    /// No backoff is longer than this.
+    /// Milliseconds no backoff exceeds; at least `min_backoff`.
     pub max_backoff: u64,
 }
 
@@ -181,7 +183,7 @@ pub struct DataStreamSettings {
     pub bar_interval: u16,
     /// The calendar's expected-bar schedule: when to ask.
     pub bar_schedule: u64,
-    /// How long after a bar's close it is asked for.
+    /// Milliseconds after a bar's close before it is asked for.
     #[serde(default)]
     pub delay: u64,
     /// The connector's contract id.
