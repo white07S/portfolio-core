@@ -317,8 +317,8 @@ pub(crate) fn node(positions: usize, outputs: usize) -> Node<Test> {
             "limits": {"positions": positions, "lots_per_position": 4, "currencies": 1},
             "accounting_sources": [{
                 "source": 1,
-                "kinds": ["fee", "deposit", "withdrawal", "interest", "dividend", "charge", "confirmation"]
-            }]
+                "kinds": ["fee", "deposit", "withdrawal", "interest", "dividend", "charge"]
+            }, {"source": 2, "kinds": ["confirmation"]}]
         }, {
             "venue": "XNAS", "account": "ACC-0002",
             "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],

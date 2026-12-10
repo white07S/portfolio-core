@@ -289,6 +289,16 @@ fn settings_are_checked_at_startup() {
             SettingsError::Sources { book: 1 }
         );
     }
+    // A source that confirms executions reports nothing else for that book.
+    let mixed = refused(&|v| {
+        v["books"][1]["accounting_sources"] = json!([{"source": 7, "kinds": ["fee", "confirmation"]}]);
+    });
+    assert_eq!(mixed, SettingsError::ConfirmationNotAlone { book: 1, tag: 7 });
+    assert!(mixed.to_string().contains("books[1]") && mixed.to_string().contains("source 7"));
+    let mut separate = settings();
+    separate["books"][1]["accounting_sources"] =
+        json!([{"source": 7, "kinds": ["fee"]}, {"source": 8, "kinds": ["confirmation"]}]);
+    assert!(PortfolioState::try_new(&parse(separate)).is_ok());
     // Opening cash is explicit, and unknown keys are refused.
     let mut missing = settings();
     missing["books"][0]

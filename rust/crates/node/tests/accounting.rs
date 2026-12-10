@@ -80,7 +80,11 @@ fn arrived(input: AccountingInput, now: i64) -> ReceivedInput {
     ReceivedInput {
         turn: TurnId::new(RecordSeq::FIRST).unwrap(),
         now: at(now),
-        source: SourceTag::new(1),
+        // The test books take confirmations from their own source.
+        source: SourceTag::new(match input {
+            AccountingInput::Confirmation(_) => 2,
+            AccountingInput::Fee(_) | AccountingInput::Movement(_) => 1,
+        }),
         source_key: None,
         input: Input::Accounting(input),
     }
@@ -519,11 +523,16 @@ fn a_confirmation_cancels_the_grace_timer_and_needs_a_bound_source() {
     let mut node = node(1, 16);
     run(&mut node, &arrived(fee("fee-1", 3), 2));
     let unbound = ReceivedInput {
-        source: SourceTag::new(2),
+        source: SourceTag::new(3),
+        ..arrived(confirmation(account(), "exec-1"), 3)
+    };
+    // The source of the fees may not confirm them.
+    let fee_source = ReceivedInput {
+        source: SourceTag::new(1),
         ..arrived(confirmation(account(), "exec-1"), 3)
     };
     // ACC-0002 takes fees only.
-    for input in [unbound, arrived(confirmation(other(), "exec-1"), 3)] {
+    for input in [unbound, fee_source, arrived(confirmation(other(), "exec-1"), 3)] {
         let (_, seen) = run(&mut node, &input);
         assert_eq!(seen.refused[0].reason, AccountingRefusal::EvidenceMissing);
         assert!(seen.fees.is_empty());

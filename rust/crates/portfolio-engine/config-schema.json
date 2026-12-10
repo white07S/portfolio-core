@@ -58,7 +58,7 @@
           "type": "string"
         },
         "accounting_sources": {
-          "description": "Which sources may report which fees and movements of this book. An empty list accepts\nnone.",
+          "description": "Which sources may report which fees and movements of this book, and confirm its\nexecutions. An empty list accepts none. A source bound for `confirmation` is bound for no\nother kind of this book.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/SourceSettings"
