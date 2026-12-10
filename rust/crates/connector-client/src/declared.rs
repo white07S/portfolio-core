@@ -26,10 +26,8 @@ pub enum BehaviourMismatch {
 
 /// Refuses a manifest whose `execution.venues` does not declare for `venue`, the venue whose
 /// orders go to the connector, what `orders_client.behaviour` (`client`) declares.
-///
-/// The execution engine decides a resend from `execution.venues` alone, so call this at start-up,
-/// before the node runs, once for each connector client.
-pub fn check_declared_behaviour(
+/// [`crate::OrdersClient::connect`] runs it.
+pub(crate) fn check_declared_behaviour(
     venue: &str,
     client: BehaviourSetting,
     execution_venues: &[ListedVenue],

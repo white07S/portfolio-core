@@ -266,7 +266,8 @@ mod tests {
     #[test]
     fn the_execution_engine_reads_every_behaviour_table_as_written() {
         use super::{BehaviourSetting, DuplicateSendSetting};
-        use crate::{ListedVenue, check_declared_behaviour};
+        use crate::ListedVenue;
+        use crate::declared::check_declared_behaviour;
 
         for duplicate_send in [DuplicateSendSetting::Idempotent, DuplicateSendSetting::Refused] {
             for absence_is_final in [false, true] {

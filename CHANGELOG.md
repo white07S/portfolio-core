@@ -6,12 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- `connector-client`: `check_declared_behaviour`, a start-up check that refuses a manifest in
-  which `orders_client.behaviour` and `execution.venues[].behaviour` of the connector's venue
-  differ, or the venue is not listed; `ListedVenue` and `BehaviourMismatch` with it. **Migration:**
-  call it where you compose a node that uses the orders client.
-- `connector-client`: `fake::FakeConnector::broker` and `replace_book` (`test-support`). The
-  venue contract suite now runs against the orders and query clients.
+- `connector-client`: `OrdersClient::connect` refuses a manifest in which
+  `orders_client.behaviour` and `execution.venues[].behaviour` of the connector's venue differ,
+  or the venue is not listed (`ConnectError::Behaviour`, `ListedVenue`, `BehaviourMismatch`).
+  **Migration:** pass `connect` the venue and the manifest's `execution.venues`.
+- `connector-client`: the `contract` module (`test-support`), with which a connector's author
+  runs the write checks and the venue contract suite against their connector;
+  `fake::FakeConnector::broker`, `replace_book` and `restart`.
 - `execution-engine`: the setting `execution.venues`, the declared behaviour of each venue, which
   the retry decision now reads instead of an argument. **Migration:** `not_found` no longer takes
   `VenueGuarantees`; list the venues in the manifest, or every unknown command stays unknown.

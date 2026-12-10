@@ -78,7 +78,7 @@ struct Shared {
 pub struct FakeConnector {
     endpoint: String,
     shared: Arc<Shared>,
-    _server: JoinSet<()>,
+    server: JoinSet<()>,
 }
 
 impl FakeConnector {
@@ -93,8 +93,18 @@ impl FakeConnector {
         Ok(Self {
             endpoint,
             shared,
-            _server: server,
+            server,
         })
+    }
+
+    /// Stops listening, drops every connection and listens again on another port, keeping what
+    /// it holds as its durable record. On an error the old listener is kept.
+    pub async fn restart(&mut self) -> std::io::Result<()> {
+        let (endpoint, server) = listen(Arc::clone(&self.shared), answer).await?;
+        let mut old = std::mem::replace(&mut self.server, server);
+        old.shutdown().await;
+        self.endpoint = endpoint;
+        Ok(())
     }
 
     #[must_use]

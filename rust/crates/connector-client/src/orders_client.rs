@@ -16,6 +16,7 @@ use tokio::runtime::Handle;
 use tokio::task::{Id, JoinSet};
 use venue_access::{Access, AccessMismatch};
 
+use crate::declared::{BehaviourMismatch, ListedVenue, check_declared_behaviour};
 use crate::http::{LinkError, bounded_body, checked_endpoint, client, read_token, route};
 use crate::result::{Seen, transport};
 use crate::settings::OrdersClientSettings;
@@ -44,6 +45,8 @@ pub enum ConnectError {
     BadAnswer,
     #[error(transparent)]
     Access(#[from] AccessMismatch),
+    #[error(transparent)]
+    Behaviour(#[from] BehaviourMismatch),
 }
 
 impl From<LinkError> for ConnectError {
@@ -83,7 +86,16 @@ pub struct OrdersClient {
 impl OrdersClient {
     /// Checks the settings, reads the token and asks the connector which access it runs with,
     /// which must be the configured one.
-    pub async fn connect(settings: &OrdersClientSettings) -> Result<Self, ConnectError> {
+    ///
+    /// `venue` is the venue whose orders go to this connector and `execution_venues` the
+    /// manifest's `execution.venues`, which alone decides a resend: it must list `venue` with
+    /// the behaviour of `settings`.
+    pub async fn connect(
+        settings: &OrdersClientSettings,
+        venue: &str,
+        execution_venues: &[ListedVenue],
+    ) -> Result<Self, ConnectError> {
+        check_declared_behaviour(venue, settings.behaviour, execution_venues)?;
         let endpoint = checked_endpoint(&settings.endpoint)?;
         if settings.send_timeout == 0 {
             return Err(ConnectError::ZeroTimeout);
@@ -179,7 +191,7 @@ impl<C: Clone + Into<Command>> OrdersPort<C> for OrdersClient {
 }
 
 /// The wire form of a command.
-fn request(command: &Command) -> CommandRequest {
+pub(crate) fn request(command: &Command) -> CommandRequest {
     match command {
         Command::Place(c) => CommandRequest::Place {
             command_id: c.command_id,

@@ -70,9 +70,10 @@ println!("skipped: {:?}", recovery.skipped);
 ## Declaring it to a node
 
 A node's manifest declares a connected venue's behaviour twice, for the
-[`connector-client`](../connector-client/README.md) and for the execution engine. The client's
-`check_declared_behaviour` refuses at start-up a manifest in which the two differ, or which does
-not list the venue for the engine.
+[`connector-client`](../connector-client/README.md) and for the execution engine. The orders
+client does not start with a manifest in which the two differ, or which does not list the venue
+for the engine. A connector's author runs this suite through the same crate
+([checking a connector](../connector-client/README.md#checking-a-connector)).
 
 ## Checks
 
