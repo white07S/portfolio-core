@@ -39,17 +39,18 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{ClearedOrder, ControlsState as Clearing, Market};
 use data_engine::DataState;
 use engines::Counter;
-use execution_engine::{Command, ExecutionState, Query, ReportEnd, SendState, Settings, VenueGuarantees};
-use journal::{Codec, Disposition, Limits, ManifestId, RecordSeq, StreamId, TurnId};
+use execution_engine::{Command, ExecutionState, Query, ReportEnd, SendState, Settings};
+use journal::{Codec, Disposition, Limits, ManifestId, Record, RecordSeq, StreamId, TurnId};
 use market::{CONTINUOUS, listed, milliseconds, ns, quoted};
 use market_data::SourceTag;
 use money::{Currency, Price, Quantity};
 use node::{
-    Books, Chain, Code, CommandData, CommandResult, ControlsEmitter, ControlsViews, Durable, Engine, Engines,
-    Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, LifecycleInput, Node,
-    NodeConfig, NodeData, OperatorCommand, OperatorInput, OutputData, Partitions, Persist, PrincipalTag,
-    ReceivedInput, ReconciliationResult, ReconciliationRow, RiskEmitter, RiskViews, StateConfig,
-    StateRefused, Subscriptions, Tag, TurnError, VenueFact, Verdict, execution_code, fill_code, report_row,
+    Books, Chain, Code, CommandData, CommandResult, ControlsEmitter, ControlsViews, Durable, DurableTurn,
+    Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input,
+    LifecycleInput, Node, NodeConfig, NodeData, OperatorCommand, OperatorInput, OutputData, Partitions,
+    Persist, PrincipalTag, ReceivedInput, ReconciliationResult, ReconciliationRow, Recorder, RiskEmitter,
+    RiskViews, StateConfig, StateRefused, Subscriptions, Tag, TurnError, VenueFact, Verdict, execution_code,
+    fill_code, report_row,
 };
 use orders::{CommandOutcome, Execution, Fill, Status};
 use portfolio_engine::PortfolioState;
@@ -227,7 +228,6 @@ impl Engines<Test> for Wired {
                     *client_order_id,
                     *observed_at,
                     received.now,
-                    VenueGuarantees::default(),
                     &mut out,
                 )
                 .map(drop),
@@ -325,7 +325,13 @@ impl Engines<Test> for Wired {
 }
 
 fn node() -> Node<Test> {
+    declaring(serde_json::json!([]))
+}
+
+/// A node whose `execution.venues` is `venues`.
+fn declaring(venues: serde_json::Value) -> Node<Test> {
     let execution: Settings = serde_json::from_value(serde_json::json!({
+        "venues": venues,
         "id_namespace": "node-a",
         "command_ttl": 5_000_000,
         "capacity": {"orders": 4, "report_rows": 4, "report_step": 1, "sweep_step": 1},
@@ -722,4 +728,94 @@ fn reopened(source: &mut Node<Test>) -> Node<Test> {
     let mut restored = node();
     restored.restore(stream, manifest, &snapshot).unwrap();
     restored
+}
+
+/// Steps `node`, keeps what the journal would store of the turn and commits it.
+fn journalled(node: &mut Node<Test>, input: &ReceivedInput, wired: &mut Wired) -> DurableTurn<CommandData> {
+    let (stream, manifest) = (StreamId::new([1; 16]), ManifestId::new([2; 16]));
+    let mut recorder = Recorder::try_new(node, stream, manifest, SourceTag::new(2)).unwrap();
+    let candidate = node.step(input, wired);
+    assert_eq!(
+        candidate.disposition(),
+        Disposition::Applied,
+        "{:?}",
+        candidate.fault()
+    );
+    let turn = recorder.record(&candidate).unwrap();
+    candidate.commit();
+    turn
+}
+
+/// The turns of a place whose reply is lost and whose command the venue then says it has not
+/// seen, on a node declaring `venues`.
+fn lost_and_not_found(venues: serde_json::Value) -> Vec<DurableTurn<CommandData>> {
+    let (mut source, mut risk) = (declaring(venues), risk());
+    let mut wired = wired(&mut risk, NOW, milliseconds());
+    let placed = journalled(&mut source, &go(NOW), &mut wired);
+    let Some(OutputData::Command(CommandData::Place {
+        command_id,
+        client_order_id,
+        ..
+    })) = placed.outputs().last().map(Record::payload)
+    else {
+        panic!("{placed:?}")
+    };
+    let (command_id, client_order_id) = (*command_id, *client_order_id);
+    let facts = [
+        VenueFact::CommandDelivery {
+            command_id,
+            client_order_id,
+            outcome: CommandOutcome::Unknown,
+        },
+        VenueFact::CommandNotFound {
+            scope: account(),
+            command_id,
+            client_order_id,
+            observed_at: NOW,
+        },
+    ];
+    let mut turns = vec![placed];
+    for fact in facts {
+        let input = received(NOW, Input::Venue(fact));
+        turns.push(journalled(&mut source, &input, &mut wired));
+    }
+    turns
+}
+
+/// The turns a node declaring `venues` makes of the inputs `recorded` holds, and no venue.
+fn replayed(
+    recorded: &[DurableTurn<CommandData>],
+    venues: serde_json::Value,
+) -> Vec<DurableTurn<CommandData>> {
+    let (mut node, mut risk) = (declaring(venues), risk());
+    let mut wired = wired(&mut risk, NOW, milliseconds());
+    recorded
+        .iter()
+        .map(|turn| {
+            journalled(
+                &mut node,
+                &node::received_input(turn.input()).unwrap(),
+                &mut wired,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_replayed_retry_decision_reads_only_the_declared_behaviour() {
+    let nothing = serde_json::json!([]);
+    let resend = serde_json::json!([{"venue": "V1", "behaviour": {"duplicate_send": "idempotent"}}]);
+    // Only a resend that is not proven safe is refused as a delivery still unknown.
+    let refused = |turns: &[DurableTurn<CommandData>]| {
+        turns.last().unwrap().outputs().iter().any(|record| {
+            matches!(record.payload(), OutputData::Fact(Fact::Rejected(error)) if error.code == Code::DeliveryUnknown)
+        })
+    };
+    for (venues, unproven) in [(&nothing, true), (&resend, false)] {
+        let recorded = lost_and_not_found(venues.clone());
+        assert_eq!(refused(&recorded), unproven, "{recorded:?}");
+        assert_eq!(replayed(&recorded, venues.clone()), recorded);
+    }
+    let recorded = lost_and_not_found(resend);
+    assert_ne!(replayed(&recorded, nothing), recorded);
 }

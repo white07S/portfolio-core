@@ -7,7 +7,7 @@ use orders::{Applied, CommandOutcome, OrderEvent, Scope, Status};
 
 use super::{ExecutionState, Tracked, report, sweep};
 use crate::output::{Error, Output, Reason, Refusal};
-use crate::recovery::{Query, Retry, SendState, VenueGuarantees};
+use crate::recovery::{Query, Retry, SendState};
 
 impl ExecutionState {
     /// Takes what sending a staged command came to, correlated by both ids.
@@ -50,14 +50,11 @@ impl ExecutionState {
     /// Takes the venue's answer that, at `observed_at`, it had not seen a command, and says
     /// whether the command may be sent again. Nothing about the order changes and nothing is
     /// sent: the order stays unknown until an authoritative fact settles it. Every answer but
-    /// [`Retry::Resend`] is also recorded as a refusal.
+    /// [`Retry::Resend`] is also recorded as a refusal. What the venue guarantees is
+    /// [`Self::guarantees`], so a replay under the same settings decides the same.
     ///
     /// # Errors
     /// [`Error`]; discard the turn.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the venue's answer, the time, its guarantees and the output"
-    )]
     pub fn not_found<O: Output>(
         &mut self,
         scope: Scope,
@@ -65,7 +62,6 @@ impl ExecutionState {
         client_order_id: ClientOrderId,
         observed_at: Timestamp,
         now: Timestamp,
-        venue: VenueGuarantees,
         out: &mut O,
     ) -> Result<Retry, Error<O::Error>> {
         let Some(tracked) = self.order(&client_order_id) else {
@@ -78,6 +74,7 @@ impl ExecutionState {
             report(out, refusal).map_err(Error::Output)?;
             return Ok(Retry::NotUnknown);
         };
+        let venue = self.guarantees(scope.venue());
         let retry = Retry::decide(issued.send, issued.deadline_ms, observed_at, now, venue);
         let reason = match retry {
             Retry::Resend | Retry::NotUnknown => None,

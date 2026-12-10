@@ -571,6 +571,11 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `execution.ledger` | object | the memory of applied executions | required | see below |
 | `execution.ledger.capacity` | integer | most executions remembered within the retention (positive) | required | `100000` |
 | `execution.ledger.retention` | integer | nanoseconds from its execution time an execution is remembered; an older one is refused (positive) | required | `86400000000000` |
+| `execution.venues` | array | the declared behaviour of each venue, each once; a venue not listed guarantees nothing, so no command to it is found safe to send again | none | `[{"venue": "V1", "behaviour": {"duplicate_send": "idempotent"}}]` |
+| `execution.venues[].venue` | string | venue id | required | `V1` |
+| `execution.venues[].behaviour` | object | what the venue guarantees; copy the venue's `orders_client.behaviour` | required | `{"duplicate_send": "refused", "absence_is_final": true}` |
+| `execution.venues[].behaviour.duplicate_send` | one of `idempotent`, `refused` | how a repeated command id is answered; only `idempotent` makes a resend safe, since a refusal of a second send would read as a refusal of the command | required | `idempotent` |
+| `execution.venues[].behaviour.absence_is_final` | boolean | a command the venue has not seen can never take effect later, which makes a resend safe | `false` | `true` |
 | `portfolio.books` | array | one book per venue and account; not empty | required | see below |
 | `portfolio.books[].venue` | string | venue id | required | `XNAS` |
 | `portfolio.books[].account` | string | account id | required | `main` |

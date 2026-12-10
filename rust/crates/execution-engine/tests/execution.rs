@@ -147,6 +147,7 @@ fn settings(orders: usize, ledger: usize) -> Settings {
             capacity: ledger,
             retention: 1_000_000_000,
         },
+        venues: Vec::new(),
     }
 }
 

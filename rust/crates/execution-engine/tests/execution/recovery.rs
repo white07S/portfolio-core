@@ -1,6 +1,9 @@
 //! Delivery outcomes, the questions they raise, order reports and the retry decision.
 
-use execution_engine::{ReportEnd, ReportOrder, ReportRow, Retry, SendState, VenueGuarantees};
+use execution_engine::{
+    BehaviourSetting, DuplicateSendSetting, ReportEnd, ReportOrder, ReportRow, Retry, SendState,
+    VenueGuarantees, VenueSettings,
+};
 use orders::CommandOutcome;
 
 use super::*;
@@ -19,6 +22,27 @@ fn rejected() -> CommandOutcome {
     CommandOutcome::Refused {
         code: RejectCode::InsufficientFunds,
     }
+}
+
+/// The settings entry declaring a venue's behaviour.
+fn declared(venue: &str, duplicate_send: DuplicateSendSetting, absence_is_final: bool) -> VenueSettings {
+    VenueSettings {
+        venue: venue.into(),
+        behaviour: BehaviourSetting {
+            duplicate_send,
+            absence_is_final,
+        },
+    }
+}
+
+fn declaring(venues: Vec<VenueSettings>) -> ExecutionState {
+    let mut settings = settings(4, 8);
+    settings.venues = venues;
+    ExecutionState::try_new(&settings).unwrap()
+}
+
+fn idempotent() -> ExecutionState {
+    declaring(vec![declared("V1", DuplicateSendSetting::Idempotent, false)])
 }
 
 /// An order whose place was sent and whose reply was lost.
@@ -199,42 +223,59 @@ fn only_a_venue_guarantee_in_time_permits_the_unchanged_command_again() {
 
 #[test]
 fn not_found_changes_nothing_and_the_command_keeps_its_ids_and_deadline() {
-    let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
+    let (mut state, mut chain, mut out) = (idempotent(), Chain::new(), Seen::default());
     let id = lost(&mut state, &mut chain, "a", &mut out);
     out.reasons();
     let before = SavedOrder::from(state.order(&id).unwrap());
     let command = command_id("node-a-1");
-    let ask = |state: &mut ExecutionState, scope, now, venue, out: &mut Seen| {
-        state
-            .not_found(scope, command, id, ms(-1), now, venue, out)
-            .unwrap()
+    let ask = |state: &mut ExecutionState, scope, now, out: &mut Seen| {
+        state.not_found(scope, command, id, ms(-1), now, out).unwrap()
     };
-    let nothing = VenueGuarantees::default();
-    assert_eq!(
-        ask(&mut state, account(), ms(-1), nothing, &mut out),
-        Retry::Unproven
-    );
-    assert_eq!(out.reasons(), [Reason::DeliveryUnknown]);
-    assert_eq!(
-        ask(&mut state, account(), ms(-1), IDEMPOTENT, &mut out),
-        Retry::Resend
-    );
+    assert_eq!(ask(&mut state, account(), ms(-1), &mut out), Retry::Resend);
     assert_eq!(out.reasons(), []);
-    assert_eq!(
-        ask(&mut state, account(), ms(5), IDEMPOTENT, &mut out),
-        Retry::Expired
-    );
+    assert_eq!(ask(&mut state, account(), ms(5), &mut out), Retry::Expired);
     assert_eq!(out.reasons(), [Reason::CommandExpired]);
     let other = Scope::new("V1", "A2").unwrap();
-    assert_eq!(
-        ask(&mut state, other, ms(-1), IDEMPOTENT, &mut out),
-        Retry::NotUnknown
-    );
+    assert_eq!(ask(&mut state, other, ms(-1), &mut out), Retry::NotUnknown);
     assert_eq!(out.reasons(), [Reason::OrderContradiction]);
     assert_eq!(SavedOrder::from(state.order(&id).unwrap()), before);
     // Nothing was staged for any of it.
     assert_eq!(out.commands.len(), 1);
     assert_eq!(state.issued(), 1);
+}
+
+#[test]
+fn the_retry_decision_follows_what_the_settings_declare_for_the_venue() {
+    use DuplicateSendSetting::{Idempotent, Refused};
+    let cases = [
+        (vec![], Retry::Unproven),
+        (vec![declared("V2", Idempotent, true)], Retry::Unproven),
+        // A refused second send would read as a refusal of the command.
+        (vec![declared("V1", Refused, false)], Retry::Unproven),
+        (vec![declared("V1", Refused, true)], Retry::Resend),
+        (vec![declared("V1", Idempotent, false)], Retry::Resend),
+    ];
+    for (venues, expected) in cases {
+        let (mut state, mut chain, mut out) = (declaring(venues), Chain::new(), Seen::default());
+        let id = lost(&mut state, &mut chain, "a", &mut out);
+        out.reasons();
+        let command = command_id("node-a-1");
+        let retry = state.not_found(account(), command, id, ms(-1), ms(-1), &mut out);
+        assert_eq!(retry.unwrap(), expected);
+    }
+}
+
+#[test]
+fn a_venue_that_is_no_id_or_listed_twice_is_refused() {
+    let refused = |venues| {
+        let mut settings = settings(4, 8);
+        settings.venues = venues;
+        ExecutionState::try_new(&settings).unwrap_err()
+    };
+    let one = declared("V1", DuplicateSendSetting::Refused, false);
+    assert_eq!(refused(vec![one.clone(), one]), SettingsError::DuplicateVenue);
+    let none = declared("", DuplicateSendSetting::Refused, false);
+    assert_eq!(refused(vec![none]), SettingsError::Venue);
 }
 
 fn row(state: &ExecutionState, id: ClientOrderId) -> ReportOrder {
@@ -477,7 +518,7 @@ fn recovery_allocates_nothing() {
             .delivery(place, c, &CommandOutcome::Unknown, ms(-1), &mut out)
             .unwrap();
         state
-            .not_found(account(), place, c, ms(0), ms(0), FINAL_ABSENCE, &mut out)
+            .not_found(account(), place, c, ms(0), ms(0), &mut out)
             .unwrap();
         state.reconcile(request, account(), ms(0), &mut out).unwrap();
         for row in rows {
@@ -529,7 +570,7 @@ fn a_replaced_cancel_still_correlates_and_an_unrelated_one_does_not() {
     state.cancel(a, None, ms(200), &mut out).unwrap();
     assert_eq!(out.commands.len(), 4);
     out.reasons();
-    let retry = state.not_found(account(), old, a, ms(100), ms(200), IDEMPOTENT, &mut out);
+    let retry = state.not_found(account(), old, a, ms(100), ms(200), &mut out);
     assert_eq!(retry.unwrap(), Retry::Expired);
 }
 

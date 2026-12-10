@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `execution-engine`: the setting `execution.venues`, the declared behaviour of each venue, which
+  the retry decision now reads instead of an argument. **Migration:** `not_found` no longer takes
+  `VenueGuarantees`; list the venues in the manifest, or every unknown command stays unknown.
+  Code that builds `Settings` adds `venues`
+  ([details](rust/crates/execution-engine/README.md#retrying)).
 - `strategy-engine`: fee and cash-movement facts, `Event::Fee` and `Event::Movement`, delivered
   only to strategies of the account, an applied fee only to its owner and to none when the owner
   is unknown. **Migration:** exhaustive matches on `Event` need the two arms.

@@ -262,6 +262,30 @@ impl From<AccessSetting> for Access {
 mod tests {
     use super::ConnectorClientSettings;
 
+    // A manifest copies `orders_client.behaviour` into `execution.venues[].behaviour`.
+    #[test]
+    fn the_execution_engine_reads_every_behaviour_table_as_written() {
+        use super::{BehaviourSetting, DuplicateSendSetting};
+
+        for duplicate_send in [DuplicateSendSetting::Idempotent, DuplicateSendSetting::Refused] {
+            for absence_is_final in [false, true] {
+                let written = BehaviourSetting {
+                    duplicate_send,
+                    absence_is_final,
+                };
+                let table = serde_json::to_value(written).unwrap();
+                let read: execution_engine::BehaviourSetting = serde_json::from_value(table.clone()).unwrap();
+                let guarantees = execution_engine::VenueGuarantees::from(read);
+                assert_eq!(guarantees.absence_is_final, absence_is_final, "{table}");
+                assert_eq!(
+                    guarantees.idempotent_resend,
+                    duplicate_send == DuplicateSendSetting::Idempotent,
+                    "{table}"
+                );
+            }
+        }
+    }
+
     // The committed schema is what the README's configuration reference is checked against.
     #[test]
     fn the_committed_schema_is_the_schema_of_the_settings() {

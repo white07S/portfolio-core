@@ -15,6 +15,9 @@ pub use recovery::{
     Comparison, PendingReport, Query, ReportEnd, ReportOrder, ReportResult, ReportRow, Retry, SendState,
     VenueGuarantees,
 };
-pub use settings::{CapacitySettings, LedgerSettings, Settings, SettingsError};
+pub use settings::{
+    BehaviourSetting, CapacitySettings, DuplicateSendSetting, LedgerSettings, Settings, SettingsError,
+    VenueSettings,
+};
 pub use state::{Clearance, ExecutionState, InvalidSaved, Issued, SavedOrder, Tracked};
 pub use sweep::{KillMark, SweepProgress};

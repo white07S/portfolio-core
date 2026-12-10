@@ -86,9 +86,27 @@ it is the composition's; this crate has none.
 `ExecutionState::not_found` takes the venue's answer that it had not seen a command at
 `observed_at`, and `Retry::decide` is the rule: `Resend` only for an unknown command, before its
 original deadline, seen no earlier than the outcome was recorded, and from a venue that
-guarantees (`VenueGuarantees`) that absence is final or that the same command id takes effect at
-most once. By default a venue guarantees nothing. The decision sends nothing: a resend keeps the
-id and payload and needs a new clearance on current state, and staging one is not here yet.
+guarantees that absence is final or that the same command id takes effect at most once
+(`VenueGuarantees`). The decision sends nothing: a resend keeps the id and payload and needs a new
+clearance on current state, and staging one is not here yet.
+
+What a venue guarantees comes from the settings alone, so the manifest records it and a replay
+decides the same without asking an adapter:
+
+```json
+"venues": [{"venue": "V1", "behaviour": {"duplicate_send": "idempotent", "absence_is_final": false}}]
+```
+
+`behaviour` is the table of the connector client's `orders_client.behaviour`. `duplicate_send:
+"idempotent"` and `absence_is_final: true` each make a resend safe. `"refused"` does not: the
+refusal of a second send would be taken as the refusal of the command, whose first send may be
+working. A venue that is not listed guarantees nothing.
+
+**Migration.** `ExecutionState::not_found` no longer takes `VenueGuarantees`. Remove the argument
+and list in `execution.venues` each venue whose guarantees the composition passed; without it
+every unknown command stays unknown. Code that builds `Settings` adds `venues`. Replaying a
+journal under a manifest that does not declare what was passed then can differ from what it
+recorded.
 
 ## Order reports
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 use cache::State;
 use clock::Timestamp;
 use controls_engine::{AwaitingOrder, ClearedOrder};
-use ids::{ClientOrderId, CommandId, StrategyTag};
+use ids::{ClientOrderId, CommandId, StrategyTag, VenueId};
 use orders::{
     Admission, Applied, CancelOrder, Execution, ExecutionLedger, FillRefused, LedgerError, LocalEvent, Order,
     OrderEvent, OrderRecord, Scope, Status,
@@ -15,7 +15,7 @@ use orders::{
 
 use crate::command::{Command, Kind, place, place_of};
 use crate::output::{Book, Error, FillError, Output, Reason, Refusal};
-use crate::recovery::{PendingReport, ReportOrder, SendState};
+use crate::recovery::{PendingReport, ReportOrder, SendState, VenueGuarantees};
 use crate::settings::{NAMESPACE_BYTES, Settings, SettingsError};
 use crate::sweep::KillMark;
 
@@ -244,6 +244,8 @@ pub struct ExecutionState {
     report_rows: usize,
     report_step: usize,
     sweep_step: usize,
+    /// What each listed venue guarantees, from the settings alone.
+    venues: Vec<(VenueId, VenueGuarantees)>,
     /// The orders marked [`KillMark::Due`], so that no turn counts them.
     due: u32,
     /// The last order the sweep looked at, while marked ones are still due after it.
@@ -286,6 +288,17 @@ impl State for ExecutionState {
         if sweep_step == 0 {
             return Err(SettingsError::NoSweepStep);
         }
+        let mut venues: Vec<(VenueId, VenueGuarantees)> = Vec::new();
+        venues
+            .try_reserve_exact(settings.venues.len())
+            .map_err(|_| SettingsError::Memory)?;
+        for entry in &settings.venues {
+            let venue = VenueId::new(&entry.venue).map_err(|_| SettingsError::Venue)?;
+            if venues.iter().any(|(listed, _)| *listed == venue) {
+                return Err(SettingsError::DuplicateVenue);
+            }
+            venues.push((venue, entry.behaviour.into()));
+        }
         let mut orders = Vec::new();
         let mut report_orders = Vec::new();
         let mut report_executions = Vec::new();
@@ -308,6 +321,7 @@ impl State for ExecutionState {
             report_rows,
             report_step,
             sweep_step,
+            venues,
             due: 0,
             sweep_after: None,
             report: None,
@@ -336,6 +350,16 @@ impl ExecutionState {
     #[must_use]
     pub fn command_ttl(&self) -> Duration {
         self.command_ttl
+    }
+
+    /// What the settings declare for `venue`; nothing if it is not listed.
+    #[must_use]
+    pub fn guarantees(&self, venue: VenueId) -> VenueGuarantees {
+        self.venues
+            .iter()
+            .find(|(listed, _)| *listed == venue)
+            .map(|(_, guarantees)| *guarantees)
+            .unwrap_or_default()
     }
 
     /// The order with this id.

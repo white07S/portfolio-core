@@ -5,6 +5,8 @@ use std::time::Duration;
 use orders::InvalidLedger;
 use serde::Deserialize;
 
+use crate::recovery::VenueGuarantees;
+
 /// The most bytes of `execution.id_namespace`: with a dash and any counter it fits a command id.
 pub(crate) const NAMESPACE_BYTES: usize = 15;
 
@@ -19,6 +21,21 @@ pub struct Settings {
     pub command_ttl: u64,
     pub capacity: CapacitySettings,
     pub ledger: LedgerSettings,
+    /// What each venue is declared to guarantee, each venue once. A venue that is not listed
+    /// guarantees nothing, so no command to it is ever found safe to send again.
+    #[serde(default)]
+    pub venues: Vec<VenueSettings>,
+}
+
+/// One entry of `execution.venues`.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct VenueSettings {
+    /// The venue id.
+    pub venue: String,
+    /// The venue's declared behaviour, as `orders_client.behaviour` writes it.
+    pub behaviour: BehaviourSetting,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -53,6 +70,39 @@ impl Settings {
     }
 }
 
+/// What a venue declares it guarantees: the same table as the connector client's
+/// `orders_client.behaviour`, copied here so that the retry decision reads only the manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct BehaviourSetting {
+    /// How a command sent again under the same command id is answered.
+    pub duplicate_send: DuplicateSendSetting,
+    /// A command the venue answers "not found" for can never take effect later.
+    #[serde(default)]
+    pub absence_is_final: bool,
+}
+
+/// How a venue answers a repeated command id: `idempotent` takes it and makes no second order;
+/// `refused` refuses it, which is no resend guarantee, as that refusal would be taken as the
+/// refusal of the command, whose first send may be working.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateSendSetting {
+    Idempotent,
+    Refused,
+}
+
+impl From<BehaviourSetting> for VenueGuarantees {
+    fn from(behaviour: BehaviourSetting) -> Self {
+        Self {
+            absence_is_final: behaviour.absence_is_final,
+            idempotent_resend: behaviour.duplicate_send == DuplicateSendSetting::Idempotent,
+        }
+    }
+}
+
 /// A configuration refused at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
@@ -68,6 +118,10 @@ pub enum SettingsError {
     NoReportStep,
     #[error("execution.capacity.sweep_step must be positive")]
     NoSweepStep,
+    #[error("execution.venues has a venue that is not a venue id")]
+    Venue,
+    #[error("execution.venues lists a venue twice")]
+    DuplicateVenue,
     #[error("execution.ledger: {0}")]
     Ledger(#[from] InvalidLedger),
     #[error("the memory of the execution partition cannot be reserved")]

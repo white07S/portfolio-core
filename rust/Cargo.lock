@@ -326,6 +326,7 @@ dependencies = [
  "connector-wire",
  "contracts",
  "data-engine",
+ "execution-engine",
  "http-body-util",
  "hyper",
  "hyper-util",
