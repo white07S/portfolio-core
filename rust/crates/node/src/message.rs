@@ -197,9 +197,13 @@ pub enum LifecycleInput {
         source: SourceTag,
         code: Code,
     },
-    /// A committed command is stale at send time and needs a new disposition.
+    /// The dispatch guard held a committed command back, before any send began. Only the
+    /// runtime's dispatcher may make it: the production chain closes the command as never sent.
     DeliveryCheck {
         record: RecordSeq,
+        command_id: CommandId,
+        /// Why the guard held it.
+        code: Code,
     },
     DeliveryFailed {
         record: RecordSeq,

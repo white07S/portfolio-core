@@ -66,7 +66,7 @@ pub trait Arrivals {
 pub enum RequestError {
     #[error("a lifecycle input is already waiting")]
     SlotTaken,
-    /// `Start`, `Stop` and `IngressGap` are made by the runner itself.
+    /// `Start`, `Stop`, `IngressGap` and `DeliveryCheck` are made by the runner itself.
     #[error("only the runner makes this input")]
     RunnersOwn,
 }
@@ -94,11 +94,14 @@ impl Ingress {
 
     pub(crate) fn request(&mut self, input: LifecycleInput) -> Result<(), RequestError> {
         match input {
-            LifecycleInput::Start | LifecycleInput::Stop | LifecycleInput::IngressGap { .. } => {
+            // A delivery check says that nothing was sent, which only the dispatcher knows.
+            LifecycleInput::Start
+            | LifecycleInput::Stop
+            | LifecycleInput::IngressGap { .. }
+            | LifecycleInput::DeliveryCheck { .. } => {
                 return Err(RequestError::RunnersOwn);
             }
             LifecycleInput::InputFault { .. }
-            | LifecycleInput::DeliveryCheck { .. }
             | LifecycleInput::DeliveryFailed { .. }
             | LifecycleInput::ReportContinue { .. }
             | LifecycleInput::SweepContinue => {}

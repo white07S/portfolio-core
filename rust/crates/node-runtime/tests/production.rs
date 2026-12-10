@@ -34,11 +34,15 @@ use journal::{
 };
 use money::{Price, Quantity};
 use node::{
-    CommandData, DurableTurn, Engine, Input, MarketData, Node, OperatorCommand, OperatorInput, OutputData,
-    Production, ProductionChain, Reason, ReconciliationRow, Scope, SourceTag, VenueFact,
+    Code, CommandData, DurableTurn, Engine, Input, LifecycleInput, MarketData, Node, OperatorCommand,
+    OperatorInput, OutputData, Production, ProductionChain, ProductionGuard, Reason, ReconciliationRow,
+    Scope, SourceTag, VenueFact,
 };
-use node_runtime::{Arrivals, Config, External, Release, RestoreFrom, Runner, Turned, restore};
-use orders::{Execution, Fill};
+use node_runtime::{
+    Arrivals, CommandIdentity, Config, Dispatch, Dispatched, Dispatcher, External, OrdersPort, Release,
+    RequestError, RestoreFrom, Runner, SendResult, Transport, Turned, restore,
+};
+use orders::{CommandOutcome, Execution, Fill, Status};
 use portfolio::Balance;
 use risk_engine::RiskScope;
 use rust_decimal::Decimal;
@@ -111,6 +115,44 @@ impl Release<CommandData> for Released {
     }
 }
 
+/// The fake orders port.
+#[derive(Default)]
+struct Port {
+    sent: Vec<CommandData>,
+    results: VecDeque<SendResult>,
+}
+
+impl OrdersPort<CommandData> for Port {
+    fn identity(&self, command: &CommandData) -> CommandIdentity {
+        let (command_id, client_order_id) = match command {
+            CommandData::Place {
+                command_id,
+                client_order_id,
+                ..
+            }
+            | CommandData::Cancel {
+                command_id,
+                client_order_id,
+                ..
+            } => (*command_id, *client_order_id),
+        };
+        CommandIdentity {
+            command_id,
+            client_order_id,
+        }
+    }
+
+    fn send(&mut self, dispatch: Dispatch<CommandData>) {
+        self.sent.push(dispatch.command().clone());
+    }
+
+    fn poll_result(&mut self, _: &mut Context<'_>) -> Poll<SendResult> {
+        self.results.pop_front().map_or(Poll::Pending, Poll::Ready)
+    }
+}
+
+const ORDERS: Destination = Destination(1);
+
 #[derive(Default)]
 struct Feed(VecDeque<External>);
 
@@ -169,12 +211,14 @@ fn store() -> MemoryStore {
     let capacity = Capacity {
         turns: 128,
         bytes: 1024 * 1024,
-        obligations: 1,
+        obligations: 64,
     };
     MemoryStore::new(Codec::new(limits()), &manifest(), capacity).unwrap()
 }
 
-type Subject = Runner<ProductionChain, Production<Quoted>, MemoryStore, Wound, Released>;
+type Sending = Dispatcher<CommandData, Released, Port, ProductionGuard>;
+
+type Subject = Runner<ProductionChain, Production<Quoted>, MemoryStore, Wound, Sending>;
 
 /// A running node, its clock and its feed.
 struct Process {
@@ -188,6 +232,9 @@ impl Process {
     fn over(node: Node<ProductionChain>, chain: Production<Quoted>, journal: MemoryStore, at: i64) -> Self {
         let clock = Wound(Rc::new(Cell::new(at)));
         let released = Released(Vec::with_capacity(512));
+        let capacity = NonZeroUsize::new(8).unwrap();
+        let guard = chain.dispatch_guard();
+        let released = Dispatcher::try_new(released, Port::default(), guard, ORDERS, capacity).unwrap();
         let runner = Runner::try_new(node, chain, journal, clock.clone(), released, config()).unwrap();
         Self {
             runner,
@@ -214,12 +261,12 @@ impl Process {
 
     /// One turn, which must be applied if there is one. What it released.
     fn turn(&mut self) -> Option<Vec<OutputData<CommandData>>> {
-        let before = self.runner.release_mut().0.len();
+        let before = self.runner.release_mut().inner_mut().0.len();
         match run(self.runner.turn(&mut self.feed)).unwrap() {
             Turned::Idle => None,
             Turned::Committed { disposition, .. } => {
                 assert_eq!(disposition, Disposition::Applied);
-                Some(self.runner.release_mut().0[before..].to_vec())
+                Some(self.runner.release_mut().inner_mut().0[before..].to_vec())
             }
             other @ (Turned::ShutDown | Turned::AlreadyRecorded { .. }) => panic!("{other:?}"),
         }
@@ -443,12 +490,117 @@ fn no_turn_of_the_runner_allocates_after_a_restore() {
     let mut process = process.restart(RestoreFrom::LatestSnapshot);
     // `Start`, then the two remaining cancels.
     for expected in [0, 1, 1] {
-        let before = process.runner.release_mut().0.len();
+        let before = process.runner.release_mut().inner_mut().0.len();
         let allocated = allocation_counter::measure(|| {
             let turned = run(process.runner.turn(&mut process.feed)).unwrap();
             assert!(matches!(turned, Turned::Committed { .. }));
         });
-        assert_eq!(commands(&process.runner.release_mut().0[before..]), expected);
+        assert_eq!(
+            commands(&process.runner.release_mut().inner_mut().0[before..]),
+            expected
+        );
         assert_eq!(allocated.count_total, 0);
     }
+}
+
+impl Process {
+    fn dispatch(&mut self) -> Dispatched {
+        run(self.runner.dispatch()).unwrap()
+    }
+
+    fn sent(&mut self) -> usize {
+        self.runner.release_mut().port_mut().sent.len()
+    }
+
+    fn status(&self, id: &str) -> Option<Status> {
+        let id = ClientOrderId::new(id).unwrap();
+        self.runner.node().read(|state| {
+            let execution = state.get().views().execution;
+            execution.get().order(&id).map(|tracked| tracked.order().status())
+        })
+    }
+
+    fn reservations(&self) -> usize {
+        self.runner
+            .node()
+            .read(|state| state.get().views().risk.get().reservations().len())
+    }
+}
+
+#[test]
+fn a_place_the_guard_holds_is_closed_as_never_sent() {
+    let mut process = Process::active();
+    assert_eq!(commands(&process.quote(200, BUY_NOW)), 1);
+    // Past the command's deadline when it comes to be sent.
+    process.clock.0.set(6_000);
+    let held = process.dispatch();
+    assert!(
+        matches!(
+            held,
+            Dispatched::Held {
+                code: Code::CommandExpired,
+                ..
+            }
+        ),
+        "{held:?}"
+    );
+    process.drain();
+    assert_eq!(process.status("a"), Some(Status::NeverSent));
+    assert_eq!(process.reservations(), 0);
+    assert_eq!(process.dispatch(), Dispatched::Idle);
+    assert_eq!(process.sent(), 0);
+
+    // The check is replayed from the journal like any other input.
+    let state = process.document();
+    let process = process.restart(RestoreFrom::Genesis);
+    assert_eq!(process.document(), state);
+}
+
+#[test]
+fn an_eligible_place_is_sent_once_and_what_the_port_answers_never_refuses_it() {
+    let unsent = Transport::NotSent(Code::VenueUnreachable);
+    let unknown = Transport::Called(CommandOutcome::Unknown);
+    for transport in [unsent, unknown] {
+        let mut process = Process::active();
+        process.quote(200, BUY_NOW);
+        let Dispatched::Sent { record } = process.dispatch() else {
+            panic!("eligible")
+        };
+        assert_eq!(process.sent(), 1);
+        let result = SendResult {
+            record,
+            transport: transport.clone(),
+        };
+        process.runner.release_mut().port_mut().results.push_back(result);
+        process.dispatch();
+        process.drain();
+        assert_eq!(process.status("a"), Some(Status::PendingNew), "{transport:?}");
+        assert_eq!(process.reservations(), 1);
+        assert_eq!(process.dispatch(), Dispatched::Idle);
+        assert_eq!(process.sent(), 1);
+    }
+}
+
+#[test]
+fn a_command_left_by_an_earlier_process_is_never_sent_again_nor_refused() {
+    let mut process = Process::active();
+    process.quote(200, BUY_NOW);
+    let mut process = process.restart(RestoreFrom::Genesis);
+    // The Start turn hands the dispatcher what is owed.
+    process.drain();
+    assert!(matches!(process.dispatch(), Dispatched::Returned { .. }));
+    process.drain();
+    assert_eq!(process.status("a"), Some(Status::PendingNew));
+    assert_eq!(process.sent(), 0);
+}
+
+#[test]
+fn an_application_cannot_claim_that_a_command_was_not_sent() {
+    let mut process = Process::active();
+    let check = LifecycleInput::DeliveryCheck {
+        record: journal::RecordSeq::FIRST,
+        command_id: CommandId::new("node-a-1").unwrap(),
+        code: Code::StaleClearance,
+    };
+    assert_eq!(process.runner.request(check), Err(RequestError::RunnersOwn));
 }

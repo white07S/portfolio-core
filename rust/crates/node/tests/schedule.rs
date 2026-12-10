@@ -245,7 +245,14 @@ fn received(now: i64, input: Input) -> ReceivedInput {
 /// A lifecycle input that asks for nothing by itself.
 fn tick(now: i64) -> ReceivedInput {
     let record = journal::RecordSeq::FIRST;
-    received(now, Input::Lifecycle(LifecycleInput::DeliveryCheck { record }))
+    let code = node::Code::StaleClearance;
+    let command_id = contracts::CommandId::new("command-1").unwrap();
+    let check = LifecycleInput::DeliveryCheck {
+        record,
+        command_id,
+        code,
+    };
+    received(now, Input::Lifecycle(check))
 }
 
 fn operator(now: i64) -> ReceivedInput {

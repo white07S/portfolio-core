@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node`: the production chain has its dispatch guard, `Production::dispatch_guard`
+  ([what it checks](rust/crates/node/README.md#dispatch-guard)). A command it holds is closed as
+  never sent, which releases its reservation. `Code::StaleClearance` is new.
+  `execution_engine::Clearance` gains `book_revision`, kept by
+  `ExecutionState::record_book_revision`, and `controls-engine` adds
+  `ControlsState::approval_lapsed`. **Migration:** `LifecycleInput::DeliveryCheck` also carries the
+  held command's `command_id` and the guard's `code`, so a journal that holds the earlier form
+  cannot be read. `Runner::request` now refuses it with `RequestError::RunnersOwn`: only the
+  dispatcher makes it. Build `Clearance` with `book_revision`, and add `StaleClearance` to
+  exhaustive matches on `Code`. An execution snapshot made before reads as before.
 - `node`: the production chain is durable: `RiskState` and `ControlsState` are `Persist`
   (`RiskSnapshot`, `ControlsStateSnapshot`, both version 1) and `ProductionChain` is `Durable`, so
   the commit runner drives it and `restore` rebuilds it from a snapshot or the journal. A

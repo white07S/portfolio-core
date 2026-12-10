@@ -375,8 +375,28 @@ same message capacity if you drive a mailbox yourself.
 
 `DispatchGuard` is the read-only check made immediately before a committed command is sent, over
 its record, the committed views, the send time and the runner's stop latch. It answers
-`Eligible` or `NeedsDisposition`. This crate defines the interface only;
-[`node-runtime`](../node-runtime/README.md#dispatch) calls it.
+`Eligible` or `NeedsDisposition`. [`node-runtime`](../node-runtime/README.md#dispatch) calls it.
+
+For [the production chain](#the-production-chain), `Production::dispatch_guard` gives it. A cancel
+goes if the partition still holds it as staged and its deadline has not passed; no hold, approval,
+stale price or stop latch keeps it back. A place goes only if all of this still stands:
+
+| Check | Code when it does not |
+|---|---|
+| no stop latch | `ingress_gap` |
+| the order exactly as staged: no send result, fill or venue fact since | `stale_clearance` |
+| its deadline | `command_expired` |
+| the reservation, rule version, instrument revision and book revision it was cleared with | `stale_clearance` |
+| the calendar's coverage | `calendar_unavailable` |
+| a usable reference price, unless the scope is reducing only | `stale_data` |
+| reconciliation, no hold, and the phase's entry interval and cut-off | `trading_halted` |
+| no restriction since it was cleared, and its approval or activation still in force | `stale_clearance` |
+
+A held command returns as `LifecycleInput::DeliveryCheck`, and the chain records it as never sent:
+a place closes as `NeverSent` and releases its reservation, and the strategy is told; a cancel is
+forgotten. A command the port answers `NotSent` or of unknown outcome is never treated so. After
+`NotSent`, as after `DeliveryFailed` for a command left by an earlier process, the chain changes
+nothing: the order keeps its reservation until the venue says what became of it.
 
 ## Data admission
 

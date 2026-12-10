@@ -487,6 +487,8 @@ fn inputs() -> Vec<Input> {
             },
             LifecycleInput::DeliveryCheck {
                 record: RecordSeq::FIRST,
+                command_id: command_id(),
+                code: Code::StaleClearance,
             },
             LifecycleInput::DeliveryFailed {
                 record: RecordSeq::FIRST,

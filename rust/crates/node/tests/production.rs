@@ -35,11 +35,12 @@ use market_data::SourceTag;
 use money::{Price, Quantity};
 use node::{
     AUDIT_LOG_VENUE, AccountingInput, Approval, ApprovalFact, Books, BreachCause, Cleared, Code, CommandData,
-    ControlsEmitter, ControlsViews, DataEmitter, DataViews, Engine, Engines, Event, ExecutionEmitter,
-    ExecutionViews, Fact, FillViews, HoldRequest, Input, LifecycleInput, MarketData, Node, OperatorCommand,
-    OperatorInput, OrderChange, OutputData, Passed, Persist, PortfolioEmitter, PortfolioViews, Production,
-    ProductionChain, ProductionError, Reason, ReceivedInput, ReconciliationRow, RiskEmitter, RiskViews,
-    Scope, Selection, StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict, Views, decode_snapshot,
+    ControlsEmitter, ControlsViews, DataEmitter, DataViews, DispatchGuard as _, Eligibility, Engine, Engines,
+    Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, LifecycleInput, MarketData,
+    Node, OperatorCommand, OperatorInput, OrderChange, OutputData, Passed, Persist, PortfolioEmitter,
+    PortfolioViews, Production, ProductionChain, ProductionError, Reason, ReceivedInput, ReconciliationRow,
+    RiskEmitter, RiskViews, Scope, Selection, StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict,
+    Views, decode_snapshot,
 };
 use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{Balance, ExecutionFee, ReportedPosition};
@@ -694,6 +695,123 @@ fn a_hold_raised_after_clearance_stops_the_staged_command_and_frees_it() {
     assert!(decisions(&outputs).contains(&DecisionCode::Held), "{outputs:?}");
     assert_eq!(run.status("a"), Some(Status::NeverSent));
     assert_eq!(run.reserved(), ["keep"]);
+}
+
+/// What the dispatch guard says of `command`, on the committed state, at `now`.
+fn guarded(run: &Run, command: &CommandData, now: i64, stop_latch: bool) -> Result<(), Code> {
+    let guard = run.chain.chain.dispatch_guard();
+    let verdict = run
+        .node
+        .read(|state| guard.check(command, state.get().views(), ms(now), stop_latch));
+    match verdict {
+        Eligibility::Eligible => Ok(()),
+        Eligibility::NeedsDisposition { code, .. } => Err(code),
+    }
+}
+
+/// The one command of `outputs`.
+fn command(outputs: &Outputs) -> CommandData {
+    let [command] = commands(outputs)[..] else {
+        panic!("one command: {outputs:?}")
+    };
+    command.clone()
+}
+
+#[test]
+fn the_guard_passes_a_committed_place_until_the_latch_or_its_deadline() {
+    let mut run = Run::active();
+    let place = command(&run.propose("a", 1, 200));
+    assert_eq!(guarded(&run, &place, 200, false), Ok(()));
+    assert_eq!(guarded(&run, &place, 200, true), Err(Code::IngressGap));
+    // The deadline is the cut-off, 5 s, or the command's time to live, whichever is first.
+    assert_eq!(guarded(&run, &place, 5_199, false), Err(Code::CommandExpired));
+
+    let late = command(&run.propose("b", 1, 4_999));
+    assert_eq!(guarded(&run, &late, 4_999, false), Ok(()));
+    assert_eq!(guarded(&run, &late, 5_000, false), Err(Code::CommandExpired));
+
+    let allocated = allocation_counter::measure(|| {
+        let guard = run.chain.chain.dispatch_guard();
+        run.node
+            .read(|state| guard.check(&late, state.get().views(), ms(4_999), false));
+    });
+    assert_eq!(allocated.count_total, 0);
+}
+
+#[test]
+fn the_guard_holds_a_place_after_each_change_to_what_cleared_it() {
+    let stale = Err(Code::StaleClearance);
+
+    // A fill of another order changes the book it was cleared against.
+    let mut run = Run::active();
+    let first = command(&run.propose("a", 1, 200));
+    let second = command(&run.propose("b", 1, 201));
+    assert_eq!(guarded(&run, &second, 201, false), Ok(()));
+    run.fill("a", "exec-1", 1, 202);
+    assert_eq!(guarded(&run, &second, 202, false), stale);
+    // The filled order's own command is no longer untouched.
+    assert_eq!(guarded(&run, &first, 202, false), stale);
+
+    // The venue already answers for it.
+    let mut run = Run::active();
+    let place = command(&run.propose("a", 1, 200));
+    let acknowledged = VenueFact::Order {
+        scope: account(),
+        client_order_id: ClientOrderId::new("a").unwrap(),
+        event: OrderEvent::Acknowledged,
+    };
+    run.step(201, Input::Venue(acknowledged));
+    assert_eq!(guarded(&run, &place, 201, false), stale);
+
+    // A halt, and then its release: the clearance is older than the restriction.
+    let mut run = Run::active();
+    let place = command(&run.propose("a", 1, 200));
+    run.operator(OperatorCommand::Halt { scope: Scope::Node }, 201);
+    assert_eq!(guarded(&run, &place, 201, false), Err(Code::TradingHalted));
+    run.release(Engine::Controls, Scope::Node, Reason::Operator, 202);
+    assert_eq!(run.trading(), TradingState::Active);
+    assert_eq!(guarded(&run, &place, 202, false), stale);
+
+    // The approval of an order runs out while its command waits.
+    let setup = Setup {
+        each_order: true,
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    let asked = request(&run.propose("a", 1, 200));
+    let place = command(&run.answer(asked, true, 200));
+    assert_eq!(guarded(&run, &place, 200, false), Ok(()));
+    assert_eq!(guarded(&run, &place, 1_200, false), stale);
+}
+
+#[test]
+fn the_guard_holds_a_cancel_for_its_identity_and_deadline_alone() {
+    let mut run = Run::active();
+    run.propose("a", 1, 200);
+    run.operator(OperatorCommand::Halt { scope: Scope::Node }, 201);
+    let cancel = OperatorCommand::Cancel {
+        client_order_id: ClientOrderId::new("a").unwrap(),
+    };
+    let cancel = command(&run.operator(cancel, 202));
+    assert!(matches!(cancel, CommandData::Cancel { .. }));
+    // Neither the halt nor the latch holds it back.
+    assert_eq!(guarded(&run, &cancel, 202, true), Ok(()));
+    assert_eq!(guarded(&run, &cancel, 5_202, false), Err(Code::CommandExpired));
+
+    let CommandData::Cancel {
+        client_order_id,
+        deadline_ms,
+        ..
+    } = cancel
+    else {
+        unreachable!()
+    };
+    let other = CommandData::Cancel {
+        command_id: CommandId::new("node-a-9").unwrap(),
+        client_order_id,
+        deadline_ms,
+    };
+    assert_eq!(guarded(&run, &other, 202, false), Err(Code::StaleClearance));
 }
 
 #[test]

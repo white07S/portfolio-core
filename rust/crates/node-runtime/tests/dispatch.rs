@@ -456,7 +456,11 @@ fn a_command_the_guard_holds_back_returns_for_a_disposition() {
     assert_eq!(dispatch(&mut runner), Dispatched::Blocked);
     turn(&mut runner, &mut Feed::default());
     let record = record_of(held);
-    let check = Input::Lifecycle(LifecycleInput::DeliveryCheck { record });
+    let check = Input::Lifecycle(LifecycleInput::DeliveryCheck {
+        record,
+        command_id: identity(1).command_id,
+        code: Code::StaleData,
+    });
     assert_eq!(last_input(&mut runner), check);
     assert_eq!(dispatch(&mut runner), Dispatched::Idle);
     assert_eq!(owed(runner.journal_mut()), 0);

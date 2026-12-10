@@ -12,6 +12,7 @@
 )]
 
 mod controls;
+mod guard;
 mod strategy;
 mod trading;
 
@@ -38,6 +39,8 @@ use crate::{
     RiskViews, Scope, StateConfig, StrategyEmitter, StrategyViews, SubscriptionError, Subscriptions, Tag,
     TurnError, Verdict, Views, fill_code,
 };
+
+pub use guard::ProductionGuard;
 
 /// The most books, one per venue and account, a production node holds.
 pub const MAX_PRODUCTION_BOOKS: usize = 16;
@@ -238,6 +241,12 @@ impl<S: Strategy> Production<S> {
             policies,
             strategies,
         })
+    }
+
+    /// The dispatch guard of this chain, for the runtime that sends its commands.
+    #[must_use]
+    pub fn dispatch_guard(&self) -> ProductionGuard {
+        ProductionGuard::new(std::sync::Arc::clone(&self.calendar), self.policies.version())
     }
 
     /// What each engine of the production chain receives. The turn's fixed order does the rest:
@@ -512,10 +521,10 @@ impl<S: Strategy> Engines<ProductionChain> for Production<S> {
         received: &ReceivedInput,
         order: Cleared,
         state: Write<'_, ExecutionState>,
-        _: ExecutionViews<'_, ProductionChain>,
+        views: ExecutionViews<'_, ProductionChain>,
         out: ExecutionEmitter<'_, ProductionChain>,
     ) -> Result<(), TurnError> {
-        trading::place(received, order, state, out)
+        trading::place(received, order, state, views.portfolio.get(), out)
     }
 
     fn execution(

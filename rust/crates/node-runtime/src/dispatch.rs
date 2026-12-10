@@ -384,7 +384,12 @@ where
                 Ok(Dispatched::Sent { record })
             }
             Eligibility::NeedsDisposition { code, command_id } => {
-                dispatcher.give_back(record, LifecycleInput::DeliveryCheck { record });
+                let check = LifecycleInput::DeliveryCheck {
+                    record,
+                    command_id,
+                    code,
+                };
+                dispatcher.give_back(record, check);
                 Ok(Dispatched::Held {
                     record,
                     code,

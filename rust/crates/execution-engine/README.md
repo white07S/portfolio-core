@@ -38,6 +38,10 @@ so the node can check it again before the command leaves the turn.
 - **Cancels.** One is outstanding per order; a repeated request stages nothing. A new one is
   staged after a definitive refusal, or after the deadline when no unknown outcome is recorded.
 
+`record_book_revision` keeps, beside the proofs a place was made under, the revision of the
+account's book it was cleared against, so that a check before sending can tell that the book has
+changed since.
+
 ## Approval waits
 
 An order that needs approval is recorded `WaitingForApproval` with no command and no command id.

@@ -313,6 +313,11 @@ impl SavedKill {
     }
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "the signature serde asks for")]
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Held {
@@ -342,6 +347,9 @@ struct Held {
     rule_version: u32,
     reference_revision: u32,
     epoch: u64,
+    /// Left out while zero, and absent in a snapshot made before it was kept.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    book_revision: u64,
     /// `null` for an order that waits for approval or closed while it did.
     place: Option<SavedIssued>,
     cancel: Option<SavedIssued>,
@@ -383,6 +391,7 @@ impl From<SavedOrder> for Held {
             rule_version: clearance.rule_version,
             reference_revision: clearance.reference_revision,
             epoch: clearance.epoch,
+            book_revision: clearance.book_revision,
             place: place.map(Into::into),
             cancel: cancel.map(Into::into),
             former_cancel: former_cancel.map(Into::into),
@@ -420,6 +429,7 @@ impl Held {
                 rule_version: self.rule_version,
                 reference_revision: self.reference_revision,
                 epoch: self.epoch,
+                book_revision: self.book_revision,
             },
             place: self.place.as_ref().map(SavedIssued::issued),
             cancel: self.cancel.as_ref().map(SavedIssued::issued),
