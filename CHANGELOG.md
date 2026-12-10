@@ -16,6 +16,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   accessors and their saved types. **Migration:** none for stored data: there was no journal or
   snapshot of this chain to read. A program that rebuilt it by replaying its own inputs can now
   run it with the commit runner and a journal that starts empty.
+- CI also runs the `facts-nats` tests that need NATS with JetStream. **Migration:** none.
 - `node`: the production chain: `ProductionChain` and `Production` compose the six engines into
   one node ([how](rust/crates/node/README.md#the-production-chain)), with `Engines::disposition`
   for deferred order facts, `Engines::continuation` and `Node::continuation` for waiting work,
