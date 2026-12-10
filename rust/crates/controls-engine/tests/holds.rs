@@ -16,9 +16,10 @@ use common::{
 };
 use contracts::OrderSide;
 use controls_engine::{
-    ChangeKind, ControlId, ControlsState, CountersExhausted, DecisionCode, EvidenceKind, FaultPrerequisite,
-    InvalidSnapshot, LastRun, PlaceError, Reason, ReleaseError, ReleaseRule, Restriction, RunResult, Source,
-    StartupPrerequisite, TradingState,
+    ApprovalRecord, ChangeKind, ControlId, ControlsState, CountersExhausted, DecisionCode, Evidence,
+    EvidenceKind, FaultPrerequisite, FindingRecord, HoldChange, InvalidSnapshot, LastRun, Output, PlaceError,
+    Reason, ReleaseError, ReleaseRule, Restriction, RunResult, Source, StartupPrerequisite, SweptOrders,
+    TradingState,
 };
 use ids::{PrincipalTag, StrategyTag};
 use risk_engine::RiskScope;
@@ -1008,4 +1009,97 @@ fn an_emitter_is_taken_once_and_never_looked_up_again() {
     let image = snap(&mut state);
     let (_, mut restored) = ControlsState::restore(&config(2), &image).unwrap();
     assert!(restored.take_control(ControlId(10)).is_some());
+}
+
+struct Orders(bool);
+
+impl SweptOrders for Orders {
+    fn resolved(&self, _: RiskScope) -> bool {
+        self.0
+    }
+}
+
+#[derive(Default)]
+struct Published {
+    changes: Vec<(HoldChange, Evidence)>,
+    refused: Vec<Evidence>,
+}
+
+impl Output for Published {
+    type Error = std::convert::Infallible;
+
+    fn finding(&mut self, _: FindingRecord) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn hold_changed(&mut self, change: HoldChange, evidence: Evidence) -> Result<(), Self::Error> {
+        self.changes.push((change, evidence));
+        Ok(())
+    }
+    fn approval(&mut self, _: ApprovalRecord, _: Evidence) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn refused(&mut self, evidence: Evidence) -> Result<(), Self::Error> {
+        self.refused.push(evidence);
+        Ok(())
+    }
+    fn schedule_timer(&mut self, _: ControlId, _: clock::Timestamp) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_kill_halts_and_its_hold_stays_until_the_orders_are_resolved() {
+    let mut state = running(4);
+    let mut out = Published::default();
+
+    assert_eq!(state.kill(acme(), PrincipalTag(99), at(10), &mut out), Ok(None));
+    assert_eq!(out.refused[0].decision, DecisionCode::PrincipalNotAllowed);
+    assert_eq!(state.state_at(acme()), TradingState::Active);
+
+    let placed = state.kill(acme(), OPERATOR, at(10), &mut out).unwrap().unwrap();
+    assert_eq!(state.state_at(acme()), TradingState::Halted);
+    assert_eq!(placed.hold.key.reason(), Reason::Kill);
+    assert_eq!(placed.hold.key.source(), Source::Operator);
+    assert_eq!(placed.hold.release, ReleaseRule::Operator);
+    let (change, evidence) = out.changes[0];
+    assert_eq!(change, placed);
+    assert_eq!(
+        (evidence.kind, evidence.decision),
+        (EvidenceKind::Halt, DecisionCode::Killed)
+    );
+    // A repeat is the same hold, published again.
+    let again = state.kill(acme(), OPERATOR, at(11), &mut out).unwrap().unwrap();
+    assert_eq!((again.hold.id, again.kind), (placed.hold.id, ChangeKind::Updated));
+    assert_eq!(out.changes.len(), 2);
+
+    let id = placed.hold.id;
+    assert_eq!(
+        state.release_by_operator(id, OPERATOR, at(12)).result,
+        Err(ReleaseError::SweepIncomplete)
+    );
+    let open = state.release_kill(id, OPERATOR, &Orders(false), at(12));
+    assert_eq!(open.result, Err(ReleaseError::SweepIncomplete));
+    assert_eq!(open.evidence.decision, DecisionCode::ReleaseSweepIncomplete);
+    assert_eq!(
+        state
+            .release_kill(id, PrincipalTag(99), &Orders(true), at(12))
+            .result,
+        Err(ReleaseError::NotAuthorised)
+    );
+    let startup = state.kill(RiskScope::Node, OPERATOR, at(13), &mut out);
+    assert!(startup.unwrap().is_some());
+    assert!(
+        state
+            .release_kill(id, OPERATOR, &Orders(true), at(14))
+            .result
+            .is_ok()
+    );
+    // The other scope's kill still holds.
+    assert_eq!(state.state_at(acme()), TradingState::Halted);
+
+    // Only the kill switch places a kill's hold.
+    let mut emitters = emitters(4);
+    let emitter = emitters.take_strategy().unwrap();
+    let forged = emitter.request(acme(), Reason::Kill, Restriction::Halt, ReleaseRule::Operator);
+    assert_eq!(state.place(&emitter, forged, at(15)), Err(PlaceError::KillOnly));
 }

@@ -30,6 +30,7 @@ pub enum Tag {
     RecheckFact,
     QueryFact,
     ReportPendingFact,
+    SweepFact,
     AccountingInput,
     FeeFact,
     MovementFact,
@@ -82,6 +83,7 @@ impl Tag {
             Fact::ApprovalRecheckFailed { .. } => Self::RecheckFact,
             Fact::VenueQuery(_) => Self::QueryFact,
             Fact::ReportPending { .. } => Self::ReportPendingFact,
+            Fact::Sweep { .. } => Self::SweepFact,
         }
     }
 }

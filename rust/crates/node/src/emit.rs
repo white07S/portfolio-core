@@ -320,6 +320,12 @@ impl<C: Chain> ExecutionEmitter<'_, C> {
             .push(Message::Fact(Fact::ReportPending { request_id, scope }))
     }
 
+    /// Where a kill's sweep stands. While `due` is not zero the composition has the runner admit
+    /// [`crate::LifecycleInput::SweepContinue`] once the turn commits.
+    pub fn sweep(&mut self, due: u32, unresolved: u32) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Sweep { due, unresolved }))
+    }
+
     pub fn reconciled(
         &mut self,
         request_id: CommandId,

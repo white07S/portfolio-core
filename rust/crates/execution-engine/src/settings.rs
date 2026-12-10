@@ -31,6 +31,8 @@ pub struct CapacitySettings {
     pub report_rows: usize,
     /// The most rows and orders of a report that one turn compares.
     pub report_step: usize,
+    /// The most orders of a kill's sweep that one turn requests cancels for.
+    pub sweep_step: usize,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -64,6 +66,8 @@ pub enum SettingsError {
     NoReportRows,
     #[error("execution.capacity.report_step must be positive")]
     NoReportStep,
+    #[error("execution.capacity.sweep_step must be positive")]
+    NoSweepStep,
     #[error("execution.ledger: {0}")]
     Ledger(#[from] InvalidLedger),
     #[error("the memory of the execution partition cannot be reserved")]

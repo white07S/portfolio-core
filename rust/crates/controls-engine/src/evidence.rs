@@ -14,6 +14,8 @@ pub enum EvidenceKind {
     Finding,
     /// A request for approval or what became of it.
     Approval,
+    /// A kill switch placed its halt.
+    Halt,
 }
 
 /// The decision, as a stable code. Text is rendered after commit.
@@ -55,11 +57,15 @@ pub enum DecisionCode {
     PrincipalNotAllowed,
     /// The order's scope has no activation in force.
     ActivationRequired,
+    /// An operator's kill switch placed its halt. Nothing is said about any cancel.
+    Killed,
+    /// A kill's hold stays while an order of its scope may still be open.
+    ReleaseSweepIncomplete,
 }
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 35] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
@@ -93,6 +99,8 @@ impl DecisionCode {
         Self::ApprovalStale,
         Self::PrincipalNotAllowed,
         Self::ActivationRequired,
+        Self::Killed,
+        Self::ReleaseSweepIncomplete,
     ];
 
     /// The name under which the code is persisted. A new meaning gets a new code.
@@ -132,6 +140,8 @@ impl DecisionCode {
             Self::ApprovalStale => "approval_stale",
             Self::PrincipalNotAllowed => "principal_not_allowed",
             Self::ActivationRequired => "activation_required",
+            Self::Killed => "killed",
+            Self::ReleaseSweepIncomplete => "release_sweep_incomplete",
         }
     }
 }

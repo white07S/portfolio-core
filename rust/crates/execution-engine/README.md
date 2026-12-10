@@ -13,6 +13,7 @@ refused command ──────▶ NeverSent
 delivery result ──────▶ delivered, refused, or unknown (halt and a read-only query)
 venue "not seen" ─────▶ a retry decision
 order report ─────────▶ differences, and Agreed, Differs or Incomplete
+committed kill ───────▶ marked orders, then bounded steps of cancel Commands
 ```
 
 `ExecutionState` is a `cache::State`, so a node copies it between turns without allocating, and a
@@ -116,6 +117,32 @@ cutoff show as differences. One turn emits at most `report_step` times
 `4 + 2 * (2 + MAX_UNRESOLVED)` refusals and queries, plus a halt and the result or
 `report_pending`: size the node's `messages` and `outputs` for that, or the turn fails.
 
+## Kill switch
+
+The halt is controls' (`ControlsState::kill`); the sweep that follows it is here.
+
+1. `kill(scope)` marks every order of the scope (node, account, strategy or instrument) that may
+   still be open. It stages nothing, so the halt is committed before any cancel leaves.
+2. `Output::sweep` says how many marked orders are `due` and how many are `unresolved`. While
+   `due` is not zero, call `sweep` in a later turn. In `node` that is `Fact::Sweep`, answered by
+   the runner admitting `LifecycleInput::SweepContinue`, which the composition requests.
+3. Each turn visits at most `execution.capacity.sweep_step` orders. A working or unknown order gets
+   a cancel with a new command id, none while one is outstanding; a waiting order closes as
+   `NeverSent`; a place of unknown outcome is also asked about.
+
+A requested cancel closes nothing. An order is resolved once it is closed at the venue, or was
+never sent, with no command of unknown outcome. A cancel of a swept order that is refused, never
+leaves, or has an unknown outcome is reported as `CancelIncomplete`. A later kill visits the
+unresolved orders again, which replaces a refused cancel but never an unknown one. A cancel that
+passes its deadline with no result at all is reported by nothing; `unresolved` still counts its
+order.
+
+The marks are saved with the orders. After a restart or a failed sweep turn, call `sweep` again
+while `sweep_progress().due` is not zero. `ExecutionState` is controls' `SweptOrders`, so a
+kill's hold can be released only once every order of its scope is resolved. One turn emits at
+most `sweep_step` times three values, and the progress: size the node's `messages` and `outputs`
+for that.
+
 ## Capacity
 
 The partition holds at most `execution.capacity.orders` orders and evicts none yet, closed ones
@@ -124,4 +151,4 @@ included. A new order beyond that fails the turn.
 ## Not here yet
 
 Modifications, the port that asks a `Query`, staging a resend, periodic reconciliation and its
-timeout, and the sweep that cancels on a halt.
+timeout.

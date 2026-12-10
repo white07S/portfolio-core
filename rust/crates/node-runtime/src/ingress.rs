@@ -94,7 +94,8 @@ impl Ingress {
             LifecycleInput::InputFault { .. }
             | LifecycleInput::DeliveryCheck { .. }
             | LifecycleInput::DeliveryFailed { .. }
-            | LifecycleInput::ReportContinue { .. } => {}
+            | LifecycleInput::ReportContinue { .. }
+            | LifecycleInput::SweepContinue => {}
         }
         if self.lifecycle.is_some() {
             return Err(RequestError::SlotTaken);

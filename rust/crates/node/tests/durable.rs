@@ -460,6 +460,9 @@ fn inputs() -> Vec<Input> {
             scope: Scope::Node,
         },
     ];
+    let other = other
+        .into_iter()
+        .chain(scopes.map(|scope| OperatorCommand::Kill { scope }));
     inputs.extend(commands.into_iter().chain(other).map(|command| {
         Input::Operator(OperatorInput {
             command_id: command_id(),
@@ -492,6 +495,7 @@ fn inputs() -> Vec<Input> {
                 request_id: command_id(),
                 scope: account(),
             },
+            LifecycleInput::SweepContinue,
         ]
         .map(Input::Lifecycle),
     );
@@ -597,6 +601,10 @@ fn every_kind_of_output_reads_back() {
         Fact::ReportPending {
             request_id: command_id(),
             scope: account(),
+        },
+        Fact::Sweep {
+            due: 1,
+            unresolved: 2,
         },
         Fact::Finding(finding(None)),
         Fact::Finding(finding(Some(Comparison {

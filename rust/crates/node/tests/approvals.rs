@@ -36,12 +36,12 @@ use clock::Timestamp;
 use common::{APPROVER, account, instrument, policies};
 use contracts::{ClientOrderId, CommandId, OrderSide};
 use controls_engine::{
-    ApprovalStatus, ApprovalSubject, Approvals, ControlId, ControlsState, DecisionCode, Market, SubmitError,
-    Submitted,
+    ApprovalStatus, ApprovalSubject, Approvals, ControlId, ControlsState, DecisionCode, Market, ReleaseError,
+    SubmitError, Submitted,
 };
 use data_engine::DataState;
 use engines::Counter;
-use execution_engine::{Command, ExecutionState, Settings};
+use execution_engine::{Command, ExecutionState, Settings, SweepProgress};
 use instruments::{InstrumentSpec, PriceSign};
 use journal::{Disposition, RecordSeq, TurnId};
 use market::{CONTINUOUS, milliseconds, ns, quoted};
@@ -51,10 +51,11 @@ use node::{
     Approval, ApprovalFact, Books, Chain, Code, CommandData, ControlsEmitter, ControlsViews, Engine, Engines,
     Event, ExecutionEmitter, ExecutionSnapshot, ExecutionViews, Fact, FillViews, HoldRequest, Input,
     LifecycleInput, Node, NodeConfig, OperatorCommand, OperatorInput, OutputData, Partitions, Persist,
-    ReceivedInput, RiskEmitter, RiskViews, Scope, Selection, StateConfig, Subscriptions, Tag, TurnError,
-    Verdict, approval_decision, controls_timer_owner, execution_code, fill_code, submit_code,
+    Reason, ReceivedInput, RiskEmitter, RiskViews, Scope, Selection, StateConfig, Subscriptions, Tag,
+    TurnError, VenueFact, Verdict, approval_decision, controls_timer_owner, execution_code, fill_code,
+    killed_scope, risk_scope, submit_code,
 };
-use orders::{Execution, Status};
+use orders::{Execution, OrderEvent, Status};
 use portfolio_engine::PortfolioState;
 use risk_engine::{Mark, PassedOrder, Policies, RiskState, View};
 use rust_decimal::Decimal;
@@ -112,6 +113,8 @@ struct Composed {
     policies: Policies,
     /// The order the next operator input proposes.
     next: &'static str,
+    /// What each release of a kill's hold gave.
+    releases: Vec<Result<(), ReleaseError>>,
 }
 
 impl Composed {
@@ -122,6 +125,7 @@ impl Composed {
             held: common::risk(),
             policies: policies(&[1]),
             next: "a",
+            releases: Vec::with_capacity(4),
         }
     }
 
@@ -250,12 +254,31 @@ impl Engines<Test> for Composed {
         received: &ReceivedInput,
         event: Event<'_>,
         mut state: Write<'_, ControlsState>,
-        _: ControlsViews<'_, Test>,
+        views: ControlsViews<'_, Test>,
         mut out: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
         let (state, now) = (state.get_mut(), received.now);
         match event {
             Event::Input(Input::Operator(input)) => match input.command {
+                // Controls' own holds here are the kill switch's.
+                OperatorCommand::ReleaseHold {
+                    source: Engine::Controls,
+                    ..
+                } => {
+                    let id = state
+                        .holds()
+                        .find(|hold| hold.key.reason() == controls_engine::Reason::Kill)
+                        .map(|hold| hold.id)
+                        .unwrap();
+                    let released = state.release_kill(id, input.principal, views.execution.get(), now);
+                    self.releases.push(released.result.map(drop));
+                }
+                OperatorCommand::Kill { scope } => {
+                    state
+                        .kill(risk_scope(scope), input.principal, now, &mut out)
+                        .unwrap();
+                    state.sweep_approvals(now, &mut out).unwrap();
+                }
                 OperatorCommand::ReleaseHold { .. } => {
                     common::ready(state);
                     let id = common::startup_id(state);
@@ -352,6 +375,18 @@ impl Engines<Test> for Composed {
                 order: Some(terms),
                 ..
             })) => state.approval_ended(terms.client_order_id, &mut out),
+            Event::Fact(Fact::Hold(change)) => match killed_scope(change) {
+                Some(scope) => state.kill(scope, &mut out),
+                None => Ok(()),
+            },
+            Event::Input(Input::Venue(VenueFact::Order {
+                scope,
+                client_order_id,
+                event,
+            })) => state.venue_event(*scope, *client_order_id, event, &mut out),
+            Event::Input(Input::Lifecycle(LifecycleInput::SweepContinue)) => {
+                state.sweep(received.now, &mut out)
+            }
             Event::Input(_) | Event::Fact(_) => Ok(()),
         }
         .map_err(|error| failed(execution_code(&error)))
@@ -419,7 +454,7 @@ fn execution_settings() -> Settings {
     serde_json::from_value(serde_json::json!({
         "id_namespace": "node-a",
         "command_ttl": 5_000_000,
-        "capacity": {"orders": 8, "report_rows": 8, "report_step": 8},
+        "capacity": {"orders": 8, "report_rows": 8, "report_step": 8, "sweep_step": 1},
         "ledger": {"capacity": 8, "retention": 1_000_000_000}
     }))
     .unwrap()
@@ -462,6 +497,9 @@ fn node() -> Node<Test> {
         (Tag::OrderFact, Engine::Risk),
         (Tag::OrderFact, Engine::Controls),
         (Tag::RecheckFact, Engine::Controls),
+        (Tag::HoldFact, Engine::Execution),
+        (Tag::VenueInput, Engine::Execution),
+        (Tag::LifecycleInput, Engine::Execution),
     ] {
         subscriptions.subscribe(tag, engine).unwrap();
     }
@@ -753,4 +791,79 @@ fn a_wait_and_its_approval_allocate_nothing() {
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(run.status("a"), Some(Status::PendingNew));
+}
+
+fn sweep(outputs: &[OutputData<CommandData>]) -> (u32, u32) {
+    outputs
+        .iter()
+        .find_map(|output| match output {
+            OutputData::Fact(Fact::Sweep { due, unresolved }) => Some((*due, *unresolved)),
+            OutputData::Command(_)
+            | OutputData::Fact(_)
+            | OutputData::Notice(_)
+            | OutputData::HoldRequest(_) => None,
+        })
+        .expect("a sweep fact")
+}
+
+#[test]
+fn a_kill_commits_its_halt_before_any_cancel_and_sweeps_over_turns() {
+    let mut run = Run::new();
+    for (id, now) in [("a", 600), ("b", 700)] {
+        let waiting = request(&run.propose(id, now));
+        run.answer(waiting, true, now + 50);
+    }
+    run.propose("c", 800);
+
+    let outputs = run.operator(OperatorCommand::Kill { scope: Scope::Node }, 900);
+    assert_eq!(commands(&outputs), 0);
+    assert!(outputs.iter().any(|output| matches!(
+        output,
+        OutputData::Fact(Fact::Hold(change))
+            if change.placed && change.hold.reason == Reason::Kill
+    )));
+    // The waiting order's request ended with the halt, so it is closed and was never sent.
+    assert_eq!(run.status("c"), Some(Status::NeverSent));
+    // Counted at the halt, before the waiting order was closed.
+    assert_eq!(sweep(&outputs), (3, 3));
+
+    let release = OperatorCommand::ReleaseHold {
+        source: Engine::Controls,
+        scope: Scope::Node,
+    };
+    let go = Input::Lifecycle(LifecycleInput::SweepContinue);
+    let outputs = run.step(1_000, go.clone());
+    assert_eq!((commands(&outputs), sweep(&outputs)), (1, (1, 2)));
+    // The saved form keeps the marks, so a restart resumes the sweep.
+    let mut restored = ExecutionState::try_new(&execution_settings()).unwrap();
+    let mut saved: ExecutionSnapshot = restored.empty_data();
+    run.node
+        .read(|state| state.get().views().execution.get().save(&mut saved));
+    let text = serde_json::to_string(&saved).unwrap();
+    Persist::restore(&mut restored, &serde_json::from_str(&text).unwrap()).unwrap();
+    assert_eq!(
+        restored.sweep_progress(),
+        SweepProgress {
+            due: 1,
+            unresolved: 2
+        }
+    );
+    let outputs = run.step(1_001, go.clone());
+    assert_eq!((commands(&outputs), sweep(&outputs)), (1, (0, 2)));
+    // Cancels that were only requested release nothing.
+    run.operator(release, 1_100);
+    assert_eq!(run.composed.releases, [Err(ReleaseError::SweepIncomplete)]);
+
+    for (id, now) in [("a", 1_200), ("b", 1_201)] {
+        run.step(
+            now,
+            Input::Venue(VenueFact::Order {
+                scope: account(),
+                client_order_id: ClientOrderId::new(id).unwrap(),
+                event: OrderEvent::Cancelled,
+            }),
+        );
+    }
+    run.operator(release, 1_300);
+    assert_eq!(run.composed.releases.last(), Some(&Ok(())));
 }

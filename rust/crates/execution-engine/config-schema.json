@@ -49,13 +49,20 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0
+        },
+        "sweep_step": {
+          "description": "The most orders of a kill's sweep that one turn requests cancels for.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
         }
       },
       "additionalProperties": false,
       "required": [
         "orders",
         "report_rows",
-        "report_step"
+        "report_step",
+        "sweep_step"
       ]
     },
     "LedgerSettings": {

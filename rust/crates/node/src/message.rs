@@ -142,10 +142,23 @@ pub enum VenueFact {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorCommand {
-    Halt { scope: Scope },
-    Cancel { client_order_id: ClientOrderId },
-    Reconcile { scope: orders::Scope },
-    ReleaseHold { source: Engine, scope: Scope },
+    Halt {
+        scope: Scope,
+    },
+    /// The kill switch: halt `scope` and cancel its open orders.
+    Kill {
+        scope: Scope,
+    },
+    Cancel {
+        client_order_id: ClientOrderId,
+    },
+    Reconcile {
+        scope: orders::Scope,
+    },
+    ReleaseHold {
+        source: Engine,
+        scope: Scope,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +205,8 @@ pub enum LifecycleInput {
         request_id: CommandId,
         scope: orders::Scope,
     },
+    /// Request the next cancels of a kill's sweep, as [`Fact::Sweep`] asked.
+    SweepContinue,
 }
 
 /// Everything a turn can consume.
@@ -250,6 +265,8 @@ pub enum Reason {
     Startup,
     Operator,
     Shutdown,
+    /// An operator's kill switch.
+    Kill,
     /// A detector's finding. The detector's control id is part of the reason, so the holds of
     /// two detectors stay two holds.
     Finding {
@@ -424,6 +441,12 @@ pub enum Fact {
     ReportPending {
         request_id: CommandId,
         scope: orders::Scope,
+    },
+    /// Where a kill's sweep stands. While `due` is not zero it has more to do in a later turn.
+    /// Killed orders in `unresolved` may still be open.
+    Sweep {
+        due: u32,
+        unresolved: u32,
     },
 }
 

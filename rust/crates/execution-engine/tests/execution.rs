@@ -18,6 +18,8 @@ mod data;
 mod market;
 #[path = "execution/recovery.rs"]
 mod recovery;
+#[path = "execution/sweep.rs"]
+mod sweep;
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -29,7 +31,7 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide, RejectCode};
 use controls_engine::{ClearedOrder, ControlsState, Market};
 use execution_engine::{
     Book, CapacitySettings, Command, Error, ExecutionState, FillError, LedgerSettings, Output, Query, Reason,
-    Refusal, ReportResult, SavedOrder, Settings, SettingsError, Values,
+    Refusal, ReportResult, SavedOrder, Settings, SettingsError, SweepProgress, Values,
 };
 use ids::StrategyTag;
 use market::{CONTINUOUS, TTL, listed, ns, quoted};
@@ -47,6 +49,7 @@ struct Seen {
     queries: Vec<Query>,
     reports: Vec<(CommandId, ReportResult)>,
     pending: Vec<(CommandId, Scope)>,
+    sweeps: Vec<SweepProgress>,
 }
 
 impl Default for Seen {
@@ -59,6 +62,7 @@ impl Default for Seen {
             queries: Vec::with_capacity(32),
             reports: Vec::with_capacity(8),
             pending: Vec::with_capacity(32),
+            sweeps: Vec::with_capacity(32),
         }
     }
 }
@@ -92,6 +96,10 @@ impl Output for Seen {
     }
     fn reconciled(&mut self, request_id: CommandId, result: ReportResult) -> Result<(), Infallible> {
         self.reports.push((request_id, result));
+        Ok(())
+    }
+    fn sweep(&mut self, progress: SweepProgress) -> Result<(), Infallible> {
+        self.sweeps.push(progress);
         Ok(())
     }
 }
@@ -133,6 +141,7 @@ fn settings(orders: usize, ledger: usize) -> Settings {
             orders,
             report_rows: 8,
             report_step: 8,
+            sweep_step: 8,
         },
         ledger: LedgerSettings {
             capacity: ledger,
@@ -619,6 +628,7 @@ fn bad_settings_are_refused() {
         refused(|s| s.capacity.report_rows = 0),
         SettingsError::NoReportRows
     );
+    assert_eq!(refused(|s| s.capacity.sweep_step = 0), SettingsError::NoSweepStep);
     assert!(matches!(
         refused(|s| s.ledger.capacity = 0),
         SettingsError::Ledger(_)

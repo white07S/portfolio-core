@@ -152,6 +152,22 @@ composition can publish evidence of its own with `ControlsEmitter::evidence`. Si
 made on a delivery after a command was staged has the command judged again. Subscribe controls
 only to what your detectors read.
 
+## Kill switch
+
+`OperatorCommand::Kill` is the input; `OperatorCommand::Halt` cancels nothing.
+
+1. From `Engines::controls`, give it to `controls_engine::ControlsState::kill` with
+   `risk_scope(scope)`, then `sweep_approvals`. It publishes the halt as `Fact::Hold`, with
+   `Reason::Kill`, only for an authorised principal.
+2. Subscribe `Engine::Execution` to `Tag::HoldFact`. When `killed_scope` names a scope, call
+   `execution_engine::ExecutionState::kill`. It publishes `Fact::Sweep` and no command.
+3. While a committed `Fact::Sweep` has `due` over zero, have the runner admit
+   `LifecycleInput::SweepContinue`, and call `ExecutionState::sweep` for it. Do the same after a
+   restart or a failed sweep turn.
+4. Release the hold with `ControlsState::release_kill`, giving it the execution view.
+
+The rules are in [`execution-engine`](../execution-engine/README.md#kill-switch).
+
 ## Timers and calendars
 
 `Node::select(now, external_queued)` says what the next turn consumes: `Selection::Timer` (admit

@@ -5,7 +5,7 @@ use clock::Timestamp;
 use ids::{ClientOrderId, CommandId};
 use orders::{Applied, CommandOutcome, OrderEvent, Scope, Status};
 
-use super::{ExecutionState, Tracked, report};
+use super::{ExecutionState, Tracked, report, sweep};
 use crate::output::{Error, Output, Reason, Refusal};
 use crate::recovery::{Query, Retry, SendState, VenueGuarantees};
 
@@ -202,12 +202,13 @@ fn cancel_delivery<O: Output>(
         Applied::Invalid(_) | Applied::Overfilled { .. } => {
             return report(out, about(tracked, command_id, Reason::OrderContradiction));
         }
-        _ if *outcome != CommandOutcome::Unknown => return Ok(()),
+        _ if *outcome != CommandOutcome::Unknown => return sweep::incomplete(tracked, command_id, out),
         Applied::Duplicate => return Ok(()),
         Applied::Changed => Reason::DeliveryUnknown,
         Applied::HoldRequired => Reason::UnresolvedCommands,
     };
     tracked.settle_cancel(command_id, SendState::Unknown { since: now });
     report(out, about(tracked, command_id, reason))?;
+    sweep::incomplete(tracked, command_id, out)?;
     ask(out, tracked, command_id)
 }

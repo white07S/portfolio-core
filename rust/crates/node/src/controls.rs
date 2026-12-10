@@ -33,15 +33,30 @@ pub fn approval_decision(approval: &Approval) -> ApprovalDecision {
     ApprovalDecision {
         request_id: approval.request_id,
         approved: approval.approved,
-        scope: match approval.scope {
-            Scope::Node => RiskScope::Node,
-            Scope::Account(account) => RiskScope::Account(account),
-            Scope::Strategy(strategy) => RiskScope::Strategy(strategy),
-            Scope::Instrument(instrument) => RiskScope::Instrument(instrument),
-        },
+        scope: risk_scope(approval.scope),
         principal: approval.principal,
         expires_at: approval.expires_at,
     }
+}
+
+/// The scope of an operator's kill input, or of a hold, as the engines name it: give a kill's to
+/// [`controls_engine::ControlsState::kill`].
+#[must_use]
+pub fn risk_scope(scope: Scope) -> RiskScope {
+    match scope {
+        Scope::Node => RiskScope::Node,
+        Scope::Account(account) => RiskScope::Account(account),
+        Scope::Strategy(strategy) => RiskScope::Strategy(strategy),
+        Scope::Instrument(instrument) => RiskScope::Instrument(instrument),
+    }
+}
+
+/// The scope to sweep, if `change` places or repeats a kill's halt. Give it to
+/// [`execution_engine::ExecutionState::kill`] from a subscriber of [`crate::Fact::Hold`].
+#[must_use]
+pub fn killed_scope(change: &HoldChange) -> Option<RiskScope> {
+    let kill = change.placed && change.hold.reason == Reason::Kill;
+    kill.then(|| risk_scope(change.hold.scope))
 }
 
 /// The code a turn fails with when [`controls_engine::ControlsState::submit`] cannot take an
@@ -105,6 +120,7 @@ fn reason(source: Source, reason: HoldReason) -> Reason {
         HoldReason::Fault(number) => Reason::Fault(fault_code(number)),
         HoldReason::Finding(number) => finding(Some(number)),
         HoldReason::TimerLate => finding(None),
+        HoldReason::Kill => Reason::Kill,
     }
 }
 
@@ -189,7 +205,8 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
                 | HoldReason::Strategy
                 | HoldReason::Shutdown
                 | HoldReason::Fault(_)
-                | HoldReason::TimerLate => None,
+                | HoldReason::TimerLate
+                | HoldReason::Kill => None,
             },
             restriction: restriction(record.restriction),
             observed: record.observed,

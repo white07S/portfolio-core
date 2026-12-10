@@ -15,6 +15,7 @@ controls-engine = { path = "../controls-engine" }
 ids.workspace = true
 money.workspace = true
 orders.workspace = true
+risk-engine.workspace = true
 serde = { workspace = true, features = ["derive"] }
 strategy-engine = { path = "../strategy-engine" }
 thiserror.workspace = true
@@ -25,7 +26,6 @@ data-engine = { path = "../data-engine" }
 instruments.workspace = true
 market-data = { path = "../market-data" }
 portfolio = { path = "../portfolio" }
-risk-engine.workspace = true
 rust_decimal.workspace = true
 schemars = "1"
 serde_json.workspace = true

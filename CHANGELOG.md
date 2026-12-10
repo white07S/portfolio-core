@@ -6,6 +6,21 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `controls-engine`: the kill switch. `ControlsState::kill` places an operator-release halt with
+  `Reason::Kill`, and `release_kill` releases it only once `SweptOrders` shows every order of its
+  scope resolved. **Migration:** exhaustive matches need `Reason::Kill`, `EvidenceKind::Halt`,
+  the `DecisionCode`s `Killed` and `ReleaseSweepIncomplete`, `ReleaseError::SweepIncomplete` and
+  `PlaceError::KillOnly`. `release_by_operator` refuses a kill's hold.
+- `execution-engine`: the kill's cancellation sweep. `ExecutionState::kill` marks the open orders
+  of a scope and `sweep` requests their cancels, a bounded number a turn, resumable from a
+  snapshot. A cancel that may not have succeeded is reported as `CancelIncomplete`. New required
+  setting `execution.capacity.sweep_step`. **Migration:** add the setting; `Output` gains
+  `sweep`, `SavedOrder` gains `kill` and `Reason` gains `CancelIncomplete`. Snapshots without a
+  killed order are unchanged; an earlier version cannot read one with a killed order.
+- `node`: `OperatorCommand::Kill`, `LifecycleInput::SweepContinue`, `Fact::Sweep` with
+  `Tag::SweepFact`, `Reason::Kill`, the code `cancel_incomplete`, and `risk_scope` and
+  `killed_scope`. **Migration:** exhaustive matches need the new arms; an earlier version cannot
+  read the new records.
 - `connector-client`: `QueryClient`, the `VenueQueries` port over a connector's execution
   interface. "Not found" is reported as a fact only if the venue is declared to prove absence
   with it. New settings `orders_client.query_timeout`, `query_endpoint`, `query_retry` and

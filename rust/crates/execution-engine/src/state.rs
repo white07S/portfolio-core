@@ -17,9 +17,11 @@ use crate::command::{Command, Kind, place, place_of};
 use crate::output::{Book, Error, FillError, Output, Reason, Refusal};
 use crate::recovery::{PendingReport, ReportOrder, SendState};
 use crate::settings::{NAMESPACE_BYTES, Settings, SettingsError};
+use crate::sweep::KillMark;
 
 mod recovery;
 mod report;
+mod sweep;
 
 const NANOS_PER_MILLI: i64 = 1_000_000;
 
@@ -54,6 +56,7 @@ pub struct Tracked {
     place: Option<Issued>,
     cancel: Option<Issued>,
     former_cancel: Option<Issued>,
+    kill: KillMark,
 }
 
 impl Tracked {
@@ -81,6 +84,20 @@ impl Tracked {
     #[must_use]
     pub fn former_cancel(&self) -> Option<Issued> {
         self.former_cancel
+    }
+    #[must_use]
+    pub fn kill_mark(&self) -> KillMark {
+        self.kill
+    }
+    /// Whether the order is closed at the venue, or was never sent, with no command of unknown
+    /// outcome.
+    #[must_use]
+    pub fn is_resolved(&self) -> bool {
+        let closed = matches!(
+            self.order.status(),
+            Status::Filled | Status::Cancelled | Status::Rejected | Status::NeverSent
+        );
+        closed && self.order.unresolved().next().is_none()
     }
     fn id(&self) -> &ClientOrderId {
         self.order.client_order_id()
@@ -137,6 +154,7 @@ pub struct SavedOrder {
     pub place: Option<Issued>,
     pub cancel: Option<Issued>,
     pub former_cancel: Option<Issued>,
+    pub kill: KillMark,
 }
 
 impl From<&Tracked> for SavedOrder {
@@ -147,6 +165,7 @@ impl From<&Tracked> for SavedOrder {
             place: tracked.place,
             cancel: tracked.cancel,
             former_cancel: tracked.former_cancel,
+            kill: tracked.kill,
         }
     }
 }
@@ -165,6 +184,14 @@ pub struct InvalidSaved;
 /// ```compile_fail,E0616
 /// fn reach(state: &mut execution_engine::ExecutionState) {
 ///     state.orders.clear();
+/// }
+/// ```
+///
+/// A sweep's mark is set only through [`Self::kill`] and [`Self::sweep`]:
+///
+/// ```compile_fail,E0616
+/// fn unmark(order: &mut execution_engine::Tracked) {
+///     order.kill = execution_engine::KillMark::None;
 /// }
 /// ```
 ///
@@ -216,6 +243,7 @@ pub struct ExecutionState {
     retention: Duration,
     report_rows: usize,
     report_step: usize,
+    sweep_step: usize,
     report: Option<PendingReport>,
     report_orders: Vec<ReportOrder>,
     report_executions: Vec<Execution>,
@@ -250,6 +278,10 @@ impl State for ExecutionState {
         if report_step == 0 {
             return Err(SettingsError::NoReportStep);
         }
+        let sweep_step = settings.capacity.sweep_step;
+        if sweep_step == 0 {
+            return Err(SettingsError::NoSweepStep);
+        }
         let mut orders = Vec::new();
         let mut report_orders = Vec::new();
         let mut report_executions = Vec::new();
@@ -271,6 +303,7 @@ impl State for ExecutionState {
             retention,
             report_rows,
             report_step,
+            sweep_step,
             report: None,
             report_orders,
             report_executions,
@@ -404,6 +437,11 @@ impl ExecutionState {
             }),
             cancel: None,
             former_cancel: None,
+            // A waiting order that a kill covered keeps its mark.
+            kill: found
+                .ok()
+                .and_then(|at| self.orders.get(at))
+                .map_or(KillMark::None, |held| held.kill),
         };
         match found {
             Ok(at) => {
@@ -473,6 +511,7 @@ impl ExecutionState {
                 place: None,
                 cancel: None,
                 former_cancel: None,
+                kill: KillMark::None,
             },
         );
         out.order_changed(id, status, filled).map_err(Error::Output)
@@ -667,7 +706,21 @@ impl ExecutionState {
             Applied::Invalid(_) => report(out, refusal(Reason::OrderContradiction)),
             Applied::HoldRequired => report(out, refusal(Reason::UnresolvedCommands)),
         }
-        .map_err(Error::Output)
+        .map_err(Error::Output)?;
+        match event {
+            OrderEvent::CommandRefused { command_id, .. } | OrderEvent::CommandUnknown { command_id }
+                if taken =>
+            {
+                sweep::incomplete(tracked, *command_id, out).map_err(Error::Output)
+            }
+            OrderEvent::Acknowledged
+            | OrderEvent::Rejected { .. }
+            | OrderEvent::Cancelled
+            | OrderEvent::Modified { .. }
+            | OrderEvent::CommandConfirmed { .. }
+            | OrderEvent::CommandRefused { .. }
+            | OrderEvent::CommandUnknown { .. } => Ok(()),
+        }
     }
 
     /// A staged command was refused before it left, so it was certainly never sent: a refused
@@ -696,7 +749,7 @@ impl ExecutionState {
                 for cancel in [&mut tracked.cancel, &mut tracked.former_cancel] {
                     cancel.take_if(|cancel| cancel.command_id == command_id);
                 }
-                return Ok(());
+                return sweep::incomplete(tracked, command_id, out).map_err(Error::Output);
             }
             let id = *tracked.id();
             return match tracked.order.apply_local(LocalEvent::NeverSent) {
@@ -838,6 +891,7 @@ impl ExecutionState {
                 place: saved.place,
                 cancel: saved.cancel,
                 former_cancel: saved.former_cancel,
+                kill: saved.kill,
             });
         }
         self.ledger

@@ -7,6 +7,7 @@ use clock::Timestamp;
 use ids::PrincipalTag;
 use risk_engine::{Owner, PassedOrder, Policies, RiskScope, RuleId};
 
+use crate::Output;
 use crate::approval::{ApprovalBook, ApprovalEntry, Approvals};
 use crate::detector::{Detector, InvalidDetector, Outcome, Registration};
 use crate::detectors::Detectors;
@@ -172,6 +173,10 @@ pub enum ReleaseError {
     /// The control responsible for the hold has not run successfully since it last asked for it.
     #[error("the hold's condition has not been shown to clear")]
     ConditionNotCleared,
+    /// A kill's hold is released only by [`ControlsState::release_kill`], once no order of its
+    /// scope may still be open.
+    #[error("an order of the killed scope may still be open")]
+    SweepIncomplete,
 }
 
 impl From<ReleaseError> for DecisionCode {
@@ -201,6 +206,7 @@ impl From<ReleaseError> for DecisionCode {
                 Self::ReleaseFaultTimersSuspended
             }
             ReleaseError::ConditionNotCleared => Self::ReleaseConditionNotCleared,
+            ReleaseError::SweepIncomplete => Self::ReleaseSweepIncomplete,
         }
     }
 }
@@ -235,6 +241,26 @@ pub enum PlaceError {
     ReleaseRule,
     #[error("the principal may not halt or restrict at this scope")]
     NotAuthorised,
+    /// Only [`ControlsState::kill`] places a kill's hold.
+    #[error("a kill's hold is placed only by the kill switch")]
+    KillOnly,
+}
+
+/// What controls reads of the orders before it releases a kill's hold. The owner of the orders
+/// implements it; controls keeps no copy of them.
+pub trait SweptOrders {
+    /// Whether every order of `scope` is closed at the venue, or was never sent, with no command
+    /// of unknown outcome.
+    fn resolved(&self, scope: RiskScope) -> bool;
+}
+
+/// A kill switch that abandons the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KillError<E: std::error::Error> {
+    #[error(transparent)]
+    Place(#[from] PlaceError),
+    #[error("the output refused a value: {0}")]
+    Output(E),
 }
 
 /// A durable image of a partition's logical state, from [`ControlsState::snapshot`].
@@ -459,6 +485,9 @@ impl ControlsState {
         if matches!(request.key.reason, Reason::Startup | Reason::Fault(_)) {
             return Err(PlaceError::KernelOnly);
         }
+        if request.key.reason == Reason::Kill {
+            return Err(PlaceError::KillOnly);
+        }
         let conditional = match emitter.source() {
             Source::Control(control) => {
                 self.register.get(control).ok_or(PlaceError::UnknownSource)?;
@@ -489,6 +518,17 @@ impl ControlsState {
         principal: PrincipalTag,
         now: Timestamp,
     ) -> Result<HoldChange, PlaceError> {
+        self.place_for_operator(scope, Reason::Operator, restriction, principal, now)
+    }
+
+    fn place_for_operator(
+        &mut self,
+        scope: RiskScope,
+        reason: Reason,
+        restriction: Restriction,
+        principal: PrincipalTag,
+        now: Timestamp,
+    ) -> Result<HoldChange, PlaceError> {
         if !self.principals.allows(principal, Role::HaltCancel, scope) {
             return Err(PlaceError::NotAuthorised);
         }
@@ -496,12 +536,88 @@ impl ControlsState {
             key: HoldKey {
                 source: Source::Operator,
                 scope,
-                reason: Reason::Operator,
+                reason,
             },
             restriction,
             release: ReleaseRule::Operator,
         };
         self.holds.place(request, now)
+    }
+
+    /// The kill switch: places an operator-release halt at `scope` and publishes it. It cancels
+    /// nothing. Whoever owns the orders starts the sweep from the published change, so no cancel
+    /// can leave before the halt is committed. A repeated kill updates the same hold and
+    /// publishes it again, which restarts the sweep.
+    ///
+    /// A principal without the halt-and-cancel role at `scope` gets `None`, with the refusal
+    /// published and nothing changed. Call [`Self::sweep_approvals`] after a hold, as always.
+    ///
+    /// # Errors
+    /// [`KillError`]: no free hold slot, a counter that cannot advance or the output's error.
+    /// Discard the turn.
+    pub fn kill<O: Output>(
+        &mut self,
+        scope: RiskScope,
+        principal: PrincipalTag,
+        now: Timestamp,
+        out: &mut O,
+    ) -> Result<Option<HoldChange>, KillError<O::Error>>
+    where
+        O::Error: std::error::Error,
+    {
+        let placed = self.place_for_operator(scope, Reason::Kill, Restriction::Halt, principal, now);
+        let (kind, decision, change) = match placed {
+            Ok(change) => (EvidenceKind::Halt, DecisionCode::Killed, Some(change)),
+            Err(PlaceError::NotAuthorised) => {
+                (EvidenceKind::Refusal, DecisionCode::PrincipalNotAllowed, None)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let evidence = Evidence {
+            kind,
+            control: self.holds_control.0,
+            version: self.holds_control.1,
+            phase: None,
+            scope,
+            cause: change.map(|change| change.hold.key.reason),
+            decision,
+            permission_epoch: self.holds.epoch(),
+            rule_version: None,
+            reference_revision: None,
+            at: now,
+        };
+        match change {
+            Some(change) => out.hold_changed(change, evidence),
+            None => out.refused(evidence),
+        }
+        .map_err(KillError::Output)?;
+        Ok(change)
+    }
+
+    /// An operator releases the kill's hold `id`. It needs the release role at the hold's scope,
+    /// and `orders` must show that every order of that scope is resolved: a cancel that was only
+    /// requested is not enough.
+    pub fn release_kill(
+        &mut self,
+        id: HoldId,
+        principal: PrincipalTag,
+        orders: &impl SweptOrders,
+        now: Timestamp,
+    ) -> ReleaseDecision {
+        let result = match self.holds.find(id) {
+            None => Err(ReleaseError::UnknownHold),
+            Some(hold) if hold.key.reason != Reason::Kill => Err(ReleaseError::WrongRule),
+            Some(hold)
+                if !self
+                    .principals
+                    .allows(principal, Role::ReleaseHold, hold.key.scope) =>
+            {
+                Err(ReleaseError::NotAuthorised)
+            }
+            Some(hold) if !orders.resolved(hold.key.scope) => Err(ReleaseError::SweepIncomplete),
+            Some(_) => Ok(()),
+        };
+        self.finish_release(id, result, now)
     }
 
     /// A turn failed with `code`: place the node-wide fault halt in its reserved slot, or update
@@ -534,7 +650,8 @@ impl ControlsState {
             | Reason::Strategy
             | Reason::Shutdown
             | Reason::Finding(_)
-            | Reason::TimerLate => None,
+            | Reason::TimerLate
+            | Reason::Kill => None,
         }
     }
 
@@ -615,6 +732,7 @@ impl ControlsState {
                 | Reason::Shutdown
                 | Reason::Finding(_)
                 | Reason::TimerLate => Ok(()),
+                Reason::Kill => Err(ReleaseError::SweepIncomplete),
             },
         };
         self.finish_release(id, result, now)

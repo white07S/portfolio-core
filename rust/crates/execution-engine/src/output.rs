@@ -6,6 +6,7 @@ use orders::{Applied, FillRefused, NewExecution, Order, Scope, Status};
 
 use crate::command::Command;
 use crate::recovery::{Query, ReportResult};
+use crate::sweep::SweepProgress;
 
 /// Why execution refused something, or what it found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,6 +26,9 @@ pub enum Reason {
     Overfill,
     /// The order holds as many commands of unknown outcome as it can.
     UnresolvedCommands,
+    /// A killed order may still be open: its cancel was refused, never left or has no known
+    /// outcome.
+    CancelIncomplete,
 }
 
 /// An ordinary refusal or finding, with the ids that tie it to its cause.
@@ -62,6 +66,9 @@ pub trait Output {
     fn reconciled(&mut self, request_id: CommandId, result: ReportResult) -> Result<(), Self::Error>;
     /// Ask for a halt of `scope`: what the venue and this partition say no longer agree.
     fn hold(&mut self, scope: Scope, reason: Reason) -> Result<(), Self::Error>;
+    /// Where a kill's sweep stands. While `progress.due` is not zero, call
+    /// [`ExecutionState::sweep`](crate::ExecutionState::sweep) in a later turn.
+    fn sweep(&mut self, progress: SweepProgress) -> Result<(), Self::Error>;
 }
 
 /// The books, for one fill. An implementation applies `new` with

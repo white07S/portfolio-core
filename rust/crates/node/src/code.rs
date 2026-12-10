@@ -52,11 +52,13 @@ pub enum Code {
     AccountingNothingWaiting,
     /// A fee's grace passed with no booked execution.
     FeeExecutionOverdue,
+    /// A killed order may still be open: its cancel did not succeed or has no known outcome.
+    CancelIncomplete,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -86,6 +88,7 @@ impl Code {
         Self::DuplicateAccounting,
         Self::AccountingNothingWaiting,
         Self::FeeExecutionOverdue,
+        Self::CancelIncomplete,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -121,6 +124,7 @@ impl Code {
             Self::DuplicateAccounting => "duplicate_accounting",
             Self::AccountingNothingWaiting => "accounting_nothing_waiting",
             Self::FeeExecutionOverdue => "fee_execution_overdue",
+            Self::CancelIncomplete => "cancel_incomplete",
         }
     }
 }

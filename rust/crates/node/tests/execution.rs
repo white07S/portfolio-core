@@ -328,7 +328,7 @@ fn node() -> Node<Test> {
     let execution: Settings = serde_json::from_value(serde_json::json!({
         "id_namespace": "node-a",
         "command_ttl": 5_000_000,
-        "capacity": {"orders": 4, "report_rows": 4, "report_step": 1},
+        "capacity": {"orders": 4, "report_rows": 4, "report_step": 1, "sweep_step": 1},
         "ledger": {"capacity": 8, "retention": 1_000_000_000}
     }))
     .unwrap();

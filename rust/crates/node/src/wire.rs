@@ -735,6 +735,10 @@ enum OperatorCommandDef {
         #[serde(with = "ScopeDef")]
         scope: Scope,
     },
+    Kill {
+        #[serde(with = "ScopeDef")]
+        scope: Scope,
+    },
     Cancel {
         client_order_id: ClientOrderId,
     },
@@ -801,6 +805,7 @@ enum LifecycleInputDef {
         #[serde(with = "account")]
         scope: orders::Scope,
     },
+    SweepContinue,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -861,6 +866,7 @@ enum ReasonDef {
     Startup,
     Operator,
     Shutdown,
+    Kill,
     Finding { control: u32, number: Option<u16> },
 }
 
@@ -1384,6 +1390,7 @@ enum EvidenceKindDef {
     Release,
     Finding,
     Approval,
+    Halt,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1603,5 +1610,9 @@ pub(crate) enum FactDef {
         request_id: CommandId,
         #[serde(with = "account")]
         scope: orders::Scope,
+    },
+    Sweep {
+        due: u32,
+        unresolved: u32,
     },
 }

@@ -5,8 +5,9 @@ use bus::QueueFull;
 use clock::Timestamp;
 use contracts::{OrderSide, RejectCode};
 use execution_engine::{
-    Book, Clearance, Command, Comparison, Error, ExecutionState, FillError, Issued, Output, PendingReport,
-    Query, Reason as Found, Refusal, ReportOrder, ReportResult, ReportRow, SavedOrder, SendState, Values,
+    Book, Clearance, Command, Comparison, Error, ExecutionState, FillError, Issued, KillMark, Output,
+    PendingReport, Query, Reason as Found, Refusal, ReportOrder, ReportResult, ReportRow, SavedOrder,
+    SendState, SweepProgress, Values,
 };
 use ids::{ClientOrderId, CommandId, InstrumentId, PhaseId, StrategyTag};
 use journal::wire::timestamp;
@@ -56,6 +57,7 @@ const fn code(reason: Found) -> Code {
         Found::CommandExpired => Code::CommandExpired,
         Found::Overfill => Code::Overfill,
         Found::UnresolvedCommands | Found::DeliveryUnknown => Code::DeliveryUnknown,
+        Found::CancelIncomplete => Code::CancelIncomplete,
     }
 }
 
@@ -141,6 +143,10 @@ where
             Reason::Fault(code(reason)),
             Restriction::Halt,
         )
+    }
+
+    fn sweep(&mut self, progress: SweepProgress) -> Result<(), QueueFull> {
+        ExecutionEmitter::sweep(self, progress.due, progress.unresolved)
     }
 }
 
@@ -307,6 +313,21 @@ mod units {
     }
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SavedKill {
+    #[default]
+    None,
+    Due,
+    Requested,
+}
+
+impl SavedKill {
+    const fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Held {
@@ -343,6 +364,9 @@ struct Held {
     /// Absent in a snapshot made before it was kept.
     #[serde(default)]
     former_cancel: Option<SavedIssued>,
+    /// Left out unless a kill covered the order.
+    #[serde(default, skip_serializing_if = "SavedKill::is_none")]
+    kill: SavedKill,
 }
 
 impl From<SavedOrder> for Held {
@@ -353,6 +377,7 @@ impl From<SavedOrder> for Held {
             place,
             cancel,
             former_cancel,
+            kill,
         } = saved;
         Self {
             client_order_id: order.client_order_id,
@@ -377,6 +402,11 @@ impl From<SavedOrder> for Held {
             place: place.map(Into::into),
             cancel: cancel.map(Into::into),
             former_cancel: former_cancel.map(Into::into),
+            kill: match kill {
+                KillMark::None => SavedKill::None,
+                KillMark::Due => SavedKill::Due,
+                KillMark::Requested => SavedKill::Requested,
+            },
         }
     }
 }
@@ -410,6 +440,11 @@ impl Held {
             place: self.place.as_ref().map(SavedIssued::issued),
             cancel: self.cancel.as_ref().map(SavedIssued::issued),
             former_cancel: self.former_cancel.as_ref().map(SavedIssued::issued),
+            kill: match self.kill {
+                SavedKill::None => KillMark::None,
+                SavedKill::Due => KillMark::Due,
+                SavedKill::Requested => KillMark::Requested,
+            },
         }
     }
 }

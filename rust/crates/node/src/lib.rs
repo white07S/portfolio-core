@@ -24,7 +24,7 @@ pub use booking::{Books, accounting_code, booking_code};
 pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
-pub use controls::{approval_decision, controls_timer_owner, submit_code};
+pub use controls::{approval_decision, controls_timer_owner, killed_scope, risk_scope, submit_code};
 pub use controls_engine::{ApprovalStatus, ApprovalTerms, DecisionCode, EvidenceKind};
 pub use data::{DataSnapshot, hold_code};
 pub use dispatch::{DispatchGuard, Eligibility};

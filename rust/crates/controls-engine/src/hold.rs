@@ -50,6 +50,8 @@ pub enum Reason {
     Finding(u16),
     /// A mandatory control timer fired later than allowed.
     TimerLate,
+    /// An operator's kill switch: a halt whose open orders are being cancelled.
+    Kill,
 }
 
 /// How a hold ends: its condition clears, or an authorised operator releases it. Ordered from
@@ -390,6 +392,8 @@ impl Holds {
                 FAULT => kernel && matches!(hold.key.reason, Reason::Fault(_)),
                 _ => !kernel && !matches!(hold.key.reason, Reason::Startup | Reason::Fault(_)),
             };
+            // Only an operator kills.
+            let fits = fits && (hold.key.reason != Reason::Kill || hold.key.source == Source::Operator);
             if !fits {
                 return Err(InvalidSnapshot::ReservedSlot);
             }
