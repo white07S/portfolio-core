@@ -26,8 +26,9 @@ use portfolio::{
     Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, MovementTotals, ReportedPosition,
 };
 use portfolio_engine::{
-    AccountingId, AccountingInput, AccountingRefusal, Confirmation, FeeChange, MovementChange,
-    PortfolioChange, Refused,
+    AccountingId, AccountingInput, AccountingRefusal, Classification, Confirmation, Defect, Difference,
+    FeeChange, ForeignClass, MovementChange, PortfolioChange, Refused, ReportFinding, ReportResult,
+    ReportSummary,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -509,7 +510,7 @@ enum MarketDataDef {
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ReportedPosition", deny_unknown_fields)]
-struct ReportedPositionDef {
+pub(crate) struct ReportedPositionDef {
     instrument: InstrumentId,
     #[serde(with = "decimal")]
     quantity: Decimal,
@@ -1100,6 +1101,7 @@ enum AccountingInputDef {
     Fee(#[serde(with = "execution_fee")] ExecutionFee),
     Movement(#[serde(with = "cash_movement")] CashMovement),
     Confirmation(#[serde(with = "ConfirmationDef")] Confirmation),
+    Classification(#[serde(with = "ClassificationDef")] Classification),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1113,11 +1115,121 @@ struct ConfirmationDef {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "ForeignClass", rename_all = "snake_case")]
+pub(crate) enum ForeignClassDef {
+    Excluded,
+    PreAdopted,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Classification", deny_unknown_fields)]
+pub(crate) struct ClassificationDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    execution: ExecutionId,
+    #[serde(with = "ForeignClassDef")]
+    class: ForeignClass,
+    evidence: EvidenceId,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Defect", rename_all = "snake_case")]
+pub(crate) enum DefectDef {
+    DuplicateRow,
+    ForeignScope,
+    Currency,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ReportResult", rename_all = "snake_case")]
+enum ReportResultDef {
+    Agreed,
+    Differs,
+    Missing,
+    Incomplete,
+    Unaligned,
+    Stale,
+    Defective(#[serde(with = "DefectDef")] Defect),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ReportSummary", deny_unknown_fields)]
+struct ReportSummaryDef {
+    request_id: CommandId,
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    #[serde(with = "ReportResultDef")]
+    result: ReportResult,
+    #[serde(with = "optional_timestamp")]
+    cutoff: Option<Timestamp>,
+    revision: u64,
+    differences: u32,
+    excluded: u32,
+    pre_adopted: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Difference", rename_all = "snake_case", deny_unknown_fields)]
+enum DifferenceDef {
+    Position {
+        instrument: InstrumentId,
+        #[serde(with = "decimal")]
+        book: Decimal,
+        #[serde(with = "decimal")]
+        venue: Decimal,
+    },
+    Cash {
+        #[serde(with = "currency")]
+        currency: Currency,
+        #[serde(with = "decimal")]
+        book: Decimal,
+        #[serde(with = "decimal")]
+        venue: Decimal,
+    },
+    PositionCurrency {
+        instrument: InstrumentId,
+        #[serde(with = "currency")]
+        book: Currency,
+        #[serde(with = "currency")]
+        venue: Currency,
+    },
+    CashCurrency {
+        #[serde(with = "currency")]
+        book: Currency,
+        #[serde(with = "currency")]
+        venue: Currency,
+    },
+    ConflictingExecution {
+        execution: ExecutionId,
+    },
+    Foreign {
+        execution: ExecutionId,
+    },
+    Excluded {
+        execution: ExecutionId,
+    },
+    PreAdopted {
+        execution: ExecutionId,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ReportFinding", deny_unknown_fields)]
+struct ReportFindingDef {
+    request_id: CommandId,
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    #[serde(with = "DifferenceDef")]
+    difference: Difference,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "AccountingId", rename_all = "snake_case")]
 enum AccountingIdDef {
     Fee(FeeId),
     Movement(MovementId),
     Confirmation(ExecutionId),
+    Classification(ExecutionId),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1587,6 +1699,8 @@ pub(crate) enum FactDef {
     Fee(#[serde(with = "FeeChangeDef")] FeeChange),
     Movement(#[serde(with = "MovementChangeDef")] MovementChange),
     AccountingRefused(#[serde(with = "RefusedDef")] Refused),
+    BookReport(#[serde(with = "ReportSummaryDef")] ReportSummary),
+    BookDifference(#[serde(with = "ReportFindingDef")] ReportFinding),
     TimerScheduled(#[serde(with = "TimerFiredDef")] TimerFired),
     TimerCancelled(#[serde(with = "TimerFiredDef")] TimerFired),
     Hold(#[serde(with = "HoldChangeDef")] HoldChange),

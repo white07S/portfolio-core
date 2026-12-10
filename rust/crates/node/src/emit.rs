@@ -3,7 +3,10 @@
 use bus::{InvalidCapacity, Queue, QueueFull};
 use clock::Timestamp;
 use journal::TurnId;
-use portfolio_engine::{Alert, FeeChange, MovementChange, PortfolioChange, Refused};
+use portfolio_engine::{
+    Alert, Defect, FeeChange, MovementChange, PortfolioChange, Refused, ReportFault, ReportFinding,
+    ReportResult, ReportSummary,
+};
 
 use execution_engine::Query;
 use ids::{ClientOrderId, CommandId};
@@ -12,7 +15,7 @@ use crate::{
     ApprovalFact, Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange,
     HoldRequest, Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, Reason,
     ReconciliationResult, Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, data_timer,
-    portfolio_timer, strategy_timer,
+    portfolio_timer, report_timer_id, strategy_timer,
 };
 
 /// Where emitters write.
@@ -354,6 +357,41 @@ impl<C: Chain> PortfolioEmitter<'_, C> {
     }
 }
 
+/// The code of the halt a report asks for.
+const fn report_fault_code(fault: ReportFault) -> Code {
+    match fault {
+        ReportFault::PositionMismatch => Code::PositionMismatch,
+        ReportFault::CashMismatch => Code::CashMismatch,
+        ReportFault::ConflictingExecution => Code::DuplicateConflict,
+        ReportFault::ForeignExecution => Code::ForeignExecution,
+        ReportFault::Defective(defect) => defect_code(defect),
+        ReportFault::Stale => Code::ReportStale,
+    }
+}
+
+const fn defect_code(defect: Defect) -> Code {
+    match defect {
+        Defect::DuplicateRow => Code::ReportDuplicateRow,
+        Defect::ForeignScope => Code::ReportForeignScope,
+        Defect::Currency => Code::ReportCurrency,
+    }
+}
+
+/// The code of how a report of the books ended; `None` for an agreement.
+#[must_use]
+pub const fn book_report_code(result: ReportResult) -> Option<Code> {
+    match result {
+        ReportResult::Agreed => None,
+        // Each difference was published with its own halt.
+        ReportResult::Differs => None,
+        ReportResult::Missing => Some(Code::ReportMissing),
+        ReportResult::Incomplete => Some(Code::ReportIncomplete),
+        ReportResult::Unaligned => Some(Code::ReportUnaligned),
+        ReportResult::Stale => Some(Code::ReportStale),
+        ReportResult::Defective(defect) => Some(defect_code(defect)),
+    }
+}
+
 /// The portfolio engine's output over its emitter. An alert becomes a request for an
 /// account-wide halt.
 impl<C: Chain> portfolio_engine::Output for PortfolioEmitter<'_, C> {
@@ -379,6 +417,7 @@ impl<C: Chain> portfolio_engine::Output for PortfolioEmitter<'_, C> {
         let code = match alert {
             Alert::Conflict => Code::AccountingConflict,
             Alert::FeeOverdue => Code::FeeExecutionOverdue,
+            Alert::Report(fault) => report_fault_code(fault),
         };
         self.request_hold(Scope::Account(scope), Reason::Fault(code), Restriction::Halt)
     }
@@ -390,5 +429,24 @@ impl<C: Chain> portfolio_engine::Output for PortfolioEmitter<'_, C> {
             None => TimerRequest::Cancel { id },
         };
         self.queue.push(Message::Timer(request))
+    }
+
+    fn report_finding(&mut self, finding: ReportFinding) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::BookDifference(finding)))
+    }
+
+    fn reported(&mut self, summary: ReportSummary) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::BookReport(summary)))
+    }
+
+    fn report_pending(&mut self, request_id: CommandId, scope: orders::Scope) -> Result<(), QueueFull> {
+        self.queue
+            .push(Message::Fact(Fact::ReportPending { request_id, scope }))
+    }
+
+    fn report_timer(&mut self, book: u32, deadline: Timestamp) -> Result<(), QueueFull> {
+        let id = report_timer_id(book);
+        self.queue
+            .push(Message::Timer(TimerRequest::Schedule { id, deadline }))
     }
 }

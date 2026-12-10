@@ -14,7 +14,9 @@ use market_data::{Bar, Quote, SourceTag, Trade};
 use money::{Quantity, Size};
 use orders::{CommandOutcome, Execution, OrderEvent, Status};
 use portfolio::{Balance, ReportedPosition};
-use portfolio_engine::{AccountingInput, FeeChange, MovementChange, PortfolioChange, Refused};
+use portfolio_engine::{
+    AccountingInput, FeeChange, MovementChange, PortfolioChange, Refused, ReportFinding, ReportSummary,
+};
 use rust_decimal::Decimal;
 use timers::{TimerFired, TimerId};
 
@@ -417,6 +419,10 @@ pub enum Fact {
     Movement(MovementChange),
     /// A fee or movement that changed nothing.
     AccountingRefused(Refused),
+    /// How the books' comparison with a report ended.
+    BookReport(ReportSummary),
+    /// One difference between a book and a report.
+    BookDifference(ReportFinding),
     TimerScheduled(TimerFired),
     TimerCancelled(TimerFired),
     Hold(HoldChange),

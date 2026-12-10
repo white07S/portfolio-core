@@ -14,10 +14,11 @@ use market_data::SourceTag;
 use money::Currency;
 use node::{
     Books, Chain, Code, ControlsEmitter, ControlsViews, Correlation, Durable, Engine, Engines, Event,
-    ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig, NodeData,
-    OrderChange, Output, Partitions, Persist, PortfolioChange, PortfolioEmitter, PortfolioViews, Reason,
-    ReceivedInput, RiskEmitter, RiskViews, Scope, StateConfig, StateRefused, Subscriptions, Tag, TurnError,
-    VenueFact, Verdict, booking_code, portfolio_timer_book,
+    ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, LifecycleInput, Node, NodeConfig,
+    NodeData, OperatorCommand, OperatorInput, OrderChange, Output, Partitions, Persist, PortfolioChange,
+    PortfolioEmitter, PortfolioViews, Reason, ReceivedInput, RiskEmitter, RiskViews, Scope, StateConfig,
+    StateRefused, Subscriptions, Tag, TurnError, VenueFact, Verdict, account_end, account_row, booking_code,
+    portfolio_timer_book, report_timer_book,
 };
 use orders::{Admission, Execution, ExecutionLedger, Fill, FillRefused, Order, PlaceOrder, Status};
 use portfolio_engine::{BookingError, FillError, PortfolioState, Settings};
@@ -123,6 +124,14 @@ pub(crate) struct Booker {
     pub(crate) fills: u32,
 }
 
+fn refused_turn() -> TurnError {
+    TurnError {
+        code: Code::CapacityReached,
+        scope: Scope::Node,
+        correlation: Correlation::default(),
+    }
+}
+
 impl Engines<Test> for Booker {
     fn fill(
         &mut self,
@@ -214,11 +223,42 @@ impl Engines<Test> for Booker {
             },
             Event::Input(_) | Event::Fact(_) => Ok(()),
         };
-        result.map_err(|_| TurnError {
-            code: Code::CapacityReached,
-            scope: Scope::Node,
-            correlation: Correlation::default(),
-        })
+        result.map_err(|_| refused_turn())?;
+        let now = received.now;
+        let state = state.get_mut();
+        let ledger = &views.execution.get().ledger;
+        let reported = match event {
+            // The operator input stands in for execution's question for the venue.
+            Event::Input(Input::Operator(OperatorInput {
+                command_id,
+                command: OperatorCommand::Reconcile { scope },
+                ..
+            })) => portfolio_engine::report_begin(state, *command_id, *scope, now, &mut out),
+            Event::Input(Input::Venue(VenueFact::ReconciliationRow {
+                request_id,
+                scope,
+                row,
+            })) => portfolio_engine::report_row(state, *request_id, *scope, account_row(row), &mut out),
+            Event::Input(Input::Venue(VenueFact::ReconciliationEnd {
+                request_id,
+                scope,
+                rows,
+                cutoff,
+                complete,
+            })) => {
+                let end = account_end(*rows, *cutoff, *complete);
+                portfolio_engine::report_end(state, *request_id, *scope, end, now, ledger, &mut out)
+            }
+            Event::Input(Input::Lifecycle(LifecycleInput::ReportContinue { request_id, scope })) => {
+                portfolio_engine::report_continue(state, *request_id, *scope, now, ledger, &mut out)
+            }
+            Event::Input(Input::Timer(fired)) => match report_timer_book(fired.timer_id) {
+                Some(book) => portfolio_engine::report_timer(state, book, now, &mut out),
+                None => Ok(()),
+            },
+            Event::Input(_) | Event::Fact(_) => Ok(()),
+        };
+        reported.map_err(|_| refused_turn())
     }
 
     fn check(
@@ -310,6 +350,16 @@ pub(crate) fn account() -> orders::Scope {
 }
 
 pub(crate) fn node(positions: usize, outputs: usize) -> Node<Test> {
+    configured(positions, outputs, &[], 8)
+}
+
+/// [`node`] whose portfolio engine also hears reports, comparing one step a turn.
+pub(crate) fn reporting_node() -> Node<Test> {
+    let tags = [Tag::OperatorInput, Tag::VenueInput, Tag::LifecycleInput];
+    configured(1, 16, &tags, 1)
+}
+
+fn configured(positions: usize, outputs: usize, heard: &[Tag], comparison_step: usize) -> Node<Test> {
     let settings: Settings = serde_json::from_value(serde_json::json!({
         "books": [{
             "venue": "XNAS", "account": "ACC-0001",
@@ -327,15 +377,17 @@ pub(crate) fn node(positions: usize, outputs: usize) -> Node<Test> {
         }],
         "accounting_capacity": 4,
         "waiting_fee_capacity": 2,
-        "fee_execution_grace": GRACE
+        "fee_execution_grace": GRACE,
+        "report_max_age": 1000000000,
+        "capacity": {"report_rows": 8, "comparison_step": comparison_step, "foreign_evidence": 4}
     }))
     .unwrap();
     let mut subscriptions = Subscriptions::new();
     subscriptions
         .subscribe(Tag::VenueInput, Engine::Execution)
         .unwrap();
-    for tag in [Tag::AccountingInput, Tag::TimerInput] {
-        subscriptions.subscribe(tag, Engine::Portfolio).unwrap();
+    for tag in [Tag::AccountingInput, Tag::TimerInput].iter().chain(heard) {
+        subscriptions.subscribe(*tag, Engine::Portfolio).unwrap();
     }
     Node::try_new(NodeConfig {
         messages: 16,
@@ -344,7 +396,7 @@ pub(crate) fn node(positions: usize, outputs: usize) -> Node<Test> {
         timer_late_after: Duration::from_secs(1),
         subscriptions,
         state: StateConfig {
-            timers: 2,
+            timers: 2 + heard.len(),
             calendars: Vec::new().into(),
             data: (),
             strategy: (),

@@ -1,12 +1,17 @@
 //! The node's mapping of accounting between engines: whom a fee belongs to, execution's
-//! confirmation as an input, and what an overdue fee's account hold asks of the partitions.
+//! confirmation as an input, what an overdue fee's account hold asks of the partitions and what
+//! the books take from a venue's report.
 
+use controls_engine::AccountAccounting;
 use execution_engine::{Association, ExecutionState};
+use ids::CommandId;
 use ids::{EvidenceId, StrategyTag};
 use portfolio::FeeStatus;
-use portfolio_engine::{Confirmation, FeeChange, PortfolioState};
+use portfolio_engine::{Confirmation, FeeChange, PortfolioState, ReportEnd, ReportRow};
 
-use crate::{Code, Engine, HoldRequest, Reason, Scope};
+use clock::Timestamp;
+
+use crate::{Code, Engine, HoldRequest, Query, Reason, ReconciliationRow, Scope};
 
 /// The strategy whose order the fee's execution filled, for
 /// [`strategy_engine::Event::Fee`]. `None` while the fee waits, or when the partition no longer
@@ -52,4 +57,55 @@ pub fn overdue_fees_resolved(books: &PortfolioState, account: &orders::Scope) ->
         book.waiting_fees()
             .all(|waiting| waiting.status != FeeStatus::Overdue)
     })
+}
+
+/// What controls reads of the books before it releases an overdue fee's account hold.
+#[derive(Debug, Clone, Copy)]
+pub struct BookAccounting<'a>(pub &'a PortfolioState);
+
+impl AccountAccounting for BookAccounting<'_> {
+    fn fees_resolved(&self, account: &orders::Scope) -> bool {
+        overdue_fees_resolved(self.0, account)
+    }
+
+    fn reconciled_since(&self, account: &orders::Scope, since: Timestamp) -> bool {
+        self.0.reconciled_since(account, since)
+    }
+}
+
+/// The report a question for the venue asks for, to give to [`portfolio_engine::report_begin`];
+/// `None` for any other question.
+#[must_use]
+pub fn requested_report(query: &Query) -> Option<(CommandId, orders::Scope)> {
+    match query {
+        Query::Report {
+            scope, request_id, ..
+        } => Some((*request_id, *scope)),
+        Query::Command { .. } => None,
+    }
+}
+
+/// What the books compare of a report row, for [`portfolio_engine::report_row`]. An order row
+/// is only counted.
+#[must_use]
+pub fn account_row(row: &ReconciliationRow) -> ReportRow {
+    match row {
+        ReconciliationRow::Position(position) => ReportRow::Position(position.clone()),
+        ReconciliationRow::Cash(balance) => ReportRow::Cash(*balance),
+        ReconciliationRow::Execution(execution) => ReportRow::Execution(execution.clone()),
+        ReconciliationRow::Order { .. } => ReportRow::Other,
+    }
+}
+
+/// The end marker of a report as the books take it, for [`portfolio_engine::report_end`]. The
+/// venue's one assertion of completeness covers positions, cash and the execution window.
+#[must_use]
+pub fn account_end(rows: u64, cutoff: Timestamp, complete: bool) -> ReportEnd {
+    ReportEnd {
+        rows,
+        cutoff,
+        positions_complete: complete,
+        cash_complete: complete,
+        executions_complete: complete,
+    }
 }

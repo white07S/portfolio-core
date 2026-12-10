@@ -35,9 +35,11 @@ pub enum Tag {
     FeeFact,
     MovementFact,
     AccountingRefusedFact,
+    BookReportFact,
+    BookDifferenceFact,
 }
 
-const TAGS: usize = Tag::AccountingRefusedFact as usize + 1;
+const TAGS: usize = Tag::BookDifferenceFact as usize + 1;
 
 /// Delivery order: a subscriber's place is its position here.
 const ORDER: [Engine; 7] = [
@@ -84,6 +86,8 @@ impl Tag {
             Fact::VenueQuery(_) => Self::QueryFact,
             Fact::ReportPending { .. } => Self::ReportPendingFact,
             Fact::Sweep { .. } => Self::SweepFact,
+            Fact::BookReport(_) => Self::BookReportFact,
+            Fact::BookDifference(_) => Self::BookDifferenceFact,
         }
     }
 }

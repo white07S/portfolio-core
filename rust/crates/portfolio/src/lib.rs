@@ -12,9 +12,10 @@ pub use change::{FeeChange, MovementChange};
 pub use fee::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
 pub use movement::{CashMovement, MovementDisposition, MovementKind, MovementTotals};
 pub use position::Position;
+pub use reconcile::ComparisonStage;
 pub use reconcile::{
     Comparison, Difference, Finding, ForeignPolicy, Progress, Reconciliation, Report, ReportedPosition,
-    Snapshot, SnapshotError,
+    SavedComparison, Snapshot, SnapshotError,
 };
 
 use money::{Currency, MoneyError};

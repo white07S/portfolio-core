@@ -6,6 +6,23 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `portfolio-engine`: the report lifecycle: `report_begin`, `report_row`, `report_end`,
+  `report_continue` and `report_timer`, an agreement that late inputs make out of date and that
+  expires, `PortfolioState::reconciled_since`, and recorded evidence about foreign executions
+  ([details](rust/crates/portfolio-engine/README.md#reports)). New required settings
+  `portfolio.report_max_age` and `portfolio.capacity`. **Migration:** add them to the manifest;
+  an `Output` implements `report_finding`, `reported`, `report_pending` and `report_timer`;
+  exhaustive matches need `AccountingInput::Classification`, `AccountingId::Classification`,
+  `AccountingKind::ForeignEvidence`, `AccountingError::EvidenceFull` and `Alert::Report`.
+  A portfolio snapshot in the earlier form is refused: each book is now `contents` and
+  `reports`.
+- `node`: `Fact::BookReport` and `Fact::BookDifference` with `Tag::BookReportFact` and
+  `Tag::BookDifferenceFact`, ten report codes, `report_timer_id`, `report_timer_book`,
+  `BookAccounting`, `requested_report`, `account_row`, `account_end` and `book_report_code`.
+  **Migration:** exhaustive matches on `Fact`, `Tag` and `Code` need the new variants. An
+  earlier version cannot read a journal that holds them.
+- `portfolio`: a `Snapshot` can be filled row by row without allocating, and `Comparison` can be
+  saved and restored. **Migration:** exhaustive matches on `SnapshotError` need `Full`.
 - `execution-engine`: the setting `execution.venues`, the declared behaviour of each venue, which
   the retry decision now reads instead of an argument. **Migration:** `not_found` no longer takes
   `VenueGuarantees`; list the venues in the manifest, or every unknown command stays unknown.

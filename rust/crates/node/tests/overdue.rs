@@ -551,7 +551,9 @@ fn node() -> Node<Test> {
         }],
         "accounting_capacity": 4,
         "waiting_fee_capacity": 2,
-        "fee_execution_grace": GRACE_MS * 1_000_000
+        "fee_execution_grace": GRACE_MS * 1_000_000,
+        "report_max_age": 1000000000,
+        "capacity": {"report_rows": 8, "comparison_step": 8, "foreign_evidence": 4}
     }))
     .unwrap();
     let strategy: strategy_engine::Settings = serde_json::from_value(serde_json::json!({

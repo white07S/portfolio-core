@@ -21,7 +21,10 @@ pub mod wire;
 #[cfg(doctest)]
 mod compile_fail;
 
-pub use accounting::{confirmation, fee_owner, overdue_fee_account, overdue_fees_resolved};
+pub use accounting::{
+    BookAccounting, account_end, account_row, confirmation, fee_owner, overdue_fee_account,
+    overdue_fees_resolved, requested_report,
+};
 pub use booking::{Books, accounting_code, booking_code};
 pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};
@@ -36,7 +39,7 @@ pub use durable::{
 };
 pub use emit::{
     ControlsEmitter, DataEmitter, ExecutionEmitter, Mailbox, PortfolioEmitter, RiskEmitter, StrategyEmitter,
-    ValidatorsEmitter,
+    ValidatorsEmitter, book_report_code,
 };
 pub use execution::{CommandData, ExecutionSnapshot, execution_code, fill_code, report_row};
 pub use execution_engine::Query;
@@ -54,7 +57,7 @@ pub use portfolio_engine::{
 };
 pub use schedule::{
     DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, data_timer, portfolio_timer,
-    portfolio_timer_book, strategy_timer,
+    portfolio_timer_book, report_timer_book, report_timer_id, strategy_timer,
 };
 pub use state::{
     ControlsState, ControlsViews, DataViews, ExecutionViews, FillViews, Kernel, NodeState, Partitions,

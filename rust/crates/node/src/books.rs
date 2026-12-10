@@ -1,23 +1,31 @@
 //! The snapshot form of the portfolio partition.
 
 use clock::Timestamp;
-use ids::InstrumentId;
+use ids::{CommandId, InstrumentId};
 use money::Price;
+use orders::Execution;
 use portfolio::{
-    Balance, Book, CashMovement, ExecutionFee, MovementTotals, RestoredAccounting, RestoredFee,
-    RestoredPosition, RestoredWaiting,
+    Balance, Book, CashMovement, Comparison, ComparisonStage, ExecutionFee, Limits, MovementTotals,
+    ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition, RestoredWaiting, SavedComparison,
 };
-use portfolio_engine::PortfolioState;
+use portfolio_engine::{
+    Agreement, Classification, Comparing, Defect, PortfolioState, ReportRow, ReportState, SavedReport,
+    Session,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use journal::wire::{decimal, timestamp};
 
-use crate::wire::{account, balance, cash_movement, execution_fee, movement_totals, price};
+use crate::wire::{
+    ClassificationDef, DefectDef, ExecutionDef, ReportedPositionDef, account, balance, cash_movement,
+    execution_fee, movement_totals, price,
+};
 use crate::{Persist, StateRefused};
 
 /// The portfolio partition as plain data: every book, in scope order, with the fees and cash
-/// movements it remembers, their totals and each waiting fee's original deadline. A form that
+/// movements it remembers, their totals, each waiting fee's original deadline and its reports. A
+/// form that
 /// lacks any of these is refused.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +39,14 @@ struct SavedBook {
     #[serde(with = "account")]
     scope: orders::Scope,
     revision: u64,
+    contents: SavedContents,
+    reports: SavedReports,
+}
+
+/// What one book holds.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedContents {
     cash: Vec<SavedCash>,
     positions: Vec<SavedPosition>,
     /// The lots of every position, in the order of `positions`.
@@ -42,6 +58,100 @@ struct SavedBook {
     fee_totals: Vec<SavedCash>,
     movement_totals: Vec<SavedTotals>,
 }
+
+/// The reports of one book: the one under way, the last agreement and the foreign evidence.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedReports {
+    #[serde(with = "timestamp")]
+    latest_effective: Timestamp,
+    #[serde(deserialize_with = "Option::deserialize")]
+    session: Option<SavedSession>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    agreement: Option<SavedAgreement>,
+    positions: Vec<SavedReported>,
+    cash: Vec<SavedCash>,
+    executions: Vec<SavedExecution>,
+    classifications: Vec<SavedClassification>,
+    /// The frozen book; empty unless a comparison is under way.
+    view: SavedContents,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedSession {
+    request_id: CommandId,
+    #[serde(with = "timestamp")]
+    requested_at: Timestamp,
+    received: u64,
+    overflowed: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    defect: Option<SavedDefect>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    comparing: Option<SavedComparing>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SavedDefect(#[serde(with = "DefectDef")] Defect);
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedComparing {
+    #[serde(with = "timestamp")]
+    cutoff: Timestamp,
+    revision: u64,
+    late: bool,
+    differs: bool,
+    differences: u32,
+    excluded: u32,
+    pre_adopted: u32,
+    stage: SavedStage,
+    index: usize,
+    #[serde(deserialize_with = "Option::deserialize")]
+    after: Option<InstrumentId>,
+    scanned: usize,
+    held: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SavedStage(#[serde(with = "StageDef")] ComparisonStage);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ComparisonStage", rename_all = "snake_case")]
+enum StageDef {
+    BookPositions,
+    VenuePositions,
+    BookCash,
+    VenueCash,
+    Executions,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedAgreement {
+    #[serde(with = "timestamp")]
+    cutoff: Timestamp,
+    #[serde(with = "timestamp")]
+    as_of: Timestamp,
+    #[serde(with = "timestamp")]
+    expires: Timestamp,
+    voided: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SavedReported(#[serde(with = "ReportedPositionDef")] ReportedPosition);
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SavedExecution(#[serde(with = "ExecutionDef")] Execution);
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SavedClassification(#[serde(with = "ClassificationDef")] Classification);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,18 +214,22 @@ impl Persist for PortfolioState {
             books: self
                 .books()
                 .map(|book| {
-                    let limits = book.limits();
+                    // Every book of the partition has its reports.
+                    let (rows, classifications) = self.report_capacity();
                     SavedBook {
                         scope: *book.scope(),
                         revision: 0,
-                        cash: Vec::with_capacity(limits.currencies),
-                        positions: Vec::with_capacity(limits.positions),
-                        // `Book` has reserved this many lots, so the product fits.
-                        lots: Vec::with_capacity(limits.positions.saturating_mul(limits.lots_per_position)),
-                        fees: Vec::with_capacity(limits.accounting_identities),
-                        movements: Vec::with_capacity(limits.accounting_identities),
-                        fee_totals: Vec::with_capacity(limits.currencies),
-                        movement_totals: Vec::with_capacity(limits.currencies),
+                        contents: SavedContents::reserve(book.limits()),
+                        reports: SavedReports {
+                            latest_effective: Timestamp::from_unix_nanos(i64::MIN),
+                            session: None,
+                            agreement: None,
+                            positions: Vec::with_capacity(rows),
+                            cash: Vec::with_capacity(rows),
+                            executions: Vec::with_capacity(rows),
+                            classifications: Vec::with_capacity(classifications),
+                            view: SavedContents::reserve(book.limits()),
+                        },
                     }
                 })
                 .collect(),
@@ -127,7 +241,10 @@ impl Persist for PortfolioState {
             saved.scope = *book.scope();
             // Every book of the partition has a revision.
             saved.revision = self.revision(book.scope()).unwrap_or_default();
-            save_book(saved, book);
+            saved.contents.save(book);
+            if let Some(report) = self.report(book.scope()) {
+                saved.reports.save(&report);
+            }
         }
     }
 
@@ -141,91 +258,228 @@ impl Persist for PortfolioState {
             return Err(StateRefused);
         }
         for saved in &data.books {
-            restore_book(self, saved)?;
+            let (cash, positions, accounting) = saved.contents.parts()?;
+            self.restore_book(&saved.scope, saved.revision, cash, positions, accounting)
+                .map_err(|_| StateRefused)?;
+            saved.reports.restore(self, &saved.scope)?;
         }
         Ok(())
     }
 }
 
-fn save_book(saved: &mut SavedBook, book: &Book) {
-    saved.cash.clear();
-    saved.cash.extend(book.cash().iter().copied().map(SavedCash));
-    saved.positions.clear();
-    saved.lots.clear();
-    for (instrument, position) in book.positions() {
-        saved.positions.push(SavedPosition {
-            instrument,
-            quantity: position.quantity(),
-            realized: position.realized_profit(),
-            lots: position.open_lots(),
-        });
-        saved.lots.extend(
-            position
-                .lots()
-                .map(|(quantity, price)| SavedLot { quantity, price }),
-        );
+impl SavedContents {
+    fn reserve(limits: Limits) -> Self {
+        Self {
+            cash: Vec::with_capacity(limits.currencies),
+            positions: Vec::with_capacity(limits.positions),
+            // `Book` has reserved this many lots, so the product fits.
+            lots: Vec::with_capacity(limits.positions.saturating_mul(limits.lots_per_position)),
+            fees: Vec::with_capacity(limits.accounting_identities),
+            movements: Vec::with_capacity(limits.accounting_identities),
+            fee_totals: Vec::with_capacity(limits.currencies),
+            movement_totals: Vec::with_capacity(limits.currencies),
+        }
     }
-    saved.fees.clear();
-    saved.fees.extend(book.saved_fees().map(|saved| SavedFee {
-        fee: saved.fee,
-        waiting: saved.waiting.map(|waiting| SavedWaiting {
-            admitted_at: waiting.admitted_at,
-            deadline: waiting.deadline,
-            overdue: waiting.overdue,
-        }),
-    }));
-    saved.movements.clear();
-    saved
-        .movements
-        .extend(book.movements().copied().map(SavedMovement));
-    saved.fee_totals.clear();
-    saved
-        .fee_totals
-        .extend(book.applied_fees().iter().copied().map(SavedCash));
-    saved.movement_totals.clear();
-    saved
-        .movement_totals
-        .extend(book.movement_totals().iter().copied().map(SavedTotals));
-}
 
-fn restore_book(state: &mut PortfolioState, saved: &SavedBook) -> Result<(), StateRefused> {
-    // Every lot belongs to exactly one position.
-    let lots = saved
-        .positions
-        .iter()
-        .try_fold(0_usize, |sum, position| sum.checked_add(position.lots));
-    if lots != Some(saved.lots.len()) {
-        return Err(StateRefused);
+    fn clear(&mut self) {
+        self.cash.clear();
+        self.positions.clear();
+        self.lots.clear();
+        self.fees.clear();
+        self.movements.clear();
+        self.fee_totals.clear();
+        self.movement_totals.clear();
     }
-    let positions = saved.positions.iter().scan(0_usize, |start, position| {
-        let from = *start;
-        *start = from.checked_add(position.lots)?;
-        Some(RestoredPosition {
-            instrument: position.instrument,
-            quantity: position.quantity,
-            realized: position.realized,
-            lots: saved
-                .lots
-                .get(from..*start)?
-                .iter()
-                .map(|lot| (lot.quantity, lot.price)),
-        })
-    });
-    let cash = saved.cash.iter().map(|cash| cash.0);
-    let accounting = RestoredAccounting {
-        fees: saved.fees.iter().map(|saved| RestoredFee {
+
+    fn save(&mut self, book: &Book) {
+        self.clear();
+        self.cash.extend(book.cash().iter().copied().map(SavedCash));
+        for (instrument, position) in book.positions() {
+            self.positions.push(SavedPosition {
+                instrument,
+                quantity: position.quantity(),
+                realized: position.realized_profit(),
+                lots: position.open_lots(),
+            });
+            self.lots.extend(
+                position
+                    .lots()
+                    .map(|(quantity, price)| SavedLot { quantity, price }),
+            );
+        }
+        self.fees.extend(book.saved_fees().map(|saved| SavedFee {
             fee: saved.fee,
-            waiting: saved.waiting.as_ref().map(|waiting| RestoredWaiting {
+            waiting: saved.waiting.map(|waiting| SavedWaiting {
                 admitted_at: waiting.admitted_at,
                 deadline: waiting.deadline,
                 overdue: waiting.overdue,
             }),
-        }),
-        movements: saved.movements.iter().map(|saved| saved.0),
-        fee_totals: saved.fee_totals.iter().map(|saved| saved.0),
-        movement_totals: saved.movement_totals.iter().map(|saved| saved.0),
-    };
-    state
-        .restore_book(&saved.scope, saved.revision, cash, positions, accounting)
-        .map_err(|_| StateRefused)
+        }));
+        self.movements
+            .extend(book.movements().copied().map(SavedMovement));
+        self.fee_totals
+            .extend(book.applied_fees().iter().copied().map(SavedCash));
+        self.movement_totals
+            .extend(book.movement_totals().iter().copied().map(SavedTotals));
+    }
+
+    /// What [`Book::restore`] takes.
+    #[expect(clippy::type_complexity, reason = "iterators over the saved values")]
+    fn parts(
+        &self,
+    ) -> Result<
+        (
+            impl Iterator<Item = Balance> + Clone,
+            impl Iterator<Item = RestoredPosition<impl Iterator<Item = (Decimal, Price)> + Clone>> + Clone,
+            RestoredAccounting<
+                impl Iterator<Item = RestoredFee> + Clone,
+                impl Iterator<Item = CashMovement> + Clone,
+                impl Iterator<Item = Balance> + Clone,
+                impl Iterator<Item = MovementTotals> + Clone,
+            >,
+        ),
+        StateRefused,
+    > {
+        // Every lot belongs to exactly one position.
+        let lots = self
+            .positions
+            .iter()
+            .try_fold(0_usize, |sum, position| sum.checked_add(position.lots));
+        if lots != Some(self.lots.len()) {
+            return Err(StateRefused);
+        }
+        let positions = self.positions.iter().scan(0_usize, |start, position| {
+            let from = *start;
+            *start = from.checked_add(position.lots)?;
+            Some(RestoredPosition {
+                instrument: position.instrument,
+                quantity: position.quantity,
+                realized: position.realized,
+                lots: self
+                    .lots
+                    .get(from..*start)?
+                    .iter()
+                    .map(|lot| (lot.quantity, lot.price)),
+            })
+        });
+        let cash = self.cash.iter().map(|cash| cash.0);
+        let accounting = RestoredAccounting {
+            fees: self.fees.iter().map(|saved| RestoredFee {
+                fee: saved.fee,
+                waiting: saved.waiting.as_ref().map(|waiting| RestoredWaiting {
+                    admitted_at: waiting.admitted_at,
+                    deadline: waiting.deadline,
+                    overdue: waiting.overdue,
+                }),
+            }),
+            movements: self.movements.iter().map(|saved| saved.0),
+            fee_totals: self.fee_totals.iter().map(|saved| saved.0),
+            movement_totals: self.movement_totals.iter().map(|saved| saved.0),
+        };
+        Ok((cash, positions, accounting))
+    }
+}
+
+impl SavedReports {
+    fn save(&mut self, report: &ReportState<'_>) {
+        self.latest_effective = report.latest_effective;
+        self.session = report.session.map(|session| SavedSession {
+            request_id: session.request_id,
+            requested_at: session.requested_at,
+            received: session.received,
+            overflowed: session.overflowed,
+            defect: session.defect.map(SavedDefect),
+            comparing: session.comparing.map(|comparing| {
+                let cursor = comparing.cursor.saved();
+                SavedComparing {
+                    cutoff: comparing.cutoff,
+                    revision: comparing.revision,
+                    late: comparing.late,
+                    differs: comparing.differs,
+                    differences: comparing.differences,
+                    excluded: comparing.excluded,
+                    pre_adopted: comparing.pre_adopted,
+                    stage: SavedStage(cursor.stage),
+                    index: cursor.index,
+                    after: cursor.after,
+                    scanned: cursor.scanned,
+                    held: cursor.held,
+                }
+            }),
+        });
+        self.agreement = report.agreement.map(|agreement| SavedAgreement {
+            cutoff: agreement.cutoff,
+            as_of: agreement.as_of,
+            expires: agreement.expires,
+            voided: agreement.voided,
+        });
+        self.positions.clear();
+        self.positions
+            .extend(report.rows.positions().iter().cloned().map(SavedReported));
+        self.cash.clear();
+        self.cash
+            .extend(report.rows.cash().iter().copied().map(SavedCash));
+        self.executions.clear();
+        self.executions
+            .extend(report.rows.executions().iter().cloned().map(SavedExecution));
+        self.classifications.clear();
+        self.classifications
+            .extend(report.classifications.iter().copied().map(SavedClassification));
+        match report.view {
+            Some(view) => self.view.save(view),
+            None => self.view.clear(),
+        }
+    }
+
+    fn restore(&self, state: &mut PortfolioState, scope: &orders::Scope) -> Result<(), StateRefused> {
+        let (cash, positions, accounting) = self.view.parts()?;
+        let session = self.session.map(|session| Session {
+            request_id: session.request_id,
+            requested_at: session.requested_at,
+            received: session.received,
+            overflowed: session.overflowed,
+            defect: session.defect.map(|defect| defect.0),
+            comparing: session.comparing.map(|comparing| Comparing {
+                cutoff: comparing.cutoff,
+                revision: comparing.revision,
+                late: comparing.late,
+                differs: comparing.differs,
+                differences: comparing.differences,
+                excluded: comparing.excluded,
+                pre_adopted: comparing.pre_adopted,
+                cursor: Comparison::restored(SavedComparison {
+                    stage: comparing.stage.0,
+                    index: comparing.index,
+                    after: comparing.after,
+                    scanned: comparing.scanned,
+                    held: comparing.held,
+                }),
+            }),
+        });
+        let rows = self
+            .positions
+            .iter()
+            .map(|row| ReportRow::Position(row.0.clone()))
+            .chain(self.cash.iter().map(|row| ReportRow::Cash(row.0)))
+            .chain(
+                self.executions
+                    .iter()
+                    .map(|row| ReportRow::Execution(row.0.clone())),
+            );
+        let saved = SavedReport {
+            latest_effective: self.latest_effective,
+            session,
+            agreement: self.agreement.map(|agreement| Agreement {
+                cutoff: agreement.cutoff,
+                as_of: agreement.as_of,
+                expires: agreement.expires,
+                voided: agreement.voided,
+            }),
+            rows,
+            classifications: self.classifications.iter().map(|saved| saved.0),
+        };
+        state
+            .restore_report(scope, saved, |view| view.restore(cash, positions, accounting))
+            .map_err(|_| StateRefused)
+    }
 }

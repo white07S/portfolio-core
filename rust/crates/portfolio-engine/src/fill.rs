@@ -2,7 +2,7 @@
 
 use clock::Timestamp;
 use contracts::OrderSide;
-use ids::{ClientOrderId, ExecutionId, FeeId, InstrumentId};
+use ids::{ClientOrderId, CommandId, ExecutionId, FeeId, InstrumentId};
 use money::{Price, Quantity};
 use orders::{Applied, Execution, FillRefused, NewExecution, Order, Scope};
 use portfolio::{ApplyError, Balance};
@@ -11,6 +11,7 @@ use rust_decimal::Decimal;
 use portfolio::{FeeChange, MovementChange};
 
 use crate::accounting::{Alert, Refused, fee_change, rearm};
+use crate::report::{ReportFinding, ReportSummary};
 use crate::state::PortfolioState;
 
 /// What a booked fill did to its book. Every value but the execution's own is read from the
@@ -57,6 +58,20 @@ pub trait Output {
     /// Arm the grace timer of the book numbered `book` for `deadline`, moving it if it is
     /// armed, or cancel it for `None`. Give the firing to [`crate::fee_timer`].
     fn fee_timer(&mut self, book: u32, deadline: Option<Timestamp>) -> Result<(), Self::Error>;
+
+    /// A comparison found a difference, or an execution that evidence keeps out of it.
+    fn report_finding(&mut self, finding: ReportFinding) -> Result<(), Self::Error>;
+
+    /// A report ended.
+    fn reported(&mut self, summary: ReportSummary) -> Result<(), Self::Error>;
+
+    /// The comparison of the report `request_id` has more to do: call
+    /// [`crate::report_continue`] in a later turn.
+    fn report_pending(&mut self, request_id: CommandId, scope: Scope) -> Result<(), Self::Error>;
+
+    /// Arm the report timer of the book numbered `book` for `deadline`, moving it if it is
+    /// armed. Give the firing to [`crate::report_timer`].
+    fn report_timer(&mut self, book: u32, deadline: Timestamp) -> Result<(), Self::Error>;
 }
 
 /// Why the books refused a booking. Nothing changed.

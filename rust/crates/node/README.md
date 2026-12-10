@@ -352,6 +352,25 @@ whether the account has agreed since the time it is given.
 execution to `ExecutionState::association`, and send `confirmation` of the result as an
 `Input::Accounting` from a source bound for `confirmation`.
 
+## Account reports
+
+The portfolio engine compares a venue's report with the books
+([how](../portfolio-engine/README.md#reports)). The composition maps the node's values:
+
+- On `Fact::VenueQuery` of a report, `requested_report` gives what to pass to `report_begin`.
+  Subscribe `Engine::Portfolio` to `Tag::QueryFact`, `Tag::VenueInput`, `Tag::TimerInput` and
+  `Tag::LifecycleInput`.
+- Give each `VenueFact::ReconciliationRow` to `report_row` through `account_row`, and the end
+  marker to `report_end` through `account_end`; the venue's one `complete` flag covers positions,
+  cash and executions.
+- On `LifecycleInput::ReportContinue` call `report_continue`. A timer named by
+  `report_timer_book` goes to `report_timer`.
+- `BookAccounting` is the `AccountAccounting` that controls reads before it releases an overdue
+  fee's hold.
+
+The books publish `Fact::BookReport` and `Fact::BookDifference`, apart from execution's
+`Fact::Reconciliation` of orders for the same request.
+
 ## Strategies
 
 `strategy_engine::deliver` runs one registered strategy; call it from `Engines::strategy` with

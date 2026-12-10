@@ -27,6 +27,24 @@ pub struct Settings {
     /// How long, in nanoseconds, a fee may wait for its execution after its first admission;
     /// positive.
     pub fee_execution_grace: u64,
+    /// How long, in nanoseconds from a report's cutoff, its agreement lasts; positive.
+    pub report_max_age: u64,
+    /// The storage and per-turn work of reports.
+    pub capacity: ReportCapacity,
+}
+
+/// What each book reserves for reports, and how much of a comparison one turn does.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ReportCapacity {
+    /// The most position, cash and execution rows of one report, together; positive.
+    pub report_rows: usize,
+    /// The most comparison steps of one turn; positive. A step visits one row or compares one
+    /// cash balance.
+    pub comparison_step: usize,
+    /// The most executions a book holds foreign evidence for; positive. None is evicted.
+    pub foreign_evidence: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -91,6 +109,10 @@ pub enum SettingsError {
     Book { book: usize, source: ApplyError },
     #[error("portfolio.fee_execution_grace must be positive")]
     ZeroGrace,
+    #[error("portfolio.report_max_age must be positive")]
+    ZeroReportAge,
+    #[error("every portfolio.capacity must be positive")]
+    ZeroReportCapacity,
     #[error("portfolio.books[{book}].accounting_sources: each source once, with kinds, each kind once")]
     Sources { book: usize },
     #[error(
@@ -109,6 +131,13 @@ impl Settings {
         }
         if self.fee_execution_grace == 0 {
             return Err(SettingsError::ZeroGrace);
+        }
+        if self.report_max_age == 0 {
+            return Err(SettingsError::ZeroReportAge);
+        }
+        let capacity = self.capacity;
+        if capacity.report_rows == 0 || capacity.comparison_step == 0 || capacity.foreign_evidence == 0 {
+            return Err(SettingsError::ZeroReportCapacity);
         }
         let mut books: Vec<(Book, Sources)> = Vec::new();
         books

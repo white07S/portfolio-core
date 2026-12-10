@@ -3,11 +3,12 @@
 use std::convert::Infallible;
 
 use clock::Timestamp;
+use ids::CommandId;
 use orders::{Applied, NewExecution, Order, Scope};
 use portfolio::ApplyError;
 use portfolio_engine::{
     AccountingRefusal, Alert, BookingError, FeeChange, FillError, MovementChange, Output, PortfolioChange,
-    PortfolioState, Refused,
+    PortfolioState, Refused, ReportFinding, ReportSummary,
 };
 
 use crate::Code;
@@ -120,6 +121,27 @@ impl Output for Pending<'_> {
 
     fn fee_timer(&mut self, book: u32, deadline: Option<Timestamp>) -> Result<(), Infallible> {
         self.0.timer = Some((book, deadline));
+        Ok(())
+    }
+
+    // Nor does it report anything.
+    fn report_finding(&mut self, _: ReportFinding) -> Result<(), Infallible> {
+        self.0.lost = Some(Code::InvariantViolation);
+        Ok(())
+    }
+
+    fn reported(&mut self, _: ReportSummary) -> Result<(), Infallible> {
+        self.0.lost = Some(Code::InvariantViolation);
+        Ok(())
+    }
+
+    fn report_pending(&mut self, _: CommandId, _: Scope) -> Result<(), Infallible> {
+        self.0.lost = Some(Code::InvariantViolation);
+        Ok(())
+    }
+
+    fn report_timer(&mut self, _: u32, _: Timestamp) -> Result<(), Infallible> {
+        self.0.lost = Some(Code::InvariantViolation);
         Ok(())
     }
 }

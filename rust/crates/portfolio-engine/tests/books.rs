@@ -14,7 +14,7 @@ use orders::{Admission, Applied, Execution, ExecutionLedger, Fill, FillRefused, 
 use portfolio::{ApplyError, Capacity};
 use portfolio_engine::{
     Alert, BookingError, FeeChange, FillError, MovementChange, Output, PortfolioChange, PortfolioState,
-    Refused, Settings, SettingsError, fill,
+    Refused, ReportFinding, ReportSummary, Settings, SettingsError, fill,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -36,7 +36,9 @@ fn settings() -> Value {
         ],
         "accounting_capacity": 8,
         "waiting_fee_capacity": 4,
-        "fee_execution_grace": 100
+        "fee_execution_grace": 100,
+        "report_max_age": 1000000000,
+        "capacity": {"report_rows": 8, "comparison_step": 8, "foreign_evidence": 4}
     })
 }
 
@@ -141,6 +143,22 @@ impl Output for Facts {
     }
 
     fn fee_timer(&mut self, _: u32, _: Option<Timestamp>) -> Result<(), Full> {
+        Ok(())
+    }
+
+    fn report_finding(&mut self, _: ReportFinding) -> Result<(), Full> {
+        Ok(())
+    }
+
+    fn reported(&mut self, _: ReportSummary) -> Result<(), Full> {
+        Ok(())
+    }
+
+    fn report_pending(&mut self, _: CommandId, _: Scope) -> Result<(), Full> {
+        Ok(())
+    }
+
+    fn report_timer(&mut self, _: u32, _: Timestamp) -> Result<(), Full> {
         Ok(())
     }
 }
