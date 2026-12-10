@@ -1613,6 +1613,5 @@ pub(crate) enum FactDef {
     },
     Sweep {
         due: u32,
-        unresolved: u32,
     },
 }

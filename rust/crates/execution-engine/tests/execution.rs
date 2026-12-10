@@ -49,7 +49,7 @@ struct Seen {
     queries: Vec<Query>,
     reports: Vec<(CommandId, ReportResult)>,
     pending: Vec<(CommandId, Scope)>,
-    sweeps: Vec<SweepProgress>,
+    sweeps: Vec<u32>,
 }
 
 impl Default for Seen {
@@ -98,8 +98,8 @@ impl Output for Seen {
         self.reports.push((request_id, result));
         Ok(())
     }
-    fn sweep(&mut self, progress: SweepProgress) -> Result<(), Infallible> {
-        self.sweeps.push(progress);
+    fn sweep(&mut self, due: u32) -> Result<(), Infallible> {
+        self.sweeps.push(due);
         Ok(())
     }
 }

@@ -1103,3 +1103,33 @@ fn a_kill_halts_and_its_hold_stays_until_the_orders_are_resolved() {
     let forged = emitter.request(acme(), Reason::Kill, Restriction::Halt, ReleaseRule::Operator);
     assert_eq!(state.place(&emitter, forged, at(15)), Err(PlaceError::KillOnly));
 }
+
+#[test]
+fn a_kill_and_its_release_allocate_nothing() {
+    let mut state = running(4);
+    let mut out = Published {
+        changes: Vec::with_capacity(2),
+        refused: Vec::with_capacity(1),
+    };
+    let allocations = allocation_counter::measure(|| {
+        assert_eq!(state.kill(acme(), PrincipalTag(99), at(10), &mut out), Ok(None));
+        let placed = state.kill(acme(), OPERATOR, at(10), &mut out).unwrap().unwrap();
+        state.kill(acme(), OPERATOR, at(11), &mut out).unwrap();
+        let id = placed.hold.id;
+        assert!(state.release_by_operator(id, OPERATOR, at(12)).result.is_err());
+        assert!(
+            state
+                .release_kill(id, OPERATOR, &Orders(false), at(12))
+                .result
+                .is_err()
+        );
+        assert!(
+            state
+                .release_kill(id, OPERATOR, &Orders(true), at(13))
+                .result
+                .is_ok()
+        );
+    });
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!((out.changes.len(), out.refused.len()), (2, 1));
+}

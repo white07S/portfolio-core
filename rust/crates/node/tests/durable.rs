@@ -602,10 +602,7 @@ fn every_kind_of_output_reads_back() {
             request_id: command_id(),
             scope: account(),
         },
-        Fact::Sweep {
-            due: 1,
-            unresolved: 2,
-        },
+        Fact::Sweep { due: 1 },
         Fact::Finding(finding(None)),
         Fact::Finding(finding(Some(Comparison {
             sources: [SourceTag::new(1), SourceTag::new(2)],

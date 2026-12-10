@@ -244,7 +244,9 @@ pub struct ExecutionState {
     report_rows: usize,
     report_step: usize,
     sweep_step: usize,
-    /// The last order the sweep visited, while marked ones are still due after it.
+    /// The orders marked [`KillMark::Due`], so that no turn counts them.
+    due: u32,
+    /// The last order the sweep looked at, while marked ones are still due after it.
     sweep_after: Option<ClientOrderId>,
     report: Option<PendingReport>,
     report_orders: Vec<ReportOrder>,
@@ -306,6 +308,7 @@ impl State for ExecutionState {
             report_rows,
             report_step,
             sweep_step,
+            due: 0,
             sweep_after: None,
             report: None,
             report_orders,
@@ -319,6 +322,7 @@ impl State for ExecutionState {
         self.orders.clone_from(&source.orders);
         self.ledger.copy_from(&source.ledger);
         self.issued = source.issued;
+        self.due = source.due;
         self.sweep_after = source.sweep_after;
         self.report = source.report;
         self.report_orders.clone_from(&source.report_orders);
@@ -849,6 +853,7 @@ impl ExecutionState {
         executions: impl IntoIterator<Item = Execution>,
     ) -> Result<(), InvalidSaved> {
         self.orders.clear();
+        self.due = 0;
         self.sweep_after = None;
         self.clear_report();
         for saved in orders {
@@ -889,6 +894,9 @@ impl ExecutionState {
                 .is_none_or(|last| last.id() < order.client_order_id());
             if !ascending || self.orders.len() >= self.capacity {
                 return Err(InvalidSaved);
+            }
+            if saved.kill == KillMark::Due {
+                self.due = self.due.saturating_add(1);
             }
             self.orders.push(Tracked {
                 order,

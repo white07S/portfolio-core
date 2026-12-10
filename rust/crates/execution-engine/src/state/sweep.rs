@@ -1,6 +1,7 @@
 //! The kill switch's sweep in the partition: it marks the open orders of a killed scope and
-//! requests their cancels, a bounded number a turn. The marks say which orders are left and a
-//! client order id says where to go on; both are saved, so a sweep resumes after a restart.
+//! requests their cancels, over a bounded stretch of the order table a turn. The marks say which
+//! orders are left and a client order id says where to go on; both are saved, so a sweep resumes
+//! after a restart.
 
 use clock::Timestamp;
 use controls_engine::SweptOrders;
@@ -15,50 +16,60 @@ use crate::sweep::{KillMark, SweepProgress};
 
 impl ExecutionState {
     /// Marks every order of `scope` that may be open, for [`Self::sweep`] to cancel, and says
-    /// where the sweep stands. It stages no command. Call it for the kill's committed or
+    /// how many are due. It stages no command. Call it for the kill's committed or
     /// committing halt only; an order marked by an earlier kill is visited again, and the
     /// sweep starts again from the first order.
     ///
     /// # Errors
     /// [`Error`]; discard the turn.
     pub fn kill<O: Output>(&mut self, scope: RiskScope, out: &mut O) -> Result<(), Error<O::Error>> {
+        let mut due = 0_u32;
         for tracked in &mut self.orders {
             if in_scope(tracked, scope) && !tracked.is_resolved() {
                 tracked.kill = KillMark::Due;
             }
+            if tracked.kill == KillMark::Due {
+                due = due.saturating_add(1);
+            }
         }
+        self.due = due;
         self.sweep_after = None;
-        out.sweep(self.sweep_progress()).map_err(Error::Output)
+        out.sweep(due).map_err(Error::Output)
     }
 
-    /// Visits up to `execution.capacity.sweep_step` marked orders, in client order id order from
-    /// [`Self::sweep_cursor`] on, and says where the sweep stands.
+    /// Looks at up to `execution.capacity.sweep_step` orders, marked or not, in client order id
+    /// order from [`Self::sweep_cursor`] on, and says how many marked orders are still due. The
+    /// work of a turn does not grow with the number of orders held.
     ///
-    /// Each gets what [`Self::cancel`] does for the node: a cancel under a new stable command id,
-    /// none while one is outstanding, and a waiting order closes as `NeverSent`. A place of
-    /// unknown outcome is asked about again. A cancel of unknown outcome is reported as
-    /// [`Reason::CancelIncomplete`] and asked about again, never replaced. One turn emits at most
-    /// `sweep_step` times three values, and the progress.
+    /// Each marked order gets what [`Self::cancel`] does for the node: a cancel under a new
+    /// stable command id, none while one is outstanding, and a waiting order closes as
+    /// `NeverSent`. A place of unknown outcome is asked about again. A cancel of unknown outcome
+    /// is reported as [`Reason::CancelIncomplete`] and asked about again, never replaced. One
+    /// turn emits at most `sweep_step` times three values, and the number due.
     ///
     /// # Errors
     /// [`Error`]; discard the turn.
     pub fn sweep<O: Output>(&mut self, now: Timestamp, out: &mut O) -> Result<(), Error<O::Error>> {
-        let mut visited = 0_usize;
+        let start = self.after(self.sweep_after);
+        let end = start.saturating_add(self.sweep_step).min(self.orders.len());
         let mut last = None;
-        for at in self.after(self.sweep_after)..self.orders.len() {
-            if visited >= self.sweep_step {
+        for at in start..end {
+            if self.due == 0 {
                 break;
             }
-            let Some(tracked) = self.orders.get_mut(at).filter(|held| held.kill == KillMark::Due) else {
-                continue;
+            let Some(tracked) = self.orders.get_mut(at) else {
+                break;
             };
+            let id = *tracked.id();
+            last = Some(id);
+            if tracked.kill != KillMark::Due {
+                continue;
+            }
             tracked.kill = KillMark::Requested;
-            last = Some(*tracked.id());
+            self.due = self.due.saturating_sub(1);
             if tracked.is_resolved() {
                 continue;
             }
-            visited = visited.saturating_add(1);
-            let id = *tracked.id();
             // A closed order that still holds an unknown command has nothing left to cancel.
             let open = matches!(
                 tracked.order.status(),
@@ -71,9 +82,8 @@ impl ExecutionState {
                 follow_up(tracked, out).map_err(Error::Output)?;
             }
         }
-        let progress = self.sweep_progress();
-        self.sweep_after = last.filter(|_| progress.due > 0);
-        out.sweep(progress).map_err(Error::Output)
+        self.sweep_after = last.filter(|_| self.due > 0);
+        out.sweep(self.due).map_err(Error::Output)
     }
 
     /// The client order id after which [`Self::sweep`] goes on; `None` when it starts from the
@@ -109,19 +119,20 @@ impl ExecutionState {
         })
     }
 
-    /// Where the sweep stands. After a restart, call [`Self::sweep`] while `due` is not zero.
+    /// Where the sweep stands. It reads the whole order table, so it is for a restart and for
+    /// observers, not for every turn. After a restart, call [`Self::sweep`] while `due` is not
+    /// zero.
     #[must_use]
     pub fn sweep_progress(&self) -> SweepProgress {
-        let mut progress = SweepProgress::default();
-        for tracked in &self.orders {
-            if tracked.kill != KillMark::None && !tracked.is_resolved() {
-                progress.unresolved = progress.unresolved.saturating_add(1);
-                if tracked.kill == KillMark::Due {
-                    progress.due = progress.due.saturating_add(1);
-                }
-            }
+        let unresolved = self
+            .orders
+            .iter()
+            .filter(|tracked| tracked.kill != KillMark::None && !tracked.is_resolved())
+            .fold(0_u32, |count, _| count.saturating_add(1));
+        SweepProgress {
+            due: self.due,
+            unresolved,
         }
-        progress
     }
 }
 

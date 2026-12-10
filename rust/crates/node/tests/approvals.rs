@@ -793,11 +793,11 @@ fn a_wait_and_its_approval_allocate_nothing() {
     assert_eq!(run.status("a"), Some(Status::PendingNew));
 }
 
-fn sweep(outputs: &[OutputData<CommandData>]) -> (u32, u32) {
+fn sweep(outputs: &[OutputData<CommandData>]) -> u32 {
     outputs
         .iter()
         .find_map(|output| match output {
-            OutputData::Fact(Fact::Sweep { due, unresolved }) => Some((*due, *unresolved)),
+            OutputData::Fact(Fact::Sweep { due }) => Some(*due),
             OutputData::Command(_)
             | OutputData::Fact(_)
             | OutputData::Notice(_)
@@ -825,7 +825,7 @@ fn a_kill_commits_its_halt_before_any_cancel_and_sweeps_over_turns() {
     // The waiting order's request ended with the halt, so it is closed and was never sent.
     assert_eq!(run.status("c"), Some(Status::NeverSent));
     // Counted at the halt, before the waiting order was closed.
-    assert_eq!(sweep(&outputs), (3, 3));
+    assert_eq!(sweep(&outputs), 3);
 
     let release = OperatorCommand::ReleaseHold {
         source: Engine::Controls,
@@ -833,7 +833,7 @@ fn a_kill_commits_its_halt_before_any_cancel_and_sweeps_over_turns() {
     };
     let go = Input::Lifecycle(LifecycleInput::SweepContinue);
     let outputs = run.step(1_000, go.clone());
-    assert_eq!((commands(&outputs), sweep(&outputs)), (1, (1, 2)));
+    assert_eq!((commands(&outputs), sweep(&outputs)), (1, 2));
     // The saved form keeps the marks, so a restart resumes the sweep.
     let mut restored = ExecutionState::try_new(&execution_settings()).unwrap();
     let mut saved: ExecutionSnapshot = restored.empty_data();
@@ -845,12 +845,15 @@ fn a_kill_commits_its_halt_before_any_cancel_and_sweeps_over_turns() {
     assert_eq!(
         restored.sweep_progress(),
         SweepProgress {
-            due: 1,
+            due: 2,
             unresolved: 2
         }
     );
     let outputs = run.step(1_001, go.clone());
-    assert_eq!((commands(&outputs), sweep(&outputs)), (1, (0, 2)));
+    assert_eq!((commands(&outputs), sweep(&outputs)), (1, 1));
+    // The order that was closed by the halt is passed over in a turn of its own.
+    let outputs = run.step(1_002, go.clone());
+    assert_eq!((commands(&outputs), sweep(&outputs)), (0, 0));
     // Cancels that were only requested release nothing.
     run.operator(release, 1_100);
     assert_eq!(run.composed.releases, [Err(ReleaseError::SweepIncomplete)]);

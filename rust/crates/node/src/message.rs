@@ -442,11 +442,10 @@ pub enum Fact {
         request_id: CommandId,
         scope: orders::Scope,
     },
-    /// Where a kill's sweep stands. While `due` is not zero it has more to do in a later turn.
-    /// Killed orders in `unresolved` may still be open.
+    /// A kill's sweep has `due` marked orders left to visit, in later turns while it is not
+    /// zero. Zero says nothing about what the venue did.
     Sweep {
         due: u32,
-        unresolved: u32,
     },
 }
 

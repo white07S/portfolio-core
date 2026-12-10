@@ -123,12 +123,13 @@ The halt is controls' (`ControlsState::kill`); the sweep that follows it is here
 
 1. `kill(scope)` marks every order of the scope (node, account, strategy or instrument) that may
    still be open. It stages nothing, so the halt is committed before any cancel leaves.
-2. `Output::sweep` says how many marked orders are `due` and how many are `unresolved`. While
-   `due` is not zero, call `sweep` in a later turn. In `node` that is `Fact::Sweep`, answered by
-   the runner admitting `LifecycleInput::SweepContinue`, which the composition requests.
-3. Each turn visits at most `execution.capacity.sweep_step` orders. A working or unknown order gets
-   a cancel with a new command id, none while one is outstanding; a waiting order closes as
-   `NeverSent`; a place of unknown outcome is also asked about.
+2. `Output::sweep` says how many marked orders are `due`. While that is not zero, call `sweep` in
+   a later turn. In `node` that is `Fact::Sweep`, answered by the runner admitting
+   `LifecycleInput::SweepContinue`, which the composition requests.
+3. Each turn looks at no more than `execution.capacity.sweep_step` orders of the table, marked or
+   not. A marked working or unknown order gets a cancel with a new command id, none while one is
+   outstanding; a waiting order closes as `NeverSent`; a place of unknown outcome is also asked
+   about. `kill` itself reads the whole table once, to mark every order in the turn of the halt.
 
 A requested cancel closes nothing. An order is resolved once it is closed at the venue, or was
 never sent, with no command of unknown outcome. A cancel of a swept order that is refused, never
@@ -137,12 +138,15 @@ unresolved orders again, which replaces a refused cancel but never an unknown on
 passes its deadline with no result at all is reported by nothing; `unresolved` still counts its
 order.
 
-A turn goes on after the last client order id the one before visited, and a new kill starts again
+`sweep_progress` also counts the marked orders that are `unresolved`; it reads the whole table, so
+ask it when you need that, not every turn.
+
+A turn goes on after the last client order id the one before looked at, and a new kill starts again
 from the first order. The marks and that cursor (`sweep_cursor`, given back with `restore_sweep`
 after `restore`) are saved with the orders. After a restart or a failed sweep turn, call `sweep` again
 while `sweep_progress().due` is not zero. `ExecutionState` is controls' `SweptOrders`, so a
 kill's hold can be released only once every order of its scope is resolved. One turn emits at
-most `sweep_step` times three values, and the progress: size the node's `messages` and `outputs`
+most `sweep_step` times three values, and the number due: size the node's `messages` and `outputs`
 for that.
 
 ## Capacity

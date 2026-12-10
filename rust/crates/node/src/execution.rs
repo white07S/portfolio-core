@@ -7,7 +7,7 @@ use contracts::{OrderSide, RejectCode};
 use execution_engine::{
     Book, Clearance, Command, Comparison, Error, ExecutionState, FillError, Issued, KillMark, Output,
     PendingReport, Query, Reason as Found, Refusal, ReportOrder, ReportResult, ReportRow, SavedOrder,
-    SendState, SweepProgress, Values,
+    SendState, Values,
 };
 use ids::{ClientOrderId, CommandId, InstrumentId, PhaseId, StrategyTag};
 use journal::wire::timestamp;
@@ -145,8 +145,8 @@ where
         )
     }
 
-    fn sweep(&mut self, progress: SweepProgress) -> Result<(), QueueFull> {
-        ExecutionEmitter::sweep(self, progress.due, progress.unresolved)
+    fn sweep(&mut self, due: u32) -> Result<(), QueueFull> {
+        ExecutionEmitter::sweep(self, due)
     }
 }
 

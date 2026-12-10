@@ -16,8 +16,9 @@ pub enum KillMark {
 /// succeeded by itself: only `unresolved` being zero says no killed order may still be open.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SweepProgress {
-    /// Killed orders whose cancel is still to be requested.
+    /// Marked orders the sweep has still to visit. One that closed since its mark counts until
+    /// the sweep passes it.
     pub due: u32,
-    /// Killed orders that may still be open, those in `due` included.
+    /// Killed orders that may still be open, whether visited or not.
     pub unresolved: u32,
 }

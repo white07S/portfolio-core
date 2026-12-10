@@ -6,7 +6,6 @@ use orders::{Applied, FillRefused, NewExecution, Order, Scope, Status};
 
 use crate::command::Command;
 use crate::recovery::{Query, ReportResult};
-use crate::sweep::SweepProgress;
 
 /// Why execution refused something, or what it found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,9 +65,9 @@ pub trait Output {
     fn reconciled(&mut self, request_id: CommandId, result: ReportResult) -> Result<(), Self::Error>;
     /// Ask for a halt of `scope`: what the venue and this partition say no longer agree.
     fn hold(&mut self, scope: Scope, reason: Reason) -> Result<(), Self::Error>;
-    /// Where a kill's sweep stands. While `progress.due` is not zero, call
+    /// A kill's sweep has `due` marked orders left to visit. While it is not zero, call
     /// [`ExecutionState::sweep`](crate::ExecutionState::sweep) in a later turn.
-    fn sweep(&mut self, progress: SweepProgress) -> Result<(), Self::Error>;
+    fn sweep(&mut self, due: u32) -> Result<(), Self::Error>;
 }
 
 /// The books, for one fill. An implementation applies `new` with

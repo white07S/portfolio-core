@@ -41,12 +41,13 @@ fn a_kill_stages_nothing_and_the_sweep_cancels_a_bounded_number_a_turn() {
 
     state.kill(RiskScope::Node, &mut out).unwrap();
     assert!(out.commands.is_empty());
-    assert_eq!(out.sweeps, [progress(2, 2)]);
+    assert_eq!(out.sweeps, [2]);
+    assert_eq!(state.sweep_progress(), progress(2, 2));
 
     state.sweep(ms(1), &mut out).unwrap();
     assert_eq!(out.commands.len(), 1);
     assert_eq!(out.commands[0].client_order_id(), id_of("a"));
-    assert_eq!(out.sweeps.last(), Some(&progress(1, 2)));
+    assert_eq!(out.sweeps.last(), Some(&1));
     assert_eq!(
         (mark(&state, "a"), mark(&state, "b")),
         (KillMark::Requested, KillMark::Due)
@@ -55,7 +56,8 @@ fn a_kill_stages_nothing_and_the_sweep_cancels_a_bounded_number_a_turn() {
     state.sweep(ms(2), &mut out).unwrap();
     assert_eq!(out.commands[1].client_order_id(), id_of("b"));
     // Every cancel is requested, and that closes nothing.
-    assert_eq!(out.sweeps.last(), Some(&progress(0, 2)));
+    assert_eq!(out.sweeps.last(), Some(&0));
+    assert_eq!(state.sweep_progress(), progress(0, 2));
     assert!(!state.resolved(RiskScope::Node));
     state.sweep(ms(3), &mut out).unwrap();
     assert_eq!(out.commands.len(), 2);
@@ -149,7 +151,7 @@ fn a_cancel_that_did_not_succeed_is_evidence_and_a_later_kill_tries_again() {
     assert!(out.commands.is_empty());
     assert_eq!(out.reasons(), [Reason::CancelIncomplete]);
     assert_eq!(out.queries.len(), 2);
-    assert_eq!(out.sweeps.last(), Some(&progress(0, 1)));
+    assert_eq!(state.sweep_progress(), progress(0, 1));
     assert!(!state.resolved(RiskScope::Node));
 }
 
@@ -256,13 +258,13 @@ fn a_second_kill_during_a_sweep_starts_again_and_cancels_no_order_twice() {
 
     state.kill(RiskScope::Node, &mut out).unwrap();
     assert_eq!(state.sweep_cursor(), None);
-    assert_eq!(out.sweeps.last(), Some(&progress(3, 3)));
+    assert_eq!(out.sweeps.last(), Some(&3));
     for _ in 0..3 {
         state.sweep(ms(1), &mut out).unwrap();
     }
     let cancelled: Vec<_> = out.commands.iter().map(Command::client_order_id).collect();
     assert_eq!(cancelled, [id_of("a"), id_of("b"), id_of("c")]);
-    assert_eq!(out.sweeps.last(), Some(&progress(0, 3)));
+    assert_eq!(out.sweeps.last(), Some(&0));
 }
 
 #[test]
@@ -277,11 +279,16 @@ fn orders_added_and_closed_between_turns_move_no_marked_order_past_the_sweep() {
     state
         .venue_event(account(), id_of("d"), &OrderEvent::Cancelled, &mut out)
         .unwrap();
-    state.sweep(ms(1), &mut out).unwrap();
-    let cancelled: Vec<_> = out.commands.iter().map(Command::client_order_id).collect();
-    assert_eq!(cancelled, [id_of("f")]);
+    // One order of the table a turn: `c`, which no kill marked, then `d`, which closed, then `f`.
+    for (looked_at, cancels) in [("c", 0), ("d", 0), ("f", 1)] {
+        state.sweep(ms(1), &mut out).unwrap();
+        assert_eq!(out.commands.len(), cancels, "{looked_at}");
+        assert_eq!(state.sweep_cursor(), (looked_at != "f").then(|| id_of(looked_at)));
+    }
+    assert_eq!(out.commands[0].client_order_id(), id_of("f"));
     // The end of the table is reached, so nothing is due.
-    assert_eq!(out.sweeps.last(), Some(&progress(0, 2)));
+    assert_eq!(out.sweeps, [2, 1, 0]);
+    assert_eq!(state.sweep_progress(), progress(0, 2));
     assert_eq!(state.sweep_cursor(), None);
     assert_eq!(
         (mark(&state, "a"), mark(&state, "c")),
