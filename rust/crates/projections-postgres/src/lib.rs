@@ -1,6 +1,11 @@
 #![doc = include_str!("../README.md")]
 
+mod audit;
 mod rows;
+
+pub use audit::{
+    AUDIT_MIGRATION, AuditFinding, AuditKind, AuditProjector, AuditSettings, Verification, verify_audit_log,
+};
 
 use journal::{Codec, RecordSeq, StreamId};
 use node::{InputData, OutputData};
@@ -17,7 +22,7 @@ pub const MIGRATION: &str = include_str!("../migrations/0001_projections.sql");
 pub const FEE_MIGRATION: &str = include_str!("../migrations/0002_fees.sql");
 
 /// The schema version this crate reads and writes.
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 const TABLES: [&str; 6] = [
     "projection_position",
@@ -44,10 +49,18 @@ pub enum Error {
     Position,
     #[error("statement_timeout_ms must not exceed 2147483647")]
     Timeout,
+    #[error("audit.max_lag is required when the audit log is enabled")]
+    MaxLag,
+    #[error("the audit chain is broken at position {position}; the log is not written")]
+    BrokenChain { position: u64 },
+    #[error("a record cannot be written as JSON: {0}")]
+    Encode(#[from] serde_json::Error),
+    #[error("the audit chain head cannot be exported: {0}")]
+    Export(std::io::Error),
 }
 
 /// What a projector needs besides its connection. Unknown keys are refused.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -61,6 +74,9 @@ pub struct Settings {
     /// Bounds every statement, in milliseconds. At least one, because PostgreSQL reads zero as no
     /// bound; `open` refuses more than `i32::MAX`, the most PostgreSQL accepts.
     pub statement_timeout_ms: NonZeroU32,
+    /// The audit log, which [`AuditProjector`] writes.
+    #[serde(default)]
+    pub audit: AuditSettings,
 }
 
 fn default_batch() -> NonZeroUsize {
@@ -87,7 +103,7 @@ impl Projector {
         stream: StreamId,
         settings: Settings,
     ) -> Result<Self, Error> {
-        let mut tx = begin(&mut connection, settings).await?;
+        let mut tx = begin(&mut connection, settings.statement_timeout_ms).await?;
         let checked = check_schema_and_stream(&mut tx, stream).await;
         tx.rollback().await?;
         checked?;
@@ -102,8 +118,8 @@ impl Projector {
     /// Applies whole turns up to `batch` records in one transaction with the cursor. Returns how many; zero
     /// means caught up. A turn it cannot read stops it with an error and changes nothing.
     pub async fn step(&mut self) -> Result<usize, Error> {
-        let mut tx = begin(&mut self.connection, self.settings).await?;
-        let result = apply_batch(self.codec, self.stream, self.settings, &mut tx).await;
+        let mut tx = begin(&mut self.connection, self.settings.statement_timeout_ms).await?;
+        let result = apply_batch(self.codec, self.stream, self.settings.batch, &mut tx).await;
         match result {
             Ok(count) => {
                 tx.commit().await?;
@@ -131,7 +147,7 @@ impl Projector {
     /// Empties every table of this stream and applies the journal again from the start.
     pub async fn rebuild(&mut self) -> Result<usize, Error> {
         let stream = self.stream;
-        let mut tx = begin(&mut self.connection, self.settings).await?;
+        let mut tx = begin(&mut self.connection, self.settings.statement_timeout_ms).await?;
         for table in TABLES {
             sqlx::query(&format!("DELETE FROM {table} WHERE stream_id = $1"))
                 .bind(stream.bytes().as_slice())
@@ -145,7 +161,7 @@ impl Projector {
     /// How many journal positions are committed beyond what is applied. The lag metric.
     pub async fn lag(&mut self) -> Result<u64, Error> {
         let stream = self.stream;
-        let mut tx = begin(&mut self.connection, self.settings).await?;
+        let mut tx = begin(&mut self.connection, self.settings.statement_timeout_ms).await?;
         let result = async {
             let end = committed_end(&mut tx, stream).await?;
             let applied = applied_end(&mut tx, stream).await?;
@@ -159,9 +175,9 @@ impl Projector {
 
 async fn begin(
     connection: &mut PgConnection,
-    settings: Settings,
+    statement_timeout_ms: NonZeroU32,
 ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, Error> {
-    let millis = settings.statement_timeout_ms.get();
+    let millis = statement_timeout_ms.get();
     if i32::try_from(millis).is_err() {
         return Err(Error::Timeout);
     }
@@ -187,16 +203,21 @@ async fn check_schema_and_stream(tx: &mut sqlx::PgConnection, stream: StreamId) 
     committed_end(tx, stream).await.map(drop)
 }
 
-async fn apply_batch(
+type StoredTurn = journal::Turn<InputData, OutputData<serde_json::Value>>;
+
+/// The whole turns committed after `after`, in order, up to `batch` records; a first turn with
+/// more records than that is returned alone.
+async fn read_turns(
+    tx: &mut sqlx::PgConnection,
     codec: Codec,
     stream: StreamId,
-    settings: Settings,
-    tx: &mut sqlx::PgConnection,
-) -> Result<usize, Error> {
+    after: RecordSeq,
+    batch: NonZeroUsize,
+) -> Result<Vec<StoredTurn>, Error> {
     let end = committed_end(tx, stream).await?;
-    let mut cursor = applied_end(tx, stream).await?;
+    let mut cursor = after;
     // A turn holds at least one record, so no more than `batch` turns can fit.
-    let limit = i64::try_from(settings.batch.get()).map_err(|_| Error::Position)?;
+    let limit = i64::try_from(batch.get()).map_err(|_| Error::Position)?;
     let mut records = 0_u64;
     let documents = sqlx::query(
         "SELECT first_seq, end_seq, document FROM journal_turn WHERE stream_id = $1 AND first_seq > $2 \
@@ -208,17 +229,17 @@ async fn apply_batch(
     .bind(limit)
     .fetch_all(&mut *tx)
     .await?;
-    let mut count = 0_usize;
+    let mut turns = Vec::new();
     for row in documents {
         let first = from_sql(row.try_get("first_seq")?)?;
         let last = from_sql(row.try_get("end_seq")?)?;
         let document: Vec<u8> = row.try_get("document")?;
         // `end_seq` is the position after the turn's last record.
         let size = last.get().saturating_sub(first.get());
-        if count > 0 && records.saturating_add(size) > settings.batch.get() as u64 {
+        if !turns.is_empty() && records.saturating_add(size) > batch.get() as u64 {
             break;
         }
-        let turn: journal::Turn<InputData, OutputData<serde_json::Value>> = codec.decode_turn(&document)?;
+        let turn: StoredTurn = codec.decode_turn(&document)?;
         if Ok(first) != cursor.next()
             || turn.input().seq() != first
             || turn.footer().end != last
@@ -226,24 +247,37 @@ async fn apply_batch(
         {
             return Err(Error::Corrupt);
         }
-        for change in rows::changes(&turn) {
-            write(stream, tx, &change).await?;
-        }
         cursor = last;
         records = records.saturating_add(size);
-        count = count.checked_add(1).ok_or(Error::Corrupt)?;
+        turns.push(turn);
     }
-    if count > 0 {
+    Ok(turns)
+}
+
+async fn apply_batch(
+    codec: Codec,
+    stream: StreamId,
+    batch: NonZeroUsize,
+    tx: &mut sqlx::PgConnection,
+) -> Result<usize, Error> {
+    let after = applied_end(tx, stream).await?;
+    let turns = read_turns(tx, codec, stream, after, batch).await?;
+    for turn in &turns {
+        for change in rows::changes(turn) {
+            write(stream, tx, &change).await?;
+        }
+    }
+    if let Some(last) = turns.last() {
         sqlx::query(
             "INSERT INTO projection_cursor (stream_id, applied_end) VALUES ($1, $2) ON CONFLICT \
              (stream_id) DO UPDATE SET applied_end = excluded.applied_end",
         )
         .bind(stream.bytes().as_slice())
-        .bind(to_sql(cursor)?)
+        .bind(to_sql(last.footer().end)?)
         .execute(&mut *tx)
         .await?;
     }
-    Ok(count)
+    Ok(turns.len())
 }
 
 // Each statement keeps the row of the highest position, so a repeated record changes nothing.

@@ -6,24 +6,29 @@
 )]
 //! Real PostgreSQL tests; see the crate README for the disposable database command.
 
+mod script;
+
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, OrderSide};
-use ids::{EvidenceId, FeeId, InstrumentId};
+use ids::{CommandId, EvidenceId, FeeId, InstrumentId, PrincipalTag};
 use journal::test_support::{MANIFEST, STREAM, manifest, seq};
 use journal::{Append, Codec, Disposition, Journal, Limits, Record, Turn};
 use journal_postgres::PostgresJournal;
 use money::{Currency, Price, Quantity, Size};
 use node::{
-    Engine, Fact, FeeChange, HoldChange, HoldRequest, Input, InputData, LifecycleInput, OrderChange,
-    OutputData, PortfolioChange, Reason, Restriction, Scope, SourceTag, TradingState, VenueFact,
+    Approval, Code, Correlation, Engine, Fact, FeeChange, HoldChange, HoldRequest, Input, InputData,
+    LifecycleInput, Notice, OperatorCommand, OperatorInput, OrderChange, OutputData, PortfolioChange, Reason,
+    Restriction, Scope, Severity, SourceTag, TradingState, VenueFact,
 };
 use orders::{Execution, Fill, Status};
 use portfolio::{Balance, FeeStatus};
-use projections_postgres::{Error, Projector, Settings};
+use projections_postgres::{
+    AuditFinding, AuditProjector, AuditSettings, Error, Projector, Settings, Verification,
+};
 use rust_decimal::Decimal;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{Connection, Executor, PgConnection};
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
 type Output = OutputData<serde_json::Value>;
 type DurableTurn = Turn<InputData, Output>;
@@ -37,6 +42,7 @@ fn settings(batch: usize) -> Settings {
         enabled: true,
         batch: NonZeroUsize::new(batch).unwrap(),
         statement_timeout_ms: NonZeroU32::new(10_000).unwrap(),
+        audit: AuditSettings::default(),
     }
 }
 
@@ -75,11 +81,16 @@ impl Env {
             outbox_migration(),
             projections_postgres::MIGRATION,
             projections_postgres::FEE_MIGRATION,
+            projections_postgres::AUDIT_MIGRATION,
         ] {
             tx.execute(sqlx::raw_sql(migration)).await.unwrap();
         }
         tx.commit().await.unwrap();
-        for role in ["projections_test_writer", "projections_test_reader"] {
+        for role in [
+            "projections_test_writer",
+            "projections_test_reader",
+            "projections_test_auditor",
+        ] {
             admin
                 .execute(
                     format!(
@@ -108,6 +119,10 @@ impl Env {
              projection_execution, projection_fee, \
              projection_hold, projection_cursor TO projections_test_reader",
             "GRANT SELECT ON projection_schema TO projections_test_reader",
+            // The audit log's role, which can only add to the log.
+            "GRANT SELECT ON journal_stream, journal_turn, projection_schema TO projections_test_auditor",
+            "GRANT SELECT, INSERT ON projection_audit TO projections_test_auditor",
+            "GRANT SELECT, INSERT, UPDATE ON projection_audit_head TO projections_test_auditor",
         ] {
             admin.execute(grant).await.unwrap();
         }
@@ -535,8 +550,337 @@ async fn a_timeout_beyond_what_postgres_accepts_is_refused() {
             enabled: true,
             batch: NonZeroUsize::MIN,
             statement_timeout_ms: NonZeroU32::new(u32::MAX).unwrap(),
+            audit: AuditSettings::default(),
         },
     )
     .await;
     assert!(matches!(result, Err(Error::Timeout)));
+}
+
+/// An operator's halt with its hold and notice, an approval, then a release. The order and
+/// portfolio records between them are not the audit log's.
+fn audited() -> Vec<DurableTurn> {
+    let operator = |command| {
+        Input::Operator(OperatorInput {
+            command_id: CommandId::new("command-1").unwrap(),
+            principal: PrincipalTag(3),
+            command,
+        })
+    };
+    vec![
+        turn(
+            1,
+            operator(OperatorCommand::Halt { scope: Scope::Node }),
+            vec![
+                hold(true, TradingState::Halted),
+                order(Status::Working, 0),
+                OutputData::Notice(Notice {
+                    source: Engine::Controls,
+                    severity: Severity::Warning,
+                    code: Code::InvalidInput,
+                    scope: Scope::Node,
+                    correlation: Correlation::default(),
+                }),
+            ],
+        ),
+        turn(
+            5,
+            Input::Approval(Approval {
+                request_id: CommandId::new("command-2").unwrap(),
+                approved: true,
+                scope: Scope::Account(scope()),
+                principal: PrincipalTag(4),
+                expires_at: Timestamp::from_unix_nanos(9),
+            }),
+            vec![booked("e1", 10)],
+        ),
+        turn(
+            7,
+            operator(OperatorCommand::ReleaseHold {
+                source: Engine::Controls,
+                scope: Scope::Node,
+            }),
+            vec![hold(false, TradingState::Active)],
+        ),
+    ]
+}
+
+fn audit_settings(batch: usize, max_lag: u64) -> Settings {
+    Settings {
+        audit: AuditSettings {
+            enabled: true,
+            max_lag: NonZeroU64::new(max_lag),
+            ..AuditSettings::default()
+        },
+        ..settings(batch)
+    }
+}
+
+impl Env {
+    async fn audit(&self, role: &str, settings: Settings) -> AuditProjector {
+        AuditProjector::open(self.connection(role).await, codec(), STREAM, settings)
+            .await
+            .unwrap()
+    }
+
+    async fn audit_rows(&mut self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT concat_ws('|', position, seq, kind, coalesce(principal::text, '-'), coalesce(scope, \
+             '-'), encode(hash, 'hex')) FROM projection_audit ORDER BY position",
+        )
+        .fetch_all(&mut self.admin)
+        .await
+        .unwrap()
+    }
+}
+
+/// Runs the `audit-verify` command as the auditor and returns its exit status and output.
+fn audit_verify(env: &Env) -> (Option<i32>, String) {
+    let mut url: url::Url = std::env::var("PROJECTIONS_TEST_DATABASE_URL")
+        .unwrap()
+        .parse()
+        .unwrap();
+    url.query_pairs_mut()
+        .append_pair("options[search_path]", &env.schema)
+        .append_pair("options[role]", "projections_test_auditor");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_audit-verify"))
+        .arg("01".repeat(16))
+        .env("PROJECTIONS_DATABASE_URL", url.as_str())
+        .output()
+        .unwrap();
+    (output.status.code(), String::from_utf8(output.stdout).unwrap())
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn the_verify_command_exits_with_the_state_of_the_chain() {
+    let mut env = Env::new("command").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &audited(), 0).await;
+    let mut audit = env
+        .audit("projections_test_auditor", audit_settings(500, 100))
+        .await;
+    audit.catch_up().await.unwrap();
+    let Verification::Intact { head, .. } = audit.verify().await.unwrap() else {
+        panic!("the chain is intact");
+    };
+    let head: String = head.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        audit_verify(&env),
+        (Some(0), format!("intact: 7 rows, head {head}\n"))
+    );
+    env.admin
+        .execute("UPDATE projection_audit SET principal = 9 WHERE position = 3")
+        .await
+        .unwrap();
+    assert_eq!(
+        audit_verify(&env),
+        (Some(1), "broken: the first bad row is position 3\n".to_owned())
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn the_log_of_a_replayed_run_equals_the_live_log() {
+    let live_turns = script::live();
+    let replayed_turns = script::replayed(&live_turns);
+    let mut logs = Vec::new();
+    for (schema, turns, batch) in [
+        ("replay_live", &live_turns, 1),
+        ("replay_again", &replayed_turns, 500),
+    ] {
+        let mut env = Env::new(schema).await;
+        let mut journal = env.journal().await;
+        append(&mut journal, turns, 0).await;
+        env.audit("projections_test_auditor", audit_settings(batch, 100))
+            .await
+            .catch_up()
+            .await
+            .unwrap();
+        logs.push(env.audit_rows().await);
+    }
+    let kinds: std::collections::BTreeSet<&str> =
+        logs[0].iter().map(|row| row.split('|').nth(2).unwrap()).collect();
+    let every_kind = [
+        "approval",
+        "approval_disposition",
+        "control_decision",
+        "control_finding",
+        "hold",
+        "manifest",
+        "notice",
+        "operator_command",
+    ];
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), every_kind);
+    // Rows and hashes alike.
+    assert_eq!(logs[1], logs[0]);
+}
+
+fn without_hashes(rows: &[String]) -> Vec<&str> {
+    rows.iter().map(|row| row.rsplit_once('|').unwrap().0).collect()
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn the_audit_log_holds_the_listed_kinds_and_rebuilds_to_the_same_hashes() {
+    let mut env = Env::new("audit").await;
+    let mut journal = env.journal().await;
+    let turns = audited();
+    let head = std::env::temp_dir().join(format!("projections-audit-head-{}", std::process::id()));
+    let mut settings = audit_settings(1, 100);
+    settings.audit.export_head = Some(head.clone());
+    let mut audit = env.audit("projections_test_auditor", settings).await;
+    append(&mut journal, &turns[..2], 0).await;
+    assert_eq!(audit.catch_up().await.unwrap(), 2);
+    append(&mut journal, &turns[2..], 6).await;
+    assert_eq!(audit.catch_up().await.unwrap(), 1);
+    let live = env.audit_rows().await;
+    assert_eq!(
+        without_hashes(&live),
+        [
+            "1|1|manifest|-|-",
+            "2|1|operator_command|3|node",
+            "3|2|hold|3|account:venue1/acct1",
+            "4|4|notice|3|node",
+            "5|5|approval|4|account:venue1/acct1",
+            "6|7|operator_command|3|node",
+            "7|8|hold|3|account:venue1/acct1",
+        ]
+    );
+    let Verification::Intact {
+        entries: 7,
+        head: last,
+    } = audit.verify().await.unwrap()
+    else {
+        panic!("the chain is intact");
+    };
+    let exported = std::fs::read_to_string(&head).unwrap();
+    std::fs::remove_file(&head).unwrap();
+    let last: String = last.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert!(exported.ends_with(&format!("{} 7 {last}\n", "01".repeat(16))));
+    // The running role cannot rewrite the log; the owner rebuilds it.
+    let mut connection = env.connection("projections_test_auditor").await;
+    assert!(connection.execute("DELETE FROM projection_audit").await.is_err());
+    assert!(
+        connection
+            .execute("UPDATE projection_audit SET kind = 'hold'")
+            .await
+            .is_err()
+    );
+    let mut owner = AuditProjector::open(
+        {
+            let mut connection = PgConnection::connect_with(&env.options).await.unwrap();
+            connection
+                .execute(format!("SET search_path = {}", env.schema).as_str())
+                .await
+                .unwrap();
+            connection
+        },
+        codec(),
+        STREAM,
+        audit_settings(500, 100),
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner.rebuild().await.unwrap(), 3);
+    assert_eq!(env.audit_rows().await, live);
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn a_changed_removed_or_swapped_audit_row_is_found() {
+    let mut env = Env::new("tamper").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &audited(), 0).await;
+    let mut audit = env
+        .audit("projections_test_auditor", audit_settings(500, 100))
+        .await;
+    audit.catch_up().await.unwrap();
+    env.admin
+        .execute("CREATE TABLE saved AS TABLE projection_audit; CREATE TABLE saved_head AS TABLE projection_audit_head")
+        .await
+        .unwrap();
+    for (damage, first_bad) in [
+        ("UPDATE projection_audit SET principal = 9 WHERE position = 3", 3),
+        ("DELETE FROM projection_audit WHERE position = 3", 3),
+        ("DELETE FROM projection_audit WHERE position = 7", 7),
+        (
+            "UPDATE projection_audit SET position = 100 WHERE position = 2; \
+             UPDATE projection_audit SET position = 2 WHERE position = 3; \
+             UPDATE projection_audit SET position = 3 WHERE position = 100",
+            2,
+        ),
+        ("DELETE FROM projection_audit_head", 1),
+    ] {
+        env.admin.execute(damage).await.unwrap();
+        assert_eq!(
+            audit.verify().await.unwrap(),
+            Verification::Broken {
+                position: first_bad,
+                recorded: true
+            },
+            "{damage}"
+        );
+        assert_eq!(
+            audit.finding().await,
+            Some(AuditFinding::ChainBroken { position: first_bad })
+        );
+        assert!(matches!(
+            audit.step().await,
+            Err(Error::BrokenChain { position }) if position == first_bad
+        ));
+        env.admin
+            .execute(
+                "DELETE FROM projection_audit; INSERT INTO projection_audit TABLE saved; \
+                 DELETE FROM projection_audit_head; INSERT INTO projection_audit_head TABLE saved_head",
+            )
+            .await
+            .unwrap();
+        assert_eq!(audit.step().await.unwrap(), 0);
+        assert_eq!(audit.finding().await, None);
+    }
+    // A shortened end is found by the next step, without a check of the whole chain.
+    env.admin
+        .execute("DELETE FROM projection_audit WHERE position = 7")
+        .await
+        .unwrap();
+    assert!(matches!(
+        audit.step().await,
+        Err(Error::BrokenChain { position: 7 })
+    ));
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn a_stopped_or_lagging_audit_log_is_a_finding_until_the_cause_is_gone() {
+    let mut env = Env::new("lag").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &audited(), 0).await;
+    let mut audit = env
+        .audit("projections_test_auditor", audit_settings(500, 7))
+        .await;
+    assert_eq!(audit.finding().await, Some(AuditFinding::Behind { lag: 8 }));
+    env.admin
+        .execute("REVOKE INSERT ON projection_audit FROM projections_test_auditor")
+        .await
+        .unwrap();
+    assert!(audit.step().await.is_err());
+    assert_eq!(audit.finding().await, Some(AuditFinding::Stopped));
+    env.admin
+        .execute("GRANT INSERT ON projection_audit TO projections_test_auditor")
+        .await
+        .unwrap();
+    audit.catch_up().await.unwrap();
+    assert_eq!(audit.finding().await, None);
+
+    let mut unbounded = audit_settings(1, 1);
+    unbounded.audit.max_lag = None;
+    let opened = AuditProjector::open(
+        env.connection("projections_test_auditor").await,
+        codec(),
+        STREAM,
+        unbounded,
+    )
+    .await;
+    assert!(matches!(opened, Err(Error::MaxLag)));
 }

@@ -7,9 +7,9 @@ node.
 
 ## Tables
 
-`MIGRATION` and then `FEE_MIGRATION` create these tables in the schema that holds the journal
+`MIGRATION`, `FEE_MIGRATION` and then `AUDIT_MIGRATION` create these tables in the schema that holds the journal
 tables (apply them after the journal migrations, each atomically, with your migration runner; the
-schema version is 2):
+schema version is 3):
 
 | Table | One row per | Holds |
 |---|---|---|
@@ -19,6 +19,8 @@ schema version is 2):
 | `projection_fee` | venue, account, fee id | the latest change of the fee: execution, currency, amount, status (`waiting`, `overdue` or `applied`), deadline while it waits, evidence |
 | `projection_hold` | source engine, scope and reason | the latest change of the hold; the current holds are those with `placed` |
 | `projection_cursor` | stream | the last journal position applied |
+| `projection_audit` | stream, position in its chain | one control-relevant record: see [Audit log](#audit-log) |
+| `projection_audit_head` | stream | where the audit chain ends, how far the journal is applied to it, and a recorded break |
 
 Quantities and prices are `numeric`, never floating point. Every row carries `seq`, the journal
 position of the record that set it.
@@ -29,6 +31,10 @@ version.
 To move from version 1 to 2, stop the projector, apply `FEE_MIGRATION`, grant the projector's role
 the new table and start the new projector. The migration clears the cursors, so the projector
 applies the journal again and fills `projection_fee` with the fees already recorded.
+
+To move from version 2 to 3, stop the projector, apply `AUDIT_MIGRATION`, and start the new
+projector. The position tables are not touched. The audit log starts empty and, once run, covers
+the journal from its start.
 
 ## Running the projector
 
@@ -43,6 +49,7 @@ async fn run(connection: PgConnection, codec: Codec, stream: StreamId) -> Result
         enabled: true,
         batch: NonZeroUsize::new(500).unwrap_or(NonZeroUsize::MIN),
         statement_timeout_ms: NonZeroU32::new(10_000).unwrap_or(NonZeroU32::MIN),
+        audit: Default::default(),
     };
     let mut projector = Projector::open(connection, codec, stream, settings).await?;
     projector.catch_up().await?;       // apply what is committed now
@@ -60,7 +67,7 @@ it does not know, and a stored turn it cannot decode stops the projector with
 `Error::Unrecognised`; it never skips a record.
 
 The projector only reads the journal's tables and never takes the journal's writer lock, so it
-runs beside the node, on a connection and role of its own. `Settings` (`enabled`, default `false`, which the composition reads to decide whether to run the projector; `batch`, default 500; and the required `statement_timeout_ms`; unknown keys refused) is an argument
+runs beside the node, on a connection and role of its own. `Settings` (`enabled`, default `false`, which the composition reads to decide whether to run the projector; `batch`, default 500; the required `statement_timeout_ms`; and `audit`; unknown keys refused) is an argument
 of the composition that runs it, and may be read with serde. `statement_timeout_ms` is at least one,
 because PostgreSQL reads zero as no limit; `open` refuses more than `2147483647`.
 
@@ -68,7 +75,63 @@ because PostgreSQL reads zero as no limit; `open` refuses more than `2147483647`
 
 Use a non-owner, non-superuser role without `BYPASSRLS` and without schema rights: `SELECT` on
 `journal_stream` and `journal_turn`, and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the
-`projection_*` tables. Migrations run under an owner role.
+`projection_*` tables other than the two of the audit log. Migrations run under an owner role.
+
+## Audit log
+
+An append-only record, for review, of what controlled the node, derived from the journal by
+`AuditProjector`. Each stream has one chain, with a cursor of its own, so the log may be switched
+on later and still starts at the journal's first record.
+
+The kinds are fixed:
+
+| `kind` | A row for |
+|---|---|
+| `approval` | each approver's decision that was admitted |
+| `approval_disposition` | what became of a request for approval, a failed recheck included |
+| `hold` | each hold placed or released |
+| `operator_command` | each command of an operator |
+| `control_finding` | each detector's finding |
+| `control_decision` | each decision of a control other than a pass, a refused release included |
+| `manifest` | the configuration manifest of the first turn, and each change of it |
+| `notice` | each notice committed for delivery |
+
+A row holds its journal position (`seq`, and `cause_seq` for an output), the turn's time
+(`at_ns`), the source tag, the principal whose input caused it, if one did, the scope, if the
+record names one, and the record's payload as JSON (`detail`), which carries the causal ids.
+
+`hash` is SHA-256 over the text `portfolio-audit-1`, `prev_hash` (32 zero bytes for the first
+row), the stream id, `position`, `seq`, `cause_seq`, `kind`, `at_ns`, `source`, `principal`,
+`scope` and `detail`, in that order. Each is written as the byte 1, its length as a big-endian
+64-bit number and its bytes (integers big-endian, at the width of their column), and an absent
+one as the byte 0. The chain shows an edited, removed or reordered row. It does **not** protect
+against someone who can rewrite the whole table and its head; for that, set `audit.export_head`
+to a file in a place the node's host cannot rewrite, and compare its lines with the `hash` at the
+same `position`.
+
+```sh
+PROJECTIONS_DATABASE_URL=postgres://auditor@localhost/node \
+  cargo run -p projections-postgres --bin audit-verify -- 01010101010101010101010101010101
+```
+
+`audit-verify` (also `verify_audit_log`) checks every row of one stream. It exits 0 when the
+chain is intact, 1 naming the first bad position, and 2 when it could not check. A break is
+recorded in the head if the role may write it, and the projector then writes nothing more until
+the log is rebuilt. Each step itself checks only that the last row matches the head, so run the
+whole check on a schedule.
+
+Give the running role `SELECT` on the journal tables and `projection_schema`, `SELECT` and
+`INSERT` on `projection_audit`, and `SELECT`, `INSERT` and `UPDATE` on `projection_audit_head`.
+`AuditProjector::rebuild` also needs `DELETE` on both, so run it under another role. A rebuild
+discards the rows it replaces, so keep a copy of a broken log before you rebuild it.
+
+### Holds
+
+`AuditProjector::finding` reports what calls for a hold: a broken chain, a projector whose last
+step failed or whose database cannot be asked, or a log more than `audit.max_lag` journal
+positions behind. The report clears only when its cause does. This crate places no hold. The
+program that runs the projector must place it through controls, and must also treat a projector
+that has ended or no longer answers as stopped. Nothing in this workspace does that yet.
 
 ## Tests
 
@@ -82,4 +145,6 @@ PROJECTIONS_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres 
 
 They cover the current-state tables, a rebuild equal to the incremental result, a record applied
 twice, a failed batch leaving neither rows nor cursor, an unknown schema version and a role without
-schema rights.
+schema rights. For the audit log they cover the listed kinds, a rebuild with identical hashes, a
+changed, removed or swapped row, the findings, the `audit-verify` command on an intact and a
+damaged log, and a replayed run whose log equals the live one.

@@ -181,7 +181,7 @@ fn engine(engine: Engine) -> &'static str {
     }
 }
 
-fn scope(scope: Scope) -> String {
+pub(crate) fn scope(scope: Scope) -> String {
     match scope {
         Scope::Node => "node".to_owned(),
         Scope::Account(account) => format!(

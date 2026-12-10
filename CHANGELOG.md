@@ -8,8 +8,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - `strategy-engine`: fee and cash-movement facts, `Event::Fee` and `Event::Movement`, delivered
   only to strategies of the account, an applied fee only to its owner and to none when the owner
-  is unknown. **Migration:** exhaustive
-  matches on `Event` need the two arms.
+  is unknown. **Migration:** exhaustive matches on `Event` need the two arms.
 - `controls-engine`: the hold of an overdue fee, `Reason::FeeOverdue`, released only by
   `ControlsState::release_overdue_fees` once no fee of the account is overdue and the account has
   reconciled since (`AccountAccounting`). **Migration:** exhaustive matches need
@@ -25,6 +24,14 @@ no stable API: a minor version may change any public item, and the entry says ho
   fact that carries it.
 - `portfolio`: `FeeChange` and `MovementChange` moved here from `portfolio-engine`, which still
   exports them. `orders`: `ExecutionLedger::is_too_old` is public.
+- `projections-postgres`: the audit log. `AuditProjector` writes the approvals, holds, operator
+  commands, control findings and decisions, manifests and notices of the journal to a hash-chained
+  table; `verify_audit_log` and the `audit-verify` command find an edited, removed or reordered
+  row; `AuditProjector::finding` reports a stopped, broken or lagging log. It places no hold
+  itself. New settings `audit.enabled`, `audit.kinds`, `audit.export_head` and `audit.max_lag`.
+  The projection schema version is 3. **Migration:** apply `AUDIT_MIGRATION` after
+  `FEE_MIGRATION`; code that builds `Settings` adds `audit`, and `Settings` is no longer `Copy`;
+  exhaustive matches on `Error` need `MaxLag`, `BrokenChain`, `Encode` and `Export`.
 - `portfolio-engine`: a source bound to a book for `confirmation` may be bound for no other kind
   of that book, so a fee's source cannot vouch for the execution its fee names. **Migration:** a
   configuration that binds one source for `confirmation` and another kind must give confirmations
