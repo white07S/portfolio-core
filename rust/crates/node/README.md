@@ -469,8 +469,9 @@ follows.
 **Strategies.** Subscribe `Engine::Strategy` to `Tag::FeeFact` and `Tag::MovementFact` and
 deliver them as `strategy_engine::Event::Fee`, with `fee_owner` as the owner, and
 `Event::Movement`. An applied fee carries the order of the execution that applied it, so its
-owner is known even after the execution ledger has dropped that execution; without an owner it
-reaches no strategy.
+owner is known even after the execution ledger has dropped that execution, for as long as the
+partition holds the order ([reclaiming](../execution-engine/README.md#capacity)); without an
+owner it reaches no strategy.
 
 **An overdue fee's hold.** From `Engines::apply_hold`, when `overdue_fee_account` names an
 account, place a hold in controls with the emitter of a register control that the portfolio
@@ -480,8 +481,8 @@ releases nothing. To release it, call `ControlsState::release_overdue_fees` with
 `AccountAccounting`: `overdue_fees_resolved` answers for the book, and your reconciliation says
 whether the account has agreed since the time it is given.
 
-**A fee for an execution the ledger has dropped.** Give the retained record of the booked
-execution to `ExecutionState::association`, and send `confirmation` of the result as an
+**A fee for an execution the ledger has dropped.** While the partition holds the order, give the
+retained record of the booked execution to `ExecutionState::association`, and send `confirmation` of the result as an
 `Input::Accounting` from a source bound for `confirmation`.
 
 ## Account reports

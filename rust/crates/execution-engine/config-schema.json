@@ -7,6 +7,16 @@
     "capacity": {
       "$ref": "#/$defs/CapacitySettings"
     },
+    "closed_order_retention": {
+      "description": "How long a closed order is kept after the partition last took anything about it, in\nnanoseconds; at least `ledger.retention`, which is what it is when left out.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "default": null,
+      "minimum": 0
+    },
     "command_ttl": {
       "description": "The longest a command may live, in nanoseconds; at least one millisecond.",
       "type": "integer",
@@ -59,7 +69,7 @@
       "type": "object",
       "properties": {
         "orders": {
-          "description": "The most orders the partition holds. None is evicted.",
+          "description": "The most orders the partition holds. A closed one leaves only once\n`closed_order_retention` allows and room is needed.",
           "type": "integer",
           "format": "uint",
           "minimum": 0

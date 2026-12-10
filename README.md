@@ -577,13 +577,14 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `execution.id_namespace` | string | start of every command id; 1 to 15 visible ASCII characters | required | `node-a` |
 | `execution.command_ttl` | integer | longest a command may live, nanoseconds (at least one millisecond) | required | `5000000000` |
 | `execution.capacity` | object | limits reserved at startup | required | see below |
-| `execution.capacity.orders` | integer | most orders held, closed ones included; none is evicted yet (positive) | required | `10000` |
+| `execution.capacity.orders` | integer | most orders held, closed ones included until they may be reclaimed (positive) | required | `10000` |
 | `execution.capacity.report_rows` | integer | most order and execution rows of one order report that are staged; more makes the report incomplete (positive) | required | `10000` |
 | `execution.capacity.report_step` | integer | most rows and orders of an order report compared in one turn; the rest follows in later turns (positive) | required | `100` |
 | `execution.capacity.sweep_step` | integer | most orders of a kill's sweep that one turn requests cancels for; the rest follows in later turns (positive) | required | `100` |
 | `execution.ledger` | object | the memory of applied executions | required | see below |
 | `execution.ledger.capacity` | integer | most executions remembered within the retention (positive) | required | `100000` |
 | `execution.ledger.retention` | integer | nanoseconds from its execution time an execution is remembered; an older one is refused (positive) | required | `86400000000000` |
+| `execution.closed_order_retention` | integer | nanoseconds a closed order is kept after anything about it was last taken, and so how late a fee for it may be confirmed; at least `execution.ledger.retention` ([when it leaves](docs/architecture.md#reclaiming-closed-orders)) | `null` | `604800000000000` |
 | `execution.venues` | array | the declared behaviour of each venue, each once; a venue not listed guarantees nothing, so no command to it is found safe to send again | none | `[{"venue": "V1", "behaviour": {"duplicate_send": "idempotent"}}]` |
 | `execution.venues[].venue` | string | venue id | required | `V1` |
 | `execution.venues[].behaviour` | object | what the venue guarantees; copy the venue's `orders_client.behaviour` | required | `{"duplicate_send": "refused", "absence_is_final": true}` |

@@ -87,12 +87,14 @@ fn a_lost_reply_keeps_the_order_halts_and_asks_under_the_original_ids() {
     assert_eq!(out.queries.len(), 1);
     assert_eq!(place_send(&state, id), SendState::Unknown { since: ms(-1) });
     // The order may be at the venue, so it cannot be recorded as never sent.
-    state.command_refused(command_id("node-a-1"), &mut out).unwrap();
+    state
+        .command_refused(command_id("node-a-1"), ms(1), &mut out)
+        .unwrap();
     assert_eq!(status(&state, id), Status::PendingNew);
     assert_eq!(out.reasons(), [Reason::OrderContradiction]);
     // The venue's own fact settles it.
     state
-        .venue_event(account(), id, &OrderEvent::Acknowledged, &mut out)
+        .venue_event(account(), id, &OrderEvent::Acknowledged, ms(1), &mut out)
         .unwrap();
     assert_eq!(place_send(&state, id), SendState::Delivered);
     assert_eq!(status(&state, id), Status::Working);
@@ -301,7 +303,7 @@ fn working(state: &mut ExecutionState, chain: &mut Chain, out: &mut Seen) -> [Cl
     let ids = ["a", "b"].map(|name| {
         let id = placed(state, chain, name, out);
         state
-            .venue_event(account(), id, &OrderEvent::Acknowledged, out)
+            .venue_event(account(), id, &OrderEvent::Acknowledged, ms(1), out)
             .unwrap();
         id
     });
@@ -584,7 +586,9 @@ fn a_result_the_venues_refusal_of_a_cancel_overtook_changes_nothing() {
         command_id: cancel,
         code: RejectCode::InsufficientFunds,
     };
-    state.venue_event(account(), id, &refusal, &mut out).unwrap();
+    state
+        .venue_event(account(), id, &refusal, ms(1), &mut out)
+        .unwrap();
     out.reasons();
     for outcome in [CommandOutcome::Unknown, rejected()] {
         state.delivery(cancel, id, &outcome, ms(2), &mut out).unwrap();
@@ -603,7 +607,7 @@ fn a_late_local_refusal_does_not_forget_an_unknown_cancel() {
         .delivery(cancel, id, &CommandOutcome::Unknown, ms(1), &mut out)
         .unwrap();
     out.reasons();
-    state.command_refused(cancel, &mut out).unwrap();
+    state.command_refused(cancel, ms(1), &mut out).unwrap();
     assert_eq!(out.reasons(), [Reason::OrderContradiction]);
     assert_eq!(state.order(&id).unwrap().cancel().unwrap().command_id, cancel);
     state.cancel(id, None, ms(100), &mut out).unwrap();
@@ -681,7 +685,9 @@ fn a_comparison_goes_on_over_turns_and_survives_a_restore() {
 fn a_saved_result_for_an_order_that_was_never_sent_is_refused() {
     let (mut source, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
     let id = placed(&mut source, &mut chain, "a", &mut out);
-    source.command_refused(command_id("node-a-1"), &mut out).unwrap();
+    source
+        .command_refused(command_id("node-a-1"), ms(1), &mut out)
+        .unwrap();
     assert_eq!(status(&source, id), Status::NeverSent);
     let saved = SavedOrder::from(source.order(&id).unwrap());
     let observed = source.ledger().observed_at();
@@ -723,9 +729,13 @@ fn not_found_settles_a_command_only_where_absence_is_final() {
         let command = command_id("node-a-1");
         // Seen before the outcome was recorded: the command may have arrived since.
         let early = ms(-1_000);
-        state.absent(account(), command, id, early, &mut out).unwrap();
+        state
+            .absent(account(), command, id, early, ms(1), &mut out)
+            .unwrap();
         assert_eq!(state.order(&id).unwrap().order().status(), Status::PendingNew);
-        state.absent(account(), command, id, ms(-1), &mut out).unwrap();
+        state
+            .absent(account(), command, id, ms(-1), ms(1), &mut out)
+            .unwrap();
         let order = state.order(&id).unwrap();
         let expected = if absence_is_final {
             Status::NeverSent
@@ -742,13 +752,15 @@ fn not_found_where_absence_is_final_refuses_a_cancel_so_that_another_may_be_stag
     let (mut state, mut chain, mut out) = (declaring(venues), Chain::new(), Seen::default());
     let id = placed(&mut state, &mut chain, "a", &mut out);
     state
-        .venue_event(account(), id, &OrderEvent::Acknowledged, &mut out)
+        .venue_event(account(), id, &OrderEvent::Acknowledged, ms(1), &mut out)
         .unwrap();
     state.cancel(id, None, ms(0), &mut out).unwrap();
     let cancel = command_id("node-a-2");
     state.undelivered(cancel, id, ms(0), &mut out).unwrap();
     assert!(state.order(&id).unwrap().order().unresolved().eq([cancel]));
-    state.absent(account(), cancel, id, ms(0), &mut out).unwrap();
+    state
+        .absent(account(), cancel, id, ms(0), ms(1), &mut out)
+        .unwrap();
     let order = state.order(&id).unwrap();
     assert_eq!(order.order().status(), Status::Working);
     assert_eq!(order.order().unresolved().next(), None);

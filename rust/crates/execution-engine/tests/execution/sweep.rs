@@ -24,7 +24,7 @@ fn working(state: &mut ExecutionState, chain: &mut Chain, ids: &[&str], out: &mu
     for id in ids {
         let order = placed(state, chain, id, out);
         state
-            .venue_event(account(), order, &OrderEvent::Acknowledged, out)
+            .venue_event(account(), order, &OrderEvent::Acknowledged, ms(1), out)
             .unwrap();
     }
     *out = Seen::default();
@@ -70,7 +70,7 @@ fn a_kill_stages_nothing_and_the_sweep_cancels_a_bounded_number_a_turn() {
 
     for id in ["a", "b"] {
         state
-            .venue_event(account(), id_of(id), &OrderEvent::Cancelled, &mut out)
+            .venue_event(account(), id_of(id), &OrderEvent::Cancelled, ms(1), &mut out)
             .unwrap();
     }
     assert_eq!(state.sweep_progress(), progress(0, 0));
@@ -126,7 +126,7 @@ fn a_cancel_that_did_not_succeed_is_evidence_and_a_later_kill_tries_again() {
     // Refused before it left.
     let second = sweep(&mut state, &mut out);
     assert_ne!(first, second);
-    state.command_refused(second, &mut out).unwrap();
+    state.command_refused(second, ms(1), &mut out).unwrap();
     assert_eq!(out.reasons(), [Reason::CancelIncomplete]);
 
     // Refused by the venue.
@@ -135,7 +135,7 @@ fn a_cancel_that_did_not_succeed_is_evidence_and_a_later_kill_tries_again() {
         command_id: third,
         code: RejectCode::Other,
     };
-    state.venue_event(account(), id, &event, &mut out).unwrap();
+    state.venue_event(account(), id, &event, ms(1), &mut out).unwrap();
     assert_eq!(out.reasons(), [Reason::CancelIncomplete]);
 
     // No reply: it is asked about, never replaced.
@@ -174,7 +174,7 @@ fn an_unknown_place_is_cancelled_and_asked_about_and_a_terminal_order_with_an_un
         .delivery(cancel, id, &CommandOutcome::Unknown, SENT, &mut out)
         .unwrap();
     state
-        .venue_event(account(), id, &OrderEvent::Cancelled, &mut out)
+        .venue_event(account(), id, &OrderEvent::Cancelled, ms(1), &mut out)
         .unwrap();
     // The cancel's own outcome is still unknown.
     assert!(!state.resolved(RiskScope::Node));
@@ -184,7 +184,9 @@ fn an_unknown_place_is_cancelled_and_asked_about_and_a_terminal_order_with_an_un
     assert_eq!(out.commands.len(), 1);
     assert_eq!(out.reasons(), [Reason::CancelIncomplete]);
     let confirmed = OrderEvent::CommandConfirmed { command_id: cancel };
-    state.venue_event(account(), id, &confirmed, &mut out).unwrap();
+    state
+        .venue_event(account(), id, &confirmed, ms(1), &mut out)
+        .unwrap();
     assert!(state.resolved(RiskScope::Node));
 }
 
@@ -198,7 +200,7 @@ fn a_place_that_never_left_resolves_its_order_and_its_cancel_is_no_contradiction
     state.sweep(ms(-1), &mut out).unwrap();
     let cancel = out.commands[0].command_id();
 
-    state.command_refused(place, &mut out).unwrap();
+    state.command_refused(place, ms(1), &mut out).unwrap();
     let refused = CommandOutcome::Refused {
         code: RejectCode::Other,
     };
@@ -277,7 +279,7 @@ fn orders_added_and_closed_between_turns_move_no_marked_order_past_the_sweep() {
     // One order before the cursor and one after it, and a marked one closes.
     working(&mut state, &mut chain, &["a", "c"], &mut out);
     state
-        .venue_event(account(), id_of("d"), &OrderEvent::Cancelled, &mut out)
+        .venue_event(account(), id_of("d"), &OrderEvent::Cancelled, ms(1), &mut out)
         .unwrap();
     // One order of the table a turn: `c`, which no kill marked, then `d`, which closed, then `f`.
     for (looked_at, cancels) in [("c", 0), ("d", 0), ("f", 1)] {

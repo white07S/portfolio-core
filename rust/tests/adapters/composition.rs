@@ -345,7 +345,7 @@ impl Engines<Trading> for Composed {
         let state = state.get_mut();
         match order {
             Submitted::Cleared(cleared) => state.place(cleared, received.now, &mut out),
-            Submitted::Awaiting(awaiting) => state.await_approval(awaiting, &mut out),
+            Submitted::Awaiting(awaiting) => state.await_approval(awaiting, received.now, &mut out),
         }
         .map_err(|error| failed(execution_code(&error)))
     }
@@ -369,7 +369,7 @@ impl Engines<Trading> for Composed {
                 scope,
                 client_order_id,
                 event,
-            })) => state.venue_event(*scope, *client_order_id, event, &mut out),
+            })) => state.venue_event(*scope, *client_order_id, event, received.now, &mut out),
             Event::Input(Input::Venue(VenueFact::ReconciliationRow {
                 request_id,
                 scope,

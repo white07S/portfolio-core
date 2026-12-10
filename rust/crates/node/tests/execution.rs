@@ -206,11 +206,11 @@ impl Engines<Test> for Wired {
                 scope,
                 client_order_id,
                 event,
-            })) => state.venue_event(*scope, *client_order_id, event, &mut out),
+            })) => state.venue_event(*scope, *client_order_id, event, received.now, &mut out),
             Event::Fact(Fact::Command {
                 command_id,
                 result: CommandResult::Refused(_),
-            }) => state.command_refused(*command_id, &mut out),
+            }) => state.command_refused(*command_id, received.now, &mut out),
             Event::Input(Input::Venue(VenueFact::CommandDelivery {
                 command_id,
                 client_order_id,

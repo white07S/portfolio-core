@@ -351,7 +351,7 @@ impl Engines<Test> for Composed {
         let state = state.get_mut();
         match order {
             Submitted::Cleared(cleared) => state.place(cleared, received.now, &mut out),
-            Submitted::Awaiting(awaiting) => state.await_approval(awaiting, &mut out),
+            Submitted::Awaiting(awaiting) => state.await_approval(awaiting, received.now, &mut out),
         }
         .map_err(|error| failed(execution_code(&error)))
     }
@@ -374,7 +374,7 @@ impl Engines<Test> for Composed {
                 status: ApprovalStatus::Denied | ApprovalStatus::Expired | ApprovalStatus::Withdrawn,
                 order: Some(terms),
                 ..
-            })) => state.approval_ended(terms.client_order_id, &mut out),
+            })) => state.approval_ended(terms.client_order_id, received.now, &mut out),
             Event::Fact(Fact::Hold(change)) => match killed_scope(change) {
                 Some(scope) => state.kill(scope, &mut out),
                 None => Ok(()),
@@ -383,7 +383,7 @@ impl Engines<Test> for Composed {
                 scope,
                 client_order_id,
                 event,
-            })) => state.venue_event(*scope, *client_order_id, event, &mut out),
+            })) => state.venue_event(*scope, *client_order_id, event, received.now, &mut out),
             Event::Input(Input::Lifecycle(LifecycleInput::SweepContinue)) => {
                 state.sweep(received.now, &mut out)
             }

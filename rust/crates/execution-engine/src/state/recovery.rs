@@ -40,6 +40,7 @@ impl ExecutionState {
             let refusal = about(tracked, command_id, Reason::OrderContradiction);
             return report(out, refusal).map_err(Error::Output);
         }
+        tracked.touch(now);
         if tracked.place.is_some_and(|place| place.command_id == command_id) {
             place_delivery(tracked, command_id, outcome, now, out)
         } else {
@@ -89,6 +90,7 @@ impl ExecutionState {
         command_id: CommandId,
         client_order_id: ClientOrderId,
         observed_at: Timestamp,
+        now: Timestamp,
         out: &mut O,
     ) -> Result<(), Error<O::Error>> {
         if !self.guarantees(scope.venue()).absence_is_final {
@@ -113,12 +115,13 @@ impl ExecutionState {
                 command_id,
                 code: RejectCode::Other,
             };
-            return self.venue_event(scope, client_order_id, &refused, out);
+            return self.venue_event(scope, client_order_id, &refused, now, out);
         }
         if tracked.order.status() != Status::PendingNew || tracked.order.unresolved().next().is_some() {
             return Ok(());
         }
         tracked.order.apply_local(LocalEvent::NeverSent);
+        tracked.touch(now);
         // An order that was never sent has no result of sending.
         if let Some(place) = tracked.place.as_mut() {
             place.send = SendState::Staged;

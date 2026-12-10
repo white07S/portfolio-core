@@ -359,6 +359,13 @@ struct Held {
     /// Left out unless a kill covered the order.
     #[serde(default, skip_serializing_if = "SavedKill::is_none")]
     kill: SavedKill,
+    /// Absent in a snapshot made before it was kept; such an order is never reclaimed.
+    #[serde(default = "never", with = "timestamp")]
+    touched_at: Timestamp,
+}
+
+const fn never() -> Timestamp {
+    Timestamp::from_unix_nanos(i64::MAX)
 }
 
 impl From<SavedOrder> for Held {
@@ -370,6 +377,7 @@ impl From<SavedOrder> for Held {
             cancel,
             former_cancel,
             kill,
+            touched_at,
         } = saved;
         Self {
             client_order_id: order.client_order_id,
@@ -400,6 +408,7 @@ impl From<SavedOrder> for Held {
                 KillMark::Due => SavedKill::Due,
                 KillMark::Requested => SavedKill::Requested,
             },
+            touched_at,
         }
     }
 }
@@ -439,6 +448,7 @@ impl Held {
                 SavedKill::Due => KillMark::Due,
                 SavedKill::Requested => KillMark::Requested,
             },
+            touched_at: self.touched_at,
         }
     }
 }

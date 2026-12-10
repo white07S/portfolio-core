@@ -72,6 +72,8 @@ pub(crate) struct Setup {
     /// A second instrument, `OTHER`, with a quote stream that ages out after 300 ms. Needs
     /// `sessions`, whose calendar lists it.
     pub(crate) second: bool,
+    /// Room for one order, and executions and closed orders kept for 100 ms.
+    pub(crate) one_order: bool,
 }
 
 /// The sources of the two bar streams.
@@ -356,11 +358,16 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
         }]
     }))
     .unwrap();
+    let (orders, retention) = if setup.one_order {
+        (1, 100_000_000_u64)
+    } else {
+        (8, 100_000_000_000_u64)
+    };
     let execution = serde_json::from_value(serde_json::json!({
         "id_namespace": "node-a",
         "command_ttl": 5_000_000_000_u64,
-        "capacity": {"orders": 8, "report_rows": 8, "report_step": 8, "sweep_step": 1},
-        "ledger": {"capacity": 8, "retention": 100_000_000_000_u64}
+        "capacity": {"orders": orders, "report_rows": 8, "report_step": 8, "sweep_step": 1},
+        "ledger": {"capacity": 8, "retention": retention}
     }))
     .unwrap();
     let book = |account: &str| {

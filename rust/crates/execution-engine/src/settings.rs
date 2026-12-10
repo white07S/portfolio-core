@@ -21,6 +21,10 @@ pub struct Settings {
     pub command_ttl: u64,
     pub capacity: CapacitySettings,
     pub ledger: LedgerSettings,
+    /// How long a closed order is kept after the partition last took anything about it, in
+    /// nanoseconds; at least `ledger.retention`, which is what it is when left out.
+    #[serde(default)]
+    pub closed_order_retention: Option<u64>,
     /// What each venue is declared to guarantee, each venue once. A venue that is not listed
     /// guarantees nothing, so no command to it is ever found safe to send again.
     #[serde(default)]
@@ -42,7 +46,8 @@ pub struct VenueSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CapacitySettings {
-    /// The most orders the partition holds. None is evicted.
+    /// The most orders the partition holds. A closed one leaves only once
+    /// `closed_order_retention` allows and room is needed.
     pub orders: usize,
     /// The most order and execution rows of one report that are staged.
     pub report_rows: usize,
@@ -122,6 +127,8 @@ pub enum SettingsError {
     Venue,
     #[error("execution.venues lists a venue twice")]
     DuplicateVenue,
+    #[error("execution.closed_order_retention must be at least execution.ledger.retention")]
+    ClosedOrderRetention,
     #[error("execution.ledger: {0}")]
     Ledger(#[from] InvalidLedger),
     #[error("the memory of the execution partition cannot be reserved")]
