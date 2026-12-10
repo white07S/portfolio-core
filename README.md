@@ -89,10 +89,10 @@ The node is being built. What you can use today are its first building blocks:
   decimals, request pacing, trading hours and history windows, with made-up fixtures; no I/O;
 - `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
   rules, partial fills, closing auctions and deadlines ([rules](rust/crates/sim-venue/README.md));
-- `example-strategies`: a moving-average crossover on bars, with a made-up configuration and the
-  tool that backtests it: from `rust/`,
+- `example-strategies`: a moving-average crossover on bars and a mean reversion on the quote
+  midpoint, each with a made-up configuration, and the tool that backtests them: from `rust/`,
   `cargo run -p example-strategies -- run <recording> <settings> <journal> --verify`
-  ([strategy, settings and tool](rust/crates/example-strategies/README.md)).
+  ([strategies, settings and tool](rust/crates/example-strategies/README.md)).
 
 Nothing here depends on a particular broker, account, host or deployment: what differs between
 programs comes in through constructors, configuration and interfaces.
@@ -717,6 +717,17 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `example-strategies.parameters.session` | string | session of the calendar whose continuous phase the orders are for | required | `1` |
 | `example-strategies.parameters.occurrence` | string | occurrence of that session | required | `1` |
 | `example-strategies.parameters.order_ttl` | string | nanoseconds an order may work, above zero | required | `15000000000` |
+| `example-strategies.reversion_parameters` | object | text parameters of a `midpoint_mean_reversion` registration, `strategy.registrations[].parameters` | required | see below |
+| `example-strategies.reversion_parameters.venue` | string | venue of the account to trade | required | `V1` |
+| `example-strategies.reversion_parameters.account` | string | account to trade; the registration must list it | required | `A1` |
+| `example-strategies.reversion_parameters.instrument` | string | instrument to trade; the registration must list it | required | `ACME` |
+| `example-strategies.reversion_parameters.window` | string | quote midpoints in the mean, at least 2 | required | `4` |
+| `example-strategies.reversion_parameters.tick` | string | price of one tick, an exact decimal above zero | required | `0.01` |
+| `example-strategies.reversion_parameters.ticks` | string | ticks the ask must be more than below the mean to buy, at least 0 | required | `2` |
+| `example-strategies.reversion_parameters.quantity` | string | quantity to buy, an exact decimal above zero | required | `10` |
+| `example-strategies.reversion_parameters.session` | string | session of the calendar whose continuous phase the orders are for | required | `1` |
+| `example-strategies.reversion_parameters.occurrence` | string | occurrence of that session | required | `1` |
+| `example-strategies.reversion_parameters.order_ttl` | string | nanoseconds an order may work, above zero | required | `3000000000` |
 
 An example of the whole `data` section:
 
@@ -835,14 +846,17 @@ An example of the `approval` section ([`approval-http`](rust/crates/approval-htt
 }
 ```
 
-An example of `journal` and of the strategy's `parameters`, as JSON
+An example of `journal` and of each strategy's parameters, as JSON
 ([`example-strategies`](rust/crates/example-strategies/README.md)):
 
 ```json
 {
   "journal": {"turns": 512, "bytes": 4194304, "obligations": 64},
   "parameters": {"venue": "V1", "account": "A1", "instrument": "ACME", "fast": "2", "slow": "4",
-                 "quantity": "10", "session": "1", "occurrence": "1", "order_ttl": "15000000000"}
+                 "quantity": "10", "session": "1", "occurrence": "1", "order_ttl": "15000000000"},
+  "reversion_parameters": {"venue": "V1", "account": "A1", "instrument": "ACME", "window": "4",
+                           "tick": "0.01", "ticks": "2", "quantity": "10", "session": "1",
+                           "occurrence": "1", "order_ttl": "3000000000"}
 }
 ```
 

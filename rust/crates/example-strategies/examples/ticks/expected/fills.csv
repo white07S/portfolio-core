@@ -1,0 +1,5 @@
+execution_id,client_order_id,instrument,side,quantity,price,notional,currency,fee,turn,time
+sim-1,mr-1-1,ACME,buy,4,19.91,79.64,USD,0.04,39,5001000000
+sim-2,mr-1-1,ACME,buy,6,19.91,119.46,USD,0.06,50,6001000000
+sim-3,mr-1-2,ACME,sell,7,19.94,139.58,USD,0.07,69,7001000000
+sim-4,mr-1-2,ACME,sell,3,19.95,59.85,USD,0.03,80,8001000000

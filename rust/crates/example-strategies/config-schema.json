@@ -10,16 +10,21 @@
     },
     "parameters": {
       "description": "The text parameters of a `moving_average_crossover` registration.",
-      "$ref": "#/$defs/Parameters"
+      "$ref": "#/$defs/Crossover"
+    },
+    "reversion_parameters": {
+      "description": "The text parameters of a `midpoint_mean_reversion` registration.",
+      "$ref": "#/$defs/Reversion"
     }
   },
   "additionalProperties": false,
   "required": [
     "journal",
-    "parameters"
+    "parameters",
+    "reversion_parameters"
   ],
   "$defs": {
-    "Parameters": {
+    "Crossover": {
       "type": "object",
       "properties": {
         "account": {
@@ -57,6 +62,54 @@
         "instrument",
         "fast",
         "slow",
+        "quantity",
+        "session",
+        "occurrence",
+        "order_ttl"
+      ]
+    },
+    "Reversion": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "instrument": {
+          "type": "string"
+        },
+        "occurrence": {
+          "type": "string"
+        },
+        "order_ttl": {
+          "type": "string"
+        },
+        "quantity": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "tick": {
+          "type": "string"
+        },
+        "ticks": {
+          "type": "string"
+        },
+        "venue": {
+          "type": "string"
+        },
+        "window": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "venue",
+        "account",
+        "instrument",
+        "window",
+        "tick",
+        "ticks",
         "quantity",
         "session",
         "occurrence",

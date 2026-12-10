@@ -10,8 +10,6 @@ use std::process::ExitCode;
 
 use backtest::{Backtest, Verify, read_recording, report, run};
 use clap::{Parser, Subcommand};
-use example_strategies::MovingAverageCrossover;
-use ids::StrategyTag;
 use journal::{BuildId, Codec, Limits, ManifestId, MemoryStore, StreamId};
 use market_data::SourceTag;
 use sim_venue::Script;
@@ -77,15 +75,12 @@ async fn backtest_run(
     let build = BuildId::new(BUILD)?;
     let manifest = setup.manifest(STREAM, MANIFEST, build, build);
     let store = MemoryStore::new(Codec::new(limits()?), &manifest, file.capacity())?;
-    let composed = |tags: &[StrategyTag]| -> Vec<(StrategyTag, MovingAverageCrossover)> {
-        tags.iter().map(|tag| (*tag, MovingAverageCrossover)).collect()
-    };
     let mut finished = run(Backtest {
         recording: &recording,
         node: &setup,
         settings: file.run_settings(),
         script: Script::new(),
-        strategies: composed(&strategies),
+        strategies: strategies.clone(),
         detectors: &[],
         journal: store,
         runtime,
@@ -102,7 +97,7 @@ async fn backtest_run(
         finished
             .verify(Verify {
                 node: &setup,
-                strategies: || composed(&strategies),
+                strategies: || strategies.clone(),
                 detectors: &[],
                 runtime: &runtime,
                 strategy_id: build,

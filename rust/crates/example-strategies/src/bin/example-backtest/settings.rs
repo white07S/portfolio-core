@@ -4,12 +4,14 @@ use std::error::Error;
 use std::path::Path;
 
 use backtest::{CalendarSettings, NodeCapacities, NodeSettings, NodeSetup, RevisionSettings, RunSettings};
-use example_strategies::MovingAverageCrossover;
+use example_strategies::{MidpointMeanReversion, MovingAverageCrossover, ParameterError};
 use ids::StrategyTag;
 use journal::Capacity;
 use serde::Deserialize;
 use serde_json::Value;
-use strategy_engine::Settings as StrategySettings;
+use strategy_engine::{
+    Context, Emitter, Output, RegistrationSettings, Settings as StrategySettings, Strategy, StrategyFault,
+};
 
 /// The room of the in-memory journal a run is written to.
 #[derive(Debug, Deserialize)]
@@ -19,6 +21,53 @@ struct Room {
     turns: usize,
     bytes: usize,
     obligations: usize,
+}
+
+/// One of the strategies this tool runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Example {
+    Crossover(MovingAverageCrossover),
+    Reversion(MidpointMeanReversion),
+}
+
+/// What a registration is checked against before it is run.
+struct Known {
+    example: Example,
+    implementation: &'static str,
+    version: u32,
+    state_schema_version: u32,
+    check: fn(&RegistrationSettings) -> Result<(), ParameterError>,
+}
+
+const KNOWN: [Known; 2] = [
+    Known {
+        example: Example::Crossover(MovingAverageCrossover),
+        implementation: MovingAverageCrossover::IMPLEMENTATION,
+        version: MovingAverageCrossover::VERSION,
+        state_schema_version: MovingAverageCrossover::STATE_SCHEMA_VERSION,
+        check: MovingAverageCrossover::check,
+    },
+    Known {
+        example: Example::Reversion(MidpointMeanReversion),
+        implementation: MidpointMeanReversion::IMPLEMENTATION,
+        version: MidpointMeanReversion::VERSION,
+        state_schema_version: MidpointMeanReversion::STATE_SCHEMA_VERSION,
+        check: MidpointMeanReversion::check,
+    },
+];
+
+impl Strategy for Example {
+    fn on_event<O: Output>(
+        &self,
+        context: &Context<'_>,
+        state: &mut [u8],
+        out: &mut Emitter<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        match self {
+            Self::Crossover(strategy) => strategy.on_event(context, state, out),
+            Self::Reversion(strategy) => strategy.on_event(context, state, out),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,36 +123,39 @@ impl File {
         }
     }
 
-    /// The tags of the registered strategies, ascending, each checked to be one this tool runs.
-    pub(crate) fn strategies(&self) -> Result<Vec<StrategyTag>, Box<dyn Error>> {
+    /// The registered strategies by ascending tag, each checked to be one this tool runs.
+    pub(crate) fn strategies(&self) -> Result<Vec<(StrategyTag, Example)>, Box<dyn Error>> {
         let settings = StrategySettings::deserialize(&self.strategy)?;
-        let mut tags = Vec::new();
+        let mut strategies = Vec::new();
         for registration in &settings.registrations {
             let tag = registration.tag;
-            if registration.implementation != MovingAverageCrossover::IMPLEMENTATION
-                || registration.version != MovingAverageCrossover::VERSION
-                || registration.state_schema_version != MovingAverageCrossover::STATE_SCHEMA_VERSION
-            {
-                return Err(format!(
-                    "strategy {tag}: this tool runs {} version {} with state schema {}",
-                    MovingAverageCrossover::IMPLEMENTATION,
-                    MovingAverageCrossover::VERSION,
-                    MovingAverageCrossover::STATE_SCHEMA_VERSION,
-                )
-                .into());
-            }
-            MovingAverageCrossover::check(registration)
-                .map_err(|error| format!("strategy {tag}: {error}"))?;
-            tags.push(StrategyTag(tag));
+            let known = KNOWN
+                .iter()
+                .find(|known| {
+                    registration.implementation == known.implementation
+                        && registration.version == known.version
+                        && registration.state_schema_version == known.state_schema_version
+                })
+                .ok_or_else(|| {
+                    let runs = KNOWN.map(|known| {
+                        format!(
+                            "{} version {} with state schema {}",
+                            known.implementation, known.version, known.state_schema_version
+                        )
+                    });
+                    format!("strategy {tag}: this tool runs {}", runs.join(" and "))
+                })?;
+            (known.check)(registration).map_err(|error| format!("strategy {tag}: {error}"))?;
+            strategies.push((StrategyTag(tag), known.example));
         }
-        tags.sort_unstable();
-        Ok(tags)
+        strategies.sort_unstable_by_key(|(tag, _)| *tag);
+        Ok(strategies)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use example_strategies::MovingAverageCrossover;
+    use example_strategies::{MidpointMeanReversion, MovingAverageCrossover};
     use schemars::JsonSchema;
 
     use super::Room;
@@ -116,18 +168,36 @@ mod tests {
         /// The room of the journal a run is written to.
         journal: Room,
         /// The text parameters of a `moving_average_crossover` registration.
-        parameters: Parameters,
+        parameters: Crossover,
+        /// The text parameters of a `midpoint_mean_reversion` registration.
+        reversion_parameters: Reversion,
     }
 
     #[derive(JsonSchema)]
     #[schemars(deny_unknown_fields)]
     #[expect(dead_code, reason = "read only to describe the settings in a schema")]
-    struct Parameters {
+    struct Crossover {
         venue: String,
         account: String,
         instrument: String,
         fast: String,
         slow: String,
+        quantity: String,
+        session: String,
+        occurrence: String,
+        order_ttl: String,
+    }
+
+    #[derive(JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    #[expect(dead_code, reason = "read only to describe the settings in a schema")]
+    struct Reversion {
+        venue: String,
+        account: String,
+        instrument: String,
+        window: String,
+        tick: String,
+        ticks: String,
         quantity: String,
         session: String,
         occurrence: String,
@@ -148,13 +218,18 @@ mod tests {
             generated,
             "run this test with UPDATE_CONFIG_SCHEMA=1, then update the README"
         );
-        let named = schema.as_value()["$defs"]["Parameters"]["properties"]
-            .as_object()
-            .unwrap();
-        let mut accepted = MovingAverageCrossover::PARAMETERS;
-        accepted.sort_unstable();
-        let mut named: Vec<&str> = named.keys().map(String::as_str).collect();
-        named.sort_unstable();
-        assert_eq!(named, accepted);
+        for (definition, accepted) in [
+            ("Crossover", &MovingAverageCrossover::PARAMETERS[..]),
+            ("Reversion", &MidpointMeanReversion::PARAMETERS[..]),
+        ] {
+            let named = schema.as_value()["$defs"][definition]["properties"]
+                .as_object()
+                .unwrap();
+            let mut accepted = accepted.to_vec();
+            accepted.sort_unstable();
+            let mut named: Vec<&str> = named.keys().map(String::as_str).collect();
+            named.sort_unstable();
+            assert_eq!(named, accepted);
+        }
     }
 }

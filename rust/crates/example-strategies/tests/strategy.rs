@@ -1,4 +1,4 @@
-//! The bar strategy's rules, and the contract every strategy is held to: the same state and
+//! The example strategies' rules, and the contract every strategy is held to: the same state and
 //! event give the same future, a full window is bounded, and nothing allocates.
 
 #![allow(
@@ -19,10 +19,10 @@ use data_engine::{
     Admitted, BarInterval, Continuity, DataConfig, DataState, Defects, Freshness, Observation, Revision,
     Value,
 };
-use example_strategies::{MovingAverageCrossover, ParameterError};
+use example_strategies::{MidpointMeanReversion, MovingAverageCrossover, ParameterError};
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, VenueId};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
-use market_data::{Bar, Header, SourceTag};
+use market_data::{Bar, Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity, Size};
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
 use portfolio::{Book, Limits};
@@ -30,8 +30,8 @@ use rust_decimal::Decimal;
 use serde_json::json;
 use strategy_engine::testing::{Recorded, Recorder};
 use strategy_engine::{
-    Event, Inputs, Intent, PlacedOrder, Proposal, RegistrationSettings, Saved, Settings, StrategyState,
-    StrategyTag, Trading, Views, deliver,
+    Event, Inputs, Intent, PlacedOrder, Proposal, RegistrationSettings, Saved, Settings, Strategy,
+    StrategyState, StrategyTag, Trading, Views, deliver,
 };
 
 const TAG: StrategyTag = StrategyTag(7);
@@ -151,28 +151,27 @@ fn bar(close_time: i64, close: &str) -> Admitted {
     }
 }
 
-/// Delivers one bar and gives the orders it asked for.
-fn on_bar(
+/// Delivers one observation and gives the orders it asked for.
+fn on<S: Strategy>(
+    strategy: &S,
     state: &mut StrategyState,
     data: &DataState,
     views: Views<'_>,
-    time: i64,
-    close: &str,
+    admitted: &Admitted,
 ) -> Vec<Proposal> {
     let mut out = Recorder::default();
     let inputs = Inputs {
-        now: Timestamp::from_unix_nanos(time),
+        now: admitted.observation.value.header().event_time,
         trading: Trading::Open,
         data,
         views,
     };
-    let admitted = bar(time, close);
     deliver(
         state,
         TAG,
-        &MovingAverageCrossover,
+        strategy,
         &inputs,
-        Event::Observation(&admitted),
+        Event::Observation(admitted),
         &mut out,
     )
     .unwrap();
@@ -188,6 +187,16 @@ fn on_bar(
             | Recorded::Refused(..)) => panic!("{other:?}"),
         })
         .collect()
+}
+
+fn on_bar(
+    state: &mut StrategyState,
+    data: &DataState,
+    views: Views<'_>,
+    time: i64,
+    close: &str,
+) -> Vec<Proposal> {
+    on(&MovingAverageCrossover, state, data, views, &bar(time, close))
 }
 
 fn phase() -> PhaseId {
@@ -407,5 +416,208 @@ fn a_registration_that_does_not_fit_is_refused() {
     assert_eq!(
         refused(&|given| given.instruments = vec!["OTHER".to_owned()]),
         ParameterError::Scope
+    );
+}
+
+fn reversion_registration() -> RegistrationSettings {
+    let mut given = registration();
+    given.implementation = "midpoint_mean_reversion".to_owned();
+    given
+        .parameters
+        .retain(|name, _| name != "fast" && name != "slow");
+    for (name, value) in [("window", "3"), ("tick", "0.5"), ("ticks", "2")] {
+        given.parameters.insert(name.to_owned(), value.to_owned());
+    }
+    given.capacity.state_bytes = 64;
+    given
+}
+
+fn reversion_state() -> StrategyState {
+    StrategyState::try_new(&Settings {
+        registrations: vec![reversion_registration()],
+    })
+    .unwrap()
+}
+
+/// A quote with a size of ten on each side that has a price.
+fn quote(time: i64, bid: Option<&str>, ask: Option<&str>) -> Admitted {
+    let at = Timestamp::from_unix_nanos(time);
+    let header = Header::new(acme(), SourceTag::new(1), at, at);
+    let side = |at: Option<&str>| at.map(|at| (price(at), quantity("10")));
+    let mut admitted = bar(time, "1");
+    admitted.observation.value = Value::Quote(Quote::new(header, side(bid), side(ask)));
+    if bid.is_none() || ask.is_none() {
+        admitted.defects = Defects::ONE_SIDED;
+    }
+    admitted
+}
+
+fn on_quote(
+    state: &mut StrategyState,
+    data: &DataState,
+    views: Views<'_>,
+    time: i64,
+    (bid, ask): (&str, &str),
+) -> Vec<Proposal> {
+    let admitted = quote(time, Some(bid), Some(ask));
+    on(&MidpointMeanReversion, state, data, views, &admitted)
+}
+
+#[test]
+fn it_buys_far_below_the_mean_at_the_ask_and_sells_at_a_bid_back_at_it() {
+    let (mut state, data) = (reversion_state(), data());
+    let flat = Views::default();
+    // Nothing is decided before the window is full.
+    for time in [10, 20] {
+        assert_eq!(on_quote(&mut state, &data, flat, time, ("19", "21")), []);
+    }
+    // Midpoints 20, 20 and 18.5: the mean is 19.5, and an ask of 19 is not more than two ticks
+    // of 0.5 below it.
+    assert_eq!(on_quote(&mut state, &data, flat, 30, ("18", "19")), []);
+    // Midpoints 20, 18.5 and 17: the mean is 18.5, and an ask of 17.25 is below 17.5.
+    assert_eq!(
+        on_quote(&mut state, &data, flat, 40, ("16.75", "17.25")),
+        [Proposal {
+            client_order_id: ClientOrderId::new("mr-7-1").unwrap(),
+            account: account(),
+            instrument: acme(),
+            side: OrderSide::Buy,
+            quantity: quantity("10"),
+            limit: price("17.25"),
+            phase: phase(),
+            deadline: Timestamp::from_unix_nanos(140),
+        }]
+    );
+
+    let book = long_book();
+    let books = [&book];
+    let long = Views {
+        books: &books,
+        ..Views::default()
+    };
+    // Midpoints 18.5, 17 and 17: the bid of 16.5 is below the mean, so what is held stays.
+    assert_eq!(on_quote(&mut state, &data, long, 50, ("16.5", "17.5")), []);
+    // Midpoints 17, 17 and 17.5: a bid of 17.5 is above the mean.
+    let sold = on_quote(&mut state, &data, long, 60, ("17.5", "17.5"));
+    assert_eq!(sold.len(), 1);
+    assert_eq!(
+        (sold[0].side, sold[0].quantity, sold[0].limit),
+        (OrderSide::Sell, quantity("10"), price("17.5"))
+    );
+}
+
+#[test]
+fn an_open_order_or_a_quote_that_cannot_be_relied_on_asks_for_nothing() {
+    let (mut state, data) = (reversion_state(), data());
+    for time in [10, 20, 30] {
+        on_quote(&mut state, &data, Views::default(), time, ("19", "21"));
+    }
+    let saved = state.strategy(TAG).unwrap().state.to_vec();
+    let mut stale = quote(40, Some("9"), Some("11"));
+    stale.freshness = Freshness::Stale;
+    for admitted in [stale, quote(50, None, Some("11")), quote(60, Some("9"), None)] {
+        let asked = on(
+            &MidpointMeanReversion,
+            &mut state,
+            &data,
+            Views::default(),
+            &admitted,
+        );
+        assert_eq!(asked, []);
+        assert_eq!(state.strategy(TAG).unwrap().state, saved);
+    }
+
+    let placed = [PlacedOrder {
+        strategy: TAG,
+        order: Order::new(&place("waiting")),
+    }];
+    let busy = Views {
+        orders: &placed,
+        ..Views::default()
+    };
+    assert_eq!(on_quote(&mut state, &data, busy, 70, ("9", "11")), []);
+}
+
+#[test]
+fn restoring_a_full_window_of_midpoints_gives_the_same_future_without_allocating() {
+    let (mut original, data) = (reversion_state(), data());
+    for time in 1..=10 {
+        on_quote(&mut original, &data, Views::default(), time * 10, ("19", "21"));
+    }
+    let mut copied = reversion_state();
+    copied.copy_from(&original);
+    let view = original.strategy(TAG).unwrap();
+    let mut restored = reversion_state();
+    restored
+        .restore(
+            [Saved::<strategy_engine::OrderFact> {
+                tag: TAG,
+                state_schema_version: 1,
+                state: view.state,
+                timers: view.timers,
+                notification: view.notification,
+                pending: &[],
+            }]
+            .into_iter(),
+        )
+        .unwrap();
+
+    let after = |state: &mut StrategyState| on_quote(state, &data, Views::default(), 110, ("15", "16"));
+    let expected = after(&mut original);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(after(&mut copied), expected);
+    assert_eq!(after(&mut restored), expected);
+
+    let admitted = [
+        quote(120, Some("19"), Some("21")),
+        quote(130, Some("19"), Some("21")),
+        quote(140, Some("9"), Some("11")),
+    ];
+    let mut out = Recorder {
+        records: Vec::with_capacity(8),
+        limit: None,
+    };
+    let measured = allocation_counter::measure(|| {
+        for admitted in &admitted {
+            let inputs = Inputs {
+                now: admitted.observation.value.header().event_time,
+                trading: Trading::Open,
+                data: &data,
+                views: Views::default(),
+            };
+            deliver(
+                &mut original,
+                TAG,
+                &MidpointMeanReversion,
+                &inputs,
+                Event::Observation(admitted),
+                &mut out,
+            )
+            .unwrap();
+        }
+    });
+    assert_eq!(measured.count_total, 0);
+    assert_eq!(out.records.len(), 1, "the last quote is far below the mean");
+}
+
+#[test]
+fn a_reversion_registration_that_does_not_fit_is_refused() {
+    assert_eq!(MidpointMeanReversion::check(&reversion_registration()), Ok(()));
+    let refused = |change: &dyn Fn(&mut RegistrationSettings)| {
+        let mut given = reversion_registration();
+        change(&mut given);
+        MidpointMeanReversion::check(&given).unwrap_err()
+    };
+    for (name, value) in [("window", "1"), ("tick", "0"), ("ticks", "-1")] {
+        assert_eq!(
+            refused(&|given| {
+                given.parameters.insert(name.to_owned(), value.to_owned());
+            }),
+            ParameterError::Parameter(name)
+        );
+    }
+    assert_eq!(
+        refused(&|given| given.capacity.state_bytes = 63),
+        ParameterError::State { needed: 64 }
     );
 }

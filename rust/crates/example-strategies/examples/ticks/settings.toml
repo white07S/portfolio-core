@@ -1,0 +1,237 @@
+# A made-up setup of one node, one book and one instrument for `example-backtest`.
+# A quote arrives each second, and an order that the shown size does not fill waits for the next.
+# Times are nanoseconds since the Unix epoch; this day starts at zero.
+
+[node]
+messages = 64
+outputs = 64
+timers = 16
+timer_late_after = 100000000000
+
+[backtest]
+start = 1
+instrument = "ACME"
+participation = "1"
+fees = { per_unit = "0.01", rate = "0", minimum = "0", timing = "with_fill" }
+latency = 1000000
+operator = 1
+operator_source = 6
+venue_source = 7
+fee_source = 8
+
+[journal]
+turns = 512
+bytes = 4194304
+obligations = 64
+
+[data]
+capacity = { instruments = 1, revisions = 1, streams = 1 }
+references = [{ instrument = "ACME", source = 1, field = "midpoint" }]
+
+[[data.streams]]
+source = 1
+instrument = "ACME"
+revision = 1
+kind = "quote"
+venue = "V1"
+max_age = 5000000000
+continuity = "ingress_counter"
+generation = 1
+baseline_sequence = 0
+bounds = { min_price = "1", max_price = "1000", max_quantity = "100000" }
+
+[[strategy.registrations]]
+tag = 1
+implementation = "midpoint_mean_reversion"
+version = 1
+state_schema_version = 1
+accounts = [{ venue = "V1", account = "A1" }]
+instruments = ["ACME"]
+capacity = { state_bytes = 80, pending = 8, timers = 1, emissions = 1 }
+
+[strategy.registrations.parameters]
+venue = "V1"
+account = "A1"
+instrument = "ACME"
+window = "4"
+tick = "0.01"
+ticks = "2"
+quantity = "10"
+session = "1"
+occurrence = "1"
+order_ttl = "3000000000"
+
+[risk]
+policy_version = 1
+
+[risk.capacity]
+reservations = 8
+positions = 8
+windows = [{ scope = "node", retention = 1000000000000, entries = 32 }]
+
+[[risk.policies]]
+rule = 1
+scope = "node"
+instruments = ["ACME"]
+allowed_order_types = ["limit"]
+allowed_phases = ["continuous"]
+position_rule = "long_only"
+max_position = "10"
+max_order_quantity = "10"
+max_order_notional = [{ currency = "USD", scale = 2, amount = "500" }]
+period = { window = 100000000000, quantity = "100", notional = [{ currency = "USD", scale = 2, amount = "5000" }] }
+collar_distance = "5"
+rate = { window = 100000000000, max = 10 }
+max_exposure = { quantity = "10", notional = [{ currency = "USD", scale = 2, amount = "5000" }] }
+
+[controls]
+principals = [{ tag = 1, roles = ["release_hold", "halt_cancel"], scopes = [{ scope = "node" }] }]
+capacity = { holds = 8, approvals = 4 }
+timer_lateness = 1000000000
+approval_policy = [{ scope = { scope = "node" }, policy = "none" }]
+
+[[controls.register]]
+id = 1
+risk = 1
+kind = "preventative"
+owner = 7
+enforcer = "controls"
+mandatory = "startup_reconciliation"
+trigger = "both_barriers"
+evidence_schema = 1
+evidence_version = 1
+version = 1
+required = true
+last_test = { test = 1, version = 1, passed = true, at = 1 }
+
+[[controls.register]]
+id = 2
+risk = 1
+kind = "preventative"
+owner = 7
+enforcer = "controls"
+mandatory = "session"
+trigger = "both_barriers"
+evidence_schema = 1
+evidence_version = 1
+version = 1
+required = true
+last_test = { test = 1, version = 1, passed = true, at = 1 }
+
+[[controls.register]]
+id = 3
+risk = 1
+kind = "preventative"
+owner = 7
+enforcer = "controls"
+mandatory = "reference_data"
+trigger = "both_barriers"
+evidence_schema = 1
+evidence_version = 1
+version = 1
+required = true
+last_test = { test = 1, version = 1, passed = true, at = 1 }
+
+[[controls.register]]
+id = 4
+risk = 1
+kind = "preventative"
+owner = 7
+enforcer = "controls"
+mandatory = "holds"
+trigger = "both_barriers"
+evidence_schema = 1
+evidence_version = 1
+version = 1
+required = true
+last_test = { test = 1, version = 1, passed = true, at = 1 }
+
+[[controls.register]]
+id = 5
+risk = 1
+kind = "preventative"
+owner = 7
+enforcer = "controls"
+mandatory = "approval"
+trigger = "both_barriers"
+evidence_schema = 1
+evidence_version = 1
+version = 1
+required = true
+last_test = { test = 1, version = 1, passed = true, at = 1 }
+
+[[controls.register]]
+id = 6
+risk = 1
+kind = "preventative"
+owner = 7
+enforcer = "controls"
+mandatory = "command_deadline"
+trigger = "both_barriers"
+evidence_schema = 1
+evidence_version = 1
+version = 1
+required = true
+last_test = { test = 1, version = 1, passed = true, at = 1 }
+
+[[controls.register]]
+id = 10
+risk = 2
+kind = "preventative"
+owner = 7
+enforcer = "risk"
+risk_rule = 1
+trigger = "per_order"
+evidence_schema = 2
+evidence_version = 1
+version = 1
+required = false
+
+[execution]
+id_namespace = "example"
+command_ttl = 3000000000
+capacity = { orders = 8, report_rows = 8, report_step = 8, sweep_step = 1 }
+ledger = { capacity = 16, retention = 1000000000000 }
+venues = [{ venue = "V1", behaviour = { duplicate_send = "refused" } }]
+
+[portfolio]
+accounting_capacity = 8
+waiting_fee_capacity = 2
+fee_execution_grace = 1000000000
+report_max_age = 1000000000000
+capacity = { report_rows = 8, comparison_step = 8, foreign_evidence = 4 }
+
+[[portfolio.books]]
+venue = "V1"
+account = "A1"
+opening_cash = [{ currency = "USD", scale = 2, amount = "1000" }]
+limits = { positions = 2, lots_per_position = 4, currencies = 1 }
+accounting_sources = [{ source = 8, kinds = ["fee"] }]
+
+[[definitions]]
+revision = 1
+
+[[definitions.instruments]]
+id = "ACME"
+tick = "0.01"
+lot = "1"
+min_notional = "0"
+currency = "USD"
+scale = 2
+any_price_sign = false
+ticks = "0:0.01"
+
+[calendar]
+version = 1
+coverage = { start = 0, end = 20000000000 }
+sessions = [{ id = 1, intervals = [{ start = 0, end = 20000000000 }] }]
+listings = [{ venue = "V1", instrument = "ACME", session = 1 }]
+bar_schedules = []
+
+[[calendar.phases]]
+session = 1
+occurrence = 1
+phase = "continuous"
+execution = { start = 0, end = 20000000000 }
+entry = { start = 0, end = 20000000000 }
+cut_off = 20000000000

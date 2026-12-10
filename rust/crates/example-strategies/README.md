@@ -44,6 +44,39 @@ does not know included, which a program does at start-up. Two limits follow from
 - An order can fill on the bar after the one it answers at the earliest, so `order_ttl` and the
   node's `execution.command_ttl` must both be longer than a bar.
 
+## The quote strategy: mean reversion on the midpoint
+
+`MidpointMeanReversion` trades one instrument on its quotes, long or flat. It keeps the last
+`window` midpoints in its own state, the newest quote included, and compares prices with their
+mean by multiplying the price by `window`, so nothing is divided.
+
+- **Buy** `quantity`, when flat, if the ask is more than `ticks` ticks below the mean. The limit
+  is the ask.
+- **Sell** the whole position if the bid is at or above the mean. The limit is the bid, and a
+  sale that did not fill is asked for again while that holds.
+- Orders have a deadline `order_ttl` after the quote they answer. While one of the strategy's
+  orders is open it places no other, so an order larger than the size shown fills in parts, on
+  that quote and the later ones, until it is filled or its deadline passes.
+- It takes only a quote the data engine would price from: both sides, current, and with no
+  unresolved defect such as a gap. Give the instrument one quote stream.
+
+### Registration
+
+A registration names `"implementation": "midpoint_mean_reversion"`, `"version": 1`,
+`"state_schema_version": 1`, the account and instrument, and a capacity with at least
+`16 + 16 * window` `state_bytes` and one `emissions`. All of these `parameters` are required, as
+text. `venue`, `account`, `instrument`, `quantity`, `session`, `occurrence` and `order_ttl` mean
+what they do for the [bar strategy](#registration), and:
+
+| Parameter | Meaning | Example |
+|---|---|---|
+| `window` | Midpoints in the mean, at least 2. | `4` |
+| `tick` | The price of one tick, an exact decimal above zero. A strategy is not told the instrument's grid, so give its tick size here. | `0.01` |
+| `ticks` | How many ticks below the mean the ask must be more than, at least 0. | `2` |
+
+`MidpointMeanReversion::check` refuses a registration that does not fit, as the bar strategy's
+does.
+
 ## The tool: `example-backtest`
 
 The tool is part of this crate, as the backtest library never names a strategy and the tool has
@@ -82,7 +115,9 @@ this crate adds to a node's settings, the `journal` table and the strategy's par
 | `journal.bytes` | The room for their encoded documents, such as `4194304`. |
 | `journal.obligations` | The most commands the run may send, such as `64`. |
 
-## The example run
+## The example runs
+
+### Bars
 
 [`examples/bars`](examples/bars) holds made-up settings, fourteen 10-second bars and the report
 they give, in `expected/`. With `fast` 2 and `slow` 4:
@@ -95,3 +130,18 @@ they give, in `expected/`. With `fast` 2 and `slow` 4:
 | 120 s | 19.80 | 20.00 | 20.40 | The order fills at this bar's open, 20.20. |
 
 With a fee of 0.01 a unit, the book ends flat with 1001.80 of its 1000 USD.
+
+### Quotes
+
+[`examples/ticks`](examples/ticks) holds made-up settings, ten quotes a second apart and the
+report they give, in `expected/`. With `window` 4 and `ticks` 2 of 0.01:
+
+| Quote at | Bid x size | Ask x size | Mean of midpoints | What happens |
+|---|---|---|---|---|
+| 5 s | 19.89 x 20 | 19.91 x 4 | 19.975 | The ask is more than 0.02 below: buy 10 at a limit of 19.91. 4 fill. |
+| 6 s | 19.89 x 20 | 19.91 x 8 | 19.95 | The remaining 6 fill. |
+| 7 s | 19.94 x 7 | 19.96 x 20 | 19.9375 | The bid is at or above: sell 10 at a limit of 19.94. 7 fill. |
+| 8 s | 19.95 x 20 | 19.97 x 20 | 19.9275 | The remaining 3 fill, at this bid. |
+
+With a fee of 0.01 a unit, the book ends flat with 1000.13 of its 1000 USD. Run it with the
+commands above, with `ticks` in place of `bars`.
