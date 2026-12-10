@@ -197,12 +197,22 @@ pub enum LifecycleInput {
         source: SourceTag,
         code: Code,
     },
-    /// A committed command is stale at send time and needs a new disposition.
+    /// The dispatch guard held a committed command back, before any send began. Only the
+    /// runtime's dispatcher may make it: the production chain closes the command as never sent.
     DeliveryCheck {
         record: RecordSeq,
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+        /// Why the guard held it.
+        code: Code,
     },
+    /// A committed command whose delivery the dispatcher cannot report: the port did not send
+    /// it, or it was left by an earlier process or beyond the capacity and may have been sent.
+    /// The production chain records its outcome as unknown.
     DeliveryFailed {
         record: RecordSeq,
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
         code: Code,
     },
     /// Compare the next part of a report, as [`Fact::ReportPending`] asked.

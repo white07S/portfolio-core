@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use cache::{Read, Write};
 use clock::Timestamp;
+use contracts::ClientOrderId;
 use engines::{Counter, controls, execution, risk, strategy};
 use journal::{
     Append, Appended, BuildId, Capacity, Codec, Disposition, Fault, Frame, Journal, Limits, Manifest,
@@ -245,7 +246,15 @@ fn received(now: i64, input: Input) -> ReceivedInput {
 /// A lifecycle input that asks for nothing by itself.
 fn tick(now: i64) -> ReceivedInput {
     let record = journal::RecordSeq::FIRST;
-    received(now, Input::Lifecycle(LifecycleInput::DeliveryCheck { record }))
+    let code = node::Code::StaleClearance;
+    let command_id = contracts::CommandId::new("command-1").unwrap();
+    let check = LifecycleInput::DeliveryCheck {
+        record,
+        command_id,
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        code,
+    };
+    received(now, Input::Lifecycle(check))
 }
 
 fn operator(now: i64) -> ReceivedInput {

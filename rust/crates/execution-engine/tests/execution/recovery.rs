@@ -696,3 +696,62 @@ fn a_saved_result_for_an_order_that_was_never_sent_is_refused() {
         }
     }
 }
+
+#[test]
+fn a_command_nothing_reports_is_unknown_and_a_repeat_changes_nothing() {
+    let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
+    let id = placed(&mut state, &mut chain, "a", &mut out);
+    let command = command_id("node-a-1");
+    state.undelivered(command, id, ms(-1), &mut out).unwrap();
+    assert_eq!(out.reasons(), [Reason::DeliveryUnknown]);
+    assert_eq!(out.queries.len(), 1);
+    let before = SavedOrder::from(state.order(&id).unwrap());
+    assert!(matches!(before.place.unwrap().send, SendState::Unknown { .. }));
+    state.undelivered(command, id, ms(0), &mut out).unwrap();
+    assert_eq!(out.reasons(), []);
+    assert_eq!(out.queries.len(), 1);
+    assert_eq!(SavedOrder::from(state.order(&id).unwrap()), before);
+}
+
+#[test]
+fn not_found_settles_a_command_only_where_absence_is_final() {
+    use DuplicateSendSetting::Refused;
+    for absence_is_final in [false, true] {
+        let venues = vec![declared("V1", Refused, absence_is_final)];
+        let (mut state, mut chain, mut out) = (declaring(venues), Chain::new(), Seen::default());
+        let id = lost(&mut state, &mut chain, "a", &mut out);
+        let command = command_id("node-a-1");
+        // Seen before the outcome was recorded: the command may have arrived since.
+        let early = ms(-1_000);
+        state.absent(account(), command, id, early, &mut out).unwrap();
+        assert_eq!(state.order(&id).unwrap().order().status(), Status::PendingNew);
+        state.absent(account(), command, id, ms(-1), &mut out).unwrap();
+        let order = state.order(&id).unwrap();
+        let expected = if absence_is_final {
+            Status::NeverSent
+        } else {
+            Status::PendingNew
+        };
+        assert_eq!(order.order().status(), expected);
+    }
+}
+
+#[test]
+fn not_found_where_absence_is_final_refuses_a_cancel_so_that_another_may_be_staged() {
+    let venues = vec![declared("V1", DuplicateSendSetting::Refused, true)];
+    let (mut state, mut chain, mut out) = (declaring(venues), Chain::new(), Seen::default());
+    let id = placed(&mut state, &mut chain, "a", &mut out);
+    state
+        .venue_event(account(), id, &OrderEvent::Acknowledged, &mut out)
+        .unwrap();
+    state.cancel(id, None, ms(0), &mut out).unwrap();
+    let cancel = command_id("node-a-2");
+    state.undelivered(cancel, id, ms(0), &mut out).unwrap();
+    assert!(state.order(&id).unwrap().order().unresolved().eq([cancel]));
+    state.absent(account(), cancel, id, ms(0), &mut out).unwrap();
+    let order = state.order(&id).unwrap();
+    assert_eq!(order.order().status(), Status::Working);
+    assert_eq!(order.order().unresolved().next(), None);
+    state.cancel(id, None, ms(1), &mut out).unwrap();
+    assert_eq!(out.commands.len(), 3);
+}

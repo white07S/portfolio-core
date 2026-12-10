@@ -2,8 +2,9 @@
 //! not seen one.
 
 use clock::Timestamp;
+use contracts::RejectCode;
 use ids::{ClientOrderId, CommandId};
-use orders::{Applied, CommandOutcome, OrderEvent, Scope, Status};
+use orders::{Applied, CommandOutcome, LocalEvent, OrderEvent, Scope, Status};
 
 use super::{ExecutionState, Tracked, report, sweep};
 use crate::output::{Error, Output, Reason, Refusal};
@@ -45,6 +46,85 @@ impl ExecutionState {
             cancel_delivery(tracked, command_id, outcome, now, out)
         }
         .map_err(Error::Output)
+    }
+
+    /// A committed command whose sending nothing will report: its outcome is recorded as
+    /// [`CommandOutcome::Unknown`] is by [`Self::delivery`]. It is never taken as unsent. A
+    /// command that is no longer staged, or whose order is already closed, is left as it is, so
+    /// that a repeated call changes nothing.
+    ///
+    /// # Errors
+    /// [`Error`]; discard the turn.
+    pub fn undelivered<O: Output>(
+        &mut self,
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+        now: Timestamp,
+        out: &mut O,
+    ) -> Result<(), Error<O::Error>> {
+        let settled = self.order(&client_order_id).is_some_and(|tracked| {
+            tracked.is_resolved()
+                || tracked
+                    .issued(command_id)
+                    .is_none_or(|issued| issued.send != SendState::Staged)
+        });
+        if settled {
+            return Ok(());
+        }
+        self.delivery(command_id, client_order_id, &CommandOutcome::Unknown, now, out)
+    }
+
+    /// Settles a command of unknown outcome that the venue, at `observed_at`, had not seen,
+    /// where the venue guarantees that absence is final: it was never sent and never will be. A
+    /// place closes its order as `NeverSent` and a cancel counts as refused, so that a later one
+    /// may be staged. Anything else changes nothing: a venue without that guarantee, an
+    /// observation older than the unknown outcome, or an order that holds an unknown command
+    /// besides its place.
+    ///
+    /// # Errors
+    /// [`Error`]; discard the turn.
+    pub fn absent<O: Output>(
+        &mut self,
+        scope: Scope,
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+        observed_at: Timestamp,
+        out: &mut O,
+    ) -> Result<(), Error<O::Error>> {
+        if !self.guarantees(scope.venue()).absence_is_final {
+            return Ok(());
+        }
+        let held = self
+            .find(&client_order_id)
+            .ok()
+            .and_then(|at| self.orders.get_mut(at))
+            .filter(|tracked| tracked.order.scope() == scope);
+        let Some(tracked) = held else {
+            return Ok(());
+        };
+        let unseen = tracked.issued(command_id).is_some_and(
+            |issued| matches!(issued.send, SendState::Unknown { since } if observed_at >= since),
+        );
+        if !unseen {
+            return Ok(());
+        }
+        if tracked.place.is_none_or(|place| place.command_id != command_id) {
+            let refused = OrderEvent::CommandRefused {
+                command_id,
+                code: RejectCode::Other,
+            };
+            return self.venue_event(scope, client_order_id, &refused, out);
+        }
+        if tracked.order.status() != Status::PendingNew || tracked.order.unresolved().next().is_some() {
+            return Ok(());
+        }
+        tracked.order.apply_local(LocalEvent::NeverSent);
+        // An order that was never sent has no result of sending.
+        if let Some(place) = tracked.place.as_mut() {
+            place.send = SendState::Staged;
+        }
+        out.order_changed(client_order_id, tracked.order.status(), tracked.order.filled())
+            .map_err(Error::Output)
     }
 
     /// Takes the venue's answer that, at `observed_at`, it had not seen a command, and says

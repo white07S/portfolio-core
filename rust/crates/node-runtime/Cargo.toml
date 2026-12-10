@@ -23,6 +23,7 @@ allocation-counter.workspace = true
 cache.workspace = true
 controls-engine = { path = "../controls-engine" }
 data-engine = { path = "../data-engine" }
+execution-engine = { path = "../execution-engine" }
 instruments.workspace = true
 market-data = { path = "../market-data" }
 money.workspace = true

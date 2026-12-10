@@ -413,6 +413,20 @@ fn delivery(command: u32, outcome: CommandOutcome) -> Input {
     })
 }
 
+/// What the dispatcher gives back for the command `number`.
+fn undelivered(record: RecordSeq, number: u32, code: Code) -> Input {
+    let CommandIdentity {
+        command_id,
+        client_order_id,
+    } = identity(number);
+    Input::Lifecycle(LifecycleInput::DeliveryFailed {
+        record,
+        command_id,
+        client_order_id,
+        code,
+    })
+}
+
 fn record_of(dispatched: Dispatched) -> RecordSeq {
     match dispatched {
         Dispatched::Sent { record } | Dispatched::Returned { record } | Dispatched::Held { record, .. } => {
@@ -456,7 +470,12 @@ fn a_command_the_guard_holds_back_returns_for_a_disposition() {
     assert_eq!(dispatch(&mut runner), Dispatched::Blocked);
     turn(&mut runner, &mut Feed::default());
     let record = record_of(held);
-    let check = Input::Lifecycle(LifecycleInput::DeliveryCheck { record });
+    let check = Input::Lifecycle(LifecycleInput::DeliveryCheck {
+        record,
+        command_id: identity(1).command_id,
+        client_order_id: identity(1).client_order_id,
+        code: Code::StaleData,
+    });
     assert_eq!(last_input(&mut runner), check);
     assert_eq!(dispatch(&mut runner), Dispatched::Idle);
     assert_eq!(owed(runner.journal_mut()), 0);
@@ -470,8 +489,7 @@ fn a_send_that_never_left_is_a_delivery_failure() {
     let code = Code::CapacityReached;
     answer(&mut runner, record, Transport::NotSent(code));
     turn(&mut runner, &mut Feed::default());
-    let failed = Input::Lifecycle(LifecycleInput::DeliveryFailed { record, code });
-    assert_eq!(last_input(&mut runner), failed);
+    assert_eq!(last_input(&mut runner), undelivered(record, 1, code));
     assert_eq!(dispatch(&mut runner), Dispatched::Idle);
     assert_eq!(owed(runner.journal_mut()), 0);
 }
@@ -555,10 +573,7 @@ fn a_restored_command_is_not_resent_and_a_retry_keeps_its_ids() {
     turn(&mut runner, &mut Feed::default());
     assert_eq!(dispatch(&mut runner), Dispatched::Returned { record: first });
     turn(&mut runner, &mut Feed::default());
-    let unknown = Input::Lifecycle(LifecycleInput::DeliveryFailed {
-        record: first,
-        code: Code::DeliveryUnknown,
-    });
+    let unknown = undelivered(first, 1, Code::DeliveryUnknown);
     assert_eq!(last_input(&mut runner), unknown);
     // The engine's new commit is sent: the same command, under a new record.
     let retry = dispatch(&mut runner);
@@ -579,14 +594,14 @@ fn a_restored_command_is_not_resent_and_a_retry_keeps_its_ids() {
 fn commands_beyond_the_capacity_return_unsent_in_journal_order() {
     let mut runner = ordered(3, 1);
     assert!(matches!(dispatch(&mut runner), Dispatched::Sent { .. }));
-    for _ in 0..2 {
+    for number in [2, 3] {
         let returned = dispatch(&mut runner);
         assert!(matches!(returned, Dispatched::Returned { .. }));
         turn(&mut runner, &mut Feed::default());
         let record = record_of(returned);
         let code = Code::DeliveryUnknown;
-        let failed = Input::Lifecycle(LifecycleInput::DeliveryFailed { record, code });
-        assert_eq!(last_input(&mut runner), failed);
+        // Each is named by its own ids, read back from the journal.
+        assert_eq!(last_input(&mut runner), undelivered(record, number, code));
         // The test engines commit the command again, which takes the free place in the queue.
     }
     assert_eq!(dispatch(&mut runner), Dispatched::Blocked);

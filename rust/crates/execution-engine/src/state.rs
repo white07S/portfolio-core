@@ -36,6 +36,9 @@ pub struct Clearance {
     pub reference_revision: u32,
     /// Controls' permission epoch at clearance.
     pub epoch: u64,
+    /// The revision of the account's book at clearance, as
+    /// [`ExecutionState::record_book_revision`] was told; zero until then.
+    pub book_revision: u64,
 }
 
 /// A command that was staged for an order.
@@ -440,6 +443,7 @@ impl ExecutionState {
             rule_version: cleared.rule_version(),
             reference_revision: cleared.reference_revision(),
             epoch: cleared.epoch(),
+            book_revision: 0,
         };
         let deadline_ms = millis(cleared.command_deadline());
         let command_id = self.next_command_id()?;
@@ -497,6 +501,19 @@ impl ExecutionState {
         out.order_changed(id, status, filled).map_err(Error::Output)
     }
 
+    /// Records the revision of the book that the order `client_order_id` was just placed
+    /// against, for a later check that the book has not changed since. An id the partition
+    /// does not hold changes nothing.
+    pub fn record_book_revision(&mut self, client_order_id: ClientOrderId, revision: u64) {
+        if let Some(tracked) = self
+            .find(&client_order_id)
+            .ok()
+            .and_then(|at| self.orders.get_mut(at))
+        {
+            tracked.clearance.book_revision = revision;
+        }
+    }
+
     /// Records an order that waits for approval: `WaitingForApproval`, with no command. Its
     /// [`Self::place`] approves it and [`Self::approval_ended`] closes it. A client order id the
     /// partition holds is refused and changes nothing.
@@ -534,6 +551,7 @@ impl ExecutionState {
             rule_version: awaiting.rule_version(),
             reference_revision: awaiting.reference_revision(),
             epoch: awaiting.epoch(),
+            book_revision: 0,
         };
         self.orders.insert(
             at,

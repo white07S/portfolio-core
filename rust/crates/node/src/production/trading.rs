@@ -278,16 +278,18 @@ pub(super) fn place(
     received: &ReceivedInput,
     order: Cleared,
     mut state: Write<'_, ExecutionState>,
+    portfolio: &PortfolioState,
     mut out: ExecutionEmitter<'_, ProductionChain>,
 ) -> Result<(), TurnError> {
     let state = state.get_mut();
     let now = received.now;
     match order {
         Cleared::Order(submitted) => {
-            let id = match &submitted {
-                controls_engine::Submitted::Cleared(cleared) => cleared.proposal().client_order_id,
-                controls_engine::Submitted::Awaiting(awaiting) => awaiting.proposal().client_order_id,
+            let proposal = match &submitted {
+                controls_engine::Submitted::Cleared(cleared) => cleared.proposal(),
+                controls_engine::Submitted::Awaiting(awaiting) => awaiting.proposal(),
             };
+            let (id, scope) = (proposal.client_order_id, proposal.account);
             let held = state.order(&id).map(|tracked| tracked.order().status());
             match submitted {
                 controls_engine::Submitted::Cleared(cleared) => {
@@ -304,6 +306,8 @@ pub(super) fn place(
                 if refused {
                     out.unplaced(id).map_err(full)
                 } else {
+                    // Read after every booking of this turn, as the clearance was.
+                    state.record_book_revision(id, portfolio.revision(&scope).unwrap_or_default());
                     Ok(())
                 }
             })
@@ -354,7 +358,7 @@ pub(super) fn execution(
                 observed_at,
             } => state
                 .not_found(*scope, *command_id, *client_order_id, *observed_at, now, &mut out)
-                .map(drop),
+                .and_then(|_| state.absent(*scope, *command_id, *client_order_id, *observed_at, &mut out)),
             VenueFact::ReconciliationRow {
                 request_id,
                 scope,
@@ -380,6 +384,34 @@ pub(super) fn execution(
             // Fills are booked by the fill call; the session is controls'.
             VenueFact::Execution(_) | VenueFact::SessionStatus { .. } => Ok(()),
         },
+        // Only the dispatcher makes this input, for a command it never gave to the port.
+        Event::Input(Input::Lifecycle(LifecycleInput::DeliveryCheck {
+            command_id,
+            client_order_id,
+            code,
+            ..
+        })) => {
+            let scope = state
+                .order(client_order_id)
+                .map_or(Scope::Node, |tracked| Scope::Account(tracked.order().scope()));
+            // What was held, and why: a held cancel changes no order that would say it.
+            out.rejected(TurnError {
+                code: *code,
+                scope,
+                correlation: Correlation {
+                    command_id: Some(*command_id),
+                    client_order_id: Some(*client_order_id),
+                    execution_id: None,
+                },
+            })
+            .map_err(full)?;
+            state.command_refused(*command_id, &mut out)
+        }
+        Event::Input(Input::Lifecycle(LifecycleInput::DeliveryFailed {
+            command_id,
+            client_order_id,
+            ..
+        })) => state.undelivered(*command_id, *client_order_id, now, &mut out),
         Event::Input(Input::Lifecycle(LifecycleInput::SweepContinue)) => state.sweep(now, &mut out),
         Event::Input(Input::Lifecycle(LifecycleInput::ReportContinue { request_id, scope })) => {
             state.report_continue(*request_id, *scope, &mut out)

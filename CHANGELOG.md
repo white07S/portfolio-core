@@ -11,6 +11,22 @@ no stable API: a minor version may change any public item, and the entry says ho
   `Finished::state` now holds ([how](rust/crates/backtest/README.md#the-self-check)).
   **Migration:** code that builds `Finished` or matches `DriverError` exhaustively handles the
   new field and variant, and the runner's `limits` must hold a snapshot of the node.
+- `node`: the production chain has its dispatch guard, `Production::dispatch_guard`
+  ([what it checks](rust/crates/node/README.md#dispatch-guard)). A command it holds is closed as
+  never sent, which releases its reservation. `Code::StaleClearance` is new.
+  `execution_engine::Clearance` gains `book_revision`, kept by
+  `ExecutionState::record_book_revision`, and `controls-engine` adds
+  `ControlsState::approval_lapsed`. A held command is also reported as a `Fact::Rejected` with its
+  ids and the guard's code. On `LifecycleInput::DeliveryFailed` the chain now records the
+  command's outcome as unknown and asks the venue about it (`ExecutionState::undelivered`); a
+  "not found" answer from a venue declared `absence_is_final` settles an unknown command
+  (`ExecutionState::absent`): a place closes as `NeverSent`, a cancel counts as refused.
+  **Migration:** `LifecycleInput::DeliveryCheck` and `DeliveryFailed` also carry the command's
+  `command_id` and `client_order_id`, and `DeliveryCheck` the guard's `code`, so a journal that
+  holds the earlier forms cannot be read. `Runner::request` now refuses `DeliveryCheck` with
+  `RequestError::RunnersOwn`: only the dispatcher makes it. Build `Clearance` with
+  `book_revision`, and add `StaleClearance` to exhaustive matches on `Code`. An execution snapshot
+  made before reads as before.
 - `backtest`: the driver. `run` feeds a recording through a node of the production chain and the
   simulated venue over a simulated clock and writes the node's journal, whose manifest records
   what the node was built from, so a replay under other settings is refused

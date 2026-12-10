@@ -480,20 +480,48 @@ impl ControlsState {
         order: &ApprovalSubject,
         now: Timestamp,
     ) -> Option<DecisionCode> {
-        match self.policies.policy(&subject.owner) {
+        self.lacking(&subject.owner, now, |entry| entry == order)
+    }
+
+    /// What the policy of `owner` now lacks for the order `id`, cleared for the reservation of
+    /// `generation`. For a command already committed, whose proof is gone: the approval or
+    /// activation it left under may have run out since.
+    #[must_use]
+    pub fn approval_lapsed(
+        &self,
+        owner: &Owner,
+        id: ClientOrderId,
+        generation: u64,
+        now: Timestamp,
+    ) -> Option<DecisionCode> {
+        self.lacking(owner, now, |entry| {
+            matches!(entry, ApprovalSubject::Order { proposal, strategy, generation: given }
+                if proposal.client_order_id == id
+                    && *strategy == owner.strategy
+                    && *given == generation)
+        })
+    }
+
+    fn lacking(
+        &self,
+        owner: &Owner,
+        now: Timestamp,
+        approves: impl Fn(&ApprovalSubject) -> bool,
+    ) -> Option<DecisionCode> {
+        match self.policies.policy(owner) {
             ApprovalPolicy::None => None,
             ApprovalPolicy::EachActivation => (!self
                 .policies
                 .activations()
-                .filter(|scope| subject.owner.is_in(*scope))
-                .all(|scope| self.activated(scope, Some(&subject.owner), now)))
+                .filter(|scope| owner.is_in(*scope))
+                .all(|scope| self.activated(scope, Some(owner), now)))
             .then_some(DecisionCode::ActivationRequired),
             ApprovalPolicy::EachOrder => {
                 let approved = self.approvals.entries().any(|entry| {
-                    entry.subject == *order
+                    approves(&entry.subject)
                         && entry.status == ApprovalStatus::Approved
                         && now < entry.expires_at
-                        && !self.restricted_since(&subject.owner, entry.epoch)
+                        && !self.restricted_since(owner, entry.epoch)
                 });
                 (!approved).then_some(DecisionCode::ApprovalRequired)
             }

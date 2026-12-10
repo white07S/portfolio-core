@@ -38,6 +38,10 @@ so the node can check it again before the command leaves the turn.
 - **Cancels.** One is outstanding per order; a repeated request stages nothing. A new one is
   staged after a definitive refusal, or after the deadline when no unknown outcome is recorded.
 
+`record_book_revision` keeps, beside the proofs a place was made under, the revision of the
+account's book it was cleared against, so that a check before sending can tell that the book has
+changed since.
+
 ## Approval waits
 
 An order that needs approval is recorded `WaitingForApproval` with no command and no command id.
@@ -71,6 +75,10 @@ with the command id and the client order id:
   a `Query::Command` under the original ids. It is never turned into a refusal, and an unknown
   cancel is not replaced, however old.
 
+Where nothing will report what sending a command came to, `ExecutionState::undelivered` records
+it as `Unknown`, once: a command that is no longer staged, or whose order is closed, is left as it
+is.
+
 Only the venue's correlated facts settle an unknown command: an order event or a fill for a place,
 `CommandConfirmed` or `CommandRefused` for a cancel. A result such a fact has overtaken changes
 nothing, and a command whose outcome is not simply "staged" cannot be recorded as never sent. An
@@ -92,6 +100,11 @@ original deadline, seen no earlier than the outcome was recorded, and from a ven
 guarantees that absence is final or that the same command id takes effect at most once
 (`VenueGuarantees`). The decision sends nothing: a resend keeps the id and payload and needs a new
 clearance on current state, and staging one is not here yet.
+
+`ExecutionState::absent` settles an unknown command that the venue has not seen, where the venue
+guarantees `absence_is_final` and looked no earlier than the outcome was recorded: a place closes
+as `NeverSent` and a cancel counts as refused. A composition that resends under that guarantee
+must not call it for the command it resends.
 
 What a venue guarantees comes from the settings alone, so the manifest records it and a replay
 decides the same without asking an adapter:

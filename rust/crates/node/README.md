@@ -375,8 +375,36 @@ same message capacity if you drive a mailbox yourself.
 
 `DispatchGuard` is the read-only check made immediately before a committed command is sent, over
 its record, the committed views, the send time and the runner's stop latch. It answers
-`Eligible` or `NeedsDisposition`. This crate defines the interface only;
-[`node-runtime`](../node-runtime/README.md#dispatch) calls it.
+`Eligible` or `NeedsDisposition`. [`node-runtime`](../node-runtime/README.md#dispatch) calls it.
+
+For [the production chain](#the-production-chain), `Production::dispatch_guard` gives it. A cancel
+goes if the partition still holds it as staged and its deadline has not passed; no hold, approval,
+stale price or stop latch keeps it back. A place goes only if all of this still stands:
+
+| Check | Code when it does not |
+|---|---|
+| no stop latch | `ingress_gap` |
+| the order exactly as staged: no send result, fill or venue fact since | `stale_clearance` |
+| its deadline | `command_expired` |
+| the reservation, rule version, instrument revision and book revision it was cleared with | `stale_clearance` |
+| the calendar's coverage | `calendar_unavailable` |
+| a usable reference price, unless the scope is reducing only | `stale_data` |
+| reconciliation, no hold, and the phase's entry interval and cut-off | `trading_halted` |
+| no restriction since it was cleared, and its approval or activation still in force | `stale_clearance` |
+
+A held command returns as `LifecycleInput::DeliveryCheck`. The chain publishes a `Fact::Rejected`
+with the command id, the client order id and the guard's code, and records the command as never
+sent: a place closes as `NeverSent` and releases its reservation, and the strategy is told; a
+cancel is forgotten and its order stays as it was.
+
+A command nothing reports a send of returns as `LifecycleInput::DeliveryFailed`: the port answered
+`NotSent`, or it was left by an earlier process or beyond the capacity. The chain never takes that
+as proof that nothing was sent. It records the outcome as unknown, as for a lost reply: the
+reservation stays, the account is halted and the venue is asked about the command by its ids. An
+acknowledgement or fill then settles it. "Not found" settles it only for a venue declared
+`absence_is_final` in [`execution.venues`](../execution-engine/README.md#retrying): the place
+closes as `NeverSent`, or the cancel counts as refused. Without that guarantee the command stays
+unknown, and the start-up hold with it, until the venue reports it.
 
 ## Data admission
 

@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use cache::{Read, Write};
 use clock::{Clock, Timestamp};
-use ids::{CommandId, VenueId};
+use ids::{ClientOrderId, CommandId, VenueId};
 use journal::{
     Append, Appended, BuildId, Capacity, Codec, Deliveries, Destination, Disposition, Fault, Frame, Journal,
     Limits, Manifest, ManifestData, ManifestId, MemoryStore, Page, Record, RecordSeq, Snapshot, Snapshots,
@@ -560,6 +560,15 @@ fn arrivals_during_an_append_wait_in_the_bounded_queue_in_order() {
     }
 }
 
+fn failed_delivery(record: RecordSeq, code: Code) -> LifecycleInput {
+    LifecycleInput::DeliveryFailed {
+        record,
+        command_id: CommandId::new("command-1").unwrap(),
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        code,
+    }
+}
+
 #[test]
 fn a_gap_and_then_lifecycle_go_before_queued_input_even_when_the_queue_is_full() {
     let mut runner = runner();
@@ -571,16 +580,25 @@ fn a_gap_and_then_lifecycle_go_before_queued_input_even_when_the_queue_is_full()
     committed(turn(&mut runner, &mut feed));
     assert!(feed.inputs.is_empty() && feed.gaps.is_empty());
     let record = RecordSeq::FIRST;
-    let check = LifecycleInput::DeliveryCheck { record };
+    let code = Code::DeliveryUnknown;
+    let failed = failed_delivery(record, code);
+    // Only the dispatcher may say that a command was held back unsent.
+    let held = LifecycleInput::DeliveryCheck {
+        record,
+        command_id: CommandId::new("command-1").unwrap(),
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        code,
+    };
     for own in [
         LifecycleInput::Start,
         LifecycleInput::Stop,
         LifecycleInput::IngressGap { source: FEED },
+        held,
     ] {
         assert_eq!(runner.request(own), Err(RequestError::RunnersOwn));
     }
-    runner.request(check).unwrap();
-    assert_eq!(runner.request(check), Err(RequestError::SlotTaken));
+    runner.request(failed).unwrap();
+    assert_eq!(runner.request(failed), Err(RequestError::SlotTaken));
     for _ in 0..4 {
         committed(turn(&mut runner, &mut feed));
     }
@@ -595,7 +613,7 @@ fn a_gap_and_then_lifecycle_go_before_queued_input_even_when_the_queue_is_full()
             Input::Lifecycle(LifecycleInput::Start),
             operator("a"),
             Input::Lifecycle(LifecycleInput::IngressGap { source: FEED }),
-            Input::Lifecycle(check),
+            Input::Lifecycle(failed),
             operator("b"),
             operator("c"),
         ]
@@ -778,7 +796,8 @@ fn nothing_allocates_after_construction() {
     feed.gaps.push_back(FEED);
     let allocated = allocation_counter::measure(|| {
         let record = RecordSeq::FIRST;
-        runner.request(LifecycleInput::DeliveryCheck { record }).unwrap();
+        let code = Code::DeliveryUnknown;
+        runner.request(failed_delivery(record, code)).unwrap();
         run(runner.wait(&mut feed));
         // The gap, the lifecycle input, then "a".
         committed(turn(&mut runner, &mut feed));
