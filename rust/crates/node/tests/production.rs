@@ -1187,7 +1187,7 @@ fn a_release_names_one_hold_and_leaves_the_others() {
 #[test]
 fn a_second_venue_is_refused_and_another_venues_session_does_not_count() {
     let (controls, emitters) = controls_config(Setup::default()).issue_emitters();
-    let mut state = state_config(controls);
+    let mut state = state_config(Setup::default(), controls);
     let mut book = state.portfolio.books[0].clone();
     book.venue = ids::VenueId::new("V2").unwrap();
     state.portfolio.books.push(book);

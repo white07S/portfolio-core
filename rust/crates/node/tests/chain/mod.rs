@@ -25,18 +25,21 @@ use std::time::Duration;
 use clock::Timestamp;
 use common::instrument;
 use controls_engine::{
-    ApprovalPolicy, ApprovalRule, Approvals, Control, ControlId, ControlType, Detector, DetectorFault,
-    Emitters, FactKind, Finding, Findings, Outcome, Register, Registration, ReleaseRule, Restriction,
-    Severity, Trigger,
+    ApprovalPolicy, ApprovalRule, Approvals, BarField, CROSS_SOURCE, Control, ControlId, ControlType,
+    Detector, DetectorFault, Emitters, FactKind, Finding, Findings, LastTest, Outcome, PriceComparison,
+    Register, Registration, ReleaseRule, Restriction, Severity, Trigger,
 };
-use data_engine::DataConfig;
-use market::{milliseconds, ns};
+use data_engine::{BarInterval, DataConfig, Revision};
+use ids::{ExecutionPhase, PhaseId, SessionId};
+use instruments::{Instrument, InstrumentSet};
+use market::{AUCTION, CONTINUOUS, milliseconds, ns};
 use market_data::SourceTag;
 use money::{Currency, Notional};
 use node::{Node, NodeConfig, Production, ProductionChain, StateConfig};
 use risk_engine::{Policies, RiskScope};
 use rust_decimal::Decimal;
 use strategy_engine::Strategy;
+use timers::{BarIntervals, BarScheduleId, Calendar, Interval, Listing, PhaseIntervals, SessionIntervals};
 
 pub(crate) const MONITOR: SourceTag = SourceTag::new(9);
 pub(crate) const GRACE_MS: i64 = 100;
@@ -60,7 +63,77 @@ pub(crate) struct Setup {
     pub(crate) quote_max_age_ms: Option<u64>,
     /// Venue `V1` guarantees that a command it has not seen never takes effect.
     pub(crate) final_absence: bool,
+    /// A calendar with a closing auction and a weekend instead of one long session.
+    pub(crate) sessions: bool,
+    /// Bars of ACME from two sources, expected by that calendar. Needs `sessions`.
+    pub(crate) bars: bool,
+    /// The two bar sources are compared and a divergence halts ACME. Needs `bars`.
+    pub(crate) compared: bool,
+    /// A second instrument, `OTHER`, with a quote stream that ages out after 300 ms. Needs
+    /// `sessions`, whose calendar lists it.
+    pub(crate) second: bool,
 }
+
+/// The sources of the two bar streams.
+pub(crate) const BARS: [u16; 2] = [2, 3];
+/// The length of a bar and the time it may arrive late, in milliseconds.
+pub(crate) const BAR_MS: i64 = 500;
+pub(crate) const BAR_GRACE_MS: i64 = 100;
+
+fn span(start: i64, end: i64) -> Interval {
+    Interval {
+        start: ms(start),
+        end: ms(end),
+    }
+}
+
+/// Continuous entry until 1900 ms, a closing auction with entry from 1500 ms and its cut-off at
+/// 2200 ms, a close from 3000 ms to 6000 ms, and continuous entry again.
+fn weekend(instruments: &[&str]) -> Calendar {
+    let session = SessionId::new(1);
+    let listings = instruments
+        .iter()
+        .map(|name| Listing {
+            venue: common::account().venue(),
+            instrument: instrument(name),
+            session,
+        })
+        .collect();
+    let sessions = vec![SessionIntervals {
+        id: session,
+        intervals: vec![span(0, 3_000), span(6_000, 20_000)],
+    }];
+    let phase = |id, execution, entry, cut_off| PhaseIntervals {
+        id,
+        execution,
+        entry,
+        cut_off: ms(cut_off),
+    };
+    let bars = [0, 6_000]
+        .into_iter()
+        .flat_map(|open| (0..6).map(move |n| span(open + n * BAR_MS, open + (n + 1) * BAR_MS)))
+        .collect();
+    Calendar::new(1, span(0, 20_000), sessions, listings)
+        .unwrap()
+        .with_bars(vec![BarIntervals {
+            id: BarScheduleId::new(1),
+            session,
+            intervals: bars,
+        }])
+        .unwrap()
+        .with_phases(vec![
+            phase(CONTINUOUS, span(0, 2_000), span(0, 2_000), 1_900),
+            phase(AUCTION, span(2_000, 3_000), span(1_500, 2_500), 2_200),
+            phase(REOPENED, span(6_000, 20_000), span(6_000, 20_000), 15_000),
+        ])
+        .unwrap()
+}
+
+/// Continuous trading after the close.
+pub(crate) const REOPENED: PhaseId = PhaseId {
+    occurrence: 2,
+    ..CONTINUOUS
+};
 
 /// Raises one finding on the first hold it hears of.
 pub(crate) struct Probe;
@@ -98,6 +171,7 @@ impl Detector for Probe {
 
 pub(crate) fn policies() -> Policies {
     let mut policy = common::policy(1);
+    policy.phases.push(ExecutionPhase::ClosingAuction);
     policy.max_exposure.notional = risk_engine::CurrencyCaps(vec![(
         usd(),
         Notional::from_decimal(Decimal::from(5_000)).unwrap(),
@@ -139,6 +213,15 @@ pub(crate) fn controls_config(setup: Setup) -> controls_engine::Config {
             ..common::control(20)
         });
     }
+    if setup.compared {
+        register.push(Control {
+            kind: ControlType::Detective,
+            trigger: Trigger::OnFact,
+            version: 1,
+            last_test: LastTest::NotTested,
+            ..common::control(21)
+        });
+    }
     let config = controls_engine::Config::new(
         Arc::new(Register::new(register).unwrap()),
         Arc::new(common::principals()),
@@ -147,6 +230,32 @@ pub(crate) fn controls_config(setup: Setup) -> controls_engine::Config {
     )
     .unwrap()
     .with_approvals(approvals);
+    if setup.compared {
+        let registration = Registration {
+            control: ControlId(21),
+            implementation: CROSS_SOURCE.to_owned(),
+            scopes: vec![RiskScope::Instrument(instrument("ACME"))],
+            subscriptions: vec![FactKind::Data],
+            parameters: std::collections::BTreeMap::new(),
+            state_schema_version: 1,
+            restriction: Restriction::Halt,
+            release: ReleaseRule::Operator,
+            state_bytes: 0,
+            max_findings: 4,
+            price_comparison: Some(PriceComparison {
+                sources: BARS.map(SourceTag::new),
+                instrument: instrument("ACME"),
+                bar_interval: BarInterval(1),
+                field: BarField::Close,
+                threshold: data::price("0.5"),
+                grace: Duration::from_millis(BAR_GRACE_MS.unsigned_abs()),
+                pending: 4,
+            }),
+        };
+        return config
+            .with_detectors(vec![registration], &[], Duration::from_secs(1))
+            .unwrap();
+    }
     if !setup.detector {
         return config;
     }
@@ -168,30 +277,81 @@ pub(crate) fn controls_config(setup: Setup) -> controls_engine::Config {
         .unwrap()
 }
 
-pub(crate) fn data_config() -> DataConfig {
-    let settings = serde_json::from_value(serde_json::json!({
-        "capacity": {"instruments": 1, "revisions": 2, "streams": 1},
-        "streams": [{
-            "source": 1, "instrument": "ACME", "revision": 1, "kind": "quote",
+pub(crate) fn data_config(setup: Setup) -> DataConfig {
+    let bounds = serde_json::json!({"min_price": "1", "max_price": "1000", "max_quantity": "1000"});
+    let quotes = |instrument: &str, max_age: u64| {
+        serde_json::json!({
+            "source": 1, "instrument": instrument, "revision": 1, "kind": "quote",
             "continuity": "ingress_counter", "generation": 7, "baseline_sequence": 0,
-            "venue": "V1", "max_age": 20_000_000_000_u64,
-            "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "1000"}
-        }],
-        "references": [{"instrument": "ACME", "source": 1, "field": "midpoint"}]
+            "venue": "V1", "max_age": max_age, "bounds": bounds,
+        })
+    };
+    let mut streams = vec![quotes("ACME", 20_000_000_000)];
+    let mut names = vec!["ACME"];
+    if setup.second {
+        streams.push(quotes("OTHER", 300_000_000));
+        names.push("OTHER");
+    }
+    if setup.bars {
+        streams.extend(BARS.map(|source| {
+            serde_json::json!({
+                "source": source, "instrument": "ACME", "revision": 1, "kind": "bar",
+                "bar_interval": 1, "continuity": "ingress_counter", "generation": 1,
+                "baseline_sequence": 0, "bar_schedule": 1,
+                "bar_grace": BAR_GRACE_MS * 1_000_000, "bounds": bounds,
+            })
+        }));
+    }
+    let references: Vec<_> = names
+        .iter()
+        .map(|name| serde_json::json!({"instrument": name, "source": 1, "field": "midpoint"}))
+        .collect();
+    let settings = serde_json::from_value(serde_json::json!({
+        "capacity": {"instruments": names.len(), "revisions": 2, "streams": streams.len()},
+        "streams": streams,
+        "references": references,
     }))
     .unwrap();
+    let mut revisions = data::config().revisions;
+    if setup.second {
+        let loaded: Vec<_> = revisions
+            .iter()
+            .map(|revision| {
+                let first = revision.instruments.get(&instrument("ACME")).unwrap().clone();
+                let other = Instrument {
+                    id: instrument("OTHER"),
+                    ..first.clone()
+                };
+                Revision {
+                    revision: revision.revision,
+                    instruments: InstrumentSet::new(vec![first, other]).unwrap(),
+                }
+            })
+            .collect();
+        revisions = loaded.into();
+    }
+    let calendar = if setup.sessions {
+        weekend(&names)
+    } else {
+        milliseconds()
+    };
     DataConfig {
         settings,
-        revisions: data::config().revisions,
-        calendar: Arc::new(milliseconds()),
+        revisions,
+        calendar: Arc::new(calendar),
     }
 }
 
-pub(crate) fn state_config(controls: controls_engine::Config) -> StateConfig<ProductionChain> {
+pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> StateConfig<ProductionChain> {
+    let instruments: &[&str] = if setup.second {
+        &["ACME", "OTHER"]
+    } else {
+        &["ACME"]
+    };
     let strategy = serde_json::from_value(serde_json::json!({
         "registrations": [{
             "tag": common::ME.0, "implementation": "scripted", "version": 1, "state_schema_version": 1,
-            "accounts": [{"venue": "V1", "account": "A1"}], "instruments": ["ACME"],
+            "accounts": [{"venue": "V1", "account": "A1"}], "instruments": instruments, "closing_auction": setup.sessions,
             "capacity": {"state_bytes": 1, "pending": 8, "timers": 1, "emissions": 2}
         }]
     }))
@@ -208,7 +368,7 @@ pub(crate) fn state_config(controls: controls_engine::Config) -> StateConfig<Pro
             "venue": "V1", "account": account,
             "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
             "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
-            "accounting_sources": [{"source": 1, "kinds": ["fee"]}]
+            "accounting_sources": [{"source": 1, "kinds": ["fee", "deposit"]}]
         })
     };
     let portfolio = serde_json::from_value(serde_json::json!({
@@ -223,7 +383,7 @@ pub(crate) fn state_config(controls: controls_engine::Config) -> StateConfig<Pro
     StateConfig {
         timers: 8,
         calendars: Vec::new().into(),
-        data: data_config(),
+        data: data_config(setup),
         strategy,
         risk: risk_config(),
         controls,
@@ -240,7 +400,7 @@ pub(crate) fn compose<S: Strategy>(
     strategy: S,
 ) -> (Node<ProductionChain>, Production<S>) {
     let (controls, emitters) = controls_config(setup).issue_emitters();
-    let mut state = state_config(controls);
+    let mut state = state_config(setup, controls);
     if let Some(age) = setup.quote_max_age_ms {
         state.data.settings.streams[0].max_age = Some(age * 1_000_000);
     }

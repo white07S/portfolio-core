@@ -11,6 +11,11 @@ no stable API: a minor version may change any public item, and the entry says ho
   sent; before, the driver sent it. **Migration:** a run in which nothing is held writes the same
   journal; the outputs of one in which a command is held may change, so renew what you expect of
   it.
+- `node-runtime`: engine replay acceptance tests. Traces of the production chain with data gaps,
+  a weekend, a closing auction, diverging sources, waiting fees, an unmarked instrument,
+  approvals and a send of unknown outcome are restarted from a snapshot and from genesis and
+  must go on alike, with no allocation in any turn. **Migration:** none; no code outside tests
+  changes.
 - `backtest`: the self-check. `Finished::verify` replays the journal a run wrote from genesis
   and from a snapshot and requires the recorded outputs and the run's final state, which
   `Finished::state` now holds ([how](rust/crates/backtest/README.md#the-self-check)).
