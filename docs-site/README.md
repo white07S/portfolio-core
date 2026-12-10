@@ -22,6 +22,13 @@ too wide and on diagram text under 12 px. The first run downloads packages and t
 start, its system libraries are missing: see Playwright's `install-deps`); the built site needs no
 other host.
 
+Pull requests that change `README.md`, `CHANGELOG.md`, `docs/**`, a crate README
+(`rust/crates/*/README.md`), a config schema (`rust/crates/*/config-schema.json`) or `docs-site/**`
+run the same build and checks in the `docs-check` workflow. It uses the Node version in `.nvmrc`
+and installs locked packages with `npm ci --ignore-scripts`. The job has read-only repository
+permissions, uses no secrets and publishes nothing. It also runs when its workflow file changes;
+pull requests that change none of these paths skip it.
+
 Look at the result at <http://127.0.0.1:3000/> (`PORT` picks another port):
 
 ```sh
