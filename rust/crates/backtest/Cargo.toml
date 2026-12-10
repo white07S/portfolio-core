@@ -8,6 +8,13 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+clap = { version = "4.6", default-features = false, features = [
+    "derive",
+    "error-context",
+    "help",
+    "std",
+    "usage",
+] }
 clock.workspace = true
 contracts.workspace = true
 controls-engine = { path = "../controls-engine" }
