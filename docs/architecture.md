@@ -404,7 +404,8 @@ bus. Each timer entry has a suspended state, so recording its failure needs no a
 A full partition refuses the operation and invokes the turn's `NotApplied` path. Latest market
 data may replace the value for the same key; it cannot evict another instrument to make space.
 Terminal orders are reclaimed only after their outcomes are durable and reconciliation and
-deduplication retention requirements are met. The existing execution ledger's horizon rule
+deduplication retention requirements are met
+([the rule](#reclaiming-closed-orders)). The existing execution ledger's horizon rule
 continues to govern its eviction; young ids are never dropped. Lots are not merged or discarded
 to fit. The portfolio storage implementation must add preflight capacity checks before it joins
 the kernel; today's growing maps and vectors do not satisfy this contract.
@@ -1308,6 +1309,59 @@ recorded fills and orders as the current book API requires. Extend `portfolio` f
 cash movements in the first model; the current fill-only API does not yet support them.
 Corporate actions, multipliers and settlement conventions are not silently approximated.
 
+#### Reclaiming closed orders
+
+`execution.capacity.orders` bounds the orders the partition holds. A closed order stays while
+anything may still need it and may leave once all of this holds:
+
+1. it is closed (`Filled`, `Cancelled`, `Rejected` or `NeverSent`) and has no command of unknown
+   outcome;
+2. no cancel of a kill's sweep is still due for it; and
+3. the partition has taken nothing about it for longer than `execution.closed_order_retention`:
+   no change of the order, no venue report or result of a command that it accepted, even a
+   repeated one, no row of the report being taken that names it, and no new fill, counted from a fill's execution time where that is later than
+   the time it was taken.
+
+The retention is at least `execution.ledger.retention`, which is its default. So the turn that
+closed the order has committed and its outcome is durable, every execution of the order is past
+the ledger's horizon, and a report no longer asks for any of them.
+
+**When.** Only a new order that finds the partition full reclaims: every order that may leave
+does, in that turn, before the new one is recorded. Until then a closed order stays and is read
+as before. If none may leave, the turn fails as for any full partition. The same turn drops the
+ledger entries its horizon has passed. The work is one pass over the order table and the expired
+ledger entries, both bounded by their capacities, and allocates nothing. Time is the turn's
+recorded `now`, so a replay and a restored snapshot reclaim the same orders. An order whose
+saved form predates the rule has no time to count from and stays.
+
+A sweep keeps its count of due orders, which no reclaimed order is part of, and its place, which
+is a client order id and not a position in the table.
+
+**Afterwards** the partition does not know the order:
+
+- A venue's order event, a result of sending or an answer that a command was not seen changes
+  nothing. It is reported as for any unknown order; a venue's event and a result of sending also
+  ask for a halt of the account where they name it.
+- A report row changes nothing either, and the report's comparison halts the account over it: an
+  order row as `UnknownOrder`, a row of an execution the ledger no longer holds as
+  `OrderContradiction`.
+- A command of the order that the dispatcher still has, such as a cancel overtaken by the last
+  fill, is held back or given back, and the report of either changes nothing.
+- A fill is refused as `UnknownOrder` with a halt of the account and is not booked. A repeat of a
+  booked execution is therefore never booked again. A first report of one that was never booked
+  is not booked either: reconciliation shows the difference.
+
+**Fees.** A fee for an execution of the order may be confirmed, and reaches the order's strategy,
+for as long as the partition holds the order, which is at least the retention. Once the order
+has left, neither the ledger nor execution confirms the execution: a fee that arrives then waits
+and falls overdue like any fee without a confirmable execution, and no strategy is told of it as
+applied. A confirmation made while the order was held still applies its waiting fee, and
+reaches no strategy either, as the owner is no longer known. A redelivered fee that was applied is still a duplicate, which the book's own identity
+table decides. Set the retention to cover the latest fee a venue may report.
+
+**Client order ids** must not be used again. The partition refuses an id it holds, and cannot
+tell that a new order has the id of one that has left.
+
 **One accounting path.** `portfolio` owns typed fee and cash-movement application alongside
 its existing fill booking. Extract the fill path's checked cash/currency updates into one
 private primitive shared by all three. `portfolio-engine` validates evidence/scope and calls
@@ -1320,7 +1374,8 @@ The closed Node input vocabulary and versioned journal mappings add:
   Verify the execution association through the execution ledger's read view, in the same scope.
   Beyond its retention horizon, execution can supply a journalled read-only association
   confirmation from retained execution evidence, binding execution, order and scope without
-  reapplying a fill or resetting deduplication. No fee-age limit is inferred from ledger retention.
+  reapplying a fill or resetting deduplication. No fee-age limit is inferred from ledger retention;
+  execution confirms only while it holds the order ([the rule](#reclaiming-closed-orders)).
   The fee never reapplies the fill or changes its quantity, FIFO lots or gross trading profit.
   An unavailable execution commits `FeeWaitingForExecution`, an ordinary outcome described
   below. Delivery order alone is neither a broken invariant nor a reason for a kernel halt.
@@ -1609,6 +1664,7 @@ only where shown; empty does not bypass a mandatory control. No trading limits a
 | `execution.reconcile_interval`, `reconcile_timeout` | Positive durations for periodic reconciliation and incomplete-report/query timeout | Required |
 | `execution.capacity` | Positive orders, command records, staged commands, report rows and rows/cancels per continuation turn | Required |
 | `execution.ledger` | Required existing ledger capacity and positive retention horizon | Required |
+| `execution.closed_order_retention` | Duration for which a closed order is kept after the partition last took anything about it; at least `execution.ledger.retention` | `execution.ledger.retention` |
 | `portfolio.books` | Scope, explicit opening cash, initial fill/fee/movement replay history and existing `Limits` (positions, lots per position, currencies) | Required; empty cash/history must be explicit |
 | `portfolio.accounting_sources` | Bound input source tags and permitted scopes/kinds for fee/movement evidence; adjustment principal roles are checked through `controls.principals` | Required for each book; no unauthenticated input |
 | `portfolio.accounting_capacity` | Positive retained fee/movement identity records per book, with canonical contents and category totals; no automatic eviction | Required |

@@ -464,3 +464,50 @@ fn a_send_of_unknown_outcome_is_reconciled_after_a_restart_and_not_repeated() {
         released
     });
 }
+
+/// The first order is filled, and a second one takes its place in a table of one before the
+/// snapshot. Neither command has been handed to the port.
+fn reclaimed() -> Process {
+    let mut process = Process::activated(Setup {
+        one_order: true,
+        ..Setup::default()
+    });
+    assert_eq!(commands(&process.quote(200, BUY_NOW)), 1);
+    process.step(201, filled("a", "exec-1", 201));
+    assert_eq!(process.status("a"), Some(Status::Filled));
+    assert_eq!(commands(&process.quote(400, BUY_NOW)), 1);
+    assert_eq!(process.status("a"), None);
+    assert_eq!(process.status("b"), Some(Status::PendingNew));
+    process.snapshot();
+    process
+}
+
+#[test]
+fn a_late_fill_and_fee_of_a_reclaimed_order_are_not_applied_after_a_restart() {
+    accepted(reclaimed, |process| {
+        let booked = process.book();
+        // The first order's place was never sent. The restarted process gives it back, which
+        // is reported.
+        let returned = process.dispatch();
+        assert!(matches!(returned, Dispatched::Returned { .. }), "{returned:?}");
+        let mut released = process.drain();
+        assert!(
+            facts(&released).any(|fact| matches!(fact, Fact::Rejected(_))),
+            "{released:?}"
+        );
+        assert_eq!(process.status("b"), Some(Status::PendingNew));
+        let at = process.clock.0.get() + 10;
+        // A repeat of the booked fill changes no balance and halts the account.
+        released.extend(process.step(at, filled("a", "exec-1", 201)));
+        assert_eq!(process.book(), booked);
+        assert!(!process.holds().is_empty());
+        // Its fee can no longer be confirmed: it waits, falls overdue and is never applied.
+        released.extend(process.step(at + 10, fee("fee-1", "exec-1")));
+        released.extend(process.pass(at + 10 + GRACE_MS));
+        assert!(process.holds().contains(&HoldReason::FeeOverdue));
+        let [cash, applied, waiting] = process.book();
+        assert_eq!([cash, applied], [booked[0], booked[1]]);
+        assert_eq!(waiting, Decimal::ONE);
+        released
+    });
+}

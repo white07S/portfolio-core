@@ -61,7 +61,8 @@ fail the turn.
 `ExecutionState::association` is read-only. It confirms, from a retained record of a booked
 execution, that the execution belongs to an order the partition holds, for a fee that arrives
 after the ledger dropped it. It books nothing and keeps the duplicate protection. Past the
-ledger's horizon it takes your record's word that the execution was booked.
+ledger's horizon it takes your record's word that the execution was booked. A
+[reclaimed order](#capacity) has no association.
 
 ## Delivery outcomes
 
@@ -190,8 +191,17 @@ for that.
 
 ## Capacity
 
-The partition holds at most `execution.capacity.orders` orders and evicts none yet, closed ones
-included. A new order beyond that fails the turn.
+The partition holds at most `execution.capacity.orders` orders. A new order that finds it full
+first reclaims every closed order that may leave: one with no command of unknown outcome and no
+cancel of a kill still due, about which nothing has been taken for longer than
+`execution.closed_order_retention` (by default, and at least, `execution.ledger.retention`). If
+none may, the turn fails. So size the capacity for the open orders and those closed within the
+retention. The rule, and what a late report, fill or fee for a reclaimed order does, is in
+[the architecture](../../../docs/architecture.md#reclaiming-closed-orders).
+
+- A reclaimed order is gone from `order` and `orders`, and from what strategies are shown.
+- Do not use a client order id again: an id that has left is accepted as new.
+- An order from a node snapshot made by an earlier version is never reclaimed.
 
 ## Not here yet
 

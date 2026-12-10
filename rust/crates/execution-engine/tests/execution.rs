@@ -16,6 +16,8 @@ mod common;
 mod data;
 #[path = "../../controls-engine/tests/common/market.rs"]
 mod market;
+#[path = "execution/reclaim.rs"]
+mod reclaim;
 #[path = "execution/recovery.rs"]
 mod recovery;
 #[path = "execution/sweep.rs"]
@@ -148,6 +150,7 @@ fn settings(orders: usize, ledger: usize) -> Settings {
             retention: 1_000_000_000,
         },
         venues: Vec::new(),
+        closed_order_retention: None,
     }
 }
 
@@ -331,7 +334,9 @@ fn one_cancel_is_outstanding_per_order() {
     let unknown = OrderEvent::CommandUnknown {
         command_id: command_id("node-a-3"),
     };
-    state.venue_event(account(), id, &unknown, &mut out).unwrap();
+    state
+        .venue_event(account(), id, &unknown, ms(1), &mut out)
+        .unwrap();
     state.cancel(id, None, ms(100), &mut out).unwrap();
     assert_eq!(out.commands.len(), 2);
 
@@ -340,12 +345,14 @@ fn one_cancel_is_outstanding_per_order() {
         command_id: command_id("node-a-3"),
         code: RejectCode::Other,
     };
-    state.venue_event(account(), id, &refused, &mut out).unwrap();
+    state
+        .venue_event(account(), id, &refused, ms(1), &mut out)
+        .unwrap();
     state.cancel(id, None, ms(101), &mut out).unwrap();
     assert_eq!(out.commands[2].command_id(), command_id("node-a-4"));
 
     state
-        .venue_event(account(), id, &OrderEvent::Cancelled, &mut out)
+        .venue_event(account(), id, &OrderEvent::Cancelled, ms(1), &mut out)
         .unwrap();
     state.cancel(id, None, ms(200), &mut out).unwrap();
     assert_eq!(out.reasons(), [Reason::OrderContradiction]);
@@ -360,9 +367,9 @@ fn venue_facts_move_the_order_and_contradictions_ask_for_a_halt() {
     let ack = OrderEvent::Acknowledged;
 
     let other = Scope::new("V1", "A2").unwrap();
-    state.venue_event(other, id, &ack, &mut out).unwrap();
+    state.venue_event(other, id, &ack, ms(1), &mut out).unwrap();
     state
-        .venue_event(account(), id_of("none"), &ack, &mut out)
+        .venue_event(account(), id_of("none"), &ack, ms(1), &mut out)
         .unwrap();
     assert_eq!(status(&state, id), Status::PendingNew);
     assert_eq!(out.reasons(), [Reason::OrderContradiction, Reason::UnknownOrder]);
@@ -371,18 +378,22 @@ fn venue_facts_move_the_order_and_contradictions_ask_for_a_halt() {
     let never_made = OrderEvent::CommandUnknown {
         command_id: command_id("node-a-9"),
     };
-    state.venue_event(account(), id, &never_made, &mut out).unwrap();
+    state
+        .venue_event(account(), id, &never_made, ms(1), &mut out)
+        .unwrap();
     assert_eq!(out.reasons(), [Reason::OrderContradiction]);
     assert_eq!(state.order(&id).unwrap().order().unresolved().count(), 0);
 
-    state.venue_event(account(), id, &ack, &mut out).unwrap();
-    state.venue_event(account(), id, &ack, &mut out).unwrap();
+    state.venue_event(account(), id, &ack, ms(1), &mut out).unwrap();
+    state.venue_event(account(), id, &ack, ms(1), &mut out).unwrap();
     assert_eq!(out.orders, [(id, Status::Working, Size::ZERO)]);
 
     let rejected = OrderEvent::Rejected {
         code: RejectCode::Other,
     };
-    state.venue_event(account(), id, &rejected, &mut out).unwrap();
+    state
+        .venue_event(account(), id, &rejected, ms(1), &mut out)
+        .unwrap();
     assert_eq!(out.reasons(), [Reason::OrderContradiction]);
     assert_eq!(status(&state, id), Status::Working);
 }
@@ -393,11 +404,17 @@ fn a_command_refused_before_it_left_was_never_sent() {
     let id = placed(&mut state, &mut chain, "a", &mut out);
     state.cancel(id, None, ms(1), &mut out).unwrap();
 
-    state.command_refused(command_id("node-a-2"), &mut out).unwrap();
+    state
+        .command_refused(command_id("node-a-2"), ms(1), &mut out)
+        .unwrap();
     assert_eq!(state.order(&id).unwrap().cancel(), None);
-    state.command_refused(command_id("node-a-1"), &mut out).unwrap();
+    state
+        .command_refused(command_id("node-a-1"), ms(1), &mut out)
+        .unwrap();
     assert_eq!(status(&state, id), Status::NeverSent);
-    state.command_refused(command_id("node-a-9"), &mut out).unwrap();
+    state
+        .command_refused(command_id("node-a-9"), ms(1), &mut out)
+        .unwrap();
     assert!(out.refusals.is_empty());
 }
 
@@ -433,7 +450,7 @@ fn a_fill_goes_through_the_ledger_to_the_order_and_the_book_once() {
 
     // A late fill after the cancel, and beyond the quantity: booked in full and reported.
     state
-        .venue_event(account(), id, &OrderEvent::Cancelled, &mut out)
+        .venue_event(account(), id, &OrderEvent::Cancelled, ms(1), &mut out)
         .unwrap();
     state
         .fill(&execution("exec-3", id, 7), ns(804), &mut books, &mut out)
@@ -571,11 +588,11 @@ fn nothing_allocates_after_construction() {
         state.place(first, ms(-1), &mut out).unwrap();
         state.place(second, ms(-1), &mut out).unwrap();
         state
-            .venue_event(account(), id_of("b"), &OrderEvent::Acknowledged, &mut out)
+            .venue_event(account(), id_of("b"), &OrderEvent::Acknowledged, ms(1), &mut out)
             .unwrap();
         state.cancel(id_of("b"), None, ms(1), &mut out).unwrap();
         state
-            .command_refused(out.commands[1].command_id(), &mut out)
+            .command_refused(out.commands[1].command_id(), ms(1), &mut out)
             .unwrap();
         state.fill(&one, ns(800), &mut books, &mut out).unwrap();
         state.fill(&one, ns(800), &mut books, &mut out).unwrap();

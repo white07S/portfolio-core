@@ -13,6 +13,18 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `data-engine`: `reference_price` is the eligibility rule of `DataState::reference`, for a reader
   of recorded quality. `portfolio-engine`: `CashSettings::balance` reads a configured balance.
   **Migration:** none.
+- `execution-engine`: closed orders are reclaimed, so `execution.capacity.orders` no longer
+  bounds every order ever placed. A new order that finds the partition full lets go of each
+  closed order with no unknown command and no due cancel that has been quiet for longer than
+  the new optional setting `execution.closed_order_retention`, which defaults to and is at least
+  `execution.ledger.retention`
+  ([the rule](docs/architecture.md#reclaiming-closed-orders)). After that its late reports and
+  fills are refused as unknown and its fees can no longer be confirmed. Client order ids must
+  not be used again. `orders` adds `ExecutionLedger::advance`. **Migration:** `await_approval`,
+  `approval_ended`, `venue_event`, `command_refused` and `absent` take the turn's `now` before
+  `out`, and `report_row` takes it last. Code that builds `Settings` adds `closed_order_retention`, and code that builds
+  `SavedOrder` adds `touched_at`. Handle `SettingsError::ClosedOrderRetention`. An execution
+  snapshot made before reads as before, and the orders in it are never reclaimed.
 - `backtest`: a run's dispatch is guarded as in live, by `Production::dispatch_guard`
   ([how](rust/crates/backtest/README.md#a-run)). A command the guard holds is closed as never
   sent; before, the driver sent it. **Migration:** a run in which nothing is held writes the same

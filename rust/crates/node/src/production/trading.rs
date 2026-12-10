@@ -297,9 +297,9 @@ pub(super) fn place(
                     let refused = held.is_some_and(|status| status != Status::WaitingForApproval);
                     state.place(cleared, now, &mut out).map(|()| refused)
                 }
-                controls_engine::Submitted::Awaiting(awaiting) => {
-                    state.await_approval(awaiting, &mut out).map(|()| held.is_some())
-                }
+                controls_engine::Submitted::Awaiting(awaiting) => state
+                    .await_approval(awaiting, now, &mut out)
+                    .map(|()| held.is_some()),
             }
             .map_err(|error| failed(execution_code(&error)))
             .and_then(|refused| {
@@ -345,7 +345,7 @@ pub(super) fn execution(
                 scope,
                 client_order_id,
                 event,
-            } => state.venue_event(*scope, *client_order_id, event, &mut out),
+            } => state.venue_event(*scope, *client_order_id, event, now, &mut out),
             VenueFact::CommandDelivery {
                 command_id,
                 client_order_id,
@@ -358,13 +358,15 @@ pub(super) fn execution(
                 observed_at,
             } => state
                 .not_found(*scope, *command_id, *client_order_id, *observed_at, now, &mut out)
-                .and_then(|_| state.absent(*scope, *command_id, *client_order_id, *observed_at, &mut out)),
+                .and_then(|_| {
+                    state.absent(*scope, *command_id, *client_order_id, *observed_at, now, &mut out)
+                }),
             VenueFact::ReconciliationRow {
                 request_id,
                 scope,
                 row,
             } => {
-                state.report_row(*request_id, *scope, report_row(row));
+                state.report_row(*request_id, *scope, report_row(row), now);
                 Ok(())
             }
             VenueFact::ReconciliationEnd {
@@ -405,7 +407,7 @@ pub(super) fn execution(
                 },
             })
             .map_err(full)?;
-            state.command_refused(*command_id, &mut out)
+            state.command_refused(*command_id, now, &mut out)
         }
         Event::Input(Input::Lifecycle(LifecycleInput::DeliveryFailed {
             command_id,
@@ -423,7 +425,7 @@ pub(super) fn execution(
                 | controls_engine::ApprovalStatus::Withdrawn,
             order: Some(terms),
             ..
-        })) => state.approval_ended(terms.client_order_id, &mut out),
+        })) => state.approval_ended(terms.client_order_id, now, &mut out),
         Event::Fact(Fact::Hold(change)) => match killed_scope(change) {
             Some(scope) => state.kill(scope, &mut out),
             None => Ok(()),
@@ -431,7 +433,7 @@ pub(super) fn execution(
         Event::Fact(Fact::Command {
             command_id,
             result: crate::CommandResult::Refused(_),
-        }) => state.command_refused(*command_id, &mut out),
+        }) => state.command_refused(*command_id, now, &mut out),
         Event::Input(_) | Event::Fact(_) => Ok(()),
     }
     .map_err(|error| failed(execution_code(&error)))

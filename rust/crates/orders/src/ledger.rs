@@ -427,7 +427,9 @@ impl ExecutionLedger {
         self.now.since(executed_at) > self.horizon
     }
 
-    fn advance(&mut self, now: Timestamp) {
+    /// Moves the latest time seen on to `now`, never back, and drops the entries the horizon
+    /// has then passed, as [`Self::admit`] does. Allocates nothing.
+    pub fn advance(&mut self, now: Timestamp) {
         self.now = self.now.max(now);
         while let Some(Reverse((executed_at, _))) = self.by_time.peek() {
             if !self.is_too_old(*executed_at) {

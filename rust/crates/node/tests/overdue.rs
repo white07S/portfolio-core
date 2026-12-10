@@ -661,11 +661,11 @@ fn controls_config() -> controls_engine::Config {
     .with_approvals(Approvals::none())
 }
 
-fn node() -> Node<Test> {
+fn node(orders: usize) -> Node<Test> {
     let execution: Settings = serde_json::from_value(serde_json::json!({
         "id_namespace": "node-a",
         "command_ttl": 5_000_000,
-        "capacity": {"orders": 8, "report_rows": 8, "report_step": 8, "sweep_step": 1},
+        "capacity": {"orders": orders, "report_rows": 8, "report_step": 8, "sweep_step": 1},
         // Executions older than 200 ms are dropped at the next one.
         "ledger": {"capacity": 8, "retention": 200_000_000}
     }))
@@ -802,9 +802,14 @@ struct Run {
 impl Run {
     /// A node whose startup hold is released.
     fn new() -> Self {
+        Self::holding(8)
+    }
+
+    /// The same, with a partition of `orders` orders.
+    fn holding(orders: usize) -> Self {
         let (_, mut emitters) = ControlsState::new(&controls_config()).unwrap();
         let mut run = Self {
-            node: node(),
+            node: node(orders),
             composed: Composed {
                 data: current_quote(),
                 calendar: milliseconds(),
@@ -1136,6 +1141,34 @@ fn risk_deducts_a_waiting_fee_and_then_its_booked_debit_once() {
     assert_eq!(run.told(), [1, 0, 1, 1]);
     // The applied fee is the order owner's alone; the rest is the account's.
     assert_eq!(run.told_to(OTHER), [1, 0, 0, 1]);
+}
+
+#[test]
+fn a_closed_orders_fee_reaches_its_owner_until_the_order_is_reclaimed() {
+    let mut run = Run::holding(1);
+    assert_eq!(run.propose("a", 5, 600), 1);
+    let first = execution("exec-1", 2, 601);
+    let last = execution("exec-2", 3, 602);
+    run.fill(&first, 601);
+    run.fill(&last, 602);
+    run.fee("fee-1", "exec-1", 7, 603);
+    assert_eq!(run.cash(), (dec(493), dec(0)));
+    assert_eq!(run.told(), [0, 0, 1, 0]);
+    assert_eq!(run.told_to(OTHER), [0, 0, 0, 0]);
+
+    // Past the retention, a new order takes the only place.
+    assert_eq!(run.propose("b", 1, 900), 1);
+    let association = run.node.read(|state| {
+        let execution = state.get().views().execution;
+        execution.get().association(&last)
+    });
+    assert_eq!(association, None);
+    run.fee("fee-2", "exec-2", 9, 901);
+    run.expire(901 + GRACE_MS);
+    assert_eq!(run.cash(), (dec(493), dec(9)));
+    // Waiting, then overdue, and never applied: only the first fee was.
+    assert_eq!(run.told(), [1, 1, 1, 0]);
+    assert_eq!(run.told_to(OTHER), [1, 1, 0, 0]);
 }
 
 #[test]

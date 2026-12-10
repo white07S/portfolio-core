@@ -19,6 +19,7 @@ use crate::recovery::{PendingReport, ReportOrder, SendState, VenueGuarantees};
 use crate::settings::{NAMESPACE_BYTES, Settings, SettingsError};
 use crate::sweep::KillMark;
 
+mod reclaim;
 mod recovery;
 mod report;
 mod sweep;
@@ -60,6 +61,9 @@ pub struct Tracked {
     cancel: Option<Issued>,
     former_cancel: Option<Issued>,
     kill: KillMark,
+    /// The latest time at which the partition took a venue report, a command's result or a fill
+    /// of the order, or the fill's execution time if later.
+    touched_at: Timestamp,
 }
 
 impl Tracked {
@@ -158,6 +162,11 @@ pub struct SavedOrder {
     pub cancel: Option<Issued>,
     pub former_cancel: Option<Issued>,
     pub kill: KillMark,
+    /// The latest time at which the partition took a venue report, a command's result or a fill
+    /// of the order, or that fill's execution time if later. A closed order's retention counts
+    /// from it. The latest representable time, for a form saved without it, keeps the order for
+    /// good.
+    pub touched_at: Timestamp,
 }
 
 impl From<&Tracked> for SavedOrder {
@@ -169,6 +178,7 @@ impl From<&Tracked> for SavedOrder {
             cancel: tracked.cancel,
             former_cancel: tracked.former_cancel,
             kill: tracked.kill,
+            touched_at: tracked.touched_at,
         }
     }
 }
@@ -244,6 +254,8 @@ pub struct ExecutionState {
     issued: u64,
     /// How long the ledger remembers an execution.
     retention: Duration,
+    /// How long a closed order is kept, at least `retention`.
+    order_retention: Duration,
     report_rows: usize,
     report_step: usize,
     sweep_step: usize,
@@ -312,6 +324,12 @@ impl State for ExecutionState {
             .map_err(|_| SettingsError::Memory)?;
         let retention = Duration::from_nanos(settings.ledger.retention);
         let ledger = ExecutionLedger::new(settings.ledger.capacity, retention)?;
+        let order_retention = settings
+            .closed_order_retention
+            .map_or(retention, Duration::from_nanos);
+        if order_retention < retention {
+            return Err(SettingsError::ClosedOrderRetention);
+        }
         Ok(Self {
             namespace,
             namespace_len: text.len(),
@@ -321,6 +339,7 @@ impl State for ExecutionState {
             ledger,
             issued: 0,
             retention,
+            order_retention,
             report_rows,
             report_step,
             sweep_step,
@@ -434,9 +453,11 @@ impl ExecutionState {
                     .refused(refusal(Reason::DuplicateConflict, None))
                     .map_err(Error::Output);
             }
-        } else if self.orders.len() >= self.capacity {
-            return Err(Error::OrdersFull);
         }
+        let found = match found {
+            Err(_) => Err(self.room_for(&id, now)?),
+            held => held,
+        };
         let clearance = Clearance {
             strategy: cleared.strategy(),
             generation: cleared.generation(),
@@ -478,6 +499,7 @@ impl ExecutionState {
                 .ok()
                 .and_then(|at| self.orders.get(at))
                 .map_or(KillMark::None, |held| held.kill),
+            touched_at: now,
         };
         match found {
             Ok(at) => {
@@ -523,11 +545,12 @@ impl ExecutionState {
     pub fn await_approval<O: Output>(
         &mut self,
         awaiting: AwaitingOrder,
+        now: Timestamp,
         out: &mut O,
     ) -> Result<(), Error<O::Error>> {
         let proposal = awaiting.proposal();
         let (id, scope) = (proposal.client_order_id, proposal.account);
-        let Err(at) = self.find(&id) else {
+        if self.find(&id).is_ok() {
             return out
                 .refused(Refusal {
                     reason: Reason::DuplicateConflict,
@@ -537,10 +560,8 @@ impl ExecutionState {
                     execution_id: None,
                 })
                 .map_err(Error::Output);
-        };
-        if self.orders.len() >= self.capacity {
-            return Err(Error::OrdersFull);
         }
+        let at = self.room_for(&id, now)?;
         // Never kept: an order records no command id.
         let terms = place_of(self.command_id_after(self.issued)?, 0, proposal);
         let order = Order::awaiting_approval(&terms);
@@ -562,6 +583,7 @@ impl ExecutionState {
                 cancel: None,
                 former_cancel: None,
                 kill: KillMark::None,
+                touched_at: now,
             },
         );
         out.order_changed(id, status, filled).map_err(Error::Output)
@@ -576,6 +598,7 @@ impl ExecutionState {
     pub fn approval_ended<O: Output>(
         &mut self,
         client_order_id: ClientOrderId,
+        now: Timestamp,
         out: &mut O,
     ) -> Result<(), Error<O::Error>> {
         let Some(tracked) = self
@@ -587,6 +610,7 @@ impl ExecutionState {
             return Ok(());
         };
         tracked.order.apply_local(LocalEvent::NeverSent);
+        tracked.touch(now);
         let (status, filled) = (tracked.order.status(), tracked.order.filled());
         out.order_changed(client_order_id, status, filled)
             .map_err(Error::Output)
@@ -637,6 +661,7 @@ impl ExecutionState {
         match tracked.order.status() {
             Status::WaitingForApproval => {
                 tracked.order.apply_local(LocalEvent::NeverSent);
+                tracked.touch(now);
                 let (status, filled) = (tracked.order.status(), tracked.order.filled());
                 out.order_changed(client_order_id, status, filled)
                     .map_err(Error::Output)
@@ -690,6 +715,7 @@ impl ExecutionState {
         scope: Scope,
         client_order_id: ClientOrderId,
         event: &OrderEvent,
+        now: Timestamp,
         out: &mut O,
     ) -> Result<(), Error<O::Error>> {
         let command_id = match event {
@@ -732,6 +758,9 @@ impl ExecutionState {
         }
         let applied = tracked.order.apply(event.clone());
         let taken = !matches!(applied, Applied::Invalid(_));
+        if taken {
+            tracked.touch(now);
+        }
         match event {
             OrderEvent::Acknowledged
             | OrderEvent::Rejected { .. }
@@ -785,6 +814,7 @@ impl ExecutionState {
     pub fn command_refused<O: Output>(
         &mut self,
         command_id: CommandId,
+        now: Timestamp,
         out: &mut O,
     ) -> Result<(), Error<O::Error>> {
         for tracked in &mut self.orders {
@@ -795,6 +825,7 @@ impl ExecutionState {
             if issued.send != SendState::Staged || tracked.is_unresolved(command_id) {
                 return report(out, contradiction).map_err(Error::Output);
             }
+            tracked.touch(now);
             if tracked.place.is_none_or(|place| place.command_id != command_id) {
                 for cancel in [&mut tracked.cancel, &mut tracked.former_cancel] {
                     cancel.take_if(|cancel| cancel.command_id == command_id);
@@ -873,6 +904,7 @@ impl ExecutionState {
             Err(FillRefused::Book(error)) => return Err(FillError::Book(error)),
         };
         tracked.place_arrived();
+        tracked.touch(now.max(execution.fill.executed_at));
         out.order_changed(id, tracked.order.status(), tracked.order.filled())
             .map_err(FillError::Output)?;
         if matches!(applied, Applied::Overfilled { .. }) {
@@ -947,6 +979,7 @@ impl ExecutionState {
                 cancel: saved.cancel,
                 former_cancel: saved.former_cancel,
                 kill: saved.kill,
+                touched_at: saved.touched_at,
             });
         }
         self.ledger
