@@ -9,8 +9,6 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `backtest`: the self-check. `Finished::verify` replays the journal a run wrote from genesis
   and from a snapshot and requires the recorded outputs and the run's final state, which
   `Finished::state` now holds ([how](rust/crates/backtest/README.md#the-self-check)).
-  A backtest program gets the `--verify` flag from `Arguments`
-  ([command line](rust/crates/backtest/README.md#the-command-line)).
   **Migration:** code that builds `Finished` or matches `DriverError` exhaustively handles the
   new field and variant, and the runner's `limits` must hold a snapshot of the node.
 - `backtest`: the driver. `run` feeds a recording through a node of the production chain and the

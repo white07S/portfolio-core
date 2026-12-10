@@ -2,8 +2,9 @@
 
 Reads a recorded market-data history from files, refusing before any run starts what it
 cannot place unambiguously, and runs it through a node and a simulated venue, writing the node's
-journal, which it can then check by replaying it. The report is not built yet. Strategies are
-code, so there is no ready-made executable: [your program](#the-command-line) supplies them.
+journal, which it can then check by replaying it. The report is not built yet. There is no
+command-line tool: it and its `--verify` flag are built with the first example strategy, which
+gives it something to run. Until then [the self-check](#the-self-check) is a library call.
 
 ```rust,no_run
 let recording = backtest::read_recording(std::path::Path::new("history"))?;
@@ -121,8 +122,8 @@ refused, and so is a turn that comes out differently.
 
 `Finished::verify` replays the journal the run just wrote, from genesis and from a snapshot it
 takes half way through, and requires of both every recorded output and the state the run ended
-in (`Finished::state`). It only reads the journal and has no setting. Pass `--verify` on
-[the command line](#the-command-line), or call it in your tests:
+in (`Finished::state`). It only reads the journal. It is a library call, with no setting; run it
+in your tests:
 
 ```rust,ignore
 finished
@@ -139,37 +140,6 @@ finished
 
 The same recording, setup, settings, strategies and build also write the same journal, byte
 for byte.
-
-## The command line
-
-Your program composes the run; `Arguments` reads its command line:
-
-```rust,ignore
-use backtest::{Arguments, Composition, Parser as _};
-
-let finished = Arguments::parse()
-    .run(Composition {
-        node: &setup,
-        settings: &settings,
-        script: sim_venue::Script::new(),
-        strategies: || vec![(StrategyTag(1), strategy())],   // made anew for the run and each replay
-        detectors: &[],
-        journal,
-        runtime,
-        strategy_id,
-        build_id,
-    })
-    .await?;
-```
-
-```text
-<program> <recording> [--verify]
-```
-
-| Argument | Meaning |
-|---|---|
-| `<recording>` | The directory of the recording. Required. |
-| `--verify` | After the run, [check its journal](#the-self-check); a difference is an error. Off unless given. |
 
 ## Configuration
 

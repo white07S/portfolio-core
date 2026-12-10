@@ -18,9 +18,8 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use backtest::{
-    Arguments, Backtest, CalendarSettings, CommandError, Composition, DriverError, Finished, NodeCapacities,
-    NodeSettings, NodeSetup, Parser, ReplayRefused, RevisionSettings, RunManifest, RunSettings, Verify,
-    VerifyError, read_recording, run,
+    Backtest, CalendarSettings, DriverError, Finished, NodeCapacities, NodeSettings, NodeSetup,
+    ReplayRefused, RevisionSettings, RunManifest, RunSettings, Verify, VerifyError, read_recording, run,
 };
 use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
@@ -541,38 +540,4 @@ fn a_journal_that_ends_elsewhere_than_the_run_does_not_verify() {
         ),
         "{refused}"
     );
-}
-
-/// Runs the made-up recording as a program given `arguments` would.
-fn commanded(arguments: &[&str]) -> Result<Finished<MemoryStore>, CommandError> {
-    let recording = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run");
-    let mut line = vec!["backtest", recording.to_str().unwrap()];
-    line.extend_from_slice(arguments);
-    let setup = setup();
-    let mut built = 0;
-    let finished = block_on(Arguments::try_parse_from(line).unwrap().run(Composition {
-        node: &setup,
-        settings: &run_settings(),
-        script: Script::new(),
-        strategies: || {
-            built += 1;
-            vec![(StrategyTag(1), Scripted)]
-        },
-        detectors: &[],
-        journal: store(&setup),
-        runtime: runtime(),
-        strategy_id: id(),
-        build_id: id(),
-    }));
-    // One for the run, and one for each of the three replays of the self-check.
-    assert_eq!(built, if arguments.contains(&"--verify") { 4 } else { 1 });
-    finished
-}
-
-#[test]
-fn the_verify_flag_runs_the_self_check_after_the_run() {
-    let verified = commanded(&["--verify"]).unwrap();
-    let unverified = commanded(&[]).unwrap();
-    assert_eq!(verified.state, unverified.state);
-    assert!(Arguments::try_parse_from(["backtest", "--verify"]).is_err());
 }

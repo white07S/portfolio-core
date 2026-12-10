@@ -1,6 +1,5 @@
 #![doc = include_str!("../README.md")]
 
-mod command;
 mod events;
 mod header;
 mod read;
@@ -12,9 +11,6 @@ mod verify;
 use clock::Timestamp;
 use market_data::{Bar, Quote, SourceTag, Trade};
 
-/// Re-exported so that a program can call [`Arguments::parse`].
-pub use clap::Parser;
-pub use command::{Arguments, CommandError, Composition};
 pub use events::Unfit;
 pub use header::{Recording, RecordingHeader, SourceDeclaration};
 pub use read::{Refusal, RefusalReason, read_recording};
