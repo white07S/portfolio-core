@@ -57,7 +57,8 @@ node as an input.
 - The cutoff of an answer is the time it was asked.
 - An order or execution that lacks what a fact needs (`phase`, `instrument`, `executed_at`, a
   filled amount, a client order id) is left out with the fault `LeftOut`, and a report that
-  leaves one out ends incomplete.
+  leaves one out ends incomplete. A lookup that leaves out an execution does not tell the order
+  as cancelled, so the order stays open in the node until every fill can be told.
 - A failed read is tried again as `query_retry` says, a `busy` answer is waited out, and
   `query_timeout` bounds all of it. A question that fails gives no answer, only a fault: keep
   your own time limit.

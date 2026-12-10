@@ -5,6 +5,7 @@
 use std::future::poll_fn;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use clock::{RealClock, Timestamp};
@@ -211,6 +212,24 @@ async fn an_unlisted_status_concludes_nothing_about_the_order() {
     setup.connector.order(order("ORDER-1", "Inactive")).await;
     setup.client.ask(command_query());
     assert_eq!(setup.fault().await, QueryFaultKind::LeftOut);
+}
+
+#[tokio::test]
+async fn an_order_is_not_ended_while_a_fill_cannot_be_told() {
+    let mut setup = setup(|_| {}).await;
+    setup.connector.order(order("ORDER-1", "Cancelled")).await;
+    setup.connector.execution(execution("ORDER-1")).await;
+    let mut untimed = execution("ORDER-1");
+    untimed.execution_id = "EXEC-2".to_owned();
+    untimed.executed_at = None;
+    setup.connector.execution(untimed).await;
+    setup.client.ask(command_query());
+    assert_eq!(*order_event(&setup.answer().await.fact), OrderEvent::Acknowledged);
+    assert!(matches!(setup.answer().await.fact, VenueFact::Execution(_)));
+    assert_eq!(setup.faults.recv().await.unwrap().kind, QueryFaultKind::LeftOut);
+    // The parts of one answer come out together, so none is still on the way.
+    let more = poll_fn(|context| Poll::Ready(setup.client.poll_answer(context))).await;
+    assert!(more.is_pending(), "{more:?}");
 }
 
 #[tokio::test]

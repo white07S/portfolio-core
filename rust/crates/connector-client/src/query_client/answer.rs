@@ -145,8 +145,9 @@ impl Link {
                 None => answered.faults.push(left_out),
             }
         }
-        // After the fills, which came before it.
-        if status == Some(Standing::Cancelled) {
+        // After the fills, which came before it, and only with all of them: an end told without
+        // a fill would close the order with less filled than the venue says.
+        if status == Some(Standing::Cancelled) && answered.faults.is_empty() {
             answered.parts.push(part(event(OrderEvent::Cancelled)));
         }
         Ok(answered)
