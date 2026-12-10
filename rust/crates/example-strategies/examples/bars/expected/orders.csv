@@ -1,0 +1,3 @@
+client_order_id,command_id,venue,account,instrument,side,limit,quantity,filled,first_status,first_turn,last_status,last_turn,refusal_code,changes
+ma-1-1,example-1,V1,A1,ACME,buy,20,10,10,pending_new,36,filled,52,,36:pending_new;44:working;52:filled
+ma-1-2,example-2,V1,A1,ACME,sell,20.2,10,10,pending_new,73,filled,89,,73:pending_new;81:working;89:filled

@@ -2,10 +2,9 @@
 
 Reads a recorded market-data history from files, refusing before any run starts what it
 cannot place unambiguously, and runs it through a node and a simulated venue, writing the node's
-journal, which it can then check by replaying it and [report on](#the-report). There is no
-command-line tool: it, its `--verify` flag and its `report` command are built with the first
-example strategy, which gives it something to run. Until then [the self-check](#the-self-check)
-and [the report](#the-report) are library calls.
+journal, which it can then check by replaying it and [report on](#the-report). This crate is a
+library and names no strategy; [`example-strategies`](../example-strategies/README.md#the-tool-example-backtest)
+has a command-line tool that does all of it for its examples.
 
 ```rust,no_run
 let recording = backtest::read_recording(std::path::Path::new("history"))?;
@@ -146,6 +145,13 @@ finished
 
 The same recording, setup, settings, strategies and build also write the same journal, byte
 for byte.
+
+## Journal files
+
+`write_journal` writes a journal's manifest and committed turns to a file as
+[JSON Lines](https://jsonlines.org), one encoded document on each line. `JournalFile::open`
+reads such a file back as a read-only journal, refusing a line that is not the canonical
+document within the limits you give; `report` takes it.
 
 ## The report
 

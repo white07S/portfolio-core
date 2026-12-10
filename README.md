@@ -88,7 +88,11 @@ The node is being built. What you can use today are its first building blocks:
 - `ibkr-mapping`: pure mapping from Interactive Brokers records to the connector wire types:
   decimals, request pacing, trading hours and history windows, with made-up fixtures; no I/O;
 - `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
-  rules, partial fills, closing auctions and deadlines ([rules](rust/crates/sim-venue/README.md)).
+  rules, partial fills, closing auctions and deadlines ([rules](rust/crates/sim-venue/README.md));
+- `example-strategies`: a moving-average crossover on bars, with a made-up configuration and the
+  tool that backtests it: from `rust/`,
+  `cargo run -p example-strategies -- run <recording> <settings> <journal> --verify`
+  ([strategy, settings and tool](rust/crates/example-strategies/README.md)).
 
 Nothing here depends on a particular broker, account, host or deployment: what differs between
 programs comes in through constructors, configuration and interfaces.

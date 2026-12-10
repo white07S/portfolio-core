@@ -7,6 +7,7 @@ extern crate self as backtest;
 mod events;
 mod header;
 mod holdings;
+mod journal_file;
 mod read;
 mod reference;
 mod report;
@@ -20,6 +21,7 @@ use market_data::{Bar, Quote, SourceTag, Trade};
 
 pub use events::Unfit;
 pub use header::{Recording, RecordingHeader, SourceDeclaration};
+pub use journal_file::{JournalFile, JournalFileError, write_journal};
 pub use read::{Refusal, RefusalReason, read_recording};
 pub use report::{Report, ReportError, SUMMARY_SCHEMA_VERSION, report};
 pub use run::{Backtest, DriverError, Finished, run};

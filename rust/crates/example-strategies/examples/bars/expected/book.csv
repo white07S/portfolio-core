@@ -1,0 +1,5 @@
+turn,time,currency,instrument,position,cash,reference_price,valuation_basis,equity
+52,70001000000,USD,ACME,10,800,20.4,bar_close,1004
+56,70001000000,USD,ACME,10,799.9,20.4,bar_close,1003.9
+89,120001000000,USD,,,1001.9,,,1001.9
+93,120001000000,USD,,,1001.8,,,1001.8

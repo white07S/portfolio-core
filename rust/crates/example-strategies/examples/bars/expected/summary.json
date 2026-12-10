@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "turns": 47,
+  "orders": {
+    "filled": 2
+  },
+  "refusals": {},
+  "venue_rejections": {},
+  "currencies": [
+    {
+      "currency": "USD",
+      "opening_cash": "1000",
+      "ending_cash": "1001.8",
+      "filled_quantity": {
+        "buy": "10",
+        "sell": "10"
+      },
+      "filled_notional": {
+        "buy": "200",
+        "sell": "202"
+      },
+      "turnover": "402",
+      "fees": "0.2",
+      "realized_profit": "2",
+      "unrealized_profit": "0",
+      "ending_equity": "1001.8",
+      "valued_at": null,
+      "valuation_basis": null,
+      "max_drawdown": "12"
+    }
+  ]
+}
