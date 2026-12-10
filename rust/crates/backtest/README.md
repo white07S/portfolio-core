@@ -149,16 +149,16 @@ for byte.
 
 ## The report
 
-`report` reads a run's journal, from its first turn to its committed end, and nothing else of
-the run; `Report::write` writes four files into the directory you name, replacing files of the
+`report` reads a run's journal, from its first turn to its committed end. It is the only data of
+the run that is read: no recording, setup or settings are passed in. `Report::write` writes four files into the directory you name, replacing files of the
 same names:
 
 ```rust,ignore
-let made = backtest::report(&mut journal, Verify {
-    node: &setup,
-    strategies: || vec![(StrategyTag(1), strategy())],
+let made = backtest::report(&mut journal, RunProgram {
+    strategies: vec![(StrategyTag(1), strategy())],
     detectors: &[],
-    runtime: &runtime,
+    limits,               // the journal's limits
+    source,               // node_runtime::Config::source
     strategy_id,
     build_id,
 })
@@ -166,8 +166,10 @@ let made = backtest::report(&mut journal, Verify {
 made.write(std::path::Path::new("report"))?;
 ```
 
-The journal is replayed turn by turn on a node composed as in [the self-check](#the-self-check),
-so it takes the run's setup, strategies and build, and a journal that does not replay is refused.
+The journal is replayed turn by turn on a node of the setup its manifest recorded. A journal
+holds the strategies' effects, not their code, so `RunProgram` is what the program that made the
+run supplies: its strategies and detectors, its build identities and how it reads its journals. A
+journal of other strategies or another build, or one that does not replay, is refused.
 Orders, positions, cash and reference prices are the replayed node's own; the report computes no
 engine rule again. The journal is only read, and the report has no setting.
 

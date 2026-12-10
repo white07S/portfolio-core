@@ -14,12 +14,13 @@
 use std::path::Path;
 
 use backtest::{
-    Backtest, DriverError, Finished, NodeSetup, ReplayRefused, Report, ReportError, RunManifest, RunSettings,
-    Verify, VerifyError, read_recording, report, run,
+    Backtest, DriverError, Finished, NodeSetup, ReplayRefused, Report, ReportError, RunManifest, RunProgram,
+    RunSettings, Verify, VerifyError, read_recording, report, run,
 };
 use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag};
+use journal::BuildId;
 use journal::{Codec, Journal, MemoryStore, Snapshots};
 use money::Quantity;
 use node::{Code, Input, LifecycleInput, MarketData, OperatorCommand, VenueFact};
@@ -464,18 +465,20 @@ fn a_command_held_in_a_run_is_closed_as_never_sent_and_the_journal_verifies() {
     assert_eq!(second, OrderStatus::NeverSent);
 }
 
-fn reported(setup: &NodeSetup, journal: &mut MemoryStore) -> Result<Report, ReportError> {
-    block_on(report(
-        journal,
-        Verify {
-            node: setup,
-            strategies: || vec![(StrategyTag(1), Scripted)],
-            detectors: &[],
-            runtime: &runtime(),
-            strategy_id: id(),
-            build_id: id(),
-        },
-    ))
+/// What the test program supplies to report on a run of its own.
+fn program<S>(strategy: S) -> RunProgram<'static, S> {
+    RunProgram {
+        strategies: vec![(StrategyTag(1), strategy)],
+        detectors: &[],
+        limits: runtime().limits,
+        source: runtime().source,
+        strategy_id: id(),
+        build_id: id(),
+    }
+}
+
+fn reported(journal: &mut MemoryStore) -> Result<Report, ReportError> {
+    block_on(report(journal, program(Scripted)))
 }
 
 /// The files of a report, by name.
@@ -497,7 +500,7 @@ fn the_report_of_a_run_holds_the_hand_checked_figures() {
     let setup = setup();
     let mut journal = written(&setup, store(&setup)).unwrap().journal;
     let before = bytes_of(&mut journal);
-    let files = files_of(&reported(&setup, &mut journal).unwrap());
+    let files = files_of(&reported(&mut journal).unwrap());
     assert_eq!(bytes_of(&mut journal), before);
     for (name, written) in &files {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -545,18 +548,7 @@ fn a_refused_order_is_reported_with_its_code() {
     }))
     .unwrap()
     .journal;
-    let report = block_on(report(
-        &mut journal,
-        Verify {
-            node: &setup,
-            strategies: || vec![(StrategyTag(1), Pair)],
-            detectors: &[],
-            runtime: &runtime(),
-            strategy_id: id(),
-            build_id: id(),
-        },
-    ))
-    .unwrap();
+    let report = block_on(report(&mut journal, program(Pair))).unwrap();
     let files = files_of(&report);
     let second = files[0]
         .1
@@ -572,12 +564,14 @@ fn a_refused_order_is_reported_with_its_code() {
 }
 
 #[test]
-fn a_journal_of_another_setup_is_not_reported() {
+fn a_journal_of_another_build_is_not_reported() {
     let setup = setup();
     let mut journal = written(&setup, store(&setup)).unwrap().journal;
-    let mut other = setup.clone();
-    other.settings.audit_monitor = Some(9);
-    let refused = reported(&other, &mut journal).unwrap_err();
+    let other = RunProgram {
+        build_id: BuildId::new("other").unwrap(),
+        ..program(Scripted)
+    };
+    let refused = block_on(report(&mut journal, other)).unwrap_err();
     assert!(matches!(refused, ReportError::ReplaySetup(_)), "{refused}");
 }
 
@@ -588,7 +582,7 @@ fn an_open_position_is_valued_at_the_last_usable_reference() {
     let mut journal = written_from("tie", &run_settings(), &setup, store(&setup))
         .unwrap()
         .journal;
-    let files = files_of(&reported(&setup, &mut journal).unwrap());
+    let files = files_of(&reported(&mut journal).unwrap());
     let summary: serde_json::Value = serde_json::from_str(&files[3].1).unwrap();
     let usd = &summary["currencies"][0];
     assert_eq!(usd["unrealized_profit"], json!("0.1"));
@@ -618,7 +612,7 @@ fn a_venues_rejection_and_a_refusal_with_no_order_are_counted_apart() {
     }))
     .unwrap()
     .journal;
-    let files = files_of(&reported(&setup, &mut journal).unwrap());
+    let files = files_of(&reported(&mut journal).unwrap());
     let summary: serde_json::Value = serde_json::from_str(&files[3].1).unwrap();
     assert_eq!(summary["venue_rejections"], json!({"other": 1}));
     assert_eq!(summary["refusals"], json!({"risk_refused": 1}));

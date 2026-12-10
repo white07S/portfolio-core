@@ -1,15 +1,18 @@
-//! The report of a run, made from its journal alone: the journal is replayed turn by turn, and
-//! orders, the book and reference prices are read from the replayed node. No engine rule is
-//! computed a second time here.
+//! The report of a run. Its journal is the only data read: the node's setup comes from the
+//! manifest, the journal is replayed turn by turn, and orders, the book and reference prices are
+//! read from the replayed node. No engine rule is computed a second time here.
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use clock::Timestamp;
 use contracts::OrderSide;
+use controls_engine::Detector;
 use data_engine::FieldSetting;
-use ids::{ClientOrderId, ExecutionId, InstrumentId};
-use journal::{Codec, CodecError, Frame, Journal, RecordSeq, StoreError};
+use ids::{ClientOrderId, ExecutionId, InstrumentId, StrategyTag};
+use journal::{BuildId, Codec, CodecError, Frame, Journal, Limits, RecordSeq, StoreError};
+use market_data::SourceTag;
 use money::arithmetic::{exact_add, exact_mul, exact_sub};
 use money::{Currency, MoneyError, Price};
 use node::{CommandData, DurableTurn, Fact, OutputData, ProductionChain, RestoreError, decode_turn};
@@ -21,8 +24,7 @@ use serde::Serialize;
 use strategy_engine::Strategy;
 
 use crate::run::{ManifestError, recorded_manifest};
-use crate::setup::SetupError;
-use crate::verify::Verify;
+use crate::setup::{NodeSetup, SetupError};
 
 /// The version of `summary.json` and of the columns of the CSV files.
 pub const SUMMARY_SCHEMA_VERSION: u32 = 1;
@@ -639,35 +641,50 @@ impl Collected {
     }
 }
 
+/// What the program that ran a backtest supplies to report on it: its code and how it reads and
+/// writes its journals. Nothing of the run itself, which is read from the journal.
+pub struct RunProgram<'a, S> {
+    /// The run's strategies, made anew.
+    pub strategies: Vec<(StrategyTag, S)>,
+    pub detectors: &'a [Arc<dyn Detector>],
+    /// The journal's limits.
+    pub limits: Limits,
+    /// [`node_runtime::Config::source`].
+    pub source: SourceTag,
+    /// Names the strategy implementations and their version.
+    pub strategy_id: BuildId,
+    pub build_id: BuildId,
+}
+
 /// Reports on a run's journal, from its first turn to its committed end. The journal is only
-/// read. It is replayed on a node composed as `with` says, which must be the run's setup,
-/// strategies and build, and every turn must come out as recorded.
+/// read. It is replayed on a node of the setup its manifest recorded, with the code `program`
+/// supplies, and every turn must come out as recorded.
 ///
 /// # Errors
-/// A journal of another setup or build, a turn that comes out differently, or a figure that
+/// A journal of other strategies or another build, a turn that comes out differently, or a figure that
 /// cannot be computed exactly.
-pub async fn report<S, F, J>(journal: &mut J, mut with: Verify<'_, F>) -> Result<Report, ReportError>
-where
-    S: Strategy,
-    F: FnMut() -> Vec<(ids::StrategyTag, S)>,
-    J: Journal,
-{
-    let runtime = with.runtime;
-    let recorded = recorded_manifest(journal, runtime.limits)
+pub async fn report<S: Strategy, J: Journal>(
+    journal: &mut J,
+    program: RunProgram<'_, S>,
+) -> Result<Report, ReportError> {
+    let recorded = recorded_manifest(journal, program.limits)
         .await
         .map_err(|error| match error {
             ManifestError::Store(error) => ReportError::Store(error),
             ManifestError::Decode(error) => ReportError::Manifest(error),
         })?;
-    let expected = with
-        .node
-        .manifest(runtime.stream, runtime.manifest, with.strategy_id, with.build_id);
-    let (node, chain) = with.node.compose((with.strategies)(), with.detectors)?;
-    let mut replay = Replay::try_new(node, chain, &recorded, &expected, runtime.source)?;
+    let setup = NodeSetup::from_manifest(&recorded);
+    let expected = setup.manifest(
+        recorded.stream_id(),
+        recorded.manifest_id(),
+        program.strategy_id,
+        program.build_id,
+    );
+    let (node, chain) = setup.compose(program.strategies, program.detectors)?;
+    let mut replay = Replay::try_new(node, chain, &recorded, &expected, program.source)?;
 
-    let (scope, _) = with.node.book()?;
-    let basis = with
-        .node
+    let (scope, _) = setup.book()?;
+    let basis = setup
         .data()?
         .references
         .iter()
@@ -718,9 +735,9 @@ where
         book: Vec::new(),
     };
 
-    let codec = Codec::new(runtime.limits);
-    let mut bytes = vec![0; runtime.limits.turn_bytes()];
-    let mut scratch = vec![0; runtime.limits.turn_bytes()];
+    let codec = Codec::new(program.limits);
+    let mut bytes = vec![0; program.limits.turn_bytes()];
+    let mut scratch = vec![0; program.limits.turn_bytes()];
     let mut frames = [Frame::default(); 32];
     let mut after = RecordSeq::BEFORE_FIRST;
     loop {
