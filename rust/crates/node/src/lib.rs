@@ -20,7 +20,7 @@ pub mod wire;
 #[cfg(doctest)]
 mod compile_fail;
 
-pub use booking::{Books, booking_code};
+pub use booking::{Books, accounting_code, booking_code};
 pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
@@ -46,9 +46,13 @@ pub use message::{
     Reason, ReceivedInput, ReconciliationResult, ReconciliationRow, Restriction, Severity, TimerRequest,
     TradingState, VenueFact,
 };
-pub use portfolio_engine::PortfolioChange;
+pub use portfolio_engine::{
+    AccountingId, AccountingInput, AccountingRefusal, Confirmation, FeeChange, MovementChange,
+    PortfolioChange, Refused,
+};
 pub use schedule::{
-    DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, data_timer, strategy_timer,
+    DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, data_timer, portfolio_timer,
+    portfolio_timer_book, strategy_timer,
 };
 pub use state::{
     ControlsState, ControlsViews, DataViews, ExecutionViews, FillViews, Kernel, NodeState, Partitions,

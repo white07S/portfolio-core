@@ -7,8 +7,8 @@ use std::task::{Context, Poll};
 use journal::SourceKey;
 use node::{Input, LifecycleInput, MAX_ENVELOPE_BYTES, SourceTag};
 
-/// An input from outside the node: market data, a venue fact, an operator command or an
-/// approval. Timers and lifecycle inputs are the node's and the runner's own.
+/// An input from outside the node: market data, a venue fact, an operator command, an
+/// approval, or a fee or cash movement. Timers and lifecycle inputs are the node's and the runner's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct External {
     pub(crate) source: SourceTag,
@@ -24,7 +24,11 @@ impl External {
     #[must_use]
     pub fn new(source: SourceTag, source_key: Option<SourceKey>, input: Input) -> Option<Self> {
         match input {
-            Input::Market(_) | Input::Venue(_) | Input::Operator(_) | Input::Approval(_) => Some(Self {
+            Input::Market(_)
+            | Input::Venue(_)
+            | Input::Operator(_)
+            | Input::Approval(_)
+            | Input::Accounting(_) => Some(Self {
                 source,
                 source_key,
                 input,

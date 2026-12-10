@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
-use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
+use ids::{EvidenceId, ExecutionPhase, FeeId, InstrumentId, MovementId, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
 use money::{Currency, MoneyError};
 use orders::{
@@ -19,8 +19,9 @@ use orders::{
     PlaceOrder, Scope, Status,
 };
 use portfolio::{
-    ApplyError, Balance, Book, Capacity, Difference, ForeignPolicy, Limits, Reconciliation, Report,
-    ReportedPosition, RestoredPosition, Snapshot, SnapshotError,
+    ApplyError, Balance, Book, Capacity, CashMovement, Difference, ExecutionFee, ForeignPolicy, Limits,
+    MovementKind, MovementTotals, Reconciliation, Report, ReportedPosition, RestoredAccounting, RestoredFee,
+    RestoredPosition, Snapshot, SnapshotError,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -804,7 +805,26 @@ fn restore_from(target: &mut Book, source: &Book) -> Result<(), ApplyError> {
             lots: position.lots(),
         })
         .collect();
-    target.restore(source.cash().iter().copied(), positions.iter().cloned())
+    target.restore(
+        source.cash().iter().copied(),
+        positions.iter().cloned(),
+        RestoredAccounting {
+            fees: source.saved_fees().collect::<Vec<_>>(),
+            movements: source.movements().copied().collect::<Vec<_>>(),
+            fee_totals: source.applied_fees().iter().copied(),
+            movement_totals: source.movement_totals().iter().copied(),
+        },
+    )
+}
+
+fn nothing_accounted()
+-> RestoredAccounting<[RestoredFee; 0], [CashMovement; 0], [Balance; 0], [MovementTotals; 0]> {
+    RestoredAccounting {
+        fees: [],
+        movements: [],
+        fee_totals: [],
+        movement_totals: [],
+    }
 }
 
 #[test]
@@ -836,6 +856,83 @@ fn a_restored_book_holds_the_same_lots_in_every_direction() {
 }
 
 #[test]
+fn restored_totals_must_be_what_the_fees_and_movements_add_up_to() {
+    let at = Timestamp::from_unix_nanos(1);
+    let evidence = EvidenceId::new("statement-1").unwrap();
+    let applied = ExecutionFee::new(
+        scope(),
+        FeeId::new("fee-1").unwrap(),
+        ExecutionId::new("exec-1").unwrap(),
+        cash("3"),
+        at,
+        evidence,
+    )
+    .unwrap();
+    let movement = |id: &str, kind, amount: &str| {
+        CashMovement::new(
+            scope(),
+            MovementId::new(id).unwrap(),
+            kind,
+            cash(amount),
+            at,
+            evidence,
+        )
+        .unwrap()
+    };
+    let fees = [RestoredFee {
+        fee: applied,
+        waiting: None,
+    }];
+    // The interest was paid in before it was charged: summing it in id order would leave the
+    // range of a decimal on the way.
+    let large = "-50000000000000000000000000000";
+    let movements = [
+        movement("move-1", MovementKind::Deposit, "8"),
+        movement("move-2", MovementKind::Interest, large),
+        movement("move-3", MovementKind::Interest, large),
+        movement("move-4", MovementKind::Interest, "50000000000000000000000000000"),
+    ];
+    let totals = |deposits: &str, withdrawals: &str, interest: &str| {
+        MovementTotals::restored(
+            usd(),
+            dec(deposits),
+            dec(withdrawals),
+            dec(interest),
+            Decimal::ZERO,
+            Decimal::ZERO,
+        )
+    };
+    let restore = |fee_total: &str, movement_total: MovementTotals| {
+        let mut target = book();
+        let before = target.book.clone();
+        let result = target.book.restore(
+            [cash("0")],
+            std::iter::empty::<RestoredPosition<Vec<(Decimal, money::Price)>>>(),
+            RestoredAccounting {
+                fees,
+                movements,
+                fee_totals: [cash(fee_total)],
+                movement_totals: [movement_total],
+            },
+        );
+        if result.is_err() {
+            assert_eq!(target.book, before);
+        }
+        result
+    };
+    assert_eq!(restore("3", totals("8", "0", large)), Ok(()));
+    for (fee_total, movement_total) in [
+        ("0", totals("8", "0", large)),
+        ("4", totals("8", "0", large)),
+        ("3", totals("0", "0", large)),
+        ("3", totals("8", "8", large)),
+        ("3", totals("8", "0", "0")),
+    ] {
+        assert_eq!(restore(fee_total, movement_total), Err(ApplyError::BrokenState));
+    }
+}
+
+#[test]
 fn a_refused_restore_changes_nothing() {
     let mut source = book();
     source.apply(&execution("1", OrderSide::Buy, "2", "100")).unwrap();
@@ -849,7 +946,9 @@ fn a_refused_restore_changes_nothing() {
         lots,
     };
     assert_eq!(
-        target.book.restore([cash("0")], [position.clone()]),
+        target
+            .book
+            .restore([cash("0")], [position.clone()], nothing_accounted()),
         Err(ApplyError::CapacityReached(Capacity::Lots))
     );
     // Lots that do not add up to the position.
@@ -858,7 +957,7 @@ fn a_refused_restore_changes_nothing() {
         ..position
     };
     assert_eq!(
-        source.book.restore([cash("0")], [short]),
+        source.book.restore([cash("0")], [short], nothing_accounted()),
         Err(ApplyError::BrokenState)
     );
     assert_eq!(target.book, before);

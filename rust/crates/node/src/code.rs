@@ -41,11 +41,22 @@ pub enum Code {
     CommandExpired,
     /// More filled than the order was for.
     Overfill,
+    /// A fee or cash movement dated after the turn's time.
+    AccountingNotEffective,
+    /// A fee or movement id was reused with other contents.
+    AccountingConflict,
+    /// A fee or movement came from a source not bound to its book for its kind.
+    AccountingEvidenceMissing,
+    /// An identical fee or movement was already admitted.
+    DuplicateAccounting,
+    AccountingNothingWaiting,
+    /// A fee's grace passed with no booked execution.
+    FeeExecutionOverdue,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 29] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -69,6 +80,12 @@ impl Code {
         Self::UnknownOrder,
         Self::CommandExpired,
         Self::Overfill,
+        Self::AccountingNotEffective,
+        Self::AccountingConflict,
+        Self::AccountingEvidenceMissing,
+        Self::DuplicateAccounting,
+        Self::AccountingNothingWaiting,
+        Self::FeeExecutionOverdue,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -98,6 +115,12 @@ impl Code {
             Self::UnknownOrder => "unknown_order",
             Self::CommandExpired => "command_expired",
             Self::Overfill => "overfill",
+            Self::AccountingNotEffective => "accounting_not_effective",
+            Self::AccountingConflict => "accounting_conflict",
+            Self::AccountingEvidenceMissing => "accounting_evidence_missing",
+            Self::DuplicateAccounting => "duplicate_accounting",
+            Self::AccountingNothingWaiting => "accounting_nothing_waiting",
+            Self::FeeExecutionOverdue => "fee_execution_overdue",
         }
     }
 }

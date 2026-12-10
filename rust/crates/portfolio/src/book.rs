@@ -15,7 +15,7 @@ use crate::position::Lot;
 use crate::{ApplyError, Balance, Capacity, Position};
 use crate::{
     CashMovement, ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, MovementDisposition,
-    MovementTotals, WaitingFee,
+    MovementKind, MovementTotals, WaitingFee,
 };
 
 /// The most a [`Book`] holds, set when it is built. Every limit is required and above zero.
@@ -46,6 +46,36 @@ pub struct RestoredPosition<L> {
     pub realized: Balance,
     /// [`Position::lots`], oldest first. The cost basis follows from them.
     pub lots: L,
+}
+
+/// A saved fee, and where it waits if it has not been applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoredFee {
+    pub fee: ExecutionFee,
+    pub waiting: Option<RestoredWaiting>,
+}
+
+/// When a saved fee that still waits was admitted, and its grace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoredWaiting {
+    /// When the fee was first admitted.
+    pub admitted_at: Timestamp,
+    /// The deadline set then; restoring never restarts it.
+    pub deadline: Timestamp,
+    pub overdue: bool,
+}
+
+/// What a saved book holds beyond its fills, as [`Book::restore`] takes it.
+#[derive(Debug, Clone)]
+pub struct RestoredAccounting<F, M, FT, MT> {
+    /// Every admitted fee, in fee-id order.
+    pub fees: F,
+    /// Every admitted cash movement, in movement-id order.
+    pub movements: M,
+    /// [`Book::applied_fees`].
+    pub fee_totals: FT,
+    /// [`Book::movement_totals`].
+    pub movement_totals: MT,
 }
 
 /// One venue/account book. Its state must be reconstructed by replay, or with
@@ -200,15 +230,33 @@ impl Book {
         self.waiting.extend_from_slice(&source.waiting);
     }
 
-    /// Replace the cash and positions with saved ones, so that the book holds exactly these
-    /// and no fee or movement: it is for a book that has admitted none. Every rule and limit
-    /// is checked first, so a refusal changes nothing. Does not allocate.
-    pub fn restore<C, P, L>(&mut self, cash: C, positions: P) -> Result<(), ApplyError>
+    /// Replace the whole state with saved state: cash, positions, the remembered fees and
+    /// movements, their totals and the waiting fees with their original deadlines. Every rule
+    /// and limit is checked first, so a refusal changes nothing. Does not allocate.
+    ///
+    /// Cash and realized profit are taken as saved; they are not derived again. The totals must
+    /// be what the saved movements, and the saved fees that are not waiting, add up to.
+    pub fn restore<C, P, L, F, M, FT, MT>(
+        &mut self,
+        cash: C,
+        positions: P,
+        accounting: RestoredAccounting<F, M, FT, MT>,
+    ) -> Result<(), ApplyError>
     where
         C: IntoIterator<Item = Balance> + Clone,
         P: IntoIterator<Item = RestoredPosition<L>> + Clone,
         L: IntoIterator<Item = (Decimal, Price)> + Clone,
+        F: IntoIterator<Item = RestoredFee> + Clone,
+        M: IntoIterator<Item = CashMovement> + Clone,
+        FT: IntoIterator<Item = Balance> + Clone,
+        MT: IntoIterator<Item = MovementTotals> + Clone,
     {
+        let RestoredAccounting {
+            fees,
+            movements,
+            fee_totals,
+            movement_totals,
+        } = accounting;
         for (index, balance) in cash.clone().into_iter().enumerate() {
             if index >= self.limits.currencies {
                 return Err(ApplyError::CapacityReached(Capacity::Currencies));
@@ -238,16 +286,32 @@ impl Book {
             last = Some(position.instrument);
             Position::basis_of(position.quantity, position.lots, self.limits.lots_per_position)?;
         }
+        self.check_accounting(&cash, &fees, &movements, &fee_totals, &movement_totals)?;
 
         self.spare
             .extend(self.positions.drain(..).map(|(_, position)| position.into_lots()));
         self.cash.clear();
         self.cash.extend(cash);
         self.fee_totals.clear();
-        self.fees.clear();
+        self.fee_totals.extend(fee_totals);
         self.movements.clear();
+        self.movements.extend(movements);
         self.movement_totals.clear();
+        self.movement_totals.extend(movement_totals);
+        self.fees.clear();
         self.waiting.clear();
+        for RestoredFee { fee, waiting } in fees {
+            self.fees.push(fee);
+            if let Some(waiting) = waiting {
+                self.waiting.push(Waiting {
+                    fee: fee.id(),
+                    execution: fee.execution(),
+                    admitted_at: waiting.admitted_at,
+                    deadline: waiting.deadline,
+                    overdue: waiting.overdue,
+                });
+            }
+        }
         for saved in positions {
             let currency = saved.realized.currency();
             let basis =
@@ -264,6 +328,127 @@ impl Book {
                 saved.lots,
             );
             self.positions.push((saved.instrument, position));
+        }
+        Ok(())
+    }
+
+    /// The rules and limits of the saved fees, movements and totals.
+    fn check_accounting<C, F, M, FT, MT>(
+        &self,
+        cash: &C,
+        fees: &F,
+        movements: &M,
+        fee_totals: &FT,
+        movement_totals: &MT,
+    ) -> Result<(), ApplyError>
+    where
+        C: IntoIterator<Item = Balance> + Clone,
+        F: IntoIterator<Item = RestoredFee> + Clone,
+        M: IntoIterator<Item = CashMovement> + Clone,
+        FT: IntoIterator<Item = Balance> + Clone,
+        MT: IntoIterator<Item = MovementTotals> + Clone,
+    {
+        let held = |currency: Currency| cash.clone().into_iter().any(|b| b.currency() == currency);
+        for (index, total) in fee_totals.clone().into_iter().enumerate() {
+            let currency = total.currency();
+            if index >= self.limits.currencies
+                || !held(currency)
+                || total.amount() < Decimal::ZERO
+                || fee_totals
+                    .clone()
+                    .into_iter()
+                    .take(index)
+                    .any(|other| other.currency().code() == currency.code())
+            {
+                return Err(ApplyError::BrokenState);
+            }
+        }
+        for (index, total) in movement_totals.clone().into_iter().enumerate() {
+            let currency = total.currency();
+            let magnitudes = [
+                total.deposits(),
+                total.withdrawals(),
+                total.dividends(),
+                total.charges(),
+            ];
+            if index >= self.limits.currencies
+                || !held(currency)
+                || magnitudes.iter().any(|value| *value < Decimal::ZERO)
+                || movement_totals
+                    .clone()
+                    .into_iter()
+                    .take(index)
+                    .any(|other| other.currency().code() == currency.code())
+            {
+                return Err(ApplyError::BrokenState);
+            }
+        }
+        let (mut identities, mut waiting_fees) = (0_usize, 0_usize);
+        let mut last = None;
+        for RestoredFee { fee, waiting } in fees.clone() {
+            identities = identities.saturating_add(1);
+            if *fee.scope() != self.scope {
+                return Err(ApplyError::ScopeMismatch);
+            }
+            if last.is_some_and(|last| last >= fee.id()) {
+                return Err(ApplyError::BrokenState);
+            }
+            last = Some(fee.id());
+            match waiting {
+                Some(waiting) => {
+                    waiting_fees = waiting_fees.saturating_add(1);
+                    if waiting.deadline < waiting.admitted_at {
+                        return Err(ApplyError::BrokenState);
+                    }
+                }
+                None => {
+                    if !fee_totals
+                        .clone()
+                        .into_iter()
+                        .any(|total| total.currency() == fee.amount().currency())
+                    {
+                        return Err(ApplyError::BrokenState);
+                    }
+                }
+            }
+        }
+        let mut last = None;
+        for movement in movements.clone() {
+            identities = identities.saturating_add(1);
+            if *movement.scope() != self.scope {
+                return Err(ApplyError::ScopeMismatch);
+            }
+            if last.is_some_and(|last| last >= movement.id())
+                || !movement_totals
+                    .clone()
+                    .into_iter()
+                    .any(|total| total.currency() == movement.amount().currency())
+            {
+                return Err(ApplyError::BrokenState);
+            }
+            last = Some(movement.id());
+        }
+        for total in fee_totals.clone() {
+            let mut applied = Decimal::ZERO;
+            for RestoredFee { fee, waiting } in fees.clone() {
+                if waiting.is_none() && fee.amount().currency() == total.currency() {
+                    applied = exact_add(applied, fee.amount().amount())?;
+                }
+            }
+            if applied != total.amount() {
+                return Err(ApplyError::BrokenState);
+            }
+        }
+        for total in movement_totals.clone() {
+            if movements_total(movements, total.currency())? != total {
+                return Err(ApplyError::BrokenState);
+            }
+        }
+        if identities > self.limits.accounting_identities {
+            return Err(ApplyError::CapacityReached(Capacity::AccountingIdentities));
+        }
+        if waiting_fees > self.limits.waiting_fees {
+            return Err(ApplyError::CapacityReached(Capacity::WaitingFees));
         }
         Ok(())
     }
@@ -354,6 +539,51 @@ impl Book {
             if fee.currency().code() == currency.code() {
                 fee.check_currency(currency)?;
                 total = exact_add(total, fee.amount())?;
+            }
+        }
+        Ok(Balance::new(total, currency))
+    }
+    /// Every admitted fee in fee-id order, as [`Book::restore`] takes them.
+    pub fn saved_fees(&self) -> impl Iterator<Item = RestoredFee> + '_ {
+        self.fees.iter().map(|fee| RestoredFee {
+            fee: *fee,
+            waiting: self
+                .waiting
+                .iter()
+                .find(|w| w.fee == fee.id())
+                .map(|w| RestoredWaiting {
+                    admitted_at: w.admitted_at,
+                    deadline: w.deadline,
+                    overdue: w.overdue,
+                }),
+        })
+    }
+    /// Every admitted cash movement, in movement-id order.
+    pub fn movements(&self) -> impl ExactSizeIterator<Item = &CashMovement> {
+        self.movements.iter()
+    }
+    /// `realized profit - applied fees + interest + dividends - charges` in `currency`, exact.
+    /// Deposits and withdrawals are capital, not income, and a waiting fee is not yet applied.
+    pub fn net_income(&self, currency: Currency) -> Result<Balance, ApplyError> {
+        let mut total = Decimal::ZERO;
+        for (_, position) in &self.positions {
+            let realized = position.realized_profit();
+            if realized.currency().code() == currency.code() {
+                realized.check_currency(currency)?;
+                total = exact_add(total, realized.amount())?;
+            }
+        }
+        for fees in &self.fee_totals {
+            if fees.currency().code() == currency.code() {
+                fees.check_currency(currency)?;
+                total = exact_add(total, -fees.amount())?;
+            }
+        }
+        for moved in &self.movement_totals {
+            if moved.currency().code() == currency.code() {
+                for term in [moved.interest(), moved.dividends(), -moved.charges()] {
+                    total = exact_add(total, term)?;
+                }
             }
         }
         Ok(Balance::new(total, currency))
@@ -598,6 +828,43 @@ impl Book {
     /// Where `instrument` is, or where it would be inserted.
     fn find(&self, instrument: &InstrumentId) -> Result<usize, usize> {
         self.positions.binary_search_by(|(held, _)| held.cmp(instrument))
+    }
+}
+
+/// What the movements of `currency` in `movements` add up to. Interest has both signs and the
+/// order it was admitted in is not saved, so its terms are taken from whichever side pulls the
+/// sum toward zero: a partial sum then leaves the range of `Decimal` only if the total does.
+fn movements_total<M>(movements: &M, currency: Currency) -> Result<MovementTotals, ApplyError>
+where
+    M: IntoIterator<Item = CashMovement> + Clone,
+{
+    let of_currency = || {
+        movements
+            .clone()
+            .into_iter()
+            .filter(move |movement| movement.amount().currency() == currency)
+    };
+    let interest = |negative: bool| {
+        of_currency().filter(move |movement| {
+            movement.kind() == MovementKind::Interest
+                && movement.amount().amount().is_sign_negative() == negative
+        })
+    };
+    let mut totals = MovementTotals::empty(currency);
+    for movement in of_currency().filter(|movement| movement.kind() != MovementKind::Interest) {
+        totals.add(&movement)?;
+    }
+    let (mut credits, mut debits) = (interest(false), interest(true));
+    loop {
+        let next = if totals.interest().is_sign_negative() {
+            credits.next().or_else(|| debits.next())
+        } else {
+            debits.next().or_else(|| credits.next())
+        };
+        let Some(movement) = next else {
+            return Ok(totals);
+        };
+        totals.add(&movement)?;
     }
 }
 

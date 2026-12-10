@@ -3,7 +3,7 @@
 use bus::{InvalidCapacity, Queue, QueueFull};
 use clock::Timestamp;
 use journal::TurnId;
-use portfolio_engine::PortfolioChange;
+use portfolio_engine::{Alert, FeeChange, MovementChange, PortfolioChange, Refused};
 
 use execution_engine::Query;
 use ids::{ClientOrderId, CommandId};
@@ -12,7 +12,7 @@ use crate::{
     ApprovalFact, Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange,
     HoldRequest, Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, Reason,
     ReconciliationResult, Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, data_timer,
-    strategy_timer,
+    portfolio_timer, strategy_timer,
 };
 
 /// Where emitters write.
@@ -348,11 +348,41 @@ impl<C: Chain> PortfolioEmitter<'_, C> {
     }
 }
 
-/// The portfolio engine's output over its emitter.
+/// The portfolio engine's output over its emitter. An alert becomes a request for an
+/// account-wide halt.
 impl<C: Chain> portfolio_engine::Output for PortfolioEmitter<'_, C> {
     type Error = QueueFull;
 
     fn booked(&mut self, change: PortfolioChange) -> Result<(), QueueFull> {
         PortfolioEmitter::booked(self, change)
+    }
+
+    fn fee(&mut self, change: FeeChange) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Fee(change)))
+    }
+
+    fn movement(&mut self, change: MovementChange) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Movement(change)))
+    }
+
+    fn refused(&mut self, refused: Refused) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::AccountingRefused(refused)))
+    }
+
+    fn alert(&mut self, scope: orders::Scope, alert: Alert) -> Result<(), QueueFull> {
+        let code = match alert {
+            Alert::Conflict => Code::AccountingConflict,
+            Alert::FeeOverdue => Code::FeeExecutionOverdue,
+        };
+        self.request_hold(Scope::Account(scope), Reason::Fault(code), Restriction::Halt)
+    }
+
+    fn fee_timer(&mut self, book: u32, deadline: Option<Timestamp>) -> Result<(), QueueFull> {
+        let id = portfolio_timer(book);
+        let request = match deadline {
+            Some(deadline) => TimerRequest::Schedule { id, deadline },
+            None => TimerRequest::Cancel { id },
+        };
+        self.queue.push(Message::Timer(request))
     }
 }

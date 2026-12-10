@@ -171,6 +171,7 @@ impl Engines<Fakes> for Wiring {
             | Input::Venue(_)
             | Input::Operator(_)
             | Input::Approval(_)
+            | Input::Accounting(_)
             | Input::Lifecycle(_) => state.arm_detectors(data, received.now, &mut out).map_err(fault),
         }
     }

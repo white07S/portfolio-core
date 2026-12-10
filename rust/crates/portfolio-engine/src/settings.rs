@@ -1,11 +1,17 @@
 //! The startup configuration: the `portfolio.*` settings.
 
 use ids::{AccountId, InvalidId, VenueId};
+use market_data::SourceTag;
 use money::{Currency, MoneyError};
 use orders::Scope;
 use portfolio::{ApplyError, Balance, Book, Limits};
 use rust_decimal::Decimal;
 use serde::Deserialize;
+
+use crate::accounting::AccountingKind;
+
+/// The sources bound to one book, each with the bits of the kinds it may report.
+pub(crate) type Sources = Box<[(SourceTag, u8)]>;
 
 /// The `portfolio` section of a node's manifest. Unknown keys are refused.
 #[derive(Debug, Clone, Deserialize)]
@@ -18,6 +24,9 @@ pub struct Settings {
     pub accounting_capacity: usize,
     /// [`Limits::waiting_fees`] of every book.
     pub waiting_fee_capacity: usize,
+    /// How long, in nanoseconds, a fee may wait for its execution after its first admission;
+    /// positive.
+    pub fee_execution_grace: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -31,6 +40,19 @@ pub struct BookSettings {
     /// The cash the book opens with. It must be given; an empty list is zero cash.
     pub opening_cash: Vec<CashSettings>,
     pub limits: LimitSettings,
+    /// Which sources may report which fees and movements of this book. An empty list accepts
+    /// none.
+    pub accounting_sources: Vec<SourceSettings>,
+}
+
+/// One source bound to a book. The input port gives the source tag; a payload cannot.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SourceSettings {
+    pub source: u16,
+    /// The kinds it may report; not empty.
+    pub kinds: Vec<AccountingKind>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -66,28 +88,35 @@ pub enum SettingsError {
     Cash { book: usize, source: MoneyError },
     #[error("portfolio.books[{book}]: {source}")]
     Book { book: usize, source: ApplyError },
+    #[error("portfolio.fee_execution_grace must be positive")]
+    ZeroGrace,
+    #[error("portfolio.books[{book}].accounting_sources: each source once, with kinds, each kind once")]
+    Sources { book: usize },
     #[error("the memory of the portfolio partition cannot be reserved")]
     Memory,
 }
 
 impl Settings {
-    /// The empty books of these settings, in scope order.
-    pub(crate) fn books(&self) -> Result<Vec<Book>, SettingsError> {
+    /// The empty books of these settings with their sources, in scope order.
+    pub(crate) fn books(&self) -> Result<Vec<(Book, Sources)>, SettingsError> {
         if self.books.is_empty() {
             return Err(SettingsError::NoBooks);
         }
-        let mut books: Vec<Book> = Vec::new();
+        if self.fee_execution_grace == 0 {
+            return Err(SettingsError::ZeroGrace);
+        }
+        let mut books: Vec<(Book, Sources)> = Vec::new();
         books
             .try_reserve_exact(self.books.len())
             .map_err(|_| SettingsError::Memory)?;
         for (index, settings) in self.books.iter().enumerate() {
             let book = self.book(index, settings)?;
-            if books.iter().any(|other| other.scope() == book.scope()) {
+            if books.iter().any(|(other, _)| other.scope() == book.scope()) {
                 return Err(SettingsError::DuplicateBook { book: index });
             }
-            books.push(book);
+            books.push((book, Self::sources(index, settings)?));
         }
-        books.sort_unstable_by_key(|book| *book.scope());
+        books.sort_unstable_by_key(|(book, _)| *book.scope());
         Ok(books)
     }
 
@@ -112,6 +141,30 @@ impl Settings {
         let scope = Scope::new(settings.venue.as_str(), settings.account.as_str())
             .map_err(|source| SettingsError::Scope { book: index, source })?;
         Book::new(scope, limits, opening).map_err(|source| SettingsError::Book { book: index, source })
+    }
+
+    /// The sources bound to the book at `index`, each with the bits of its kinds.
+    fn sources(index: usize, book: &BookSettings) -> Result<Sources, SettingsError> {
+        let refused = SettingsError::Sources { book: index };
+        let mut sources: Vec<(SourceTag, u8)> = Vec::new();
+        sources
+            .try_reserve_exact(book.accounting_sources.len())
+            .map_err(|_| SettingsError::Memory)?;
+        for settings in &book.accounting_sources {
+            let source = SourceTag::new(settings.source);
+            let mut kinds = 0_u8;
+            for kind in &settings.kinds {
+                if kinds & kind.bit() != 0 {
+                    return Err(refused);
+                }
+                kinds |= kind.bit();
+            }
+            if kinds == 0 || sources.iter().any(|(bound, _)| *bound == source) {
+                return Err(refused);
+            }
+            sources.push((source, kinds));
+        }
+        Ok(sources.into_boxed_slice())
     }
 }
 

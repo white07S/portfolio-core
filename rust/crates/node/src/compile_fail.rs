@@ -314,11 +314,10 @@
 //! ```
 //!
 //! ```compile_fail,E0451
-//! fn forge<'a>(
-//!     books: &'a mut portfolio_engine::PortfolioState,
-//!     booked: &'a mut Option<node::PortfolioChange>,
-//! ) -> node::Books<'a, portfolio_engine::PortfolioState> {
-//!     node::Books { books, booked }
+//! fn forge(
+//!     books: &mut portfolio_engine::PortfolioState,
+//! ) -> node::Books<'_, portfolio_engine::PortfolioState> {
+//!     node::Books { books, booked: unimplemented!(), now: unimplemented!() }
 //! }
 //! fn main() {}
 //! ```
@@ -333,6 +332,20 @@
 //! # use node::NodeState;
 //! fn both(state: &mut NodeState<Test>) {
 //!     let _ = state.fill();
+//! }
+//! fn main() {}
+//! ```
+//!
+//! Only the portfolio engine's emitter states accounting facts:
+//!
+//! ```compile_fail,E0599
+//! # mod engines { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/mod.rs")); }
+//! # use engines::{controls, risk, strategy};
+//! # mod wiring { use crate::engines; include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/engines/wiring.rs")); }
+//! # use wiring::Test;
+//! # use node::{FeeChange, Mailbox};
+//! fn state_a_fee(mailbox: &mut Mailbox<Test>, change: FeeChange) {
+//!     mailbox.strategy().fee(change);
 //! }
 //! fn main() {}
 //! ```

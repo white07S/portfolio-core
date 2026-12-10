@@ -10,6 +10,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   `SessionStatus` facts from a `session` with the connector over a Unix socket. New optional
   settings section `session`. **Migration:** code that builds `ConnectorClientSettings` adds
   `session`; a manifest needs no change.
+- `projections-postgres`: `projection_fee`, the latest state of each fee, projected from the
+  journal. The projection schema version is 2. **Migration:** apply `FEE_MIGRATION` after
+  `MIGRATION` and grant the projector's role the new table; the projector then applies the
+  journal again.
 - `connector-client`: `QueryClient`, the `VenueQueries` port over a connector's execution
   interface. "Not found" is reported as a fact only if the venue is declared to prove absence
   with it. New settings `orders_client.query_timeout`, `query_endpoint`, `query_retry` and
@@ -18,7 +22,28 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `connector-wire`: `Order::phase` (`OrderPhase`), `Execution::instrument` and
   `Execution::executed_at`, all optional. **Migration:** code that builds these types adds the
   fields. A connector that leaves them out gets incomplete reports.
-
+- `portfolio-engine`: fee and cash-movement inputs. `accounting` admits an `AccountingInput` from
+  a source bound to its book; a fee whose execution is not booked waits and is applied by the fill
+  that books it; `fee_timer` makes it overdue once at its deadline and asks for an account halt.
+  A `Confirmation` from a source bound for `confirmation` applies the waiting fees of an
+  execution that was booked earlier and that the execution ledger no longer holds.
+  New required settings `portfolio.fee_execution_grace` and
+  `portfolio.books[].accounting_sources`. **Migration:** add the settings; `Output` gains `fee`,
+  `movement`, `refused`, `alert` and `fee_timer`; `fill` takes the turn's time; `FillError` gains
+  `Fee`; `restore_book` takes a `RestoredAccounting`.
+- `node`: `Input::Accounting`, `Fact::Fee`, `Fact::Movement` and `Fact::AccountingRefused` with
+  their `Tag`s, `portfolio_timer`, `portfolio_timer_book`, `accounting_code`, and the codes
+  `accounting_not_effective`, `accounting_conflict`, `accounting_evidence_missing`,
+  `duplicate_accounting`, `accounting_nothing_waiting` and `fee_execution_overdue`. `Books::apply` publishes the fees a fill
+  applied. The portfolio snapshot keeps fees, movements, totals and waiting fees. **Migration:**
+  exhaustive matches need the new arms; size `timers` for one timer per book; a portfolio
+  snapshot in the earlier form is refused; an earlier version cannot read the new records. Output
+  envelopes and bus deliveries grow, within the 512-byte limit.
+- `node-runtime`: `External::new` takes an accounting input.
+- `portfolio`: `Book::restore` also takes the saved fees, movements and totals
+  (`RestoredAccounting`); `saved_fees`, `movements`, `net_income` and `MovementTotals::restored`
+  are new. It refuses totals that the saved fees and movements do not add up to.
+  **Migration:** pass an empty `RestoredAccounting` for a book that has admitted none.
 - `node-runtime`: `VenueQueries`, the read-only query port (`ask`, `poll_answer`), with `Query`
   and `QueryAnswer`: a venue fact with the question it answers and the observation cutoff. The
   runner does not call it; your program asks and gives each answer's fact to the node as an

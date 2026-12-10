@@ -30,9 +30,13 @@ pub enum Tag {
     RecheckFact,
     QueryFact,
     ReportPendingFact,
+    AccountingInput,
+    FeeFact,
+    MovementFact,
+    AccountingRefusedFact,
 }
 
-const TAGS: usize = Tag::ReportPendingFact as usize + 1;
+const TAGS: usize = Tag::AccountingRefusedFact as usize + 1;
 
 /// Delivery order: a subscriber's place is its position here.
 const ORDER: [Engine; 7] = [
@@ -54,6 +58,7 @@ impl Tag {
             Input::Operator(_) => Self::OperatorInput,
             Input::Approval(_) => Self::ApprovalInput,
             Input::Lifecycle(_) => Self::LifecycleInput,
+            Input::Accounting(_) => Self::AccountingInput,
         }
     }
 
@@ -63,6 +68,9 @@ impl Tag {
             Fact::Rejected(_) => Self::RejectedFact,
             Fact::Order(_) => Self::OrderFact,
             Fact::Portfolio(_) => Self::PortfolioFact,
+            Fact::Fee(_) => Self::FeeFact,
+            Fact::Movement(_) => Self::MovementFact,
+            Fact::AccountingRefused(_) => Self::AccountingRefusedFact,
             Fact::TimerScheduled(_) => Self::TimerScheduledFact,
             Fact::TimerCancelled(_) => Self::TimerCancelledFact,
             Fact::Hold(_) => Self::HoldFact,

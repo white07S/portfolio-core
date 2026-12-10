@@ -8,17 +8,17 @@
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, OrderSide};
-use ids::InstrumentId;
+use ids::{EvidenceId, FeeId, InstrumentId};
 use journal::test_support::{MANIFEST, STREAM, manifest, seq};
 use journal::{Append, Codec, Disposition, Journal, Limits, Record, Turn};
 use journal_postgres::PostgresJournal;
 use money::{Currency, Price, Quantity, Size};
 use node::{
-    Engine, Fact, HoldChange, HoldRequest, Input, InputData, LifecycleInput, OrderChange, OutputData,
-    PortfolioChange, Reason, Restriction, Scope, SourceTag, TradingState, VenueFact,
+    Engine, Fact, FeeChange, HoldChange, HoldRequest, Input, InputData, LifecycleInput, OrderChange,
+    OutputData, PortfolioChange, Reason, Restriction, Scope, SourceTag, TradingState, VenueFact,
 };
 use orders::{Execution, Fill, Status};
-use portfolio::Balance;
+use portfolio::{Balance, FeeStatus};
 use projections_postgres::{Error, Projector, Settings};
 use rust_decimal::Decimal;
 use sqlx::postgres::PgConnectOptions;
@@ -74,6 +74,7 @@ impl Env {
             journal_postgres::DELIVERY_MIGRATION,
             outbox_migration(),
             projections_postgres::MIGRATION,
+            projections_postgres::FEE_MIGRATION,
         ] {
             tx.execute(sqlx::raw_sql(migration)).await.unwrap();
         }
@@ -104,7 +105,8 @@ impl Env {
             "GRANT USAGE ON SEQUENCE journal_stream_writer_key_seq TO projections_test_writer",
             "GRANT SELECT ON journal_stream, journal_turn TO projections_test_reader",
             "GRANT SELECT, INSERT, UPDATE, DELETE ON projection_position, projection_order, \
-             projection_execution, projection_hold, projection_cursor TO projections_test_reader",
+             projection_execution, projection_fee, \
+             projection_hold, projection_cursor TO projections_test_reader",
             "GRANT SELECT ON projection_schema TO projections_test_reader",
         ] {
             admin.execute(grant).await.unwrap();
@@ -160,6 +162,8 @@ impl Env {
             "SELECT concat_ws('|', 'execution', venue, account, execution_id, instrument, \
              client_order_id, side, quantity, price, executed_at_ns, seq) FROM projection_execution ORDER \
              BY 1",
+            "SELECT concat_ws('|', 'fee', venue, account, fee_id, execution_id, currency, amount, status, \
+             coalesce(deadline_ns::text, '-'), evidence, seq) FROM projection_fee ORDER BY 1",
             "SELECT concat_ws('|', 'hold', source, scope, placed, reason, restriction, state, seq) FROM \
              projection_hold ORDER BY 1",
             "SELECT concat_ws('|', 'cursor', applied_end) FROM projection_cursor",
@@ -222,6 +226,26 @@ fn order(status: Status, filled: i64) -> Output {
     }))
 }
 
+fn fee(id: &str, execution: &str, status: FeeStatus) -> Output {
+    let usd = Currency::new("USD", 2).unwrap();
+    let applied = status == FeeStatus::Applied;
+    OutputData::Fact(Fact::Fee(FeeChange {
+        scope: scope(),
+        id: FeeId::new(id).unwrap(),
+        execution: ExecutionId::new(execution).unwrap(),
+        evidence: EvidenceId::new("statement-1").unwrap(),
+        amount: Balance::new(Decimal::new(125, 2), usd),
+        status,
+        deadline: (!applied).then(|| Timestamp::from_unix_nanos(9)),
+        cash_delta: Decimal::ZERO,
+        cash: Decimal::from(1000),
+        applied_fees: Decimal::ZERO,
+        waiting: Decimal::ZERO,
+        net_income: Decimal::ZERO,
+        revision: 1,
+    }))
+}
+
 fn hold(placed: bool, state: TradingState) -> Output {
     hold_with(Scope::Account(scope()), Reason::Operator, placed, state)
 }
@@ -260,32 +284,42 @@ fn turn(first: u64, input: Input, outputs: Vec<Output>) -> DurableTurn {
 }
 
 /// Four turns: a booked buy and a booked sell, a refused repeat of the sell, a hold released.
+/// A fee waits for the sell and is applied with it; another becomes overdue.
 fn history() -> Vec<DurableTurn> {
     vec![
         turn(
             1,
             Input::Venue(VenueFact::Execution(execution("e1", OrderSide::Buy, 10, 100))),
-            vec![order(Status::PartiallyFilled, 10), booked("e1", 10)],
+            vec![
+                order(Status::PartiallyFilled, 10),
+                booked("e1", 10),
+                fee("f1", "e2", FeeStatus::Waiting),
+                fee("f2", "e9", FeeStatus::Waiting),
+            ],
         ),
         turn(
-            4,
+            6,
             Input::Venue(VenueFact::Execution(execution("e2", OrderSide::Sell, 4, 101))),
             vec![
                 order(Status::Filled, 14),
                 booked("e2", 6),
+                fee("f1", "e2", FeeStatus::Applied),
                 hold(true, TradingState::Halted),
             ],
         ),
         // The same execution again: nothing is booked, so no row.
         turn(
-            8,
+            11,
             Input::Venue(VenueFact::Execution(execution("e2", OrderSide::Sell, 4, 101))),
             vec![],
         ),
         turn(
-            9,
+            12,
             Input::Lifecycle(LifecycleInput::Start),
-            vec![hold(false, TradingState::Active)],
+            vec![
+                fee("f2", "e9", FeeStatus::Overdue),
+                hold(false, TradingState::Active),
+            ],
         ),
     ]
 }
@@ -308,18 +342,20 @@ async fn projects_the_current_state() {
     let mut journal = env.journal().await;
     append(&mut journal, &history(), 0).await;
     let mut projector = env.projector(2).await.unwrap();
-    assert_eq!(projector.lag().await.unwrap(), 10);
+    assert_eq!(projector.lag().await.unwrap(), 14);
     assert_eq!(projector.catch_up().await.unwrap(), 4);
     assert_eq!(projector.lag().await.unwrap(), 0);
     assert_eq!(
         env.snapshot().await,
         [
-            "position|venue1|acct1|ACME|6|6",
-            "order|order-1|filled|14|5",
+            "position|venue1|acct1|ACME|6|8",
+            "order|order-1|filled|14|7",
             "execution|venue1|acct1|e1|ACME|order-1|buy|10|100|5|1",
-            "execution|venue1|acct1|e2|ACME|order-1|sell|4|101|5|4",
-            "hold|controls|account:venue1/acct1|f|operator|halt|active|10",
-            "cursor|10",
+            "execution|venue1|acct1|e2|ACME|order-1|sell|4|101|5|6",
+            "fee|venue1|acct1|f1|e2|USD|1.25|applied|-|statement-1|9",
+            "fee|venue1|acct1|f2|e9|USD|1.25|overdue|9|statement-1|13",
+            "hold|controls|account:venue1/acct1|f|operator|halt|active|14",
+            "cursor|14",
         ]
         .map(str::to_owned)
     );
@@ -335,7 +371,7 @@ async fn rebuild_equals_incremental() {
     // Incrementally, as the journal grows.
     append(&mut journal, &turns[..2], 0).await;
     assert_eq!(projector.catch_up().await.unwrap(), 2);
-    append(&mut journal, &turns[2..], 7).await;
+    append(&mut journal, &turns[2..], 10).await;
     assert_eq!(projector.catch_up().await.unwrap(), 2);
     let incremental = env.snapshot().await;
     assert_eq!(projector.rebuild().await.unwrap(), 4);
@@ -366,7 +402,7 @@ async fn a_failed_batch_leaves_rows_and_cursor_together() {
     append(&mut journal, &history(), 0).await;
     // A turn this version does not understand, in the second place of the first batch.
     env.admin
-        .execute("UPDATE journal_turn SET document = '{\"unknown\":1}'::text::bytea WHERE first_seq = 4")
+        .execute("UPDATE journal_turn SET document = '{\"unknown\":1}'::text::bytea WHERE first_seq = 6")
         .await
         .unwrap();
     let mut projector = env.projector(10).await.unwrap();
@@ -377,11 +413,37 @@ async fn a_failed_batch_leaves_rows_and_cursor_together() {
 
 #[tokio::test]
 #[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn the_fee_migration_fills_the_table_from_records_already_applied() {
+    let mut env = Env::new("upgrade").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &history(), 0).await;
+    let mut projector = env.projector(10).await.unwrap();
+    projector.catch_up().await.unwrap();
+    let whole = env.snapshot().await;
+    // Back to the tables of version 1, with every record already applied.
+    env.admin
+        .execute("DROP TABLE projection_fee; UPDATE projection_schema SET version = 1")
+        .await
+        .unwrap();
+    env.admin
+        .execute(projections_postgres::FEE_MIGRATION)
+        .await
+        .unwrap();
+    env.admin
+        .execute("GRANT SELECT, INSERT, UPDATE, DELETE ON projection_fee TO projections_test_reader")
+        .await
+        .unwrap();
+    assert_eq!(projector.catch_up().await.unwrap(), 4);
+    assert_eq!(env.snapshot().await, whole);
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
 async fn an_unknown_schema_version_is_refused() {
     let mut env = Env::new("version").await;
     let _journal = env.journal().await;
     env.admin
-        .execute("UPDATE projection_schema SET version = 2")
+        .execute("UPDATE projection_schema SET version = 1")
         .await
         .unwrap();
     assert!(matches!(env.projector(1).await, Err(Error::SchemaVersion)));
@@ -450,10 +512,10 @@ async fn a_batch_is_bounded_in_records_not_turns() {
     let env = Env::new("records").await;
     let mut journal = env.journal().await;
     append(&mut journal, &history(), 0).await;
-    // The first turn has three records, the second four: three plus four exceeds 4.
-    let mut projector = env.projector(4).await.unwrap();
+    // The first turn has five records, the second five: five plus five exceeds 6.
+    let mut projector = env.projector(6).await.unwrap();
     assert_eq!(projector.step().await.unwrap(), 1);
-    assert_eq!(projector.lag().await.unwrap(), 7);
+    assert_eq!(projector.lag().await.unwrap(), 9);
     // A turn larger than the bound is still applied, alone.
     let mut projector = env.projector(1).await.unwrap();
     assert_eq!(projector.step().await.unwrap(), 1);

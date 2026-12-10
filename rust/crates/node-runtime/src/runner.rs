@@ -597,6 +597,7 @@ where
             | Input::Timer(_)
             | Input::Operator(_)
             | Input::Approval(_)
+            | Input::Accounting(_)
             | Input::Lifecycle(_) => {}
         }
         candidate.commit();

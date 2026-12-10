@@ -14,7 +14,7 @@ use market_data::{Bar, Quote, SourceTag, Trade};
 use money::{Quantity, Size};
 use orders::{CommandOutcome, Execution, OrderEvent, Status};
 use portfolio::{Balance, ReportedPosition};
-use portfolio_engine::PortfolioChange;
+use portfolio_engine::{AccountingInput, FeeChange, MovementChange, PortfolioChange, Refused};
 use rust_decimal::Decimal;
 use timers::{TimerFired, TimerId};
 
@@ -196,10 +196,6 @@ pub enum LifecycleInput {
 
 /// Everything a turn can consume.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing would allocate; the envelope budget bounds every variant"
-)]
 pub enum Input {
     Market(MarketData),
     Venue(VenueFact),
@@ -207,6 +203,9 @@ pub enum Input {
     Operator(OperatorInput),
     Approval(Approval),
     Lifecycle(LifecycleInput),
+    /// A fee or cash movement. The portfolio engine accepts it only from a source bound to its
+    /// book.
+    Accounting(AccountingInput),
 }
 
 /// An admitted input with its place in the journal.
@@ -396,6 +395,11 @@ pub enum Fact {
     Rejected(TurnError),
     Order(OrderChange),
     Portfolio(PortfolioChange),
+    /// A fee was admitted, applied or became overdue.
+    Fee(FeeChange),
+    Movement(MovementChange),
+    /// A fee or movement that changed nothing.
+    AccountingRefused(Refused),
     TimerScheduled(TimerFired),
     TimerCancelled(TimerFired),
     Hold(HoldChange),

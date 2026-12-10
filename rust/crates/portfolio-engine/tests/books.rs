@@ -13,7 +13,8 @@ use money::Currency;
 use orders::{Admission, Applied, Execution, ExecutionLedger, Fill, FillRefused, Order, PlaceOrder, Scope};
 use portfolio::{ApplyError, Capacity};
 use portfolio_engine::{
-    BookingError, FillError, Output, PortfolioChange, PortfolioState, Settings, SettingsError, fill,
+    Alert, BookingError, FeeChange, FillError, MovementChange, Output, PortfolioChange, PortfolioState,
+    Refused, Settings, SettingsError, fill,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -23,16 +24,19 @@ fn settings() -> Value {
         "books": [
             {
                 "venue": "XNYS", "account": "ACC-0002", "opening_cash": [],
-                "limits": {"positions": 1, "lots_per_position": 4, "currencies": 1}
+                "limits": {"positions": 1, "lots_per_position": 4, "currencies": 1},
+            "accounting_sources": []
             },
             {
                 "venue": "XNAS", "account": "ACC-0001",
                 "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
-                "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1}
+                "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
+            "accounting_sources": []
             }
         ],
         "accounting_capacity": 8,
-        "waiting_fee_capacity": 4
+        "waiting_fee_capacity": 4,
+        "fee_execution_grace": 100
     })
 }
 
@@ -119,6 +123,26 @@ impl Output for Facts {
         self.last = Some(change);
         Ok(())
     }
+
+    fn fee(&mut self, _: FeeChange) -> Result<(), Full> {
+        Ok(())
+    }
+
+    fn movement(&mut self, _: MovementChange) -> Result<(), Full> {
+        Ok(())
+    }
+
+    fn refused(&mut self, _: Refused) -> Result<(), Full> {
+        Ok(())
+    }
+
+    fn alert(&mut self, _: Scope, _: Alert) -> Result<(), Full> {
+        Ok(())
+    }
+
+    fn fee_timer(&mut self, _: u32, _: Option<Timestamp>) -> Result<(), Full> {
+        Ok(())
+    }
 }
 
 fn apply(
@@ -132,7 +156,7 @@ fn apply(
     let Admission::New(new) = admitted else {
         panic_duplicate()
     };
-    fill(state, new, order, facts)
+    fill(state, new, order, Timestamp::from_unix_nanos(2), facts)
 }
 
 #[allow(clippy::panic, reason = "test helper")]
@@ -251,6 +275,20 @@ fn settings_are_checked_at_startup() {
             ..
         }
     ));
+    assert_eq!(
+        refused(&|v| v["fee_execution_grace"] = json!(0)),
+        SettingsError::ZeroGrace
+    );
+    for sources in [
+        json!([{"source": 1, "kinds": []}]),
+        json!([{"source": 1, "kinds": ["fee", "fee"]}]),
+        json!([{"source": 1, "kinds": ["fee"]}, {"source": 1, "kinds": ["deposit"]}]),
+    ] {
+        assert_eq!(
+            refused(&|v| v["books"][1]["accounting_sources"] = sources.clone()),
+            SettingsError::Sources { book: 1 }
+        );
+    }
     // Opening cash is explicit, and unknown keys are refused.
     let mut missing = settings();
     missing["books"][0]
