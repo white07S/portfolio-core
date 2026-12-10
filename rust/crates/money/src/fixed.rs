@@ -161,6 +161,19 @@ impl Notional {
         count_of(value, NOTIONAL_PLACES).map(Self)
     }
 
+    /// The notional as a whole number of 10⁻¹⁸ units, which every value has and a `Decimal`
+    /// may not. For saved state.
+    #[must_use]
+    pub const fn to_units(self) -> i128 {
+        self.0
+    }
+
+    /// The notional of [`Self::to_units`].
+    #[must_use]
+    pub const fn from_units(units: i128) -> Self {
+        Self(units)
+    }
+
     /// Trailing zeros are dropped first; refused with `OutOfRange` if the remaining digits do
     /// not fit a `Decimal`.
     pub fn to_decimal(self) -> Result<Decimal, MoneyError> {

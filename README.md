@@ -41,6 +41,9 @@ The node is being built. What you can use today are its first building blocks:
 - `portfolio-engine`: one bounded book per venue account in the node's state, booked through the
   one fill path, with the accounting fact of each booked fill
   ([API and rules](rust/crates/portfolio-engine/README.md));
+- `execution-engine`: each order's life in the node's state, opaque place and cancel commands
+  with stable ids and deadlines, and the one fill path; nothing is sent yet
+  ([API and rules](rust/crates/execution-engine/README.md));
 - `market-data`: fixed-size bar, quote and trade events with a common typed header
   ([API and examples](rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
@@ -373,6 +376,9 @@ implementations; the settings only register them.
 **portfolio-engine** takes the `portfolio` settings below, read with serde (unknown keys are
 refused) ([rules](rust/crates/portfolio-engine/README.md)).
 
+**execution-engine** takes the `execution` settings below, read with serde (unknown keys are
+refused) ([rules](rust/crates/execution-engine/README.md)).
+
 ### Configuration reference
 
 | Option | Type | Meaning | Default | Example |
@@ -517,6 +523,13 @@ refused) ([rules](rust/crates/portfolio-engine/README.md)).
 | `controls.principals[].scopes[].account` | string | account id; for `account` | none | `A1` |
 | `controls.principals[].scopes[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
 | `controls.principals[].scopes[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `execution.id_namespace` | string | start of every command id; 1 to 15 visible ASCII characters | required | `node-a` |
+| `execution.command_ttl` | integer | longest a command may live, nanoseconds (at least one millisecond) | required | `5000000000` |
+| `execution.capacity` | object | limits reserved at startup | required | see below |
+| `execution.capacity.orders` | integer | most orders held, closed ones included; none is evicted yet (positive) | required | `10000` |
+| `execution.ledger` | object | the memory of applied executions | required | see below |
+| `execution.ledger.capacity` | integer | most executions remembered within the retention (positive) | required | `100000` |
+| `execution.ledger.retention` | integer | nanoseconds from its execution time an execution is remembered; an older one is refused (positive) | required | `86400000000000` |
 | `portfolio.books` | array | one book per venue and account; not empty | required | see below |
 | `portfolio.books[].venue` | string | venue id | required | `XNAS` |
 | `portfolio.books[].account` | string | account id | required | `main` |

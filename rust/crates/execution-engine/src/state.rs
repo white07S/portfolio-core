@@ -1,0 +1,651 @@
+//! The partition: the orders, the execution ledger and the command counter, and every change to
+//! them.
+
+use std::io::Write as _;
+use std::time::Duration;
+
+use cache::State;
+use clock::Timestamp;
+use controls_engine::ClearedOrder;
+use ids::{ClientOrderId, CommandId, StrategyTag};
+use orders::{
+    Admission, Applied, CancelOrder, Execution, ExecutionLedger, FillRefused, LedgerError, LocalEvent, Order,
+    OrderEvent, OrderRecord, Scope, Status,
+};
+
+use crate::command::{Command, Kind, place};
+use crate::output::{Book, Error, FillError, Output, Reason, Refusal};
+use crate::settings::{NAMESPACE_BYTES, Settings, SettingsError};
+
+const NANOS_PER_MILLI: i64 = 1_000_000;
+
+/// The proofs an order was placed under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clearance {
+    /// The strategy that owns the order.
+    pub strategy: StrategyTag,
+    /// The generation of risk's reservation.
+    pub generation: u64,
+    pub rule_version: u32,
+    pub reference_revision: u32,
+    /// Controls' permission epoch at clearance.
+    pub epoch: u64,
+}
+
+/// A command that was staged for an order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Issued {
+    pub command_id: CommandId,
+    /// Unix epoch milliseconds after which it must not be sent.
+    pub deadline_ms: i64,
+}
+
+/// One order of the partition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tracked {
+    order: Order,
+    clearance: Clearance,
+    place: Issued,
+    cancel: Option<Issued>,
+}
+
+impl Tracked {
+    #[must_use]
+    pub fn order(&self) -> &Order {
+        &self.order
+    }
+    #[must_use]
+    pub fn clearance(&self) -> Clearance {
+        self.clearance
+    }
+    /// The place command.
+    #[must_use]
+    pub fn place(&self) -> Issued {
+        self.place
+    }
+    /// The one cancel not yet refused.
+    #[must_use]
+    pub fn cancel(&self) -> Option<Issued> {
+        self.cancel
+    }
+    fn id(&self) -> &ClientOrderId {
+        self.order.client_order_id()
+    }
+}
+
+/// One order as saved state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedOrder {
+    pub order: OrderRecord,
+    pub clearance: Clearance,
+    pub place: Issued,
+    pub cancel: Option<Issued>,
+}
+
+impl From<&Tracked> for SavedOrder {
+    fn from(tracked: &Tracked) -> Self {
+        Self {
+            order: tracked.order.to_record(),
+            clearance: tracked.clearance,
+            place: tracked.place,
+            cancel: tracked.cancel,
+        }
+    }
+}
+
+/// Saved data that breaks a rule or capacity of the partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the saved data breaks a rule or capacity of the execution partition")]
+pub struct InvalidSaved;
+
+/// The execution engine's partition: the one owner of each order's life.
+///
+/// Orders are changed only here: by a cleared order, a cancel, a venue's order fact, the refusal
+/// of a staged command and, for fills, through the [`ExecutionLedger`]. All storage is reserved
+/// by [`State::try_new`], so none of these and [`State::copy_from`] allocate.
+///
+/// ```compile_fail,E0616
+/// fn reach(state: &mut execution_engine::ExecutionState) {
+///     state.orders.clear();
+/// }
+/// ```
+///
+/// Only a cleared order places: risk's proof is not enough.
+///
+/// ```compile_fail,E0308
+/// fn skip<O: execution_engine::Output>(
+///     state: &mut execution_engine::ExecutionState,
+///     passed: risk_engine::PassedOrder,
+///     now: clock::Timestamp,
+///     out: &mut O,
+/// ) {
+///     let _ = state.place(passed, now, out);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct ExecutionState {
+    namespace: [u8; NAMESPACE_BYTES],
+    namespace_len: usize,
+    command_ttl: Duration,
+    capacity: usize,
+    /// In client order id order.
+    orders: Vec<Tracked>,
+    ledger: ExecutionLedger,
+    /// How many command ids have been made.
+    issued: u64,
+}
+
+impl State for ExecutionState {
+    type Config = Settings;
+    type Error = SettingsError;
+
+    fn try_new(settings: &Settings) -> Result<Self, SettingsError> {
+        let text = settings.id_namespace.as_bytes();
+        if text.is_empty() || !text.iter().all(u8::is_ascii_graphic) {
+            return Err(SettingsError::Namespace);
+        }
+        let mut namespace = [0; NAMESPACE_BYTES];
+        namespace
+            .get_mut(..text.len())
+            .ok_or(SettingsError::Namespace)?
+            .copy_from_slice(text);
+        if settings.command_ttl() < Duration::from_millis(1) {
+            return Err(SettingsError::CommandTtl);
+        }
+        let capacity = settings.capacity.orders;
+        if capacity == 0 {
+            return Err(SettingsError::NoOrders);
+        }
+        let mut orders = Vec::new();
+        orders
+            .try_reserve_exact(capacity)
+            .map_err(|_| SettingsError::Memory)?;
+        let ledger = ExecutionLedger::new(
+            settings.ledger.capacity,
+            Duration::from_nanos(settings.ledger.retention),
+        )?;
+        Ok(Self {
+            namespace,
+            namespace_len: text.len(),
+            command_ttl: settings.command_ttl(),
+            capacity,
+            orders,
+            ledger,
+            issued: 0,
+        })
+    }
+
+    /// `source` must have been built from the same settings.
+    fn copy_from(&mut self, source: &Self) {
+        debug_assert_eq!(self.capacity, source.capacity);
+        self.orders.clone_from(&source.orders);
+        self.ledger.copy_from(&source.ledger);
+        self.issued = source.issued;
+    }
+}
+
+impl ExecutionState {
+    /// The longest a command may live. Give it to controls' clearing of an order, which bounds
+    /// a place command's deadline with it.
+    #[must_use]
+    pub fn command_ttl(&self) -> Duration {
+        self.command_ttl
+    }
+
+    /// The order with this id.
+    #[must_use]
+    pub fn order(&self, client_order_id: &ClientOrderId) -> Option<&Tracked> {
+        self.orders.get(self.find(client_order_id).ok()?)
+    }
+
+    /// Every order, in client order id order.
+    pub fn orders(&self) -> impl ExactSizeIterator<Item = &Tracked> {
+        self.orders.iter()
+    }
+
+    /// The most orders it holds.
+    #[must_use]
+    pub fn order_capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// The executions already applied.
+    #[must_use]
+    pub fn ledger(&self) -> &ExecutionLedger {
+        &self.ledger
+    }
+
+    /// How many command ids have been made. An id is never made twice.
+    #[must_use]
+    pub fn issued(&self) -> u64 {
+        self.issued
+    }
+
+    /// Takes a cleared order: records it as `PendingNew` and stages its place command, whose
+    /// deadline is the clearance's, rounded down to the millisecond.
+    ///
+    /// A client order id the partition holds is refused and changes nothing. A deadline that
+    /// has passed records the order as `NeverSent`, so that its reservation can be released,
+    /// and stages nothing.
+    ///
+    /// # Errors
+    /// [`Error`]; discard the turn.
+    pub fn place<O: Output>(
+        &mut self,
+        cleared: ClearedOrder,
+        now: Timestamp,
+        out: &mut O,
+    ) -> Result<(), Error<O::Error>> {
+        let proposal = cleared.proposal();
+        let (id, scope) = (proposal.client_order_id, proposal.account);
+        let refusal = |reason, command_id| Refusal {
+            reason,
+            scope: Some(scope),
+            command_id,
+            client_order_id: Some(id),
+            execution_id: None,
+        };
+        let Err(at) = self.find(&id) else {
+            return out
+                .refused(refusal(Reason::DuplicateConflict, None))
+                .map_err(Error::Output);
+        };
+        if self.orders.len() >= self.capacity {
+            return Err(Error::OrdersFull);
+        }
+        let clearance = Clearance {
+            strategy: cleared.strategy(),
+            generation: cleared.generation(),
+            rule_version: cleared.rule_version(),
+            reference_revision: cleared.reference_revision(),
+            epoch: cleared.epoch(),
+        };
+        let deadline_ms = millis(cleared.command_deadline());
+        let command_id = self.next_command_id()?;
+        let mut order = Order::new(&place(command_id, deadline_ms, &cleared));
+        let expired = millis(now) >= deadline_ms;
+        if expired {
+            // A new order always takes this.
+            order.apply_local(LocalEvent::NeverSent);
+        }
+        let status = order.status();
+        let filled = order.filled();
+        self.orders.insert(
+            at,
+            Tracked {
+                order,
+                clearance,
+                place: Issued {
+                    command_id,
+                    deadline_ms,
+                },
+                cancel: None,
+            },
+        );
+        if expired {
+            out.refused(refusal(Reason::CommandExpired, Some(command_id)))
+                .map_err(Error::Output)?;
+        } else {
+            out.command(Command(Kind::Place {
+                command_id,
+                deadline_ms,
+                clearance: cleared,
+            }))
+            .map_err(Error::Output)?;
+        }
+        out.order_changed(id, status, filled).map_err(Error::Output)
+    }
+
+    /// Stages a cancel of an order that may be at the venue. `requester` is the strategy
+    /// asking, which may cancel only its own orders; `None` is an authorised operator or the
+    /// node, which the composition checks first.
+    ///
+    /// The order stays as it is until the venue confirms. A repeated request while a cancel is
+    /// outstanding stages nothing. A cancel past its deadline with no unknown outcome is
+    /// replaced by a new one. An order still waiting for approval closes at once as
+    /// `NeverSent`.
+    ///
+    /// # Errors
+    /// [`Error`]; discard the turn.
+    pub fn cancel<O: Output>(
+        &mut self,
+        client_order_id: ClientOrderId,
+        requester: Option<StrategyTag>,
+        now: Timestamp,
+        out: &mut O,
+    ) -> Result<(), Error<O::Error>> {
+        let held = self.find(&client_order_id).ok().filter(|&at| {
+            self.orders.get(at).is_some_and(|tracked| {
+                requester.is_none_or(|strategy| strategy == tracked.clearance.strategy)
+            })
+        });
+        let Some(at) = held else {
+            return out
+                .refused(Refusal {
+                    reason: Reason::UnknownOrder,
+                    scope: None,
+                    command_id: None,
+                    client_order_id: Some(client_order_id),
+                    execution_id: None,
+                })
+                .map_err(Error::Output);
+        };
+        let deadline = i64::try_from(self.command_ttl.as_nanos())
+            .map_or(i64::MAX, |ttl| now.unix_nanos().saturating_add(ttl));
+        let deadline_ms = millis(Timestamp::from_unix_nanos(deadline));
+        // Made before the order is borrowed, and counted only if used.
+        let command_id = self.command_id_after(self.issued)?;
+        let Some(tracked) = self.orders.get_mut(at) else {
+            return Ok(());
+        };
+        match tracked.order.status() {
+            Status::WaitingForApproval => {
+                tracked.order.apply_local(LocalEvent::NeverSent);
+                let (status, filled) = (tracked.order.status(), tracked.order.filled());
+                out.order_changed(client_order_id, status, filled)
+                    .map_err(Error::Output)
+            }
+            Status::PendingNew | Status::Working | Status::PartiallyFilled => {
+                let outstanding = tracked.cancel.is_some_and(|cancel| {
+                    millis(now) < cancel.deadline_ms
+                        || tracked.order.unresolved().any(|id| id == cancel.command_id)
+                });
+                if outstanding {
+                    return Ok(());
+                }
+                tracked.cancel = Some(Issued {
+                    command_id,
+                    deadline_ms,
+                });
+                self.issued = self.issued.saturating_add(1);
+                out.command(Command(Kind::Cancel(CancelOrder::new(
+                    command_id,
+                    client_order_id,
+                    deadline_ms,
+                ))))
+                .map_err(Error::Output)
+            }
+            Status::Filled | Status::Cancelled | Status::Rejected | Status::NeverSent => out
+                .refused(Refusal {
+                    reason: Reason::OrderContradiction,
+                    scope: Some(tracked.order.scope()),
+                    command_id: None,
+                    client_order_id: Some(client_order_id),
+                    execution_id: None,
+                })
+                .map_err(Error::Output),
+        }
+    }
+
+    /// Applies what the venue reports about an order, other than a fill. A report that names an
+    /// unknown order or another venue account, contradicts the order's state, or gives an unknown
+    /// outcome for a command id of this partition that was never made, is refused and asks for a
+    /// halt of its account.
+    ///
+    /// # Errors
+    /// [`Error`]; discard the turn.
+    pub fn venue_event<O: Output>(
+        &mut self,
+        scope: Scope,
+        client_order_id: ClientOrderId,
+        event: &OrderEvent,
+        out: &mut O,
+    ) -> Result<(), Error<O::Error>> {
+        let command_id = match event {
+            OrderEvent::CommandUnknown { command_id }
+            | OrderEvent::CommandConfirmed { command_id }
+            | OrderEvent::CommandRefused { command_id, .. } => Some(*command_id),
+            OrderEvent::Acknowledged
+            | OrderEvent::Rejected { .. }
+            | OrderEvent::Cancelled
+            | OrderEvent::Modified { .. } => None,
+        };
+        let refusal = |reason| Refusal {
+            reason,
+            scope: Some(scope),
+            command_id,
+            client_order_id: Some(client_order_id),
+            execution_id: None,
+        };
+        // Held as unresolved, an id not yet made would later be made a second time.
+        let unmade = matches!(event, OrderEvent::CommandUnknown { command_id }
+            if self.not_yet_made(*command_id, self.issued));
+        let held = self
+            .find(&client_order_id)
+            .ok()
+            .and_then(|at| self.orders.get_mut(at));
+        let Some(tracked) = held else {
+            return report(out, refusal(Reason::UnknownOrder)).map_err(Error::Output);
+        };
+        if tracked.order.scope() != scope || unmade {
+            return report(out, refusal(Reason::OrderContradiction)).map_err(Error::Output);
+        }
+        // A definitive refusal of the cancel allows a later one.
+        if let OrderEvent::CommandRefused { command_id, .. } = event
+            && tracked
+                .cancel
+                .is_some_and(|cancel| cancel.command_id == *command_id)
+        {
+            tracked.cancel = None;
+        }
+        match tracked.order.apply(event.clone()) {
+            Applied::Changed | Applied::Overfilled { .. } => {
+                let (status, filled) = (tracked.order.status(), tracked.order.filled());
+                out.order_changed(client_order_id, status, filled)
+            }
+            Applied::Duplicate => Ok(()),
+            Applied::Invalid(_) => report(out, refusal(Reason::OrderContradiction)),
+            Applied::HoldRequired => report(out, refusal(Reason::UnresolvedCommands)),
+        }
+        .map_err(Error::Output)
+    }
+
+    /// A staged command was refused before it left, so it was certainly never sent: a refused
+    /// place closes its order as `NeverSent` and a refused cancel is forgotten. Any other id is
+    /// not this partition's and changes nothing.
+    ///
+    /// Do not call it for a command that may have reached the venue.
+    ///
+    /// # Errors
+    /// [`Error`]; discard the turn.
+    pub fn command_refused<O: Output>(
+        &mut self,
+        command_id: CommandId,
+        out: &mut O,
+    ) -> Result<(), Error<O::Error>> {
+        for tracked in &mut self.orders {
+            if tracked
+                .cancel
+                .is_some_and(|cancel| cancel.command_id == command_id)
+            {
+                tracked.cancel = None;
+                return Ok(());
+            }
+            if tracked.place.command_id != command_id {
+                continue;
+            }
+            let id = *tracked.id();
+            return match tracked.order.apply_local(LocalEvent::NeverSent) {
+                Applied::Changed => out.order_changed(id, tracked.order.status(), tracked.order.filled()),
+                Applied::Invalid(_) => report(
+                    out,
+                    Refusal {
+                        reason: Reason::OrderContradiction,
+                        scope: Some(tracked.order.scope()),
+                        command_id: Some(command_id),
+                        client_order_id: Some(id),
+                        execution_id: None,
+                    },
+                ),
+                Applied::Duplicate | Applied::Overfilled { .. } | Applied::HoldRequired => Ok(()),
+            }
+            .map_err(Error::Output);
+        }
+        Ok(())
+    }
+
+    /// The one fill path: [`ExecutionLedger::admit`], then, for a new execution only,
+    /// `book`'s [`orders::NewExecution::apply`]. A repeated execution changes nothing and emits
+    /// nothing.
+    ///
+    /// An unknown order, a conflicting or too old execution and a fill the order cannot take
+    /// change nothing and ask for a halt of the account. A fill beyond the order's quantity is
+    /// booked in full, reported and asks for the same.
+    ///
+    /// # Errors
+    /// [`FillError`]: a full ledger or books that refuse. Discard the turn.
+    pub fn fill<B: Book, O: Output>(
+        &mut self,
+        execution: &Execution,
+        now: Timestamp,
+        book: B,
+        out: &mut O,
+    ) -> Result<(), FillError<B::Error, O::Error>> {
+        let id = execution.client_order_id;
+        let refusal = |reason| Refusal {
+            reason,
+            scope: Some(execution.scope),
+            command_id: None,
+            client_order_id: Some(id),
+            execution_id: Some(execution.fill.execution_id),
+        };
+        let held = self.find(&id).ok().and_then(|at| self.orders.get_mut(at));
+        let Some(tracked) = held else {
+            return report(out, refusal(Reason::UnknownOrder)).map_err(FillError::Output);
+        };
+        // `admit` allocates to report a conflict, so a conflict is found first. Admitting the
+        // held execution itself moves the ledger's time as admitting this one would, and gives
+        // `Duplicate` only if the entry is still retained.
+        let other = self
+            .ledger
+            .get(&execution.scope, &execution.fill.execution_id)
+            .filter(|held| *held != execution)
+            .cloned();
+        if let Some(held) = other
+            && matches!(self.ledger.admit(held, now), Ok(Admission::Duplicate))
+        {
+            return report(out, refusal(Reason::DuplicateConflict)).map_err(FillError::Output);
+        }
+        let new = match self.ledger.admit(execution.clone(), now) {
+            Ok(Admission::New(new)) => new,
+            Ok(Admission::Duplicate) => return Ok(()),
+            Err(LedgerError::Full) => return Err(FillError::LedgerFull),
+            Err(LedgerError::Conflict { .. }) => {
+                return report(out, refusal(Reason::DuplicateConflict)).map_err(FillError::Output);
+            }
+            Err(LedgerError::TooOld) => {
+                return report(out, refusal(Reason::ExecutionTooOld)).map_err(FillError::Output);
+            }
+        };
+        let applied = match book.book(new, &mut tracked.order) {
+            Ok(applied) => applied,
+            Err(FillRefused::Order(_)) => {
+                return report(out, refusal(Reason::OrderContradiction)).map_err(FillError::Output);
+            }
+            Err(FillRefused::Book(error)) => return Err(FillError::Book(error)),
+        };
+        out.order_changed(id, tracked.order.status(), tracked.order.filled())
+            .map_err(FillError::Output)?;
+        if matches!(applied, Applied::Overfilled { .. }) {
+            report(out, refusal(Reason::Overfill)).map_err(FillError::Output)?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the whole partition with saved state, without allocating. `orders` are in
+    /// client order id order and `executions` are what the ledger held at `observed_at`. An
+    /// `issued` below the number of a saved command id of this namespace is refused.
+    ///
+    /// # Errors
+    /// [`InvalidSaved`]; the partition is then partly filled: discard it.
+    pub fn restore(
+        &mut self,
+        issued: u64,
+        orders: impl IntoIterator<Item = SavedOrder>,
+        observed_at: Timestamp,
+        executions: impl IntoIterator<Item = Execution>,
+    ) -> Result<(), InvalidSaved> {
+        self.orders.clear();
+        for saved in orders {
+            let order = Order::from_record(saved.order).map_err(|_| InvalidSaved)?;
+            let cancel = saved.cancel.map(|cancel| cancel.command_id);
+            if [saved.place.command_id]
+                .into_iter()
+                .chain(cancel)
+                .chain(order.unresolved())
+                .any(|id| self.not_yet_made(id, issued))
+            {
+                return Err(InvalidSaved);
+            }
+            let ascending = self
+                .orders
+                .last()
+                .is_none_or(|last| last.id() < order.client_order_id());
+            if !ascending || self.orders.len() >= self.capacity {
+                return Err(InvalidSaved);
+            }
+            self.orders.push(Tracked {
+                order,
+                clearance: saved.clearance,
+                place: saved.place,
+                cancel: saved.cancel,
+            });
+        }
+        self.ledger
+            .replace(observed_at, executions)
+            .map_err(|_| InvalidSaved)?;
+        self.issued = issued;
+        Ok(())
+    }
+
+    fn find(&self, id: &ClientOrderId) -> Result<usize, usize> {
+        self.orders.binary_search_by(|held| held.id().cmp(id))
+    }
+
+    /// Whether `id` is one this partition would still make after `issued` ids.
+    fn not_yet_made(&self, id: CommandId, issued: u64) -> bool {
+        id.as_str()
+            .as_bytes()
+            .strip_prefix(self.namespace.get(..self.namespace_len).unwrap_or_default())
+            .and_then(|rest| rest.strip_prefix(b"-"))
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .is_some_and(|number| number > issued)
+    }
+
+    /// `<namespace>-<number>`, the number one above `issued`.
+    fn command_id_after<E: std::error::Error>(&self, issued: u64) -> Result<CommandId, Error<E>> {
+        let number = issued.checked_add(1).ok_or(Error::CommandIdsExhausted)?;
+        let mut text = [0_u8; 36];
+        let mut rest = text.as_mut_slice();
+        // The settings bound the namespace, so both writes fit.
+        rest.write_all(self.namespace.get(..self.namespace_len).unwrap_or_default())
+            .and_then(|()| write!(rest, "-{number}"))
+            .map_err(|_| Error::CommandIdsExhausted)?;
+        let left = rest.len();
+        text.get(..text.len().saturating_sub(left))
+            .and_then(|written| std::str::from_utf8(written).ok())
+            .and_then(|written| CommandId::new(written).ok())
+            .ok_or(Error::CommandIdsExhausted)
+    }
+
+    fn next_command_id<E: std::error::Error>(&mut self) -> Result<CommandId, Error<E>> {
+        let id = self.command_id_after(self.issued)?;
+        self.issued = self.issued.saturating_add(1);
+        Ok(id)
+    }
+}
+
+/// The refusal and, when its account is known, the halt it asks for.
+fn report<O: Output>(out: &mut O, refusal: Refusal) -> Result<(), O::Error> {
+    out.refused(refusal)?;
+    match refusal.scope {
+        Some(scope) => out.hold(scope, refusal.reason),
+        None => Ok(()),
+    }
+}
+
+/// Whole milliseconds, rounded down, so that a deadline is never later than the one given.
+fn millis(at: Timestamp) -> i64 {
+    at.unix_nanos().div_euclid(NANOS_PER_MILLI)
+}

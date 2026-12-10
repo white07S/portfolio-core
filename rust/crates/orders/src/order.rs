@@ -152,6 +152,32 @@ pub enum InvalidReason {
 #[error("a modify cannot change the order's execution phase or session occurrence")]
 pub struct PhaseChangeUnsupported;
 
+/// Everything an [`Order`] holds, as plain values, for saved state. [`Order::to_record`] gives it
+/// and [`Order::from_record`] checks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderRecord {
+    pub client_order_id: ClientOrderId,
+    pub scope: Scope,
+    pub instrument: InstrumentId,
+    pub side: OrderSide,
+    pub quantity: Quantity,
+    pub limit_price: Option<Price>,
+    pub phase: PhaseId,
+    pub status: Status,
+    pub filled: Size,
+    pub filled_notional: Notional,
+    pub fill_count: u64,
+    /// Filled from the front, oldest first.
+    pub unresolved: [Option<CommandId>; MAX_UNRESOLVED],
+    pub contradictions: u64,
+    pub reject_code: Option<RejectCode>,
+}
+
+/// A record that no order can be in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the record is not a state an order can be in")]
+pub struct InvalidRecord;
+
 /// The running totals of an order's fills.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Totals {
@@ -209,6 +235,87 @@ impl Order {
             status: Status::WaitingForApproval,
             ..Self::new(place)
         }
+    }
+
+    /// The order as plain values.
+    #[must_use]
+    pub fn to_record(&self) -> OrderRecord {
+        OrderRecord {
+            client_order_id: self.client_order_id,
+            scope: self.scope,
+            instrument: self.instrument,
+            side: self.side,
+            quantity: self.quantity,
+            limit_price: self.limit_price,
+            phase: self.phase,
+            status: self.status,
+            filled: self.totals.filled,
+            filled_notional: self.totals.notional,
+            fill_count: self.totals.fills,
+            unresolved: self.unresolved,
+            contradictions: self.contradictions,
+            reject_code: self.reject_code,
+        }
+    }
+
+    /// The order a saved record describes. Takes the record at its word about what happened,
+    /// but refuses one whose status, totals, reject code and unresolved commands do not agree.
+    ///
+    /// # Errors
+    /// [`InvalidRecord`].
+    pub fn from_record(record: OrderRecord) -> Result<Self, InvalidRecord> {
+        let OrderRecord {
+            status,
+            filled,
+            quantity,
+            unresolved,
+            ..
+        } = record;
+        let unfilled = filled == Size::ZERO;
+        let amounts = match status {
+            Status::WaitingForApproval
+            | Status::NeverSent
+            | Status::Rejected
+            | Status::PendingNew
+            | Status::Working => unfilled,
+            Status::PartiallyFilled => !unfilled && filled < Size::from(quantity),
+            Status::Filled => filled >= Size::from(quantity),
+            Status::Cancelled => true,
+        };
+        let held = unresolved.iter().take_while(|slot| slot.is_some()).count();
+        let packed = unresolved.iter().skip(held).all(Option::is_none);
+        let distinct = unresolved.iter().enumerate().all(|(at, slot)| {
+            slot.is_none() || !unresolved.iter().skip(at.saturating_add(1)).any(|s| s == slot)
+        });
+        let unsent = matches!(status, Status::WaitingForApproval | Status::NeverSent);
+        if !amounts
+            || !packed
+            || !distinct
+            || (unsent && held != 0)
+            || unfilled != (record.fill_count == 0)
+            || (unfilled && record.filled_notional != Notional::default())
+            || record.reject_code.is_some() != (status == Status::Rejected)
+        {
+            return Err(InvalidRecord);
+        }
+        Ok(Self {
+            client_order_id: record.client_order_id,
+            scope: record.scope,
+            instrument: record.instrument,
+            side: record.side,
+            quantity,
+            limit_price: record.limit_price,
+            phase: record.phase,
+            status,
+            totals: Totals {
+                filled,
+                notional: record.filled_notional,
+                fills: record.fill_count,
+            },
+            unresolved,
+            contradictions: record.contradictions,
+            reject_code: record.reject_code,
+        })
     }
 
     #[must_use]

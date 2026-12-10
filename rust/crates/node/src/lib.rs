@@ -8,6 +8,7 @@ mod data;
 mod dispatch;
 mod durable;
 mod emit;
+mod execution;
 mod message;
 mod schedule;
 mod state;
@@ -35,6 +36,7 @@ pub use emit::{
     ControlsEmitter, DataEmitter, ExecutionEmitter, Mailbox, PortfolioEmitter, RiskEmitter, StrategyEmitter,
     ValidatorsEmitter,
 };
+pub use execution::{CommandData, ExecutionSnapshot, execution_code, fill_code};
 pub use market_data::SourceTag;
 pub use message::{
     Approval, Chain, CommandResult, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange,

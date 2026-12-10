@@ -33,11 +33,19 @@ pub enum Code {
     StrategyNotice,
     /// No byte of a command reached the venue's connector.
     VenueUnreachable,
+    /// A request or a venue fact that the order's state does not allow.
+    OrderContradiction,
+    /// No order has the client order id.
+    UnknownOrder,
+    /// A command's deadline had passed when it was to be staged.
+    CommandExpired,
+    /// More filled than the order was for.
+    Overfill,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 23] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -57,6 +65,10 @@ impl Code {
         Self::IntentExpired,
         Self::StrategyNotice,
         Self::VenueUnreachable,
+        Self::OrderContradiction,
+        Self::UnknownOrder,
+        Self::CommandExpired,
+        Self::Overfill,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -82,6 +94,10 @@ impl Code {
             Self::IntentExpired => "intent_expired",
             Self::StrategyNotice => "strategy_notice",
             Self::VenueUnreachable => "venue_unreachable",
+            Self::OrderContradiction => "order_contradiction",
+            Self::UnknownOrder => "unknown_order",
+            Self::CommandExpired => "command_expired",
+            Self::Overfill => "overfill",
         }
     }
 }

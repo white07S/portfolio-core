@@ -12,7 +12,10 @@ use data_engine::{
     Admitted, BarInterval, Continuity, Defects, Freshness, MissingRange, Observation, QualityChange,
     Recovered, Refusal, Rejection, StreamKey, StreamKind, Value,
 };
-use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, PhaseId, VenueId, VenueOrderId};
+use ids::{
+    AccountId, ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InstrumentId, PhaseId, SessionId,
+    VenueId, VenueOrderId,
+};
 use journal::RecordSeq;
 use journal::wire::{decimal, source, timestamp};
 use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
@@ -80,18 +83,18 @@ amount!(price, Price);
 amount!(quantity, Quantity);
 amount!(size, Size);
 
-mod optional_price {
+pub(crate) mod optional_price {
     use super::*;
 
     #[derive(Serialize, Deserialize)]
     #[serde(transparent)]
     struct Amount(#[serde(with = "price")] Price);
 
-    pub(super) fn serialize<S: Serializer>(value: &Option<Price>, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: Serializer>(value: &Option<Price>, serializer: S) -> Result<S::Ok, S::Error> {
         value.map(Amount).serialize(serializer)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Price>, D::Error> {
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Price>, D::Error> {
         Ok(Option::<Amount>::deserialize(deserializer)?.map(|amount| amount.0))
     }
 }
@@ -542,7 +545,7 @@ struct FillDef {
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Execution", deny_unknown_fields)]
-struct ExecutionDef {
+pub(crate) struct ExecutionDef {
     #[serde(with = "account")]
     scope: orders::Scope,
     instrument: InstrumentId,
@@ -1040,39 +1043,48 @@ mod decision {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhaseData {
+    session: u64,
+    occurrence: u64,
+    phase: ExecutionPhase,
+}
+
+through!(
+    phase,
+    PhaseId,
+    PhaseData,
+    |id| PhaseData {
+        session: id.session.get(),
+        occurrence: id.occurrence,
+        phase: id.phase,
+    },
+    |data| Ok(PhaseId {
+        session: SessionId::new(data.session),
+        occurrence: data.occurrence,
+        phase: data.phase,
+    })
+);
+
 mod optional_phase {
-    use ids::{ExecutionPhase, PhaseId, SessionId};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use super::*;
 
     #[derive(Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Phase {
-        session: u64,
-        occurrence: u64,
-        phase: ExecutionPhase,
-    }
+    #[serde(transparent)]
+    struct Phase(#[serde(with = "phase")] PhaseId);
 
     pub(super) fn serialize<S: Serializer>(
         value: &Option<PhaseId>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        value
-            .map(|id| Phase {
-                session: id.session.get(),
-                occurrence: id.occurrence,
-                phase: id.phase,
-            })
-            .serialize(serializer)
+        value.map(Phase).serialize(serializer)
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<PhaseId>, D::Error> {
-        Ok(Option::<Phase>::deserialize(deserializer)?.map(|data| PhaseId {
-            session: SessionId::new(data.session),
-            occurrence: data.occurrence,
-            phase: data.phase,
-        }))
+        Ok(Option::<Phase>::deserialize(deserializer)?.map(|phase| phase.0))
     }
 }
 

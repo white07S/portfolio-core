@@ -1,0 +1,547 @@
+//! The execution partition in whole turns: a passed order to a staged command, the final
+//! barrier's refusal, the fill into the books and the saved state.
+
+#![allow(
+    unreachable_pub,
+    dead_code,
+    reason = "the test engines are shared with other tests, as separate crates would be"
+)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "tests fail by panicking and use small invented numbers"
+)]
+#![allow(
+    clippy::result_large_err,
+    reason = "the trait returns a fixed-size turn error"
+)]
+
+#[path = "../../controls-engine/tests/common/mod.rs"]
+mod common;
+#[allow(dead_code, reason = "shared with the data tests; this file uses some of it")]
+#[path = "../../data-engine/tests/common/mod.rs"]
+mod data;
+mod engines;
+#[path = "../../controls-engine/tests/common/market.rs"]
+mod market;
+#[path = "engines/wiring.rs"]
+mod wiring;
+
+use std::time::Duration;
+
+use cache::{Read, Write};
+use clock::Timestamp;
+use common::{Risk, account, instrument, risk, running};
+use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+use controls_engine::{ClearedOrder, ControlsState as Clearing, Market};
+use data_engine::DataState;
+use engines::Counter;
+use execution_engine::{Command, ExecutionState, Settings};
+use ids::SessionId;
+use journal::{Codec, Disposition, Limits, ManifestId, RecordSeq, StreamId, TurnId};
+use market::{CONTINUOUS, listed, ns, quoted};
+use market_data::SourceTag;
+use money::{Currency, Price, Quantity};
+use node::{
+    Books, Chain, Code, CommandData, CommandResult, ControlsEmitter, ControlsViews, Durable, Engine, Engines,
+    Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig, NodeData,
+    OperatorCommand, OperatorInput, OutputData, Partitions, Persist, PrincipalTag, ReceivedInput,
+    RiskEmitter, RiskViews, StateConfig, StateRefused, Subscriptions, Tag, TurnError, VenueFact, Verdict,
+    execution_code, fill_code,
+};
+use orders::{Execution, Fill, Status};
+use portfolio_engine::PortfolioState;
+use risk_engine::PassedOrder;
+use rust_decimal::Decimal;
+use timers::{Calendar, Listing, PhaseIntervals, SessionIntervals};
+use wiring::Holds;
+
+struct Test;
+
+impl Chain for Test {
+    type Intent = ();
+    type Passed = PassedOrder;
+    type Cleared = ClearedOrder;
+    type Command = Command;
+
+    fn is_cancel(command: &Command) -> bool {
+        command.is_cancel()
+    }
+
+    fn command_id(command: &Command) -> CommandId {
+        command.command_id()
+    }
+}
+
+impl Partitions for Test {
+    type Data = Counter;
+    type Strategy = Counter;
+    type Risk = Counter;
+    type Controls = Holds;
+    type Execution = ExecutionState;
+    type Portfolio = PortfolioState;
+}
+
+impl Durable for Test {
+    type CommandData = CommandData;
+
+    fn command_data(command: &Command) -> CommandData {
+        CommandData::from(command)
+    }
+}
+
+macro_rules! unsaved {
+    ($($partition:ty),*) => {$(
+        impl Persist for $partition {
+            type Data = ();
+            fn empty_data(&self) {}
+            fn save(&self, (): &mut ()) {}
+            fn restore(&mut self, (): &()) -> Result<(), StateRefused> {
+                Ok(())
+            }
+        }
+    )*};
+}
+
+unsaved!(Counter, Holds);
+
+/// The composition: risk hands over a prepared passed order, controls is the real barrier and
+/// execution the real engine.
+struct Wired {
+    passed: Option<PassedOrder>,
+    controls: Clearing,
+    data: DataState,
+    calendar: Calendar,
+}
+
+impl Wired {
+    fn market(&self) -> Market<'_> {
+        Market {
+            calendar: &self.calendar,
+            data: &self.data,
+        }
+    }
+}
+
+fn failed(code: Code) -> TurnError {
+    TurnError {
+        code,
+        scope: node::Scope::Node,
+        correlation: node::Correlation::default(),
+    }
+}
+
+impl Engines<Test> for Wired {
+    fn risk(
+        &mut self,
+        _: &ReceivedInput,
+        _: Event<'_>,
+        _: Write<'_, Counter>,
+        _: RiskViews<'_, Test>,
+        mut out: RiskEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        if let Some(order) = self.passed.take() {
+            out.passed(order).unwrap();
+        }
+        Ok(())
+    }
+
+    fn check(
+        &mut self,
+        _: &ReceivedInput,
+        (): (),
+        _: Write<'_, Counter>,
+        _: RiskViews<'_, Test>,
+        _: RiskEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn clear(
+        &mut self,
+        received: &ReceivedInput,
+        order: PassedOrder,
+        _: Write<'_, Holds>,
+        views: ControlsViews<'_, Test>,
+        mut out: ControlsEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        let ttl = views.execution.get().command_ttl();
+        let market = Market {
+            calendar: &self.calendar,
+            data: &self.data,
+        };
+        let (cleared, _) = self.controls.clear(order, market, ttl, received.now).unwrap();
+        out.cleared(cleared).unwrap();
+        Ok(())
+    }
+
+    fn place(
+        &mut self,
+        received: &ReceivedInput,
+        order: ClearedOrder,
+        mut state: Write<'_, ExecutionState>,
+        _: ExecutionViews<'_, Test>,
+        mut out: ExecutionEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        state
+            .get_mut()
+            .place(order, received.now, &mut out)
+            .map_err(|error| failed(execution_code(&error)))
+    }
+
+    fn execution(
+        &mut self,
+        _: &ReceivedInput,
+        event: Event<'_>,
+        mut state: Write<'_, ExecutionState>,
+        _: ExecutionViews<'_, Test>,
+        mut out: ExecutionEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        let state = state.get_mut();
+        match event {
+            Event::Input(Input::Venue(VenueFact::Order {
+                scope,
+                client_order_id,
+                event,
+            })) => state.venue_event(*scope, *client_order_id, event, &mut out),
+            Event::Fact(Fact::Command {
+                command_id,
+                result: CommandResult::Refused(_),
+            }) => state.command_refused(*command_id, &mut out),
+            Event::Input(_) | Event::Fact(_) => Ok(()),
+        }
+        .map_err(|error| failed(execution_code(&error)))
+    }
+
+    fn fill(
+        &mut self,
+        received: &ReceivedInput,
+        execution: &Execution,
+        mut state: Write<'_, ExecutionState>,
+        books: Books<'_, PortfolioState>,
+        _: FillViews<'_, Test>,
+        mut out: ExecutionEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        state
+            .get_mut()
+            .fill(execution, received.now, books, &mut out)
+            .map_err(|error| failed(fill_code(&error)))
+    }
+
+    fn apply_hold(
+        &mut self,
+        _: &ReceivedInput,
+        _: HoldRequest,
+        _: Write<'_, Holds>,
+        _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn preventative(
+        &mut self,
+        _: &ReceivedInput,
+        _: Write<'_, Holds>,
+        _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn permit(
+        &mut self,
+        received: &ReceivedInput,
+        command: &Command,
+        _: Read<'_, Holds>,
+        _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>,
+    ) -> Result<Verdict, TurnError> {
+        let clearance = command.clearance().expect("a cancel is not asked about");
+        Ok(
+            match self.controls.recheck(clearance, self.market(), received.now) {
+                Ok(_) => Verdict::Permit,
+                Err(_) => Verdict::Refuse {
+                    code: Code::CommandExpired,
+                },
+            },
+        )
+    }
+}
+
+fn node() -> Node<Test> {
+    let execution: Settings = serde_json::from_value(serde_json::json!({
+        "id_namespace": "node-a",
+        "command_ttl": 5_000_000,
+        "capacity": {"orders": 4},
+        "ledger": {"capacity": 8, "retention": 1_000_000_000}
+    }))
+    .unwrap();
+    let portfolio: portfolio_engine::Settings = serde_json::from_value(serde_json::json!({
+        "books": [{
+            "venue": "V1", "account": "A1",
+            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "100000"}],
+            "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1}
+        }],
+        "accounting_capacity": 4,
+        "waiting_fee_capacity": 2
+    }))
+    .unwrap();
+    let mut subscriptions = Subscriptions::new();
+    subscriptions.subscribe(Tag::OperatorInput, Engine::Risk).unwrap();
+    subscriptions
+        .subscribe(Tag::VenueInput, Engine::Execution)
+        .unwrap();
+    subscriptions
+        .subscribe(Tag::CommandFact, Engine::Execution)
+        .unwrap();
+    Node::try_new(NodeConfig {
+        messages: 16,
+        outputs: 16,
+        timer_burst_limit: None,
+        timer_late_after: Duration::from_secs(1),
+        subscriptions,
+        state: StateConfig {
+            timers: 1,
+            calendars: Vec::new().into(),
+            data: (),
+            strategy: (),
+            risk: (),
+            controls: (),
+            execution,
+            portfolio,
+        },
+    })
+    .unwrap()
+}
+
+fn received(now: Timestamp, input: Input) -> ReceivedInput {
+    ReceivedInput {
+        turn: TurnId::new(RecordSeq::FIRST).unwrap(),
+        now,
+        source: SourceTag::new(1),
+        source_key: None,
+        input,
+    }
+}
+
+/// The input whose turn hands the passed order to the chain.
+fn go(now: Timestamp) -> ReceivedInput {
+    received(
+        now,
+        Input::Operator(OperatorInput {
+            command_id: CommandId::new("op-1").unwrap(),
+            principal: PrincipalTag(1),
+            command: OperatorCommand::Reconcile { scope: account() },
+        }),
+    )
+}
+
+/// Risk's proof, decided at `now`, and the composition that carries it.
+fn wired(risk: &mut Risk, now: Timestamp, calendar: Calendar) -> Wired {
+    let passed = risk.passed_with("a", OrderSide::Sell, CONTINUOUS, ns(1_000_000_000), now);
+    Wired {
+        passed: Some(passed),
+        controls: running(4),
+        data: quoted(500),
+        calendar,
+    }
+}
+
+fn outputs(node: &mut Node<Test>, input: &ReceivedInput, wired: &mut Wired) -> Vec<OutputData<CommandData>> {
+    let candidate = node.step(input, wired);
+    assert_eq!(
+        candidate.disposition(),
+        Disposition::Applied,
+        "{:?}",
+        candidate.fault()
+    );
+    let outputs = candidate
+        .outputs()
+        .iter()
+        .map(|envelope| match envelope.output() {
+            node::Output::Command(command) => OutputData::Command(CommandData::from(command)),
+            node::Output::Fact(fact) => OutputData::Fact(*fact),
+            node::Output::Notice(notice) => OutputData::Notice(*notice),
+            node::Output::HoldRequest(request) => OutputData::HoldRequest(*request),
+        })
+        .collect();
+    candidate.commit();
+    outputs
+}
+
+fn status(node: &Node<Test>) -> Option<Status> {
+    node.read(|state| {
+        let views = state.get().views();
+        let id = ClientOrderId::new("a").unwrap();
+        views
+            .execution
+            .get()
+            .order(&id)
+            .map(|tracked| tracked.order().status())
+    })
+}
+
+/// One millisecond in, on [`milliseconds`].
+const NOW: Timestamp = Timestamp::from_unix_nanos(1_000_000);
+
+/// A calendar long enough for a command to live some milliseconds: entry for 10 s, cut-off at
+/// 5 s.
+fn milliseconds() -> Calendar {
+    let all = || data::span(0, 20_000_000_000);
+    let sessions = vec![SessionIntervals {
+        id: SessionId::new(1),
+        intervals: vec![all()],
+    }];
+    let listing = Listing {
+        venue: account().venue(),
+        instrument: instrument("ACME"),
+        session: SessionId::new(1),
+    };
+    Calendar::new(1, all(), sessions, vec![listing])
+        .unwrap()
+        .with_phases(vec![PhaseIntervals {
+            id: CONTINUOUS,
+            execution: data::span(0, 10_000_000_000),
+            entry: data::span(0, 10_000_000_000),
+            cut_off: ns(5_000_000_000),
+        }])
+        .unwrap()
+}
+
+fn fill(quantity: i64) -> ReceivedInput {
+    let execution = Execution {
+        scope: account(),
+        instrument: instrument("ACME"),
+        client_order_id: ClientOrderId::new("a").unwrap(),
+        side: OrderSide::Sell,
+        fill: Fill {
+            execution_id: ExecutionId::new("exec-1").unwrap(),
+            quantity: Quantity::from_decimal(Decimal::from(quantity)).unwrap(),
+            price: Price::from_decimal(Decimal::from(100)).unwrap(),
+            executed_at: NOW,
+        },
+        currency: Currency::new("USD", 2).unwrap(),
+    };
+    received(ns(2_000_000), Input::Venue(VenueFact::Execution(execution)))
+}
+
+#[test]
+fn a_deadline_inside_the_running_millisecond_stages_nothing() {
+    let (mut node, mut risk) = (node(), risk());
+    let mut wired = wired(&mut risk, ns(600), listed());
+    // The order is placed in the turn it was decided in.
+    let produced = outputs(&mut node, &go(ns(600)), &mut wired);
+    // 700 ns rounds down to millisecond 0, which has begun: never sent.
+    assert!(
+        !produced
+            .iter()
+            .any(|output| matches!(output, OutputData::Command(_)))
+    );
+    assert_eq!(status(&node), Some(Status::NeverSent));
+}
+
+#[test]
+fn a_command_that_passes_both_barriers_leaves_and_its_record_reads_back() {
+    let (mut node, mut risk) = (node(), risk());
+    let mut wired = wired(&mut risk, NOW, milliseconds());
+    let produced = outputs(&mut node, &go(NOW), &mut wired);
+    let Some(OutputData::Command(command)) = produced.last() else {
+        panic!("{produced:?}")
+    };
+    let text = serde_json::to_string(command).unwrap();
+    assert_eq!(&serde_json::from_str::<CommandData>(&text).unwrap(), command);
+    let orders::Command::Place(place) = orders::Command::from(command.clone()) else {
+        panic!("a place")
+    };
+    assert_eq!((place.scope, place.instrument), (account(), instrument("ACME")));
+    assert_eq!(status(&node), Some(Status::PendingNew));
+
+    let produced = outputs(&mut node, &fill(10), &mut wired);
+    assert!(
+        matches!(
+            produced.as_slice(),
+            [OutputData::Fact(Fact::Order(order)), OutputData::Fact(Fact::Portfolio(change))]
+                if order.status == Status::Filled && change.quantity == Decimal::from(-10)
+        ),
+        "{produced:?}"
+    );
+}
+
+#[test]
+fn a_command_refused_at_the_final_barrier_closes_its_order() {
+    let (mut node, mut risk) = (node(), risk());
+    let mut wired = wired(&mut risk, NOW, milliseconds());
+    // A hold placed after clearance makes the proof stale at the final check.
+    let mut held = Held(&mut wired);
+    let candidate = node.step(&go(NOW), &mut held);
+    assert!(
+        !candidate
+            .outputs()
+            .iter()
+            .any(|envelope| matches!(envelope.output(), node::Output::Command(_)))
+    );
+    candidate.commit();
+    assert_eq!(status(&node), Some(Status::NeverSent));
+}
+
+/// As [`Wired`], but the final check refuses.
+struct Held<'a>(&'a mut Wired);
+
+#[rustfmt::skip]
+impl Engines<Test> for Held<'_> {
+    fn risk(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, Counter>, d: RiskViews<'_, Test>,
+        e: RiskEmitter<'_, Test>) -> Result<(), TurnError> { self.0.risk(a, b, c, d, e) }
+    fn check(&mut self, a: &ReceivedInput, b: (), c: Write<'_, Counter>, d: RiskViews<'_, Test>,
+        e: RiskEmitter<'_, Test>) -> Result<(), TurnError> { self.0.check(a, b, c, d, e) }
+    fn clear(&mut self, a: &ReceivedInput, b: PassedOrder, c: Write<'_, Holds>, d: ControlsViews<'_, Test>,
+        e: ControlsEmitter<'_, Test>) -> Result<(), TurnError> { self.0.clear(a, b, c, d, e) }
+    fn place(&mut self, a: &ReceivedInput, b: ClearedOrder, c: Write<'_, ExecutionState>,
+        d: ExecutionViews<'_, Test>, e: ExecutionEmitter<'_, Test>) -> Result<(), TurnError> {
+        self.0.place(a, b, c, d, e)
+    }
+    fn execution(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, ExecutionState>,
+        d: ExecutionViews<'_, Test>, e: ExecutionEmitter<'_, Test>) -> Result<(), TurnError> {
+        self.0.execution(a, b, c, d, e)
+    }
+    fn apply_hold(&mut self, _: &ReceivedInput, _: HoldRequest, _: Write<'_, Holds>,
+        _: ControlsViews<'_, Test>, _: ControlsEmitter<'_, Test>) -> Result<(), TurnError> { Ok(()) }
+    fn preventative(&mut self, _: &ReceivedInput, _: Write<'_, Holds>, _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>) -> Result<(), TurnError> { Ok(()) }
+    fn permit(&mut self, _: &ReceivedInput, _: &Command, _: Read<'_, Holds>, _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>) -> Result<Verdict, TurnError> {
+        Ok(Verdict::Refuse { code: Code::TradingHalted })
+    }
+}
+
+#[test]
+fn the_execution_partition_is_saved_and_restored() {
+    let (mut source, mut risk) = (node(), risk());
+    let mut wired = wired(&mut risk, NOW, milliseconds());
+    outputs(&mut source, &go(NOW), &mut wired);
+    outputs(&mut source, &fill(4), &mut wired);
+
+    let stream = StreamId::new([1; 16]);
+    let manifest = ManifestId::new([2; 16]);
+    let mut data: NodeData<Test> = source.empty_data();
+    let codec = Codec::new(Limits::new(16, 65_536, 65_536).unwrap());
+    let mut bytes = vec![0; 1 << 16];
+    let length = {
+        let snapshot = source.snapshot(stream, manifest, &mut data).unwrap();
+        codec.encode_snapshot(&snapshot, &mut bytes).unwrap()
+    };
+    let snapshot = node::decode_snapshot(codec, &bytes[..length], &mut vec![0; 1 << 16]).unwrap();
+    let mut restored = node();
+    restored.restore(stream, manifest, &snapshot).unwrap();
+
+    let mut again: NodeData<Test> = restored.empty_data();
+    restored.snapshot(stream, manifest, &mut again).unwrap();
+    assert_eq!(
+        serde_json::to_string(&again).unwrap(),
+        serde_json::to_string(&data).unwrap()
+    );
+    assert_eq!(status(&restored), Some(Status::PartiallyFilled));
+}
