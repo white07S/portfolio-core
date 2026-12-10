@@ -656,14 +656,22 @@ fn a_saved_book_in_an_earlier_form_or_with_broken_accounting_is_refused() {
 fn accounting_turns_do_not_allocate() {
     let mut node = node(1, 16);
     let inputs = history();
+    // Applies an overdue fee, then one whose timer it cancels, then finds nothing waiting.
+    let confirmations =
+        ["exec-3", "exec-2", "exec-2"].map(|execution| arrived(confirmation(account(), execution), 200));
     let counted = allocation_counter::measure(|| {
         for input in &inputs {
             node.step(input, &mut Booker::default()).commit();
         }
         let timer = due(&node, 102).unwrap();
         node.step(&timer, &mut Booker::default()).commit();
+        for input in &confirmations {
+            node.step(input, &mut Booker::default()).commit();
+        }
     });
     assert_eq!(counted.count_total, 0);
+    assert_eq!(book(&node, account()).2, dec(0));
+    assert_eq!(due(&node, 1_000), None);
 }
 
 #[test]
