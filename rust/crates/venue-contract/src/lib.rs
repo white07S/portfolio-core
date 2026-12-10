@@ -29,16 +29,25 @@
 //! account, keeps the default, which answers [`Unsupported`]; every fault check is then skipped
 //! and [`Faults::skipped`] names each one, so a skip is visible in the output.
 //!
+//! # Recovery
+//!
+//! [`run_recovery`] checks what a node relies on when it does not know what happened: that a
+//! query ([`VenueHarness::ask`]) about a command with an unknown outcome agrees with the facts,
+//! that a command still on its way is only "not found", and that a report lists exactly the open
+//! orders and the recent executions with a correct row count, also after a lost link. A check the
+//! harness cannot run, for lack of a fault or of queries, is named in [`Faults::skipped`].
+//!
 //! # Declared behaviour
 //!
 //! Venues differ legitimately. A venue's [`Behaviour`] says which guarantees it makes; the
-//! suite tests those, and recovery rules may rely on nothing else. It has one entry so far:
-//! how a repeated send of the same command id is answered ([`DuplicateSend`]). Others are added
-//! when an adapter needs them.
+//! suite tests those, and recovery rules may rely on nothing else: how a repeated send of the
+//! same command id is answered ([`DuplicateSend`]), and whether "not found" proves a command
+//! can never take effect. Others are added when an adapter needs them.
 
 mod checks;
 mod faults;
 mod harness;
+mod recovery;
 mod track;
 
 pub use checks::{
@@ -49,7 +58,13 @@ pub use faults::{
     Faults, Ran, run_faults, scripted_cancel_race, scripted_conflict, scripted_delay, scripted_disconnect,
     scripted_duplicate, scripted_fee_before_fill, scripted_partial_fills, scripted_reject, scripted_unknown,
 };
-pub use harness::{Behaviour, DuplicateSend, Fact, Fault, InvalidSetup, Setup, Unsupported, VenueHarness};
+pub use harness::{
+    Answer, Behaviour, DuplicateSend, Fact, Fault, InvalidSetup, Query, Setup, Unsupported, VenueHarness,
+};
+pub use recovery::{
+    pending_command_is_not_found, report_after_disconnect, report_lists_open_orders_and_executions,
+    run_recovery, unknown_cancel_is_answered, unknown_place_is_answered,
+};
 
 /// A venue broke the contract: which check, and what it saw.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

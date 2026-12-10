@@ -7,12 +7,12 @@ use clock::Timestamp;
 use ids::SessionId;
 use journal::RecordSeq;
 use market_data::{Bar, Quote};
-use node::{Code, VenueFact};
-use node_runtime::{CommandIdentity, Dispatch, OrdersPort, SendResult, Transport};
+use node::{Code, Query, VenueFact};
+use node_runtime::{CommandIdentity, Dispatch, OrdersPort, SendResult, Transport, VenueQueries};
 use orders::{Command, CommandOutcome};
 use portfolio::ExecutionFee;
 
-use crate::{Report, Script, SimError, SimVenue, Timed, TimedFacts};
+use crate::{Answered, Report, Script, SimError, SimVenue, Timed, TimedFacts};
 
 /// A [`SimVenue`] that takes the node's commands and reports what it does as
 /// [`VenueFact`]s, each queued for the time it becomes visible.
@@ -30,6 +30,7 @@ pub struct SimOrders {
     facts: TimedFacts,
     fees: TimedFacts<ExecutionFee>,
     results: VecDeque<SendResult>,
+    answers: TimedFacts,
     broken: Option<SimError>,
 }
 
@@ -43,6 +44,7 @@ impl SimOrders {
             facts: TimedFacts::new(),
             fees: TimedFacts::new(),
             results: VecDeque::new(),
+            answers: TimedFacts::new(),
             broken: None,
         }
     }
@@ -100,14 +102,17 @@ impl SimOrders {
     }
 
     /// Moves time forward to `to`, never back; working orders whose deadline has come are
-    /// cancelled.
+    /// cancelled, and late commands arrive.
     pub fn advance(&mut self, to: Timestamp) {
         if to > self.now {
             self.now = to;
         }
         if self.broken.is_none() {
             let reports = self.venue.poll(self.now);
-            self.queue(reports);
+            // An error stops the adapter and is held in `broken`.
+            if let Ok(reports) = self.keep(reports) {
+                self.queue(reports);
+            }
         }
     }
 
@@ -173,6 +178,30 @@ impl SimOrders {
             };
             self.facts.push(at, fact);
         }
+    }
+}
+
+/// Answers are queued apart from the facts and handed out by `poll_answer` once the time
+/// reaches them: at once, or when a dropped link returns. As time only moves when the caller
+/// says so, no waker is kept: poll again after moving time. A stopped venue answers nothing.
+impl VenueQueries for SimOrders {
+    fn ask(&mut self, query: Query) {
+        if self.broken.is_some() {
+            return;
+        }
+        let answered = self.venue.on_query(self.now, &query);
+        if let Ok(Answered { at, facts, reports }) = self.keep(answered) {
+            self.queue(reports);
+            for fact in facts {
+                self.answers.push(at, fact);
+            }
+        }
+    }
+
+    fn poll_answer(&mut self, _: &mut Context<'_>) -> Poll<VenueFact> {
+        self.answers
+            .pop_due(self.now)
+            .map_or(Poll::Pending, |(_, fact)| Poll::Ready(fact))
     }
 }
 

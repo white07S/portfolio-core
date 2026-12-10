@@ -26,17 +26,17 @@ pub enum Ran {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Faults {
     pub violations: Vec<Violation>,
-    /// The checks that did not run because the venue cannot be scripted.
+    /// The checks that did not run because the venue cannot do what they need.
     pub skipped: Vec<&'static str>,
 }
 
 impl<H: VenueHarness> Run<'_, H> {
     /// Arms `fault`; `false` if the venue cannot be scripted.
-    fn arm(&mut self, fault: Fault) -> bool {
+    pub(crate) fn arm(&mut self, fault: Fault) -> bool {
         self.venue.inject(fault).is_ok()
     }
 
-    fn advance(&mut self, by: Duration) {
+    pub(crate) fn advance(&mut self, by: Duration) {
         self.now = self.now.plus(by);
         self.venue.advance(self.now);
     }
@@ -62,7 +62,7 @@ impl<H: VenueHarness> Run<'_, H> {
     }
 }
 
-fn executions(facts: &[Fact]) -> Vec<&Execution> {
+pub(crate) fn executions(facts: &[Fact]) -> Vec<&Execution> {
     facts
         .iter()
         .filter_map(|fact| match fact {
@@ -377,7 +377,7 @@ pub fn scripted_cancel_race<H: VenueHarness>(setup: &Setup) -> Result<Ran, Viola
     Ok(Ran::Passed)
 }
 
-type FaultCheck = fn(&Setup) -> Result<Ran, Violation>;
+pub(crate) type FaultCheck = fn(&Setup) -> Result<Ran, Violation>;
 
 /// Runs every fault check against fresh venues of type `H`. A venue that cannot be scripted
 /// passes with every check named in `skipped`.
@@ -393,11 +393,15 @@ pub fn run_faults<H: VenueHarness>(setup: &Setup) -> Faults {
         ("scripted_disconnect", scripted_disconnect::<H>),
         ("scripted_cancel_race", scripted_cancel_race::<H>),
     ];
+    run_checks(setup, &checks)
+}
+
+pub(crate) fn run_checks(setup: &Setup, checks: &[(&'static str, FaultCheck)]) -> Faults {
     let mut out = Faults {
         violations: Vec::new(),
         skipped: Vec::new(),
     };
-    for (name, check) in checks {
+    for &(name, check) in checks {
         match check(setup) {
             Ok(Ran::Passed) => {}
             Ok(Ran::Skipped) => out.skipped.push(name),

@@ -12,4 +12,4 @@ pub use facts::TimedFacts;
 pub use fees::{FeeSchedule, FeeTiming, InvalidFees};
 pub use orders_port::SimOrders;
 pub use script::{Action, Match, Script};
-pub use venue::{Reply, Report, SimError, SimVenue, Timed};
+pub use venue::{Answered, Reply, Report, SimError, SimVenue, Timed};

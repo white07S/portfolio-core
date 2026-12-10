@@ -16,6 +16,10 @@ use rust_decimal::Decimal;
 
 use crate::{Action, Config, FeeTiming, Script};
 
+mod queries;
+
+pub use queries::Answered;
+
 /// One thing the venue reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
@@ -112,6 +116,7 @@ impl Quirks {
             Action::Reject(_)
             | Action::Unknown { .. }
             | Action::Delay(_)
+            | Action::Late(_)
             | Action::Disconnect(_)
             | Action::CancelRace => {}
         }
@@ -131,6 +136,23 @@ struct Touch {
     ask: Option<Level>,
 }
 
+/// A command that reached the venue, and what the venue did with it.
+#[derive(Debug)]
+struct Received {
+    command_id: CommandId,
+    client_order_id: ClientOrderId,
+    kind: Kind,
+    /// `None` when it was taken.
+    refused: Option<RejectCode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Place,
+    Modify,
+    Cancel,
+}
+
 /// The simulated venue for one instrument. Every method takes the simulated time `now` and
 /// returns what became visible; the venue reads no clock and keeps no I/O.
 ///
@@ -142,13 +164,18 @@ pub struct SimVenue {
     config: Config,
     orders: Vec<Entry>,
     touch: Touch,
-    executions: u64,
+    /// Every execution made, oldest first; a report is answered from these.
+    executions: Vec<Execution>,
     session: Option<SessionId>,
     script: Script,
     commands: u64,
     places: u64,
-    /// Commands answered `Unknown`, and whether each took effect.
-    unknowns: Vec<(CommandId, bool)>,
+    /// Every command that reached the venue; a query is answered from these.
+    received: Vec<Received>,
+    /// Commands answered `Unknown`.
+    unknowns: Vec<CommandId>,
+    /// Commands still on their way, and when each arrives.
+    late: Vec<(Timestamp, Command)>,
     /// While the link is down: when it comes back.
     down_until: Option<Timestamp>,
     /// What the link being down kept from being reported.
@@ -164,12 +191,14 @@ impl SimVenue {
             config,
             orders: Vec::new(),
             touch: Touch::default(),
-            executions: 0,
+            executions: Vec::new(),
             session: None,
             script: Script::new(),
             commands: 0,
             places: 0,
+            received: Vec::new(),
             unknowns: Vec::new(),
+            late: Vec::new(),
             down_until: None,
             lost: Vec::new(),
             in_flight: Vec::new(),
@@ -198,10 +227,11 @@ impl SimVenue {
     /// Whether a command that was answered `Unknown` took effect; `None` if it was not.
     #[must_use]
     pub fn applied(&self, command: &CommandId) -> Option<bool> {
-        self.unknowns
-            .iter()
-            .find(|(id, _)| id == command)
-            .map(|(_, applied)| *applied)
+        self.unknowns.contains(command).then(|| {
+            self.received
+                .iter()
+                .any(|seen| seen.command_id == *command && seen.refused.is_none())
+        })
     }
 
     /// When the link comes back, while it is down.
@@ -219,7 +249,7 @@ impl SimVenue {
     /// Takes one command at `now`. A refusal is definitive and leaves nothing working.
     pub fn on_command(&mut self, now: Timestamp, command: Command) -> Result<Reply, SimError> {
         let mut reports = Vec::new();
-        self.expire(now, &mut reports);
+        self.expire(now, &mut reports)?;
         self.commands = self.commands.saturating_add(1);
         let place = matches!(command, Command::Place(_)).then(|| {
             self.places = self.places.saturating_add(1);
@@ -229,17 +259,23 @@ impl SimVenue {
         let command_id = *command.command_id();
         let mut caused = Vec::new();
         let outcome = match &action {
-            Some(Action::Reject(code)) => refused(*code),
+            Some(Action::Reject(code)) => {
+                self.note(&command, Some(*code));
+                refused(*code)
+            }
             Some(Action::Unknown { applied: false }) => {
-                self.unknowns.push((command_id, false));
+                self.unknowns.push(command_id);
+                CommandOutcome::Unknown
+            }
+            Some(Action::Late(by)) => {
+                self.unknowns.push(command_id);
+                self.late.push((now.plus(*by), command));
                 CommandOutcome::Unknown
             }
             _ => {
-                let outcome = self.take_command(now, command, action.as_ref(), &mut caused)?;
+                let outcome = self.receive(now, command, action.as_ref(), &mut caused)?;
                 if matches!(action, Some(Action::Unknown { .. })) {
-                    // Only a taken command took effect; a refused one did not.
-                    self.unknowns
-                        .push((command_id, outcome == CommandOutcome::Success));
+                    self.unknowns.push(command_id);
                     CommandOutcome::Unknown
                 } else {
                     outcome
@@ -270,7 +306,7 @@ impl SimVenue {
     /// marketable, at its price. Other instruments' quotes are ignored.
     pub fn on_quote(&mut self, now: Timestamp, quote: &Quote) -> Result<Vec<Timed>, SimError> {
         let mut out = Vec::new();
-        self.expire(now, &mut out);
+        self.expire(now, &mut out)?;
         if quote.header.instrument != self.config.instrument {
             return Ok(self.deliver(now, out));
         }
@@ -310,7 +346,7 @@ impl SimVenue {
         closes: Option<SessionId>,
     ) -> Result<Vec<Timed>, SimError> {
         let mut out = Vec::new();
-        self.expire(now, &mut out);
+        self.expire(now, &mut out)?;
         if bar.header.instrument != self.config.instrument {
             return Ok(self.deliver(now, out));
         }
@@ -347,11 +383,44 @@ impl SimVenue {
         Ok(self.deliver(now, out))
     }
 
-    /// Lets time pass: working orders whose deadline has come are cancelled.
-    pub fn poll(&mut self, now: Timestamp) -> Vec<Timed> {
+    /// Lets time pass: commands that were on their way arrive, and working orders whose
+    /// deadline has come are cancelled.
+    pub fn poll(&mut self, now: Timestamp) -> Result<Vec<Timed>, SimError> {
         let mut out = Vec::new();
-        self.expire(now, &mut out);
-        self.deliver(now, out)
+        self.expire(now, &mut out)?;
+        Ok(self.deliver(now, out))
+    }
+
+    /// Takes a command that has reached the venue and keeps what became of it.
+    fn receive(
+        &mut self,
+        now: Timestamp,
+        command: Command,
+        action: Option<&Action>,
+        out: &mut Vec<Timed>,
+    ) -> Result<CommandOutcome, SimError> {
+        let seen = command.clone();
+        let outcome = self.take_command(now, command, action, out)?;
+        let code = match outcome {
+            CommandOutcome::Refused { code } => Some(code),
+            CommandOutcome::Success | CommandOutcome::Unknown => None,
+        };
+        self.note(&seen, code);
+        Ok(outcome)
+    }
+
+    fn note(&mut self, command: &Command, refused: Option<RejectCode>) {
+        let kind = match command {
+            Command::Place(_) => Kind::Place,
+            Command::Modify(_) => Kind::Modify,
+            Command::Cancel(_) => Kind::Cancel,
+        };
+        self.received.push(Received {
+            command_id: *command.command_id(),
+            client_order_id: *command.client_order_id(),
+            kind,
+            refused,
+        });
     }
 
     /// Runs one command; `action` may arm the order's fills or stage a cancel race.
@@ -444,13 +513,22 @@ impl SimVenue {
         self.lost.sort_by_key(|timed| timed.at);
     }
 
-    fn expire(&mut self, now: Timestamp, out: &mut Vec<Timed>) {
+    /// What time alone brings by `now`: arrivals of late commands, then deadlines.
+    fn expire(&mut self, now: Timestamp, out: &mut Vec<Timed>) -> Result<(), SimError> {
+        // Earliest arrival first; equal times keep the order they were sent in.
+        self.late.sort_by_key(|(at, _)| *at);
+        let due = self.late.partition_point(|(at, _)| *at <= now);
+        let arrived: Vec<_> = self.late.drain(..due).collect();
+        for (_, command) in arrived {
+            self.receive(now, command, None, out)?;
+        }
         for entry in &mut self.orders {
             if matches!(entry.life, Life::Open(_)) && now.unix_millis() >= entry.deadline_ms {
                 entry.life = Life::Cancelled;
                 out.push(order_report(now, entry.id, OrderEvent::Cancelled));
             }
         }
+        Ok(())
     }
 
     fn place(
@@ -658,7 +736,7 @@ fn satisfies(entry: &Entry, price: Price) -> bool {
 /// limit, for at most what the touch still shows.
 fn fill_from_touch(
     config: &Config,
-    counter: &mut u64,
+    made: &mut Vec<Execution>,
     touch: &mut Touch,
     entry: &mut Entry,
     now: Timestamp,
@@ -679,7 +757,7 @@ fn fill_from_touch(
         return Ok(());
     }
     if let Some(qty) = take(&mut level.left, left)? {
-        fill(config, counter, entry, now, qty, level.price, out)?;
+        fill(config, made, entry, now, qty, level.price, out)?;
     }
     Ok(())
 }
@@ -724,7 +802,7 @@ fn bar_budget(config: &Config, bar: &Bar) -> Result<Option<Quantity>, MoneyError
 /// Fills `qty` of the order at `price`, cut into the sizes a script armed, if any.
 fn fill(
     config: &Config,
-    counter: &mut u64,
+    made: &mut Vec<Execution>,
     entry: &mut Entry,
     now: Timestamp,
     qty: Quantity,
@@ -740,15 +818,15 @@ fn fill(
             }
             break;
         }
-        fill_once(config, counter, entry, now, size, price, out)?;
+        fill_once(config, made, entry, now, size, price, out)?;
         remaining = remaining.checked_sub(size)?;
     }
-    fill_once(config, counter, entry, now, remaining, price, out)
+    fill_once(config, made, entry, now, remaining, price, out)
 }
 
 fn fill_once(
     config: &Config,
-    counter: &mut u64,
+    made: &mut Vec<Execution>,
     entry: &mut Entry,
     now: Timestamp,
     qty: Quantity,
@@ -763,9 +841,12 @@ fn fill_once(
     } else {
         Life::Open(left.checked_sub(qty)?)
     };
-    *counter = counter.checked_add(1).ok_or(SimError::ExecutionCounter)?;
+    let counter = u64::try_from(made.len())
+        .ok()
+        .and_then(|made| made.checked_add(1))
+        .ok_or(SimError::ExecutionCounter)?;
     let execution_id = ExecutionId::new(format!("sim-{counter}"))?;
-    let fee = fee_for(config, entry, *counter, execution_id, qty, price, now)?;
+    let fee = fee_for(config, entry, counter, execution_id, qty, price, now)?;
     let timing = entry
         .quirks
         .fee_lead
@@ -789,6 +870,7 @@ fn fill_once(
         },
         currency: config.spec.settlement(),
     };
+    made.push(execution.clone());
     // The execution is listed before its fee, so equal times keep that order.
     if let Some((after, conflicting)) = entry.quirks.echo.take() {
         let mut copy = execution.clone();

@@ -5,8 +5,8 @@ runtime. It takes commands and recorded market events, each with the simulated t
 returns the facts a venue would report, each with the time it becomes visible. Nothing here
 reads a clock, a file or a random source, so a run is repeatable.
 
-This is the matching core, its adapter to the node's orders port, a fee schedule and scripted
-faults.
+This is the matching core, its adapter to the node's orders and query ports, a fee schedule and
+scripted faults.
 
 ## Use
 
@@ -17,7 +17,7 @@ let mut venue = sim_venue::SimVenue::new(config);
 let reply = venue.on_command(now, command)?;      // outcome and reports
 let reports = venue.on_quote(now, &quote)?;       // fills of resting orders
 let reports = venue.on_bar(now, &bar, closes)?;   // bar fills, closing auction
-let reports = venue.poll(now);                    // deadlines
+let reports = venue.poll(now)?;                   // deadlines, late arrivals
 ```
 
 ## The orders port
@@ -32,7 +32,7 @@ caller owns time and delivery:
 let mut orders = sim_venue::SimOrders::new(venue, start);
 orders.set_session(Some(session));               // new orders are taken for this session
 orders.on_quote(now, &quote)?;                   // or on_bar; time moves to `now`
-orders.advance(now);                             // deadlines
+orders.advance(now);                             // deadlines, late arrivals
 while let Some((at, fact)) = orders.facts().pop_due(now) { /* deliver as an input */ }
 ```
 
@@ -43,6 +43,28 @@ answered as not sent. The adapter passes the `venue-contract` suite.
 `set_session` names the session the venue takes new orders for; a place for another session is
 refused with `NotPermitted`. With none named (the default of a new venue) every session is
 accepted.
+
+## Queries
+
+A node that does not know what became of a command, or wants an order report, records a
+`node::Query`. `SimOrders` implements `node_runtime::VenueQueries` for it, and
+`SimVenue::on_query` is the same answer from the core. Answers come from everything the venue
+holds, facts not yet visible or lost with a dropped link included. Asking changes no order and
+is not counted by the script.
+
+```rust,ignore
+use node_runtime::VenueQueries;
+
+orders.ask(query);                               // as of the adapter's current time
+while let Poll::Ready(fact) = orders.poll_answer(&mut context) { /* deliver as an input */ }
+```
+
+| Question | Answer |
+|---|---|
+| `Query::Command` | If the venue received the command: the order's acknowledgement, new terms for a modify, executions and cancellation, then the command's confirmation or refusal. A refused place is answered with its rejection. Otherwise `CommandNotFound` with the time of the question. |
+| `Query::Report` | A row for each open order, a row for each execution since `since`, then the end marker with the row count, complete. For another account: no rows, not complete. |
+
+While the link is down the answer waits for its return.
 
 ## Configuration
 
@@ -120,7 +142,8 @@ command triggers at most one entry, the earliest in the script. `Action` is `non
 | Action | What the venue does |
 |---|---|
 | `Reject(code)` | Refuses the command at delivery with `code`; nothing is taken. |
-| `Unknown { applied }` | Answers `Unknown`. With `applied` the command took effect; without, it did not. `SimVenue::applied(command_id)` tells which, for a later query. |
+| `Unknown { applied }` | Answers `Unknown`. With `applied` the command took effect; without, it did not. A query tells which, as does `SimVenue::applied(command_id)`. |
+| `Late(d)` | Answers `Unknown`; the command reaches the venue `d` later, at the first call at or after that time, and is judged then. Until then a query answers "not found" and a report does not list it. |
 | `Delay(d)` | Makes the reports this command causes visible `d` later, so later facts overtake them. |
 | `PartialFills(sizes)` | Cuts the order's fills into these sizes, in order; a size larger than a fill carries over to the next; the last piece of a fill is what remains. |
 | `Duplicate(d)` | Repeats the order's next execution, identical, `d` later. Its fee is not repeated. |
@@ -132,4 +155,4 @@ command triggers at most one entry, the earliest in the script. `Action` is `non
 `PartialFills`, `Duplicate`, `Conflict` and `FeeBeforeFill` arm the order the command names (a
 place, modify or cancel) for its next fills. A `Delay` applies to the facts of the command, not
 to the outcome the adapter returns, which is immediate. The `venue-contract` crate has one check per
-action (`run_faults`), driven through `VenueHarness::inject`.
+action (`run_faults`, and for `Late` `run_recovery`), driven through `VenueHarness::inject`.

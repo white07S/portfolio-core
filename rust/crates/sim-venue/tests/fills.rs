@@ -470,11 +470,11 @@ fn an_auction_order_that_does_not_fill_is_cancelled_at_its_deadline() {
     send(&mut v, t(0), place(1, Buy, "8", "10.00", auction(1), 200));
     let (now, b) = bar(120, ["10.00", "11.00", "9.00", "10.50"], "1000");
     assert!(v.on_bar(now, &b, Some(SessionId::new(1))).unwrap().is_empty());
-    assert!(v.poll(t(199)).is_empty());
-    let out = v.poll(t(200));
+    assert!(v.poll(t(199)).unwrap().is_empty());
+    let out = v.poll(t(200)).unwrap();
     assert_eq!(events(&out), vec![("ord-1".to_string(), OrderEvent::Cancelled)]);
     assert_eq!(out[0].at, t(200));
-    assert!(v.poll(t(300)).is_empty(), "cancelled once");
+    assert!(v.poll(t(300)).unwrap().is_empty(), "cancelled once");
 }
 
 #[test]
