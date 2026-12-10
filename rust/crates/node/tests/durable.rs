@@ -28,6 +28,7 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{BarField, Comparison};
 use data_engine::{BarInterval, Defects};
 use engines::{Counter, controls, execution, risk, strategy};
+use execution_engine::Query;
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, VenueId, VenueOrderId};
 use journal::{Codec, Limits, MAX_MESSAGE_BYTES, ManifestId, Record, RecordSeq, SourceKey, StreamId, TurnId};
 use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
@@ -487,6 +488,10 @@ fn inputs() -> Vec<Input> {
                 record: RecordSeq::FIRST,
                 code: Code::DeliveryUnknown,
             },
+            LifecycleInput::ReportContinue {
+                request_id: command_id(),
+                scope: account(),
+            },
         ]
         .map(Input::Lifecycle),
     );
@@ -583,6 +588,15 @@ fn every_kind_of_output_reads_back() {
         Fact::Reconciliation {
             request_id: command_id(),
             result: ReconciliationResult::Differs,
+        },
+        Fact::VenueQuery(Query::Report {
+            scope: account(),
+            request_id: command_id(),
+            since: at(1),
+        }),
+        Fact::ReportPending {
+            request_id: command_id(),
+            scope: account(),
         },
         Fact::Finding(finding(None)),
         Fact::Finding(finding(Some(Comparison {

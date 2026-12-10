@@ -46,10 +46,10 @@ use market_data::SourceTag;
 use money::{Currency, Price, Quantity};
 use node::{
     Books, Chain, Code, CommandData, CommandResult, ControlsEmitter, ControlsViews, Durable, Engine, Engines,
-    Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig, NodeData,
-    OperatorCommand, OperatorInput, OutputData, Partitions, Persist, PrincipalTag, ReceivedInput,
-    ReconciliationResult, ReconciliationRow, RiskEmitter, RiskViews, StateConfig, StateRefused,
-    Subscriptions, Tag, TurnError, VenueFact, Verdict, execution_code, fill_code, report_row,
+    Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, LifecycleInput, Node,
+    NodeConfig, NodeData, OperatorCommand, OperatorInput, OutputData, Partitions, Persist, PrincipalTag,
+    ReceivedInput, ReconciliationResult, ReconciliationRow, RiskEmitter, RiskViews, StateConfig,
+    StateRefused, Subscriptions, Tag, TurnError, VenueFact, Verdict, execution_code, fill_code, report_row,
 };
 use orders::{CommandOutcome, Execution, Fill, Status};
 use portfolio_engine::PortfolioState;
@@ -243,14 +243,18 @@ impl Engines<Test> for Wired {
                 request_id,
                 scope,
                 rows,
-                cutoff: _,
+                cutoff,
                 complete,
             })) => {
                 let end = ReportEnd {
                     rows: *rows,
                     complete: *complete,
+                    cutoff: *cutoff,
                 };
                 state.report_end(*request_id, *scope, end, &mut out)
+            }
+            Event::Input(Input::Lifecycle(LifecycleInput::ReportContinue { request_id, scope })) => {
+                state.report_continue(*request_id, *scope, &mut out)
             }
             Event::Input(Input::Operator(OperatorInput {
                 command_id,
@@ -324,7 +328,7 @@ fn node() -> Node<Test> {
     let execution: Settings = serde_json::from_value(serde_json::json!({
         "id_namespace": "node-a",
         "command_ttl": 5_000_000,
-        "capacity": {"orders": 4, "report_rows": 4},
+        "capacity": {"orders": 4, "report_rows": 4, "report_step": 1},
         "ledger": {"capacity": 8, "retention": 1_000_000_000}
     }))
     .unwrap();
@@ -345,6 +349,9 @@ fn node() -> Node<Test> {
         .unwrap();
     subscriptions
         .subscribe(Tag::OperatorInput, Engine::Execution)
+        .unwrap();
+    subscriptions
+        .subscribe(Tag::LifecycleInput, Engine::Execution)
         .unwrap();
     subscriptions
         .subscribe(Tag::CommandFact, Engine::Execution)
@@ -654,17 +661,7 @@ fn a_lost_reply_and_its_report_are_recovered_through_whole_turns() {
     outputs(&mut source, &row, &mut wired);
 
     // The staged report and the unknown delivery are part of the saved state.
-    let (stream, manifest) = (StreamId::new([1; 16]), ManifestId::new([2; 16]));
-    let mut data: NodeData<Test> = source.empty_data();
-    let codec = Codec::new(Limits::new(16, 65_536, 65_536).unwrap());
-    let mut bytes = vec![0; 1 << 16];
-    let length = {
-        let snapshot = source.snapshot(stream, manifest, &mut data).unwrap();
-        codec.encode_snapshot(&snapshot, &mut bytes).unwrap()
-    };
-    let snapshot = node::decode_snapshot(codec, &bytes[..length], &mut vec![0; 1 << 16]).unwrap();
-    let mut restored = node();
-    restored.restore(stream, manifest, &snapshot).unwrap();
+    let mut restored = reopened(&mut source);
     restored.read(|state| {
         let views = state.get().views();
         let execution = views.execution.get();
@@ -681,6 +678,25 @@ fn a_lost_reply_and_its_report_are_recovered_through_whole_turns() {
         complete: true,
     });
     let produced = outputs(&mut restored, &end, &mut wired);
+    // One row or order a turn: the listed row now, the partition's order in the next.
+    assert!(
+        produced.contains(&OutputData::Fact(Fact::ReportPending {
+            request_id,
+            scope: account(),
+        })),
+        "{produced:?}"
+    );
+
+    // So is how far the comparison has come.
+    let mut restored = reopened(&mut restored);
+    let go_on = received(
+        ns(2_000_000),
+        Input::Lifecycle(LifecycleInput::ReportContinue {
+            request_id,
+            scope: account(),
+        }),
+    );
+    let produced = outputs(&mut restored, &go_on, &mut wired);
     assert!(
         produced.contains(&OutputData::Fact(Fact::Reconciliation {
             request_id,
@@ -688,4 +704,20 @@ fn a_lost_reply_and_its_report_are_recovered_through_whole_turns() {
         })),
         "{produced:?}"
     );
+}
+
+/// A new node restored from a snapshot of `source`.
+fn reopened(source: &mut Node<Test>) -> Node<Test> {
+    let (stream, manifest) = (StreamId::new([1; 16]), ManifestId::new([2; 16]));
+    let mut data: NodeData<Test> = source.empty_data();
+    let codec = Codec::new(Limits::new(16, 65_536, 65_536).unwrap());
+    let mut bytes = vec![0; 1 << 16];
+    let length = {
+        let snapshot = source.snapshot(stream, manifest, &mut data).unwrap();
+        codec.encode_snapshot(&snapshot, &mut bytes).unwrap()
+    };
+    let snapshot = node::decode_snapshot(codec, &bytes[..length], &mut vec![0; 1 << 16]).unwrap();
+    let mut restored = node();
+    restored.restore(stream, manifest, &snapshot).unwrap();
+    restored
 }

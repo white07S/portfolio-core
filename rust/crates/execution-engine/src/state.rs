@@ -53,6 +53,7 @@ pub struct Tracked {
     clearance: Clearance,
     place: Option<Issued>,
     cancel: Option<Issued>,
+    former_cancel: Option<Issued>,
 }
 
 impl Tracked {
@@ -75,6 +76,12 @@ impl Tracked {
     pub fn cancel(&self) -> Option<Issued> {
         self.cancel
     }
+    /// The last cancel that the venue refused or a later one replaced. Its results still
+    /// correlate with the order.
+    #[must_use]
+    pub fn former_cancel(&self) -> Option<Issued> {
+        self.former_cancel
+    }
     fn id(&self) -> &ClientOrderId {
         self.order.client_order_id()
     }
@@ -86,14 +93,38 @@ impl Tracked {
         }
     }
 
-    /// Records `send` for the current cancel, if it is `command_id`.
+    /// The place or cancel that `command_id` names.
+    fn issued(&self, command_id: CommandId) -> Option<Issued> {
+        [self.place, self.cancel, self.former_cancel]
+            .into_iter()
+            .flatten()
+            .find(|issued| issued.command_id == command_id)
+    }
+
+    fn is_unresolved(&self, command_id: CommandId) -> bool {
+        self.order.unresolved().any(|held| held == command_id)
+    }
+
+    /// Records `send` for the cancel `command_id`.
     fn settle_cancel(&mut self, command_id: CommandId, send: SendState) {
-        if let Some(cancel) = self
-            .cancel
-            .as_mut()
-            .filter(|cancel| cancel.command_id == command_id)
+        if let Some(cancel) = [&mut self.cancel, &mut self.former_cancel]
+            .into_iter()
+            .flatten()
+            .find(|cancel| cancel.command_id == command_id)
         {
             cancel.send = send;
+        }
+    }
+
+    /// The current cancel makes way for a later one. A former one of unknown outcome is kept
+    /// in its place.
+    fn retire_cancel(&mut self) {
+        let retired = self.cancel.take();
+        if !self
+            .former_cancel
+            .is_some_and(|former| self.is_unresolved(former.command_id))
+        {
+            self.former_cancel = retired.or(self.former_cancel);
         }
     }
 }
@@ -105,6 +136,7 @@ pub struct SavedOrder {
     pub clearance: Clearance,
     pub place: Option<Issued>,
     pub cancel: Option<Issued>,
+    pub former_cancel: Option<Issued>,
 }
 
 impl From<&Tracked> for SavedOrder {
@@ -114,6 +146,7 @@ impl From<&Tracked> for SavedOrder {
             clearance: tracked.clearance,
             place: tracked.place,
             cancel: tracked.cancel,
+            former_cancel: tracked.former_cancel,
         }
     }
 }
@@ -182,6 +215,7 @@ pub struct ExecutionState {
     /// How long the ledger remembers an execution.
     retention: Duration,
     report_rows: usize,
+    report_step: usize,
     report: Option<PendingReport>,
     report_orders: Vec<ReportOrder>,
     report_executions: Vec<Execution>,
@@ -212,6 +246,10 @@ impl State for ExecutionState {
         if report_rows == 0 {
             return Err(SettingsError::NoReportRows);
         }
+        let report_step = settings.capacity.report_step;
+        if report_step == 0 {
+            return Err(SettingsError::NoReportStep);
+        }
         let mut orders = Vec::new();
         let mut report_orders = Vec::new();
         let mut report_executions = Vec::new();
@@ -232,6 +270,7 @@ impl State for ExecutionState {
             issued: 0,
             retention,
             report_rows,
+            report_step,
             report: None,
             report_orders,
             report_executions,
@@ -364,6 +403,7 @@ impl ExecutionState {
                 send: SendState::Staged,
             }),
             cancel: None,
+            former_cancel: None,
         };
         match found {
             Ok(at) => {
@@ -432,6 +472,7 @@ impl ExecutionState {
                 clearance,
                 place: None,
                 cancel: None,
+                former_cancel: None,
             },
         );
         out.order_changed(id, status, filled).map_err(Error::Output)
@@ -515,11 +556,14 @@ impl ExecutionState {
                 let outstanding = tracked.cancel.is_some_and(|cancel| {
                     millis(now) < cancel.deadline_ms
                         || matches!(cancel.send, SendState::Unknown { .. })
-                        || tracked.order.unresolved().any(|id| id == cancel.command_id)
-                });
+                        || tracked.is_unresolved(cancel.command_id)
+                }) || tracked
+                    .former_cancel
+                    .is_some_and(|former| tracked.is_unresolved(former.command_id));
                 if outstanding {
                     return Ok(());
                 }
+                tracked.retire_cancel();
                 tracked.cancel = Some(Issued {
                     command_id,
                     deadline_ms,
@@ -594,7 +638,8 @@ impl ExecutionState {
                 .cancel
                 .is_some_and(|cancel| cancel.command_id == *command_id)
         {
-            tracked.cancel = None;
+            tracked.settle_cancel(*command_id, SendState::Delivered);
+            tracked.retire_cancel();
         }
         let applied = tracked.order.apply(event.clone());
         let taken = !matches!(applied, Applied::Invalid(_));
@@ -610,7 +655,7 @@ impl ExecutionState {
             OrderEvent::CommandConfirmed { command_id } => {
                 tracked.settle_cancel(*command_id, SendState::Delivered);
             }
-            // The refusal of a cancel forgot it above.
+            // The refusal of a cancel retired it above.
             OrderEvent::CommandUnknown { .. } | OrderEvent::CommandRefused { .. } => {}
         }
         match applied {
@@ -627,8 +672,8 @@ impl ExecutionState {
 
     /// A staged command was refused before it left, so it was certainly never sent: a refused
     /// place closes its order as `NeverSent` and a refused cancel is forgotten. Any other id is
-    /// not this partition's and changes nothing. A place already known to have arrived, or
-    /// with an unknown outcome, is a contradiction and keeps its order.
+    /// not this partition's and changes nothing. A command already known to have arrived, or
+    /// with an unknown outcome, is a contradiction and stays as it is.
     ///
     /// Do not call it for a command that may have reached the venue.
     ///
@@ -640,33 +685,23 @@ impl ExecutionState {
         out: &mut O,
     ) -> Result<(), Error<O::Error>> {
         for tracked in &mut self.orders {
-            if tracked
-                .cancel
-                .is_some_and(|cancel| cancel.command_id == command_id)
-            {
-                tracked.cancel = None;
-                return Ok(());
-            }
-            let Some(place) = tracked.place.filter(|place| place.command_id == command_id) else {
+            let Some(issued) = tracked.issued(command_id) else {
                 continue;
             };
-            let id = *tracked.id();
-            if place.send != SendState::Staged {
-                let refusal = recovery::about(tracked, command_id, Reason::OrderContradiction);
-                return report(out, refusal).map_err(Error::Output);
+            let contradiction = recovery::about(tracked, command_id, Reason::OrderContradiction);
+            if issued.send != SendState::Staged || tracked.is_unresolved(command_id) {
+                return report(out, contradiction).map_err(Error::Output);
             }
+            if tracked.place.is_none_or(|place| place.command_id != command_id) {
+                for cancel in [&mut tracked.cancel, &mut tracked.former_cancel] {
+                    cancel.take_if(|cancel| cancel.command_id == command_id);
+                }
+                return Ok(());
+            }
+            let id = *tracked.id();
             return match tracked.order.apply_local(LocalEvent::NeverSent) {
                 Applied::Changed => out.order_changed(id, tracked.order.status(), tracked.order.filled()),
-                Applied::Invalid(_) => report(
-                    out,
-                    Refusal {
-                        reason: Reason::OrderContradiction,
-                        scope: Some(tracked.order.scope()),
-                        command_id: Some(command_id),
-                        client_order_id: Some(id),
-                        execution_id: None,
-                    },
-                ),
+                Applied::Invalid(_) => report(out, contradiction),
                 Applied::Duplicate | Applied::Overfilled { .. } | Applied::HoldRequired => Ok(()),
             }
             .map_err(Error::Output);
@@ -760,7 +795,10 @@ impl ExecutionState {
         self.clear_report();
         for saved in orders {
             let order = Order::from_record(saved.order).map_err(|_| InvalidSaved)?;
-            let cancel = saved.cancel.map(|cancel| cancel.command_id);
+            let cancels = [saved.cancel, saved.former_cancel]
+                .into_iter()
+                .flatten()
+                .map(|cancel| cancel.command_id);
             let place = saved.place.map(|place| place.command_id);
             // Only an order that waits, or closed while it did, has no place command.
             let commandless = match order.status() {
@@ -773,12 +811,15 @@ impl ExecutionState {
                 | Status::Cancelled
                 | Status::Rejected => place.is_some(),
             };
-            if !commandless {
+            // Nothing was sent for such an order, so its place can have had no result.
+            let resulted = matches!(order.status(), Status::WaitingForApproval | Status::NeverSent)
+                && saved.place.is_some_and(|place| place.send != SendState::Staged);
+            if !commandless || resulted {
                 return Err(InvalidSaved);
             }
             if place
                 .into_iter()
-                .chain(cancel)
+                .chain(cancels)
                 .chain(order.unresolved())
                 .any(|id| self.not_yet_made(id, issued))
             {
@@ -796,6 +837,7 @@ impl ExecutionState {
                 clearance: saved.clearance,
                 place: saved.place,
                 cancel: saved.cancel,
+                former_cancel: saved.former_cancel,
             });
         }
         self.ledger

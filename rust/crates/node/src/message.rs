@@ -187,6 +187,11 @@ pub enum LifecycleInput {
         record: RecordSeq,
         code: Code,
     },
+    /// Compare the next part of a report, as [`Fact::ReportPending`] asked.
+    ReportContinue {
+        request_id: CommandId,
+        scope: orders::Scope,
+    },
 }
 
 /// Everything a turn can consume.
@@ -411,6 +416,11 @@ pub enum Fact {
     },
     /// A read-only question for the venue, for the port that asks it once the turn commits.
     VenueQuery(Query),
+    /// A report's comparison has more to do in a later turn.
+    ReportPending {
+        request_id: CommandId,
+        scope: orders::Scope,
+    },
 }
 
 /// Everything a turn can produce. `C` is the execution engine's [`Chain::Command`].

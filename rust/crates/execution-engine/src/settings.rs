@@ -29,6 +29,8 @@ pub struct CapacitySettings {
     pub orders: usize,
     /// The most order and execution rows of one report that are staged.
     pub report_rows: usize,
+    /// The most rows and orders of a report that one turn compares.
+    pub report_step: usize,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -60,6 +62,8 @@ pub enum SettingsError {
     NoOrders,
     #[error("execution.capacity.report_rows must be positive")]
     NoReportRows,
+    #[error("execution.capacity.report_step must be positive")]
+    NoReportStep,
     #[error("execution.ledger: {0}")]
     Ledger(#[from] InvalidLedger),
     #[error("the memory of the execution partition cannot be reserved")]

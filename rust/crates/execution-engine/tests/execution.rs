@@ -46,6 +46,7 @@ struct Seen {
     holds: Vec<(Scope, Reason)>,
     queries: Vec<Query>,
     reports: Vec<(CommandId, ReportResult)>,
+    pending: Vec<(CommandId, Scope)>,
 }
 
 impl Default for Seen {
@@ -57,6 +58,7 @@ impl Default for Seen {
             holds: Vec::with_capacity(32),
             queries: Vec::with_capacity(32),
             reports: Vec::with_capacity(8),
+            pending: Vec::with_capacity(32),
         }
     }
 }
@@ -82,6 +84,10 @@ impl Output for Seen {
     }
     fn query(&mut self, query: Query) -> Result<(), Infallible> {
         self.queries.push(query);
+        Ok(())
+    }
+    fn report_pending(&mut self, request_id: CommandId, scope: Scope) -> Result<(), Infallible> {
+        self.pending.push((request_id, scope));
         Ok(())
     }
     fn reconciled(&mut self, request_id: CommandId, result: ReportResult) -> Result<(), Infallible> {
@@ -126,6 +132,7 @@ fn settings(orders: usize, ledger: usize) -> Settings {
         capacity: CapacitySettings {
             orders,
             report_rows: 8,
+            report_step: 8,
         },
         ledger: LedgerSettings {
             capacity: ledger,

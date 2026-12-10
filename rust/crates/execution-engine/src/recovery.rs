@@ -14,9 +14,8 @@ pub enum SendState {
     Staged,
     /// The venue has it, or has answered for it definitively.
     Delivered,
-    /// It may or may not have taken effect. `since_ms` is when that was recorded, Unix epoch
-    /// milliseconds.
-    Unknown { since_ms: i64 },
+    /// It may or may not have taken effect. `since` is when that was recorded.
+    Unknown { since: Timestamp },
 }
 
 /// A question that changes nothing at the venue. It is recorded with the turn; the port that
@@ -63,7 +62,8 @@ pub enum Retry {
 
 impl Retry {
     /// The decision for a command in state `send` with `deadline_ms`, after the venue answered
-    /// at `observed_at` that it has not seen it. All times are compared in whole milliseconds.
+    /// at `observed_at` that it has not seen it. The observation is compared with the time the
+    /// outcome was recorded as it stands; the deadline in whole milliseconds.
     #[must_use]
     pub fn decide(
         send: SendState,
@@ -72,12 +72,12 @@ impl Retry {
         now: Timestamp,
         venue: VenueGuarantees,
     ) -> Self {
-        let SendState::Unknown { since_ms } = send else {
+        let SendState::Unknown { since } = send else {
             return Self::NotUnknown;
         };
         if crate::state::millis(now) >= deadline_ms {
             Self::Expired
-        } else if crate::state::millis(observed_at) < since_ms {
+        } else if observed_at < since {
             Self::EarlyObservation
         } else if venue.absence_is_final || venue.idempotent_resend {
             Self::Resend
@@ -110,6 +110,8 @@ pub struct ReportEnd {
     pub rows: u64,
     /// The venue asserts that the report holds every open order and every execution asked for.
     pub complete: bool,
+    /// When the venue observed what the report says.
+    pub cutoff: Timestamp,
 }
 
 /// How a report compared.
@@ -117,7 +119,8 @@ pub struct ReportEnd {
 pub enum ReportResult {
     Agreed,
     Differs,
-    /// Rows are missing, repeated or not asserted complete. What was unknown stays unknown.
+    /// Rows are missing, repeated or not asserted complete, or the venue looked before the
+    /// report was asked for. What was unknown stays unknown.
     Incomplete,
 }
 
@@ -130,4 +133,23 @@ pub struct PendingReport {
     pub received: u64,
     /// A row did not fit `execution.capacity.report_rows`.
     pub overflowed: bool,
+    /// When it was asked for.
+    pub requested_at: Timestamp,
+    /// How far the comparison has come; `None` until the end marker arrives.
+    pub comparison: Option<Comparison>,
+}
+
+/// The cursor of a comparison, which takes as many turns as the report needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comparison {
+    /// The report holds all it was asked for.
+    pub complete: bool,
+    /// Command ids made when the comparison began. Orders placed later are not part of it.
+    pub issued: u64,
+    /// Staged rows compared: the orders first, then the executions.
+    pub rows: usize,
+    /// The last of the partition's orders compared, in client order id order.
+    pub after: Option<ClientOrderId>,
+    /// Something differed, and the halt was asked for.
+    pub differs: bool,
 }

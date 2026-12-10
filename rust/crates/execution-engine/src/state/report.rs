@@ -8,19 +8,26 @@ use orders::{Execution, Scope, Status};
 use super::recovery::{about, ask};
 use super::{ExecutionState, InvalidSaved, Tracked};
 use crate::output::{Error, Output, Reason, Refusal};
-use crate::recovery::{PendingReport, Query, ReportEnd, ReportOrder, ReportResult, ReportRow, SendState};
+use crate::recovery::{
+    Comparison, PendingReport, Query, ReportEnd, ReportOrder, ReportResult, ReportRow, SendState,
+};
 
-/// The findings of one comparison.
+/// The findings of one turn of a comparison.
 struct Findings<'a, O: Output> {
     out: &'a mut O,
     scope: Scope,
-    first: Option<Reason>,
+    /// A halt was asked for, in this turn or an earlier one.
+    differs: bool,
 }
 
 impl<O: Output> Findings<'_, O> {
     fn add(&mut self, refusal: Refusal) -> Result<(), O::Error> {
-        self.first.get_or_insert(refusal.reason);
-        self.out.refused(refusal)
+        self.out.refused(refusal)?;
+        if !self.differs {
+            self.differs = true;
+            self.out.hold(self.scope, refusal.reason)?;
+        }
+        Ok(())
     }
 
     fn row(
@@ -85,6 +92,8 @@ impl ExecutionState {
             scope,
             received: 0,
             overflowed: false,
+            requested_at: now,
+            comparison: None,
         });
         let retention = i64::try_from(self.retention.as_nanos()).unwrap_or(i64::MAX);
         out.query(Query::Report {
@@ -96,17 +105,15 @@ impl ExecutionState {
     }
 
     /// Takes one row of the report `request_id`. `None` is a row execution does not compare,
-    /// which still counts. A row of any other report is ignored.
+    /// which still counts. A row of any other report, or after the end marker, is ignored.
     pub fn report_row(&mut self, request_id: CommandId, scope: Scope, row: Option<ReportRow>) {
         let staged = self
             .report_orders
             .len()
             .saturating_add(self.report_executions.len());
-        let Some(report) = self
-            .report
-            .as_mut()
-            .filter(|report| report.request_id == request_id && report.scope == scope)
-        else {
+        let Some(report) = self.report.as_mut().filter(|report| {
+            report.request_id == request_id && report.scope == scope && report.comparison.is_none()
+        }) else {
             return;
         };
         report.received = report.received.saturating_add(1);
@@ -118,12 +125,18 @@ impl ExecutionState {
         }
     }
 
-    /// Ends the report `request_id` and compares it both ways. Every difference is refused with
-    /// its ids, and one halt of the account is asked for if there is any. A working order that a
-    /// complete report does not list, and every command whose outcome is unknown, are also asked
-    /// about again. No order changes. The end of any other report is ignored.
+    /// Ends the report `request_id` and begins comparing it both ways. Every difference is
+    /// refused with its ids, and one halt of the account is asked for if there is any. A working
+    /// order that a complete report does not list, and every command whose outcome is unknown,
+    /// are also asked about again. No order changes. The end of any other report, or a second
+    /// end, is ignored.
     ///
-    /// The output must take one refusal for every row and every order of the account.
+    /// A report that is not asserted complete, lacks or repeats rows, or whose cutoff is before
+    /// the time it was asked for, is `Incomplete`: nothing is concluded from absence.
+    ///
+    /// One turn compares at most `execution.capacity.report_step` rows and orders. If more
+    /// remain, [`Output::report_pending`] says so: call [`Self::report_continue`] in a later
+    /// turn. The result is emitted only once everything has been compared.
     ///
     /// # Errors
     /// [`Error`]; discard the turn.
@@ -134,10 +147,9 @@ impl ExecutionState {
         end: ReportEnd,
         out: &mut O,
     ) -> Result<(), Error<O::Error>> {
-        let Some(report) = self
-            .report
-            .filter(|report| report.request_id == request_id && report.scope == scope)
-        else {
+        let Some(mut report) = self.report.filter(|report| {
+            report.request_id == request_id && report.scope == scope && report.comparison.is_none()
+        }) else {
             return Ok(());
         };
         // In place, so that nothing allocates.
@@ -147,12 +159,49 @@ impl ExecutionState {
             .report_orders
             .windows(2)
             .any(|pair| matches!(pair, [a, b] if a.client_order_id == b.client_order_id));
-        let complete = end.complete && !report.overflowed && report.received == end.rows && !repeated;
-        let found = self.compare(scope, complete, out).map_err(Error::Output)?;
+        report.comparison = Some(Comparison {
+            complete: end.complete
+                && end.cutoff >= report.requested_at
+                && !report.overflowed
+                && report.received == end.rows
+                && !repeated,
+            issued: self.issued,
+            rows: 0,
+            after: None,
+            differs: false,
+        });
+        self.report = Some(report);
+        self.report_continue(request_id, scope, out)
+    }
+
+    /// Compares the next part of an ended report. Anything else is ignored.
+    ///
+    /// # Errors
+    /// [`Error`]; discard the turn.
+    pub fn report_continue<O: Output>(
+        &mut self,
+        request_id: CommandId,
+        scope: Scope,
+        out: &mut O,
+    ) -> Result<(), Error<O::Error>> {
+        let Some(mut report) = self
+            .report
+            .filter(|report| report.request_id == request_id && report.scope == scope)
+        else {
+            return Ok(());
+        };
+        let Some(mut cursor) = report.comparison else {
+            return Ok(());
+        };
+        if !self.compare(scope, &mut cursor, out).map_err(Error::Output)? {
+            report.comparison = Some(cursor);
+            self.report = Some(report);
+            return out.report_pending(request_id, scope).map_err(Error::Output);
+        }
         self.clear_report();
-        let result = if !complete {
+        let result = if !cursor.complete {
             ReportResult::Incomplete
-        } else if found {
+        } else if cursor.differs {
             ReportResult::Differs
         } else {
             ReportResult::Agreed
@@ -161,7 +210,8 @@ impl ExecutionState {
     }
 
     /// Replaces the staged report with a saved one. Call it after [`Self::restore`], which
-    /// leaves no report.
+    /// leaves no report. The order rows of a report that is being compared are in client order
+    /// id order, as [`Self::report_orders`] gave them.
     ///
     /// # Errors
     /// [`InvalidSaved`]; discard the partition.
@@ -190,6 +240,18 @@ impl ExecutionState {
                 ReportRow::Execution(execution) => self.report_executions.push(execution),
             }
         }
+        let cursor = report.and_then(|report| report.comparison);
+        if cursor.is_some_and(|cursor| {
+            cursor.rows
+                > self
+                    .report_orders
+                    .len()
+                    .saturating_add(self.report_executions.len())
+                || cursor.issued > self.issued
+                || !self.report_orders.is_sorted_by_key(|row| row.client_order_id)
+        }) {
+            return Err(InvalidSaved);
+        }
         Ok(())
     }
 
@@ -199,75 +261,130 @@ impl ExecutionState {
         self.report_executions.clear();
     }
 
-    /// Whether anything differed. `report_orders` is in client order id order.
-    fn compare<O: Output>(&self, scope: Scope, complete: bool, out: &mut O) -> Result<bool, O::Error> {
+    /// Compares from `cursor` on, at most `report_step` rows and orders, and says whether
+    /// nothing remains.
+    fn compare<O: Output>(
+        &self,
+        scope: Scope,
+        cursor: &mut Comparison,
+        out: &mut O,
+    ) -> Result<bool, O::Error> {
         let mut findings = Findings {
             out,
             scope,
-            first: None,
+            differs: cursor.differs,
         };
-        for row in &self.report_orders {
-            let reason = match self.order(&row.client_order_id) {
-                Some(tracked) if tracked.order.scope() == scope => {
-                    (!agrees(tracked, row)).then_some(Reason::OrderContradiction)
-                }
-                _ => Some(Reason::UnknownOrder),
-            };
-            if let Some(reason) = reason {
-                findings.row(reason, row.client_order_id, None)?;
+        let mut left = self.report_step;
+        let orders = self.report_orders.len();
+        while left > 0 {
+            if let Some(row) = self.report_orders.get(cursor.rows) {
+                self.compare_order_row(row, &mut findings)?;
+            } else if let Some(execution) = self.report_executions.get(cursor.rows.saturating_sub(orders)) {
+                self.compare_execution_row(execution, &mut findings)?;
+            } else {
+                break;
             }
+            cursor.rows = cursor.rows.saturating_add(1);
+            left = left.saturating_sub(1);
         }
-        for execution in &self.report_executions {
-            let held = self.ledger.get(&scope, &execution.fill.execution_id);
-            let reason = match held {
-                _ if execution.scope != scope => Some(Reason::OrderContradiction),
-                None => Some(Reason::OrderContradiction),
-                Some(held) => (held != execution).then_some(Reason::DuplicateConflict),
-            };
-            if let Some(reason) = reason {
-                findings.row(
-                    reason,
-                    execution.client_order_id,
-                    Some(execution.fill.execution_id),
-                )?;
-            }
-        }
-        for tracked in self
+        let start = cursor.after.map_or(0, |id| match self.find(&id) {
+            Ok(at) => at.saturating_add(1),
+            Err(at) => at,
+        });
+        let mut remaining = self
             .orders
             .iter()
+            .skip(start)
             .filter(|tracked| tracked.order.scope() == scope)
+            .filter(|tracked| {
+                tracked
+                    .place
+                    .is_none_or(|place| !self.not_yet_made(place.command_id, cursor.issued))
+            })
+            .peekable();
+        while left > 0
+            && let Some(tracked) = remaining.next()
         {
-            let listed = self
-                .report_orders
-                .binary_search_by(|row| row.client_order_id.cmp(tracked.id()))
-                .is_ok();
-            let working = matches!(tracked.order.status(), Status::Working | Status::PartiallyFilled);
-            if complete
-                && working
-                && !listed
-                && let Some(place) = tracked.place
-            {
-                findings.add(about(tracked, place.command_id, Reason::OrderContradiction))?;
-                ask(findings.out, tracked, place.command_id)?;
-            }
-            let place = tracked
-                .place
-                .filter(|place| matches!(place.send, SendState::Unknown { .. }))
-                .map(|place| place.command_id);
-            let cancel = tracked
-                .cancel
-                .filter(|cancel| matches!(cancel.send, SendState::Unknown { .. }))
-                .map(|cancel| cancel.command_id)
-                .filter(|id| tracked.order.unresolved().all(|held| held != *id));
-            for command_id in place.into_iter().chain(cancel).chain(tracked.order.unresolved()) {
-                findings.add(about(tracked, command_id, Reason::DeliveryUnknown))?;
-                ask(findings.out, tracked, command_id)?;
-            }
+            self.compare_tracked(tracked, cursor.complete, &mut findings)?;
+            cursor.after = Some(*tracked.id());
+            left = left.saturating_sub(1);
         }
-        match findings.first {
-            Some(reason) => findings.out.hold(scope, reason).map(|()| true),
-            None => Ok(false),
+        cursor.differs = findings.differs;
+        let rows = orders.saturating_add(self.report_executions.len());
+        Ok(cursor.rows >= rows && remaining.peek().is_none())
+    }
+
+    fn compare_order_row<O: Output>(
+        &self,
+        row: &ReportOrder,
+        findings: &mut Findings<'_, O>,
+    ) -> Result<(), O::Error> {
+        let reason = match self.order(&row.client_order_id) {
+            Some(tracked) if tracked.order.scope() == findings.scope => {
+                (!agrees(tracked, row)).then_some(Reason::OrderContradiction)
+            }
+            _ => Some(Reason::UnknownOrder),
+        };
+        match reason {
+            Some(reason) => findings.row(reason, row.client_order_id, None),
+            None => Ok(()),
         }
+    }
+
+    fn compare_execution_row<O: Output>(
+        &self,
+        execution: &Execution,
+        findings: &mut Findings<'_, O>,
+    ) -> Result<(), O::Error> {
+        let scope = findings.scope;
+        let held = self.ledger.get(&scope, &execution.fill.execution_id);
+        let reason = match held {
+            _ if execution.scope != scope => Some(Reason::OrderContradiction),
+            None => Some(Reason::OrderContradiction),
+            Some(held) => (held != execution).then_some(Reason::DuplicateConflict),
+        };
+        match reason {
+            Some(reason) => findings.row(
+                reason,
+                execution.client_order_id,
+                Some(execution.fill.execution_id),
+            ),
+            None => Ok(()),
+        }
+    }
+
+    /// What the partition holds that the report should have listed, or cannot settle.
+    fn compare_tracked<O: Output>(
+        &self,
+        tracked: &Tracked,
+        complete: bool,
+        findings: &mut Findings<'_, O>,
+    ) -> Result<(), O::Error> {
+        let listed = self
+            .report_orders
+            .binary_search_by(|row| row.client_order_id.cmp(tracked.id()))
+            .is_ok();
+        let working = matches!(tracked.order.status(), Status::Working | Status::PartiallyFilled);
+        if complete
+            && working
+            && !listed
+            && let Some(place) = tracked.place
+        {
+            findings.add(about(tracked, place.command_id, Reason::OrderContradiction))?;
+            ask(findings.out, tracked, place.command_id)?;
+        }
+        // The unresolved ones follow, so each command is asked about once.
+        let sent_unknown = [tracked.place, tracked.cancel]
+            .into_iter()
+            .flatten()
+            .filter(|issued| matches!(issued.send, SendState::Unknown { .. }))
+            .map(|issued| issued.command_id)
+            .filter(|id| !tracked.is_unresolved(*id));
+        for command_id in sent_unknown.chain(tracked.order.unresolved()) {
+            findings.add(about(tracked, command_id, Reason::DeliveryUnknown))?;
+            ask(findings.out, tracked, command_id)?;
+        }
+        Ok(())
     }
 }
 

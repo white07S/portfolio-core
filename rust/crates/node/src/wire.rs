@@ -791,6 +791,11 @@ enum LifecycleInputDef {
         #[serde(with = "code")]
         code: Code,
     },
+    ReportContinue {
+        request_id: CommandId,
+        #[serde(with = "account")]
+        scope: orders::Scope,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1336,4 +1341,9 @@ pub(crate) enum FactDef {
         client_order_id: ClientOrderId,
     },
     VenueQuery(#[serde(with = "QueryDef")] Query),
+    ReportPending {
+        request_id: CommandId,
+        #[serde(with = "account")]
+        scope: orders::Scope,
+    },
 }

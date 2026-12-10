@@ -532,7 +532,8 @@ impl<N: Chain + Partitions> Turn<N> {
             }
             LifecycleInput::IngressGap { .. }
             | LifecycleInput::DeliveryCheck { .. }
-            | LifecycleInput::DeliveryFailed { .. } => return Ok(()),
+            | LifecycleInput::DeliveryFailed { .. }
+            | LifecycleInput::ReportContinue { .. } => return Ok(()),
         };
         let request = HoldRequest {
             source: Engine::Kernel,

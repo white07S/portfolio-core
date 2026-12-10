@@ -9,7 +9,8 @@ mod state;
 pub use command::{Command, Values};
 pub use output::{Book, Error, FillError, Output, Reason, Refusal};
 pub use recovery::{
-    PendingReport, Query, ReportEnd, ReportOrder, ReportResult, ReportRow, Retry, SendState, VenueGuarantees,
+    Comparison, PendingReport, Query, ReportEnd, ReportOrder, ReportResult, ReportRow, Retry, SendState,
+    VenueGuarantees,
 };
 pub use settings::{CapacitySettings, LedgerSettings, Settings, SettingsError};
 pub use state::{Clearance, ExecutionState, InvalidSaved, Issued, SavedOrder, Tracked};

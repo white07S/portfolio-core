@@ -9,17 +9,22 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `execution-engine`: recovery. `ExecutionState::delivery` takes a command's correlated outcome;
   an unknown one asks for a halt and records a read-only `Query`. `not_found` and
   `Retry::decide` say whether an unchanged command may be sent again, by default never.
-  `reconcile`, `report_row` and `report_end` stage and compare a bounded order report. New
-  required setting `execution.capacity.report_rows`. **Migration:** add the setting; `Output`
-  gains `query` and `reconciled`, `Reason` gains `DeliveryUnknown`, and `Issued` gains `send`.
-  `command_refused` now refuses a place whose delivery is known or unknown.
-- `node`: `Fact::VenueQuery` with `Tag::QueryFact`, `VenueFact::CommandNotFound`, `report_row`,
-  and `ExecutionEmitter::query` and `reconciled`. `ReconciliationRow::Order` gains `quantity`
-  and `phase`, and `VenueFact::ReconciliationEnd` gains `cutoff` and `complete`. The execution
-  snapshot keeps each command's delivery state and the staged report. **Migration:** exhaustive
-  matches need the new arms; a journal holding an order report row or end written by an earlier
-  version no longer reads, and an earlier version cannot read the new records. Earlier snapshots
-  restore with every command `Staged` and no report.
+  `reconcile`, `report_row`, `report_end` and `report_continue` stage a bounded order report and
+  compare it over as many turns as it needs. New required settings
+  `execution.capacity.report_rows` and `report_step`. **Migration:** add the settings; `Output`
+  gains `query`, `report_pending` and `reconciled`, `Reason` gains `DeliveryUnknown`, `Issued`
+  gains `send` and `SavedOrder` gains `former_cancel`. `command_refused` now refuses a place or
+  cancel whose delivery is known or unknown.
+- `node`: `Fact::VenueQuery` and `Fact::ReportPending` with `Tag::QueryFact` and
+  `Tag::ReportPendingFact`, `LifecycleInput::ReportContinue`, `VenueFact::CommandNotFound`,
+  `report_row`, and `ExecutionEmitter::query`, `report_pending` and `reconciled`.
+  `ReconciliationRow::Order` gains `quantity` and `phase`, and `VenueFact::ReconciliationEnd`
+  gains `cutoff` and `complete`. The execution snapshot keeps each command's delivery state, the
+  former cancel and the staged report. **Migration:** exhaustive matches need the new arms; a
+  journal holding an order report row or end written by an earlier version no longer reads, and
+  an earlier version cannot read the new records. Earlier snapshots restore with every command
+  `Staged` and no report.
+- `node-runtime`: `LifecycleInput::ReportContinue` can be requested.
 - `controls-engine`: approvals. `Approvals` gives each scope `EachOrder` (the default),
   `EachActivation` or `None`. `ControlsState::submit` clears a passed order or records a durable
   request and returns an `AwaitingOrder`; `decide_approval` checks principal, identity, epoch and

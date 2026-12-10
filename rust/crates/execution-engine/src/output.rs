@@ -54,6 +54,10 @@ pub trait Output {
     fn refused(&mut self, refusal: Refusal) -> Result<(), Self::Error>;
     /// Record a read-only question for the venue. Nothing has been asked yet.
     fn query(&mut self, query: Query) -> Result<(), Self::Error>;
+    /// The comparison of an ended report has more to do: call
+    /// [`ExecutionState::report_continue`](crate::ExecutionState::report_continue) in a later
+    /// turn.
+    fn report_pending(&mut self, request_id: CommandId, scope: Scope) -> Result<(), Self::Error>;
     /// A report ended, or was given up.
     fn reconciled(&mut self, request_id: CommandId, result: ReportResult) -> Result<(), Self::Error>;
     /// Ask for a halt of `scope`: what the venue and this partition say no longer agree.

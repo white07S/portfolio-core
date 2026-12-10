@@ -554,6 +554,7 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `execution.capacity` | object | limits reserved at startup | required | see below |
 | `execution.capacity.orders` | integer | most orders held, closed ones included; none is evicted yet (positive) | required | `10000` |
 | `execution.capacity.report_rows` | integer | most order and execution rows of one order report that are staged; more makes the report incomplete (positive) | required | `10000` |
+| `execution.capacity.report_step` | integer | most rows and orders of an order report compared in one turn; the rest follows in later turns (positive) | required | `100` |
 | `execution.ledger` | object | the memory of applied executions | required | see below |
 | `execution.ledger.capacity` | integer | most executions remembered within the retention (positive) | required | `100000` |
 | `execution.ledger.retention` | integer | nanoseconds from its execution time an execution is remembered; an older one is refused (positive) | required | `86400000000000` |

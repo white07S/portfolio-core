@@ -5,8 +5,8 @@ use bus::QueueFull;
 use clock::Timestamp;
 use contracts::{OrderSide, RejectCode};
 use execution_engine::{
-    Book, Clearance, Command, Error, ExecutionState, FillError, Issued, Output, PendingReport, Query,
-    Reason as Found, Refusal, ReportOrder, ReportResult, ReportRow, SavedOrder, SendState, Values,
+    Book, Clearance, Command, Comparison, Error, ExecutionState, FillError, Issued, Output, PendingReport,
+    Query, Reason as Found, Refusal, ReportOrder, ReportResult, ReportRow, SavedOrder, SendState, Values,
 };
 use ids::{ClientOrderId, CommandId, InstrumentId, PhaseId, StrategyTag};
 use journal::wire::timestamp;
@@ -120,6 +120,10 @@ where
 
     fn query(&mut self, query: Query) -> Result<(), QueueFull> {
         ExecutionEmitter::query(self, query)
+    }
+
+    fn report_pending(&mut self, request_id: CommandId, scope: orders::Scope) -> Result<(), QueueFull> {
+        ExecutionEmitter::report_pending(self, request_id, scope)
     }
 
     fn reconciled(&mut self, request_id: CommandId, result: ReportResult) -> Result<(), QueueFull> {
@@ -243,7 +247,8 @@ enum SavedSend {
     Staged,
     Delivered,
     Unknown {
-        since_ms: i64,
+        #[serde(with = "timestamp")]
+        since: Timestamp,
     },
 }
 
@@ -265,7 +270,7 @@ impl From<Issued> for SavedIssued {
             send: match issued.send {
                 SendState::Staged => SavedSend::Staged,
                 SendState::Delivered => SavedSend::Delivered,
-                SendState::Unknown { since_ms } => SavedSend::Unknown { since_ms },
+                SendState::Unknown { since } => SavedSend::Unknown { since },
             },
         }
     }
@@ -279,7 +284,7 @@ impl SavedIssued {
             send: match self.send {
                 SavedSend::Staged => SendState::Staged,
                 SavedSend::Delivered => SendState::Delivered,
-                SavedSend::Unknown { since_ms } => SendState::Unknown { since_ms },
+                SavedSend::Unknown { since } => SendState::Unknown { since },
             },
         }
     }
@@ -333,6 +338,9 @@ struct Held {
     /// `null` for an order that waits for approval or closed while it did.
     place: Option<SavedIssued>,
     cancel: Option<SavedIssued>,
+    /// Absent in a snapshot made before it was kept.
+    #[serde(default)]
+    former_cancel: Option<SavedIssued>,
 }
 
 impl From<SavedOrder> for Held {
@@ -342,6 +350,7 @@ impl From<SavedOrder> for Held {
             clearance,
             place,
             cancel,
+            former_cancel,
         } = saved;
         Self {
             client_order_id: order.client_order_id,
@@ -365,6 +374,7 @@ impl From<SavedOrder> for Held {
             epoch: clearance.epoch,
             place: place.map(Into::into),
             cancel: cancel.map(Into::into),
+            former_cancel: former_cancel.map(Into::into),
         }
     }
 }
@@ -397,6 +407,7 @@ impl Held {
             },
             place: self.place.as_ref().map(SavedIssued::issued),
             cancel: self.cancel.as_ref().map(SavedIssued::issued),
+            former_cancel: self.former_cancel.as_ref().map(SavedIssued::issued),
         }
     }
 }
@@ -417,6 +428,19 @@ struct SavedReport {
     scope: orders::Scope,
     received: u64,
     overflowed: bool,
+    #[serde(with = "timestamp")]
+    requested_at: Timestamp,
+    comparison: Option<SavedComparison>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedComparison {
+    complete: bool,
+    issued: u64,
+    rows: usize,
+    after: Option<ClientOrderId>,
+    differs: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -488,6 +512,14 @@ impl Persist for ExecutionState {
             scope: report.scope,
             received: report.received,
             overflowed: report.overflowed,
+            requested_at: report.requested_at,
+            comparison: report.comparison.map(|cursor| SavedComparison {
+                complete: cursor.complete,
+                issued: cursor.issued,
+                rows: cursor.rows,
+                after: cursor.after,
+                differs: cursor.differs,
+            }),
         });
         data.report_orders.clear();
         data.report_orders
@@ -520,6 +552,14 @@ impl Persist for ExecutionState {
             scope: report.scope,
             received: report.received,
             overflowed: report.overflowed,
+            requested_at: report.requested_at,
+            comparison: report.comparison.as_ref().map(|cursor| Comparison {
+                complete: cursor.complete,
+                issued: cursor.issued,
+                rows: cursor.rows,
+                after: cursor.after,
+                differs: cursor.differs,
+            }),
         });
         let orders = data.report_orders.iter().map(|row| ReportOrder {
             client_order_id: row.client_order_id,

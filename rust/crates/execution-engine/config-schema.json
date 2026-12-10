@@ -43,12 +43,19 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0
+        },
+        "report_step": {
+          "description": "The most rows and orders of a report that one turn compares.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
         }
       },
       "additionalProperties": false,
       "required": [
         "orders",
-        "report_rows"
+        "report_rows",
+        "report_step"
       ]
     },
     "LedgerSettings": {

@@ -64,7 +64,13 @@ with the command id and the client order id:
 
 Only the venue's correlated facts settle an unknown command: an order event or a fill for a place,
 `CommandConfirmed` or `CommandRefused` for a cancel. A result such a fact has overtaken changes
-nothing, and a command whose outcome is not simply "staged" cannot be recorded as never sent.
+nothing, and a command whose outcome is not simply "staged" cannot be recorded as never sent. An
+unknown cancel is not replaced, and a local refusal that arrives late does not forget it.
+
+A result correlates by command id and client order id: with the order's place, its current
+cancel, the last cancel that was refused or replaced, or a command the order holds as
+unresolved. Anything else, an id never issued or another order's included, is refused and asks
+for a halt.
 
 A `Query` is a record of the turn, so nothing is asked before the turn commits. The port that asks
 it is the composition's; this crate has none.
@@ -82,7 +88,7 @@ id and payload and needs a new clearance on current state, and staging one is no
 
 `ExecutionState::reconcile` records a `Query::Report` for an account's open orders and the
 executions the ledger still remembers. Give every row of the answer to `report_row` and the end
-marker to `report_end`. Only then is the report compared, both ways:
+marker, with the venue's cutoff, to `report_end`. Only then is the report compared, both ways:
 
 - a listed order that is unknown here, or not open here with the same quantity, filled amount and
   phase;
@@ -92,14 +98,23 @@ marker to `report_end`. Only then is the report compared, both ways:
 
 Each is refused with its ids, one halt of the account is asked for, and the missing and unknown
 commands are asked about again. A report changes no order: absence from a list is not a cancel,
-and a missing execution is booked only through `fill`. A report that is not asserted complete,
-has another number of rows than its end says, lists an order twice or has more compared rows than
-`execution.capacity.report_rows` is `Incomplete`. One report is staged at a time.
+and a missing execution is booked only through `fill`. A report is `Incomplete` if it is not
+asserted complete, has another number of rows than its end says, lists an order twice, has more
+compared rows than `execution.capacity.report_rows`, or has a cutoff before the time it was
+asked for (by the node's clock, so a venue clock that runs behind gives `Incomplete`). One report
+is staged at a time.
 
-A report is compared against the state when its end arrives, so facts after the venue's cutoff
-show as differences. The turn that ends a report emits up to one refusal for every row and every
-order of the account, plus its queries: size the node's `messages` and `outputs` for that, or the
-turn fails.
+One turn compares at most `execution.capacity.report_step` rows and orders, from a saved cursor.
+While more remain, `Output::report_pending` is emitted: call `report_continue` in a later turn.
+In `node` that is `Fact::ReportPending`, answered by the runner admitting
+`LifecycleInput::ReportContinue`, which the composition requests. The result is emitted only once
+everything is compared, so keep anything that waits for reconciliation held until then. Orders
+placed after the end marker are not part of the comparison.
+
+The rows are compared with the state of the turn that compares them, so facts after the venue's
+cutoff show as differences. One turn emits at most `report_step` times
+`4 + 2 * (2 + MAX_UNRESOLVED)` refusals and queries, plus a halt and the result or
+`report_pending`: size the node's `messages` and `outputs` for that, or the turn fails.
 
 ## Capacity
 

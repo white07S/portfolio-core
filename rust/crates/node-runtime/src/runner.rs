@@ -352,7 +352,8 @@ where
         self.stopped = Some(Stop::ReceiptConflict);
     }
 
-    /// Put an input fault, a delivery check or a delivery failure in the reserved slot. It goes before timers and external
+    /// Put an input fault, a delivery check, a delivery failure or a report continuation in the
+    /// reserved slot. It goes before timers and external
     /// inputs, after a waiting gap.
     pub fn request(&mut self, input: LifecycleInput) -> Result<(), RequestError> {
         self.ingress.request(input)

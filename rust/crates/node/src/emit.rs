@@ -313,6 +313,13 @@ impl<C: Chain> ExecutionEmitter<'_, C> {
         self.queue.push(Message::Fact(Fact::VenueQuery(query)))
     }
 
+    /// A report's comparison has more to do. The composition has the runner admit
+    /// [`crate::LifecycleInput::ReportContinue`] once the turn commits.
+    pub fn report_pending(&mut self, request_id: CommandId, scope: orders::Scope) -> Result<(), QueueFull> {
+        self.queue
+            .push(Message::Fact(Fact::ReportPending { request_id, scope }))
+    }
+
     pub fn reconciled(
         &mut self,
         request_id: CommandId,

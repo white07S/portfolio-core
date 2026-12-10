@@ -46,7 +46,7 @@ fn a_lost_reply_keeps_the_order_halts_and_asks_under_the_original_ids() {
         client_order_id: id,
     };
     assert_eq!(status(&state, id), Status::PendingNew);
-    assert_eq!(place_send(&state, id), SendState::Unknown { since_ms: -1 });
+    assert_eq!(place_send(&state, id), SendState::Unknown { since: ms(-1) });
     assert_eq!(out.queries, [query]);
     assert_eq!(out.holds, [(account(), Reason::DeliveryUnknown)]);
     assert_eq!(out.reasons(), [Reason::DeliveryUnknown]);
@@ -61,7 +61,7 @@ fn a_lost_reply_keeps_the_order_halts_and_asks_under_the_original_ids() {
         )
         .unwrap();
     assert_eq!(out.queries.len(), 1);
-    assert_eq!(place_send(&state, id), SendState::Unknown { since_ms: -1 });
+    assert_eq!(place_send(&state, id), SendState::Unknown { since: ms(-1) });
     // The order may be at the venue, so it cannot be recorded as never sent.
     state.command_refused(command_id("node-a-1"), &mut out).unwrap();
     assert_eq!(status(&state, id), Status::PendingNew);
@@ -120,8 +120,8 @@ fn a_result_that_is_not_of_the_order_is_refused() {
     let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
     let a = placed(&mut state, &mut chain, "a", &mut out);
     placed(&mut state, &mut chain, "b", &mut out);
-    // Another order's command, one never made, and an order the partition does not hold.
-    for id in ["node-a-2", "node-a-9", "other-1"] {
+    // Another order's command, ids never issued, and one of another namespace.
+    for id in ["node-a-2", "node-a-0", "node-a-9", "other-1"] {
         state
             .delivery(command_id(id), a, &CommandOutcome::Success, NOW, &mut out)
             .unwrap();
@@ -175,7 +175,7 @@ fn an_unknown_cancel_stays_outstanding_until_a_correlated_answer() {
 
 #[test]
 fn only_a_venue_guarantee_in_time_permits_the_unchanged_command_again() {
-    let unknown = SendState::Unknown { since_ms: 10 };
+    let unknown = SendState::Unknown { since: ms(10) };
     let decide = |send, observed, now, venue| Retry::decide(send, 20, ms(observed), ms(now), venue);
     let nothing = VenueGuarantees::default();
     assert_eq!(decide(unknown, 11, 12, nothing), Retry::Unproven);
@@ -183,6 +183,15 @@ fn only_a_venue_guarantee_in_time_permits_the_unchanged_command_again() {
     assert_eq!(decide(unknown, 11, 12, FINAL_ABSENCE), Retry::Resend);
     assert_eq!(decide(unknown, 9, 12, FINAL_ABSENCE), Retry::EarlyObservation);
     assert_eq!(decide(unknown, 19, 20, FINAL_ABSENCE), Retry::Expired);
+    // Within one millisecond, an observation before the outcome was recorded is still early.
+    let later = SendState::Unknown {
+        since: Timestamp::from_unix_nanos(10_900_000),
+    };
+    let observed = Timestamp::from_unix_nanos(10_100_000);
+    assert_eq!(
+        Retry::decide(later, 20, observed, ms(12), FINAL_ABSENCE),
+        Retry::EarlyObservation
+    );
     for send in [SendState::Staged, SendState::Delivered] {
         assert_eq!(decide(send, 11, 12, FINAL_ABSENCE), Retry::NotUnknown);
     }
@@ -239,7 +248,11 @@ fn row(state: &ExecutionState, id: ClientOrderId) -> ReportOrder {
 }
 
 fn end(rows: u64) -> ReportEnd {
-    ReportEnd { rows, complete: true }
+    ReportEnd {
+        rows,
+        complete: true,
+        cutoff: ms(0),
+    }
 }
 
 /// Two working orders, one of them partly filled.
@@ -270,6 +283,9 @@ fn run(
         state.report_row(request, account(), Some(row.clone()));
     }
     state.report_end(request, account(), marker, out).unwrap();
+    while let Some((request, scope)) = out.pending.pop() {
+        state.report_continue(request, scope, out).unwrap();
+    }
     assert_eq!(state.report(), None);
     out.reports.pop().unwrap().1
 }
@@ -380,7 +396,7 @@ fn a_report_asks_again_about_what_is_unknown_and_leaves_it_unknown() {
     assert_eq!(out.queries.len(), 3);
     assert_eq!(out.queries[2], out.queries[0]);
     assert_eq!(status(&state, id), Status::PendingNew);
-    assert_eq!(place_send(&state, id), SendState::Unknown { since_ms: -1 });
+    assert_eq!(place_send(&state, id), SendState::Unknown { since: ms(-1) });
 }
 
 #[test]
@@ -439,8 +455,14 @@ fn a_staged_report_and_delivery_states_copy_and_restore() {
 
 #[test]
 fn recovery_allocates_nothing() {
-    let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
-    let mut copy = ExecutionState::try_new(&settings(4, 8)).unwrap();
+    let mut small = settings(4, 8);
+    small.capacity.report_step = 2;
+    let (mut state, mut chain, mut out) = (
+        ExecutionState::try_new(&small).unwrap(),
+        Chain::new(),
+        Seen::default(),
+    );
+    let mut copy = ExecutionState::try_new(&small).unwrap();
     let [a, _] = working(&mut state, &mut chain, &mut out);
     let c = placed(&mut state, &mut chain, "c", &mut out);
     let place = out.commands.last().unwrap().command_id();
@@ -461,10 +483,16 @@ fn recovery_allocates_nothing() {
         for row in rows {
             state.report_row(request, account(), Some(row));
         }
+        state.report_end(request, account(), end(2), &mut out).unwrap();
         copy.copy_from(&state);
-        state.report_end(request, account(), end(2), &mut out).unwrap();
+        while let Some((request, scope)) = out.pending.pop() {
+            state.report_continue(request, scope, &mut out).unwrap();
+        }
         state.copy_from(&copy);
-        state.report_end(request, account(), end(2), &mut out).unwrap();
+        state.report_continue(request, account(), &mut out).unwrap();
+        while let Some((request, scope)) = out.pending.pop() {
+            state.report_continue(request, scope, &mut out).unwrap();
+        }
     });
     assert_eq!(counted.count_total, 0);
     assert_eq!(out.reports.len(), 2);
@@ -475,4 +503,155 @@ fn the_sizes_of_recovery_values_are_pinned() {
     assert_eq!(size_of::<Query>(), 144);
     assert!(size_of::<ReportRow>() <= 256, "{}", size_of::<ReportRow>());
     assert_eq!(size_of::<SendState>(), 16);
+}
+
+#[test]
+fn a_replaced_cancel_still_correlates_and_an_unrelated_one_does_not() {
+    let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
+    let a = placed(&mut state, &mut chain, "a", &mut out);
+    let b = placed(&mut state, &mut chain, "b", &mut out);
+    // `node-a-3`, past its deadline and replaced by `node-a-4`.
+    state.cancel(a, None, ms(1), &mut out).unwrap();
+    state.cancel(a, None, ms(100), &mut out).unwrap();
+    let old = command_id("node-a-3");
+    state
+        .delivery(old, b, &CommandOutcome::Unknown, ms(100), &mut out)
+        .unwrap();
+    assert_eq!(out.reasons(), [Reason::OrderContradiction]);
+    assert!(out.queries.is_empty());
+
+    state
+        .delivery(old, a, &CommandOutcome::Unknown, ms(100), &mut out)
+        .unwrap();
+    assert!(state.order(&a).unwrap().order().unresolved().eq([old]));
+    assert_eq!(out.queries.len(), 1);
+    // Unknown, so nothing replaces the current cancel until it is settled.
+    state.cancel(a, None, ms(200), &mut out).unwrap();
+    assert_eq!(out.commands.len(), 4);
+    out.reasons();
+    let retry = state.not_found(account(), old, a, ms(100), ms(200), IDEMPOTENT, &mut out);
+    assert_eq!(retry.unwrap(), Retry::Expired);
+}
+
+#[test]
+fn a_result_the_venues_refusal_of_a_cancel_overtook_changes_nothing() {
+    let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
+    let id = placed(&mut state, &mut chain, "a", &mut out);
+    state.cancel(id, None, ms(1), &mut out).unwrap();
+    let cancel = command_id("node-a-2");
+    let refusal = OrderEvent::CommandRefused {
+        command_id: cancel,
+        code: RejectCode::InsufficientFunds,
+    };
+    state.venue_event(account(), id, &refusal, &mut out).unwrap();
+    out.reasons();
+    for outcome in [CommandOutcome::Unknown, rejected()] {
+        state.delivery(cancel, id, &outcome, ms(2), &mut out).unwrap();
+    }
+    assert_eq!(out.reasons(), []);
+    assert!(out.queries.is_empty() && out.holds.is_empty());
+}
+
+#[test]
+fn a_late_local_refusal_does_not_forget_an_unknown_cancel() {
+    let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
+    let id = placed(&mut state, &mut chain, "a", &mut out);
+    state.cancel(id, None, ms(1), &mut out).unwrap();
+    let cancel = command_id("node-a-2");
+    state
+        .delivery(cancel, id, &CommandOutcome::Unknown, ms(1), &mut out)
+        .unwrap();
+    out.reasons();
+    state.command_refused(cancel, &mut out).unwrap();
+    assert_eq!(out.reasons(), [Reason::OrderContradiction]);
+    assert_eq!(state.order(&id).unwrap().cancel().unwrap().command_id, cancel);
+    state.cancel(id, None, ms(100), &mut out).unwrap();
+    assert_eq!(out.commands.len(), 2);
+}
+
+#[test]
+fn a_report_observed_before_it_was_asked_for_is_incomplete() {
+    let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
+    let [a, b] = working(&mut state, &mut chain, &mut out);
+    let rows = [ReportRow::Order(row(&state, a)), ReportRow::Order(row(&state, b))];
+    let stale = ReportEnd {
+        cutoff: ms(-1),
+        ..end(2)
+    };
+    assert_eq!(
+        run(&mut state, "r-1", &rows, stale, &mut out),
+        ReportResult::Incomplete
+    );
+    assert!(out.refusals.is_empty() && out.holds.is_empty());
+}
+
+#[test]
+fn a_comparison_goes_on_over_turns_and_survives_a_restore() {
+    let mut small = settings(4, 8);
+    small.capacity.report_step = 1;
+    let mut state = ExecutionState::try_new(&small).unwrap();
+    let (mut chain, mut out) = (Chain::new(), Seen::default());
+    let [a, _] = working(&mut state, &mut chain, &mut out);
+    let request = command_id("r-1");
+    state.reconcile(request, account(), ms(0), &mut out).unwrap();
+    let mut stranger = row(&state, a);
+    stranger.client_order_id = id_of("z");
+    state.report_row(request, account(), Some(ReportRow::Order(stranger)));
+    state.report_end(request, account(), end(1), &mut out).unwrap();
+    assert_eq!(out.reasons(), [Reason::UnknownOrder]);
+    assert!(out.reports.is_empty());
+    // Rows and a second end marker are too late.
+    state.report_row(request, account(), None);
+    state.report_end(request, account(), end(1), &mut out).unwrap();
+    assert_eq!(state.report().unwrap().received, 1);
+    assert_eq!(out.pending.len(), 1);
+
+    // An order placed meanwhile is no part of the comparison.
+    placed(&mut state, &mut chain, "0", &mut out);
+    placed(&mut state, &mut chain, "c", &mut out);
+
+    let saved: Vec<SavedOrder> = state.orders().map(SavedOrder::from).collect();
+    let rows: Vec<ReportOrder> = state.report_orders().copied().collect();
+    let observed = state.ledger().observed_at();
+    let held: Vec<_> = state.ledger().entries().cloned().collect();
+    let mut restored = ExecutionState::try_new(&small).unwrap();
+    restored.restore(state.issued(), saved, observed, held).unwrap();
+    restored.restore_report(state.report(), rows, []).unwrap();
+
+    let mut turns = 0;
+    while let Some((request, scope)) = out.pending.pop() {
+        let before = out.refusals.len();
+        restored.report_continue(request, scope, &mut out).unwrap();
+        assert!(out.refusals.len() <= before + 1);
+        turns += 1;
+    }
+    assert_eq!(turns, 2);
+    // `a` and `b` are working and unlisted.
+    assert_eq!(
+        out.reasons(),
+        [Reason::OrderContradiction, Reason::OrderContradiction]
+    );
+    assert_eq!(out.holds, [(account(), Reason::UnknownOrder)]);
+    assert_eq!(out.reports, [(request, ReportResult::Differs)]);
+    assert_eq!(restored.report(), None);
+}
+
+#[test]
+fn a_saved_result_for_an_order_that_was_never_sent_is_refused() {
+    let (mut source, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
+    let id = placed(&mut source, &mut chain, "a", &mut out);
+    source.command_refused(command_id("node-a-1"), &mut out).unwrap();
+    assert_eq!(status(&source, id), Status::NeverSent);
+    let saved = SavedOrder::from(source.order(&id).unwrap());
+    let observed = source.ledger().observed_at();
+    assert!(state(4).restore(1, [saved], observed, []).is_ok());
+    let mut waiting = saved;
+    waiting.order.status = Status::WaitingForApproval;
+    for never_sent in [saved, waiting] {
+        for send in [SendState::Delivered, SendState::Unknown { since: ms(0) }] {
+            let mut impossible = never_sent;
+            impossible.place.as_mut().unwrap().send = send;
+            assert!(state(4).restore(1, [impossible], observed, []).is_err());
+        }
+    }
 }

@@ -29,9 +29,10 @@ pub enum Tag {
     ApprovalFact,
     RecheckFact,
     QueryFact,
+    ReportPendingFact,
 }
 
-const TAGS: usize = Tag::QueryFact as usize + 1;
+const TAGS: usize = Tag::ReportPendingFact as usize + 1;
 
 /// Delivery order: a subscriber's place is its position here.
 const ORDER: [Engine; 7] = [
@@ -72,6 +73,7 @@ impl Tag {
             Fact::Approval(_) => Self::ApprovalFact,
             Fact::ApprovalRecheckFailed { .. } => Self::RecheckFact,
             Fact::VenueQuery(_) => Self::QueryFact,
+            Fact::ReportPending { .. } => Self::ReportPendingFact,
         }
     }
 }

@@ -419,7 +419,7 @@ fn execution_settings() -> Settings {
     serde_json::from_value(serde_json::json!({
         "id_namespace": "node-a",
         "command_ttl": 5_000_000,
-        "capacity": {"orders": 8, "report_rows": 8},
+        "capacity": {"orders": 8, "report_rows": 8, "report_step": 8},
         "ledger": {"capacity": 8, "retention": 1_000_000_000}
     }))
     .unwrap()
