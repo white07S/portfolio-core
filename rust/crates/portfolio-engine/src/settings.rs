@@ -20,14 +20,16 @@ pub(crate) type Sources = Box<[(SourceTag, u8)]>;
 pub struct Settings {
     /// One book per venue and account; not empty.
     pub books: Vec<BookSettings>,
-    /// [`Limits::accounting_identities`] of every book.
+    /// The most fees and cash movements each book remembers; positive. None is evicted.
     pub accounting_capacity: usize,
-    /// [`Limits::waiting_fees`] of every book.
+    /// The most fees each book holds waiting for their execution; positive, at most
+    /// `accounting_capacity`.
     pub waiting_fee_capacity: usize,
-    /// How long, in nanoseconds, a fee may wait for its execution after its first admission;
-    /// positive.
+    /// Nanoseconds from its first admission a fee may wait for its execution before it is overdue
+    /// and its account is asked to halt; positive.
     pub fee_execution_grace: u64,
-    /// How long, in nanoseconds from a report's cutoff, its agreement lasts; positive.
+    /// Nanoseconds from a report's cutoff its agreement lasts; at the end the account is asked to
+    /// halt unless a later report agreed. Positive.
     pub report_max_age: u64,
     /// The storage and per-turn work of reports.
     pub capacity: ReportCapacity,
@@ -51,12 +53,15 @@ pub struct ReportCapacity {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BookSettings {
+    /// Venue id.
     #[cfg_attr(test, schemars(with = "String"))]
     pub venue: VenueId,
+    /// Account id.
     #[cfg_attr(test, schemars(with = "String"))]
     pub account: AccountId,
     /// The cash the book opens with. It must be given; an empty list is zero cash.
     pub opening_cash: Vec<CashSettings>,
+    /// What the book may hold, reserved at startup.
     pub limits: LimitSettings,
     /// Which sources may report which fees and movements of this book, and confirm its
     /// executions. An empty list accepts none. A source bound for `confirmation` is bound for no
@@ -69,6 +74,7 @@ pub struct BookSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SourceSettings {
+    /// The source tag the input port gives its inputs; each once per book.
     pub source: u16,
     /// The kinds it may report; not empty.
     pub kinds: Vec<AccountingKind>,
@@ -78,6 +84,7 @@ pub struct SourceSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CashSettings {
+    /// Currency code.
     pub currency: String,
     /// Decimal places the currency settles in.
     pub scale: u32,
@@ -101,8 +108,11 @@ impl CashSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LimitSettings {
+    /// The most instruments with a position, flat ones included; positive.
     pub positions: usize,
+    /// The most open FIFO lots in one position; positive.
     pub lots_per_position: usize,
+    /// The most cash currencies, opening ones included; positive.
     pub currencies: usize,
 }
 

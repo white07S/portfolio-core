@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Every setting in the `config-schema.json` files has a description with its meaning, unit and
+  effect, and the configuration reference check fails for a setting without one.
+  **Migration:** none; types, defaults and bounds are unchanged.
 - `backtest`: replay acceptance tests over the simulated venue's scripted faults, each run
   restarted from genesis and from a snapshot at every turn end
   ([how](rust/crates/backtest/README.md#the-self-check)). The README starts with a quick start

@@ -5,15 +5,18 @@
   "type": "object",
   "properties": {
     "capacity": {
+      "description": "Limits checked at startup.",
       "$ref": "#/$defs/CapacitySettings"
     },
     "references": {
+      "description": "The stream and price that give each instrument's reference price, at most one each; may be\nempty.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/ReferenceSettings"
       }
     },
     "streams": {
+      "description": "The streams admitted; not empty.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/StreamSettings"
@@ -32,12 +35,15 @@
       "type": "object",
       "properties": {
         "max_price": {
+          "description": "The highest price accepted, as exact decimal text.",
           "type": "string"
         },
         "max_quantity": {
+          "description": "The largest quantity or bar volume accepted, as exact decimal text.",
           "type": "string"
         },
         "min_price": {
+          "description": "The lowest price accepted, as exact decimal text.",
           "type": "string"
         }
       },
@@ -52,16 +58,19 @@
       "type": "object",
       "properties": {
         "instruments": {
+          "description": "The most configured instruments; positive.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
         },
         "revisions": {
+          "description": "The most loaded instrument revisions; positive.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
         },
         "streams": {
+          "description": "The most streams, each holding one latest observation; positive.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
@@ -101,6 +110,7 @@
       "type": "object",
       "properties": {
         "bar_interval": {
+          "description": "Tag of the bar interval; required for `bar_close`, refused otherwise.",
           "type": [
             "integer",
             "null"
@@ -110,12 +120,15 @@
           "minimum": 0
         },
         "field": {
+          "description": "The price taken: two-sided quote midpoint, trade price or bar close.",
           "$ref": "#/$defs/FieldSetting"
         },
         "instrument": {
+          "description": "Instrument id.",
           "type": "string"
         },
         "source": {
+          "description": "The source of the supplying stream; there is no fallback.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,
@@ -140,6 +153,7 @@
           "minimum": 0
         },
         "bar_interval": {
+          "description": "Tag of the bar interval; required for bars, refused otherwise.",
           "type": [
             "integer",
             "null"
@@ -158,25 +172,31 @@
           "minimum": 0
         },
         "baseline_sequence": {
+          "description": "The sequence number already seen; the next record is one above.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "bounds": {
+          "description": "The inclusive limits of an acceptable record, as exact decimal text.",
           "$ref": "#/$defs/BoundsSettings"
         },
         "continuity": {
+          "description": "Who numbers the records: the source, or the adapter (continuity from the adapter to the node\nonly).",
           "$ref": "#/$defs/ContinuitySetting"
         },
         "generation": {
+          "description": "The initial stream generation.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "instrument": {
+          "description": "Instrument id.",
           "type": "string"
         },
         "kind": {
+          "description": "The kind of event the stream carries.",
           "$ref": "#/$defs/KindSetting"
         },
         "max_age": {
@@ -189,18 +209,20 @@
           "minimum": 0
         },
         "max_clock_skew": {
-          "description": "Nanoseconds.",
+          "description": "Nanoseconds an event time may be ahead of its receive time; further ahead is flagged.",
           "type": "integer",
           "format": "uint64",
           "default": 0,
           "minimum": 0
         },
         "revision": {
+          "description": "The instrument revision selected at start; one per instrument.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "source": {
+          "description": "The source tag bound to the stream's ingress.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,

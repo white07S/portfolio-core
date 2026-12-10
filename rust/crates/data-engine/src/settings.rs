@@ -18,8 +18,12 @@ use crate::{BarInterval, Continuity, StreamKey, StreamKind};
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Limits checked at startup.
     pub capacity: CapacitySettings,
+    /// The streams admitted; not empty.
     pub streams: Vec<StreamSettings>,
+    /// The stream and price that give each instrument's reference price, at most one each; may be
+    /// empty.
     pub references: Vec<ReferenceSettings>,
 }
 
@@ -27,8 +31,11 @@ pub struct Settings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CapacitySettings {
+    /// The most configured instruments; positive.
     pub instruments: usize,
+    /// The most loaded instrument revisions; positive.
     pub revisions: usize,
+    /// The most streams, each holding one latest observation; positive.
     pub streams: usize,
 }
 
@@ -53,18 +60,28 @@ pub enum ContinuitySetting {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StreamSettings {
+    /// The source tag bound to the stream's ingress.
     pub source: u16,
+    /// Instrument id.
     #[cfg_attr(test, schemars(with = "String"))]
     pub instrument: InstrumentId,
+    /// The instrument revision selected at start; one per instrument.
     pub revision: u32,
+    /// The kind of event the stream carries.
     pub kind: KindSetting,
+    /// Tag of the bar interval; required for bars, refused otherwise.
     pub bar_interval: Option<u16>,
+    /// Who numbers the records: the source, or the adapter (continuity from the adapter to the node
+    /// only).
     pub continuity: ContinuitySetting,
+    /// The initial stream generation.
     pub generation: u32,
+    /// The sequence number already seen; the next record is one above.
     pub baseline_sequence: u64,
-    /// Nanoseconds.
+    /// Nanoseconds an event time may be ahead of its receive time; further ahead is flagged.
     #[serde(default)]
     pub max_clock_skew: u64,
+    /// The inclusive limits of an acceptable record, as exact decimal text.
     pub bounds: BoundsSettings,
     /// The venue whose session calendar governs a quote or trade stream; refused for bars.
     #[cfg_attr(test, schemars(with = "Option<String>"))]
@@ -84,8 +101,11 @@ pub struct StreamSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BoundsSettings {
+    /// The lowest price accepted, as exact decimal text.
     pub min_price: String,
+    /// The highest price accepted, as exact decimal text.
     pub max_price: String,
+    /// The largest quantity or bar volume accepted, as exact decimal text.
     pub max_quantity: String,
 }
 
@@ -102,10 +122,14 @@ pub enum FieldSetting {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ReferenceSettings {
+    /// Instrument id.
     #[cfg_attr(test, schemars(with = "String"))]
     pub instrument: InstrumentId,
+    /// The source of the supplying stream; there is no fallback.
     pub source: u16,
+    /// The price taken: two-sided quote midpoint, trade price or bar close.
     pub field: FieldSetting,
+    /// Tag of the bar interval; required for `bar_close`, refused otherwise.
     pub bar_interval: Option<u16>,
 }
 

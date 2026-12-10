@@ -28,30 +28,39 @@
       "type": "object",
       "properties": {
         "account": {
+          "description": "Account to trade; the registration must list it.",
           "type": "string"
         },
         "fast": {
+          "description": "Number of closes in the fast mean, at least 1, as text.",
           "type": "string"
         },
         "instrument": {
+          "description": "Instrument to trade; the registration must list it.",
           "type": "string"
         },
         "occurrence": {
+          "description": "Occurrence of that session, as text.",
           "type": "string"
         },
         "order_ttl": {
+          "description": "Nanoseconds an order may work, above zero, as text.",
           "type": "string"
         },
         "quantity": {
+          "description": "Quantity to buy, an exact decimal above zero, as text.",
           "type": "string"
         },
         "session": {
+          "description": "Session of the calendar whose continuous phase the orders are for, as text.",
           "type": "string"
         },
         "slow": {
+          "description": "Number of closes in the slow mean, more than `fast`, as text.",
           "type": "string"
         },
         "venue": {
+          "description": "Venue of the account to trade.",
           "type": "string"
         }
       },
@@ -72,33 +81,43 @@
       "type": "object",
       "properties": {
         "account": {
+          "description": "Account to trade; the registration must list it.",
           "type": "string"
         },
         "instrument": {
+          "description": "Instrument to trade; the registration must list it.",
           "type": "string"
         },
         "occurrence": {
+          "description": "Occurrence of that session, as text.",
           "type": "string"
         },
         "order_ttl": {
+          "description": "Nanoseconds an order may work, above zero, as text.",
           "type": "string"
         },
         "quantity": {
+          "description": "Quantity to buy, an exact decimal above zero, as text.",
           "type": "string"
         },
         "session": {
+          "description": "Session of the calendar whose continuous phase the orders are for, as text.",
           "type": "string"
         },
         "tick": {
+          "description": "Price of one tick, an exact decimal above zero, as text.",
           "type": "string"
         },
         "ticks": {
+          "description": "Ticks the ask must be more than below the mean to buy, at least 0, as text.",
           "type": "string"
         },
         "venue": {
+          "description": "Venue of the account to trade.",
           "type": "string"
         },
         "window": {
+          "description": "Number of quote midpoints in the mean, at least 2, as text.",
           "type": "string"
         }
       },
@@ -121,16 +140,19 @@
       "type": "object",
       "properties": {
         "bytes": {
+          "description": "Room for the encoded documents of the turns, in bytes.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
         },
         "obligations": {
+          "description": "The most commands the run may send.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
         },
         "turns": {
+          "description": "The most turns the run may commit.",
           "type": "integer",
           "format": "uint",
           "minimum": 0

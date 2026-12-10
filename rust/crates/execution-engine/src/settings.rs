@@ -19,7 +19,9 @@ pub struct Settings {
     pub id_namespace: String,
     /// The longest a command may live, in nanoseconds; at least one millisecond.
     pub command_ttl: u64,
+    /// The limits reserved at startup.
     pub capacity: CapacitySettings,
+    /// The memory of applied executions, so that one is not applied twice.
     pub ledger: LedgerSettings,
     /// How long a closed order is kept after the partition last took anything about it, in
     /// nanoseconds; at least `ledger.retention`, which is what it is when left out.

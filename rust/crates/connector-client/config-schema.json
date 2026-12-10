@@ -97,7 +97,7 @@
           "$ref": "#/$defs/Auth"
         },
         "deadline": {
-          "description": "Bounds everything done for one bar of one stream: calls, backoff and busy waits.",
+          "description": "Milliseconds bounding everything done for one bar of one stream: calls, backoff and busy\nwaits. Above zero.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -107,7 +107,7 @@
           "type": "string"
         },
         "request_timeout": {
-          "description": "Bounds one call.",
+          "description": "Milliseconds bounding one call; above zero.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -122,7 +122,7 @@
           }
         },
         "streams": {
-          "description": "The bar streams to ask for.",
+          "description": "The bar streams to ask for; at least one.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/DataStreamSettings"
@@ -172,7 +172,7 @@
           "default": 0
         },
         "delay": {
-          "description": "How long after a bar's close it is asked for.",
+          "description": "Milliseconds after a bar's close before it is asked for.",
           "type": "integer",
           "format": "uint64",
           "default": 0,
@@ -289,21 +289,21 @@
       "type": "object",
       "properties": {
         "max_attempts": {
-          "description": "Calls of one read, the first included.",
+          "description": "Calls of one read, the first included; `busy` answers are not counted. Above zero.",
           "type": "integer",
           "format": "uint32",
           "default": 3,
           "minimum": 0
         },
         "max_backoff": {
-          "description": "No backoff is longer than this.",
+          "description": "Milliseconds no backoff exceeds; at least `min_backoff`.",
           "type": "integer",
           "format": "uint64",
           "default": 30000,
           "minimum": 0
         },
         "min_backoff": {
-          "description": "No backoff is shorter than this; the backoff doubles from it, with jitter.",
+          "description": "Milliseconds no backoff or `busy` wait is shorter than; the backoff doubles from it, with\njitter. Above zero.",
           "type": "integer",
           "format": "uint64",
           "default": 1000,
@@ -326,7 +326,7 @@
           "type": "string"
         },
         "heartbeat": {
-          "description": "The heartbeat interval: whole seconds.",
+          "description": "Milliseconds between heartbeats, in whole seconds from 1000 to 3600000.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -344,7 +344,7 @@
           "minimum": 0
         },
         "timeout": {
-          "description": "Bounds the logon of each connection.",
+          "description": "Milliseconds bounding the logon of each connection, from 1000 to 300000.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
