@@ -6,6 +6,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- CI also runs the `facts-nats` tests that need NATS with JetStream. **Migration:** none.
 - `node`: the production chain: `ProductionChain` and `Production` compose the six engines into
   one node ([how](rust/crates/node/README.md#the-production-chain)), with `Engines::disposition`
   for deferred order facts, `Engines::continuation` and `Node::continuation` for waiting work,
