@@ -1,10 +1,9 @@
 //! What a venue implementation must offer for the suite to drive it.
 
 use clock::Timestamp;
-use contracts::OrderSide;
-use contracts::{ExecutionId, RejectCode};
+use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide, RejectCode};
 use ids::{InstrumentId, PhaseId};
-use money::{Currency, Price, Quantity};
+use money::{Currency, Price, Quantity, Size};
 use orders::{Command, CommandOutcome, Execution, OrderEvent, Scope};
 use std::time::Duration;
 
@@ -117,11 +116,65 @@ pub enum Fault {
     Disconnect(Duration),
     /// A cancel of a working order loses a race with a fill of the whole order.
     CancelRace,
+    /// The command is answered `Unknown` and reaches the venue this much later.
+    Late(Duration),
 }
 
-/// The venue cannot be made to do this: a real adapter's harness answers so for every fault.
+/// A read-only question to the venue, about the account of the [`Setup`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Query {
+    /// What became of one command, under its original ids.
+    Command {
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+    },
+    /// The open orders and the executions since `since`.
+    Report { request_id: CommandId, since: Timestamp },
+}
+
+/// One part of the answer to a [`Query`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Answer {
+    /// A [`Fact::Order`] or [`Fact::Execution`] of the command asked about, with that command's
+    /// id and when the venue looked.
+    Fact {
+        command_id: CommandId,
+        observed_at: Timestamp,
+        fact: Fact,
+    },
+    /// At `observed_at` the venue had not seen the command.
+    NotFound {
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+        observed_at: Timestamp,
+    },
+    /// A report's row for an open order.
+    OpenOrder {
+        request_id: CommandId,
+        client_order_id: ClientOrderId,
+        quantity: Quantity,
+        filled: Size,
+        phase: PhaseId,
+    },
+    /// A report's row for an execution.
+    Execution {
+        request_id: CommandId,
+        execution: Execution,
+    },
+    /// The end of a report: how many rows it has, whether the venue asserts it is complete, and
+    /// when the venue looked.
+    End {
+        request_id: CommandId,
+        rows: u64,
+        complete: bool,
+        cutoff: Timestamp,
+    },
+}
+
+/// The venue cannot do this: a real adapter's harness answers so for every fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("this venue cannot be scripted")]
+#[error("this venue cannot do that")]
 pub struct Unsupported;
 
 /// How a venue answers a command it has already received under the same command id.
@@ -139,12 +192,24 @@ pub enum DuplicateSend {
 #[non_exhaustive]
 pub struct Behaviour {
     pub duplicate_send: DuplicateSend,
+    /// A command the venue answers "not found" for can never take effect later.
+    pub absence_is_final: bool,
 }
 
 impl Behaviour {
     #[must_use]
     pub fn new(duplicate_send: DuplicateSend) -> Self {
-        Self { duplicate_send }
+        Self {
+            duplicate_send,
+            absence_is_final: false,
+        }
+    }
+
+    /// Also guarantees that "not found" proves absence.
+    #[must_use]
+    pub fn with_final_absence(mut self) -> Self {
+        self.absence_is_final = true;
+        self
     }
 }
 
@@ -171,6 +236,13 @@ pub trait VenueHarness: Sized {
     /// and say so.
     fn inject(&mut self, fault: Fault) -> Result<(), Unsupported> {
         let _ = fault;
+        Err(Unsupported)
+    }
+
+    /// Asks one question and returns the whole answer, in the venue's order. A venue that has no
+    /// way to be asked keeps this default; the query checks are then skipped, and say so.
+    fn ask(&mut self, query: Query) -> Result<Vec<Answer>, Unsupported> {
+        let _ = query;
         Err(Unsupported)
     }
 }

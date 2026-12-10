@@ -31,6 +31,10 @@ pub enum Action {
     /// effect as usual, otherwise it did not; either way the venue records the truth for a later
     /// query ([`crate::SimVenue::applied`]).
     Unknown { applied: bool },
+    /// The command is answered [`orders::CommandOutcome::Unknown`] and is still on its way: it
+    /// reaches the venue this much later and takes effect as it would then. Until then the venue
+    /// has not seen it, so a query answers "not found" and a report does not list it.
+    Late(Duration),
     /// The reports this command causes become visible this much later than they happen, so
     /// facts that come after it can overtake them.
     Delay(Duration),

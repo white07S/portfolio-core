@@ -19,14 +19,14 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use clock::Timestamp;
-use contracts::{ClientOrderId, CommandId};
+use contracts::{ClientOrderId, CommandId, ExecutionId};
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
 use journal::RecordSeq;
 use market_data::{Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity};
-use node::VenueFact;
-use node_runtime::OrdersPort;
+use node::{ReconciliationRow, VenueFact};
+use node_runtime::{OrdersPort, Query, QueryAnswer, VenueQueries};
 use node_runtime::{SendResult, Transport};
 use orders::{Command, CommandOutcome, OrderEvent, PlaceOrder, Scope};
 use rust_decimal::Decimal;
@@ -38,7 +38,8 @@ fn no_fees() -> FeeSchedule {
 }
 
 use venue_contract::{
-    Behaviour, DuplicateSend, Fact, Fault, Setup, Unsupported, VenueHarness, run_all, run_faults,
+    Answer, Behaviour, DuplicateSend, Fact, Fault, Setup, Unsupported, VenueHarness, run_all, run_faults,
+    run_recovery,
 };
 
 const T0_MS: i64 = 1_700_000_000_000;
@@ -87,6 +88,77 @@ fn adapter(setup: &Setup) -> SimOrders {
     orders.set_session(Some(setup.phase.session));
     orders.on_quote(setup.start, &quote).unwrap();
     orders
+}
+
+fn answer(part: QueryAnswer) -> Answer {
+    let found = |fact| match part.query {
+        Query::Command { command_id, .. } => Answer::Fact {
+            command_id,
+            observed_at: part.observed_at,
+            fact,
+        },
+        Query::Report { .. } => panic!("a report was answered {fact:?}"),
+    };
+    match part.fact {
+        VenueFact::Order {
+            client_order_id,
+            event,
+            ..
+        } => found(Fact::Order {
+            client_order_id,
+            event,
+        }),
+        VenueFact::Execution(execution) => found(Fact::Execution(execution)),
+        VenueFact::CommandNotFound {
+            command_id,
+            client_order_id,
+            observed_at,
+            ..
+        } => Answer::NotFound {
+            command_id,
+            client_order_id,
+            observed_at,
+        },
+        VenueFact::ReconciliationRow {
+            request_id,
+            row:
+                ReconciliationRow::Order {
+                    client_order_id,
+                    quantity,
+                    filled,
+                    phase,
+                    ..
+                },
+            ..
+        } => Answer::OpenOrder {
+            request_id,
+            client_order_id,
+            quantity,
+            filled,
+            phase,
+        },
+        VenueFact::ReconciliationRow {
+            request_id,
+            row: ReconciliationRow::Execution(execution),
+            ..
+        } => Answer::Execution {
+            request_id,
+            execution,
+        },
+        VenueFact::ReconciliationEnd {
+            request_id,
+            rows,
+            cutoff,
+            complete,
+            ..
+        } => Answer::End {
+            request_id,
+            rows,
+            complete,
+            cutoff,
+        },
+        other => panic!("the venue answered {other:?}"),
+    }
 }
 
 struct Harness {
@@ -183,11 +255,44 @@ impl VenueHarness for Harness {
             Fault::FeeBeforeFill(lead) => Action::FeeBeforeFill(lead),
             Fault::Disconnect(by) => Action::Disconnect(by),
             Fault::CancelRace => Action::CancelRace,
+            Fault::Late(by) => Action::Late(by),
             _ => return Err(Unsupported),
         };
         self.orders
             .script(Script::new().on(Match::Command(self.sent + 1), action));
         Ok(())
+    }
+
+    fn ask(&mut self, query: venue_contract::Query) -> Result<Vec<Answer>, Unsupported> {
+        let scope = self.orders.venue.scope();
+        VenueQueries::ask(
+            &mut self.orders,
+            match query {
+                venue_contract::Query::Command {
+                    command_id,
+                    client_order_id,
+                } => Query::Command {
+                    scope,
+                    command_id,
+                    client_order_id,
+                },
+                venue_contract::Query::Report { request_id, since } => Query::Report {
+                    scope,
+                    request_id,
+                    since,
+                },
+            },
+        );
+        // A dropped link holds the answer back; the harness waits for it.
+        if let Some(back) = self.orders.venue.down_until() {
+            self.advance(back);
+        }
+        let mut context = Context::from_waker(Waker::noop());
+        let mut out = Vec::new();
+        while let Poll::Ready(part) = self.orders.poll_answer(&mut context) {
+            out.push(answer(part));
+        }
+        Ok(out)
     }
 }
 
@@ -367,4 +472,365 @@ fn a_venue_that_ignores_its_script_fails_every_fault_check() {
             "{check} passed a venue that ignored it: {failed:?}"
         );
     }
+}
+
+#[test]
+fn the_venue_passes_the_recovery_checks() {
+    for lot in [Decimal::ONE, Decimal::new(1, 8)] {
+        let recovery = run_recovery::<Harness>(&setup(lot));
+        assert_eq!(recovery.violations, []);
+        assert_eq!(recovery.skipped, Vec::<&str>::new());
+    }
+}
+
+/// Loses the first part of every answer.
+struct Forgetful(Harness);
+
+impl VenueHarness for Forgetful {
+    fn start(setup: &Setup) -> Self {
+        Self(Harness::start(setup))
+    }
+    fn behaviour(&self) -> Behaviour {
+        self.0.behaviour()
+    }
+    fn send(&mut self, command: Command) -> CommandOutcome {
+        self.0.send(command)
+    }
+    fn advance(&mut self, to: Timestamp) {
+        self.0.advance(to);
+    }
+    fn drain(&mut self) -> Vec<Fact> {
+        self.0.drain()
+    }
+    fn inject(&mut self, fault: Fault) -> Result<(), Unsupported> {
+        self.0.inject(fault)
+    }
+    fn ask(&mut self, query: venue_contract::Query) -> Result<Vec<Answer>, Unsupported> {
+        let mut answer = self.0.ask(query)?;
+        answer.remove(0);
+        Ok(answer)
+    }
+}
+
+#[test]
+fn a_venue_with_incomplete_answers_fails_every_recovery_check() {
+    let recovery = run_recovery::<Forgetful>(&setup(Decimal::ONE));
+    assert_eq!(recovery.violations.len(), 5, "{:#?}", recovery.violations);
+}
+
+/// Declares that "not found" proves absence, which the simulator does not.
+struct Overclaiming(Harness);
+
+impl VenueHarness for Overclaiming {
+    fn start(setup: &Setup) -> Self {
+        Self(Harness::start(setup))
+    }
+    fn behaviour(&self) -> Behaviour {
+        self.0.behaviour().with_final_absence()
+    }
+    fn send(&mut self, command: Command) -> CommandOutcome {
+        self.0.send(command)
+    }
+    fn advance(&mut self, to: Timestamp) {
+        self.0.advance(to);
+    }
+    fn drain(&mut self) -> Vec<Fact> {
+        self.0.drain()
+    }
+    fn inject(&mut self, fault: Fault) -> Result<(), Unsupported> {
+        self.0.inject(fault)
+    }
+    fn ask(&mut self, query: venue_contract::Query) -> Result<Vec<Answer>, Unsupported> {
+        self.0.ask(query)
+    }
+}
+
+#[test]
+fn a_late_command_breaks_a_claim_of_final_absence() {
+    let recovery = run_recovery::<Overclaiming>(&setup(Decimal::ONE));
+    let [violation] = &recovery.violations[..] else {
+        panic!("{:#?}", recovery.violations);
+    };
+    assert_eq!(violation.check, "pending_command_is_not_found");
+}
+
+fn asked(orders: &mut SimOrders, query: Query) -> Vec<VenueFact> {
+    VenueQueries::ask(orders, query);
+    let mut context = Context::from_waker(Waker::noop());
+    let mut out = Vec::new();
+    while let Poll::Ready(part) = orders.poll_answer(&mut context) {
+        assert_eq!(part.query, query);
+        out.push(part.fact);
+    }
+    out
+}
+
+#[test]
+fn a_query_for_another_account_finds_nothing_and_an_incomplete_empty_report() {
+    let mut orders = adapter(&setup(Decimal::ONE));
+    let place = buy(1, 100, start().plus(Duration::from_secs(60)));
+    orders.submit(place.clone()).unwrap();
+    let other = Scope::new("example-venue", "ACC-0002").unwrap();
+
+    let command = asked(
+        &mut orders,
+        Query::Command {
+            scope: other,
+            command_id: *place.command_id(),
+            client_order_id: *place.client_order_id(),
+        },
+    );
+    assert!(
+        matches!(command[..], [VenueFact::CommandNotFound { .. }]),
+        "{command:?}"
+    );
+
+    let report = asked(
+        &mut orders,
+        Query::Report {
+            scope: other,
+            request_id: CommandId::new("req-1").unwrap(),
+            since: start(),
+        },
+    );
+    assert!(
+        matches!(
+            report[..],
+            [VenueFact::ReconciliationEnd {
+                rows: 0,
+                complete: false,
+                ..
+            }]
+        ),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn an_answer_waits_for_a_dropped_link_and_a_report_leaves_out_older_executions() {
+    let mut orders = adapter(&setup(Decimal::ONE));
+    orders.script(Script::new().on(Match::Command(1), Action::Disconnect(Duration::from_secs(5))));
+    orders
+        .submit(buy(1, 10_000, start().plus(Duration::from_secs(60))))
+        .unwrap();
+    let report = Query::Report {
+        scope: scope(),
+        request_id: CommandId::new("req-1").unwrap(),
+        since: start().plus(Duration::from_secs(1)),
+    };
+
+    assert_eq!(asked(&mut orders, report), []);
+    let looked = orders.now;
+    orders.advance(start().plus(Duration::from_secs(5)));
+    let mut context = Context::from_waker(Waker::noop());
+    // The part left open is listed; the fill, made before `since`, is not.
+    let row = orders.poll_answer(&mut context);
+    // The cutoff is when the venue looked, not when the answer arrived.
+    assert!(
+        matches!(
+            &row,
+            Poll::Ready(QueryAnswer {
+                fact: VenueFact::ReconciliationRow {
+                    row: ReconciliationRow::Order { .. },
+                    ..
+                },
+                observed_at,
+                ..
+            }) if *observed_at == looked
+        ),
+        "{row:?}"
+    );
+    let end = orders.poll_answer(&mut context);
+    assert!(
+        matches!(
+            end,
+            Poll::Ready(QueryAnswer {
+                fact: VenueFact::ReconciliationEnd { rows: 1, .. },
+                ..
+            })
+        ),
+        "{end:?}"
+    );
+}
+
+#[test]
+fn a_query_about_a_modify_reports_the_new_terms_and_confirms_it() {
+    let mut orders = adapter(&setup(Decimal::ONE));
+    let place = buy(1, 100, start().plus(Duration::from_secs(60)));
+    orders.submit(place.clone()).unwrap();
+    let modify = orders::ModifyOrder::new(
+        CommandId::new("cmd-2").unwrap(),
+        *place.client_order_id(),
+        Some(qty(2)),
+        None,
+        continuous(),
+        start().plus(Duration::from_secs(60)).unix_millis(),
+    )
+    .unwrap();
+    orders.submit(Command::Modify(modify.clone())).unwrap();
+
+    let answer = asked(
+        &mut orders,
+        Query::Command {
+            scope: scope(),
+            command_id: modify.command_id,
+            client_order_id: *place.client_order_id(),
+        },
+    );
+
+    let events: Vec<_> = answer
+        .into_iter()
+        .map(|fact| match fact {
+            VenueFact::Order { event, .. } => event,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [
+            OrderEvent::Acknowledged,
+            OrderEvent::Modified {
+                quantity: qty(2),
+                limit_price: Some(px(100)),
+            },
+            OrderEvent::CommandConfirmed {
+                command_id: modify.command_id
+            },
+        ]
+    );
+}
+
+/// Changes one thing in every answer about a command.
+struct Altered<const ID: bool>(Harness);
+
+impl<const ID: bool> VenueHarness for Altered<ID> {
+    fn start(setup: &Setup) -> Self {
+        Self(Harness::start(setup))
+    }
+    fn behaviour(&self) -> Behaviour {
+        self.0.behaviour()
+    }
+    fn send(&mut self, command: Command) -> CommandOutcome {
+        self.0.send(command)
+    }
+    fn advance(&mut self, to: Timestamp) {
+        self.0.advance(to);
+    }
+    fn drain(&mut self) -> Vec<Fact> {
+        self.0.drain()
+    }
+    fn inject(&mut self, fault: Fault) -> Result<(), Unsupported> {
+        self.0.inject(fault)
+    }
+    fn ask(&mut self, query: venue_contract::Query) -> Result<Vec<Answer>, Unsupported> {
+        let mut answer = self.0.ask(query)?;
+        for part in &mut answer {
+            if let Answer::Fact { command_id, fact, .. } = part {
+                if ID {
+                    *command_id = CommandId::new("cmd-other").unwrap();
+                } else if let Fact::Execution(execution) = fact {
+                    execution.fill.execution_id = ExecutionId::new("sim-other").unwrap();
+                }
+            }
+        }
+        Ok(answer)
+    }
+}
+
+#[test]
+fn an_answer_naming_another_execution_fails_the_unknown_place_check() {
+    let recovery = run_recovery::<Altered<false>>(&setup(Decimal::ONE));
+    let [violation] = &recovery.violations[..] else {
+        panic!("{:#?}", recovery.violations);
+    };
+    assert_eq!(violation.check, "unknown_place_is_answered");
+}
+
+#[test]
+fn an_answer_under_another_command_id_fails_the_checks_that_find_a_command() {
+    let recovery = run_recovery::<Altered<true>>(&setup(Decimal::ONE));
+    let checks: Vec<_> = recovery
+        .violations
+        .iter()
+        .map(|violation| violation.check)
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            "unknown_place_is_answered",
+            "unknown_cancel_is_answered",
+            "pending_command_is_not_found",
+        ]
+    );
+}
+
+#[test]
+fn an_answer_about_an_earlier_modify_never_contradicts_the_order() {
+    let mut orders = adapter(&setup(Decimal::ONE));
+    let place = buy(1, 100, start().plus(Duration::from_secs(60)));
+    orders.submit(place.clone()).unwrap();
+    let id = *place.client_order_id();
+    let modify = |command: &str, quantity| {
+        orders::ModifyOrder::new(
+            CommandId::new(command).unwrap(),
+            id,
+            Some(qty(quantity)),
+            None,
+            continuous(),
+            start().plus(Duration::from_secs(60)).unix_millis(),
+        )
+        .unwrap()
+    };
+    let (first, second) = (modify("cmd-2", 2), modify("cmd-3", 3));
+    orders.submit(Command::Modify(first.clone())).unwrap();
+    orders.submit(Command::Modify(second.clone())).unwrap();
+    let events = |orders: &mut SimOrders, command_id| -> Vec<OrderEvent> {
+        let query = Query::Command {
+            scope: scope(),
+            command_id,
+            client_order_id: id,
+        };
+        asked(orders, query)
+            .into_iter()
+            .filter_map(|fact| match fact {
+                VenueFact::Order { event, .. } => Some(event),
+                _ => None,
+            })
+            .collect()
+    };
+    let confirmed = |command_id| OrderEvent::CommandConfirmed { command_id };
+
+    // The first modify's terms are gone; only its confirmation is left to tell.
+    assert_eq!(
+        events(&mut orders, first.command_id),
+        [OrderEvent::Acknowledged, confirmed(first.command_id)]
+    );
+    assert_eq!(
+        events(&mut orders, second.command_id),
+        [
+            OrderEvent::Acknowledged,
+            OrderEvent::Modified {
+                quantity: qty(3),
+                limit_price: Some(px(100)),
+            },
+            confirmed(second.command_id),
+        ]
+    );
+
+    // A cancelled order takes no change of terms.
+    orders
+        .submit(Command::Cancel(orders::CancelOrder::new(
+            CommandId::new("cmd-4").unwrap(),
+            id,
+            start().plus(Duration::from_secs(60)).unix_millis(),
+        )))
+        .unwrap();
+    assert_eq!(
+        events(&mut orders, second.command_id),
+        [
+            OrderEvent::Acknowledged,
+            OrderEvent::Cancelled,
+            confirmed(second.command_id),
+        ]
+    );
 }

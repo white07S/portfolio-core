@@ -19,6 +19,7 @@ It ships no orders port and no guard over real engines.
 | `Arrivals` | your adapters, as external inputs and reported gaps |
 | `Release` | which destination each output is owed to, and what to do with a committed turn |
 | `OrdersPort`, `node::DispatchGuard` and `journal::Deliveries` | only with [`Dispatcher`](#dispatch): your venue transport, the last check before a send, and delivery progress |
+| `VenueQueries` | your read-only questions to the venue; see [Queries](#queries). The runner does not call it |
 | `Inbound` and `inbox::InboxStore` | only with [`Bridge`](#inbox-admission): your transport, and a store that keeps receipts |
 
 ## Driving it
@@ -131,6 +132,28 @@ send, with `CommandOutcome::Unknown` after a time limit of its own.
 
 The dispatcher's own steps allocate nothing, if your port, guard, `inner` and the command
 record's `Clone` do not.
+
+## Queries
+
+When a command's outcome is unknown, or an order report is due, the engines record a
+`node::Fact::VenueQuery`. `VenueQueries` is the port that asks it:
+
+```rust,ignore
+queries.ask(query);                              // a `node_runtime::Query` from a committed turn
+// later, from your `Arrivals`:
+if let Poll::Ready(part) = queries.poll_answer(context) { /* part.fact is an external input */ }
+```
+
+A query is read-only, so it may be asked while trading is halted and asked again after a
+restart. Each part of an answer is a `QueryAnswer`:
+
+| Field | Meaning |
+|---|---|
+| `query` | the question, with its command id or request id |
+| `observed_at` | the observation cutoff: when the venue looked, not when the answer arrived |
+| `fact` | a `node::VenueFact` for the node: `Order`, `Execution`, `CommandNotFound`, `ReconciliationRow` or `ReconciliationEnd` |
+
+"Not found" alone does not make a resend safe; that needs a guarantee of the venue's.
 
 ## Lifecycle
 

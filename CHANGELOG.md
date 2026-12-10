@@ -25,6 +25,18 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `portfolio`: `Book::restore` also takes the saved fees, movements and totals
   (`RestoredAccounting`); `saved_fees`, `movements`, `net_income` and `MovementTotals::restored`
   are new. **Migration:** pass an empty `RestoredAccounting` for a book that has admitted none.
+- `node-runtime`: `VenueQueries`, the read-only query port (`ask`, `poll_answer`), with `Query`
+  and `QueryAnswer`: a venue fact with the question it answers and the observation cutoff. The
+  runner does not call it; your program asks and gives each answer's fact to the node as an
+  input. **Migration:** none.
+- `sim-venue`: answers queries (`SimVenue::on_query`, `Answered`, and `VenueQueries` for
+  `SimOrders`), and the scripted fault `Action::Late`. **Migration:** `SimVenue::poll` now
+  returns `Result<Vec<Timed>, SimError>`.
+- `venue-contract`: recovery checks (`run_recovery`) for unknown outcomes and reports, with
+  `Query`, `Answer`, `VenueHarness::ask`, `Fault::Late` and `Behaviour::absence_is_final`.
+  **Migration:** none for a harness; `ask` defaults to `Unsupported`. A harness that maps
+  `Fault` should add `Late` or keep answering `Unsupported`.
+
 - `execution-engine`: recovery. `ExecutionState::delivery` takes a command's correlated outcome;
   an unknown one asks for a halt and records a read-only `Query`. `not_found` and
   `Retry::decide` say whether an unchanged command may be sent again, by default never.
