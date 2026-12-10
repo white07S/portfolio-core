@@ -2,6 +2,7 @@
 
 mod accounting;
 mod fill;
+mod report;
 mod settings;
 mod state;
 
@@ -10,6 +11,13 @@ pub use accounting::{
     Refused, accounting, fee_timer,
 };
 pub use fill::{BookingError, FillError, Output, PortfolioChange, fill};
-pub use portfolio::{FeeChange, MovementChange};
-pub use settings::{BookSettings, CashSettings, LimitSettings, Settings, SettingsError, SourceSettings};
+pub use portfolio::{FeeChange, MovementChange, ReportedPosition};
+pub use report::{
+    Agreement, Classification, Comparing, Defect, Difference, ForeignClass, ReportEnd, ReportFault,
+    ReportFinding, ReportResult, ReportRow, ReportState, ReportSummary, SavedReport, Session, report_begin,
+    report_continue, report_end, report_row, report_timer,
+};
+pub use settings::{
+    BookSettings, CashSettings, LimitSettings, ReportCapacity, Settings, SettingsError, SourceSettings,
+};
 pub use state::PortfolioState;

@@ -13,6 +13,7 @@ use portfolio::{
 use rust_decimal::Decimal;
 
 use crate::fill::BookingError;
+use crate::report::Reports;
 use crate::settings::{Settings, SettingsError, Sources};
 
 /// A book and its revision.
@@ -22,6 +23,7 @@ pub(crate) struct Held {
     pub(crate) revision: u64,
     /// From the settings: it does not change and is not copied.
     pub(crate) sources: Sources,
+    pub(crate) reports: Reports,
 }
 
 /// The portfolio engine's partition: one [`Book`] per configured venue and account. The book
@@ -40,6 +42,10 @@ pub struct PortfolioState {
     /// In scope order.
     books: Box<[Held]>,
     pub(crate) grace: Duration,
+    pub(crate) report_max_age: Duration,
+    pub(crate) comparison_step: usize,
+    /// Report rows and foreign evidence per book.
+    report_capacity: (usize, usize),
     /// The fee ids one step is publishing, with room for every waiting fee. Empty between
     /// steps and not part of the state.
     scratch: Vec<FeeId>,
@@ -47,13 +53,22 @@ pub struct PortfolioState {
 
 impl PartialEq for PortfolioState {
     fn eq(&self, other: &Self) -> bool {
-        self.books == other.books && self.grace == other.grace
+        self.books == other.books
+            && self.grace == other.grace
+            && self.report_max_age == other.report_max_age
+            && self.comparison_step == other.comparison_step
     }
 }
 
 impl Eq for PortfolioState {}
 
 impl PortfolioState {
+    /// The rows and foreign evidence each book has room for, to size a saved form.
+    #[must_use]
+    pub fn report_capacity(&self) -> (usize, usize) {
+        self.report_capacity
+    }
+
     /// Every book, in scope order.
     pub fn books(&self) -> impl ExactSizeIterator<Item = &Book> {
         self.books.iter().map(|held| &held.book)
@@ -111,7 +126,7 @@ impl PortfolioState {
         Ok(())
     }
 
-    fn held(&self, scope: &Scope) -> Option<&Held> {
+    pub(crate) fn held(&self, scope: &Scope) -> Option<&Held> {
         let index = self.find(scope)?;
         self.books.get(index)
     }
@@ -149,11 +164,20 @@ impl State for PortfolioState {
         let mut held = Vec::new();
         held.try_reserve_exact(books.len())
             .map_err(|_| SettingsError::Memory)?;
-        held.extend(books.into_iter().map(|(book, sources)| Held {
-            book,
-            revision: 0,
-            sources,
-        }));
+        for ((book, sources), (view, _)) in books.into_iter().zip(settings.books()?) {
+            let reports = Reports::try_new(
+                view,
+                settings.capacity.report_rows,
+                settings.capacity.foreign_evidence,
+            )
+            .ok_or(SettingsError::Memory)?;
+            held.push(Held {
+                book,
+                revision: 0,
+                sources,
+                reports,
+            });
+        }
         let mut scratch = Vec::new();
         scratch
             .try_reserve_exact(settings.waiting_fee_capacity)
@@ -161,6 +185,9 @@ impl State for PortfolioState {
         Ok(Self {
             books: held.into_boxed_slice(),
             grace: Duration::from_nanos(settings.fee_execution_grace),
+            report_max_age: Duration::from_nanos(settings.report_max_age),
+            comparison_step: settings.capacity.comparison_step,
+            report_capacity: (settings.capacity.report_rows, settings.capacity.foreign_evidence),
             scratch,
         })
     }
@@ -170,6 +197,7 @@ impl State for PortfolioState {
         debug_assert_eq!(self.books.len(), source.books.len());
         for (held, from) in self.books.iter_mut().zip(&source.books) {
             held.book.copy_from(&from.book);
+            held.reports.copy_from(&from.reports);
             held.revision = from.revision;
         }
     }
@@ -196,7 +224,15 @@ impl FillBook for PortfolioState {
         let execution = booking.execution().fill.execution_id;
         self.scratch
             .extend(held.book.waiting_for(&execution).map(portfolio::ExecutionFee::id));
+        let executed_at = booking.execution().fill.executed_at;
         held.book.book(booking)?;
+        // What this booking posted, for the reports' alignment.
+        held.reports.posted(executed_at);
+        for id in &self.scratch {
+            if let Some((fee, _)) = held.book.fee(id) {
+                held.reports.posted(fee.effective_at());
+            }
+        }
         held.revision = revision;
         Ok(())
     }

@@ -188,6 +188,9 @@ assert!(result.is_reconciled());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+A report that arrives row by row is staged with `Snapshot::with_capacity` and `push_position`,
+`push_cash` and `push_execution`, which allocate nothing.
+
 Snapshot rows use `ReportedPosition` and `Balance`. Duplicate rows/ids, inconsistent currency
 scales and executions from another scope are rejected. An omitted row in a complete snapshot
 means zero; compare both directions to catch untracked venue holdings. A snapshot belongs to

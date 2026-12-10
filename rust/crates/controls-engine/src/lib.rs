@@ -29,7 +29,9 @@
 //! (reconciliation, resolved inputs, resumed timers), all cleared again by each new fault. A hold
 //! is released by its [`HoldId`], never by its key, so a late release of a hold that is gone
 //! cannot remove its successor. A condition releases only a `Condition` hold, and only after the
-//! responsible control ran and passed since the hold last asked for restriction. Every attempt,
+//! responsible control ran and passed since the hold last asked for restriction. The hold of a
+//! broken limit ([`Reason::Breach`]) is released only by [`ControlsState::release_breach`], once
+//! the owner of the limits ([`BrokenLimits`]) says that nothing of its rule stands. Every attempt,
 //! allowed or refused, returns [`Evidence`].
 //!
 //! Who may ask: [`ControlsState::place`], [`ControlsState::record_run`] and
@@ -201,7 +203,8 @@ pub use settings::{
     ReleaseSetting, RestrictionSetting, RoleSetting, ScopeKind, ScopeSettings, Settings, TriggerSetting,
 };
 pub use state::{
-    AccountAccounting, Config, ControlsSnapshot, ControlsState, FindingId, InvalidConfig, KillError, LastRun,
-    OrderDecision, Permit, PlaceError, ReleaseDecision, ReleaseError, RunResult, SweptOrders,
+    AccountAccounting, BrokenLimits, Config, ControlsSnapshot, ControlsState, FindingId, InvalidConfig,
+    KillError, LastRun, OrderDecision, Permit, PlaceError, ReleaseDecision, ReleaseError, RunResult,
+    SweptOrders,
 };
 pub use watch::{DetectorSlot, FindingRecord, Output, WatchError};

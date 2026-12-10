@@ -6,6 +6,41 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `risk-engine`, `node`: a limit that a mark, fill, fee or cash movement breaks is now reported
+  and restricts trading ([how](rust/crates/node/README.md#broken-limits)).
+  `RiskState::breaches`, `Engines::breaches`, `RiskEmitter::excess`, `Fact::Breach`,
+  `Tag::BreachFact`, `Reason::Breach` and `breach_hold`. A limit that stays broken is reported
+  once. An operator releases its hold with `ControlsState::release_breach` and `StandingLimits`,
+  only once the limit holds again. **Migration:** implement `Engines::breaches`, which otherwise
+  judges nothing; exhaustive matches on `Fact`, `Tag`, either `Reason`, `ReleaseError`,
+  `PlaceError` and `DecisionCode` need the new variants. An earlier version cannot read a journal or snapshot
+  that holds them.
+- `risk-engine`: a rule of one instrument's scope now counts that instrument alone; its gross
+  exposure included other instruments' booked positions.
+- `portfolio-engine`: the report lifecycle: `report_begin`, `report_row`, `report_end`,
+  `report_continue` and `report_timer`, an agreement that late inputs make out of date and that
+  expires, `PortfolioState::reconciled_since`, and recorded evidence about foreign executions
+  ([details](rust/crates/portfolio-engine/README.md#reports)). New required settings
+  `portfolio.report_max_age` and `portfolio.capacity`. **Migration:** add them to the manifest;
+  an `Output` implements `report_finding`, `reported`, `report_pending` and `report_timer`;
+  exhaustive matches need `AccountingInput::Classification`, `AccountingId::Classification`,
+  `AccountingKind::ForeignEvidence`, `AccountingError::EvidenceFull` and `Alert::Report`.
+  A portfolio snapshot in the earlier form is refused: each book is now `contents` and
+  `reports`.
+- `node`: `Fact::BookReport` and `Fact::BookDifference` with `Tag::BookReportFact` and
+  `Tag::BookDifferenceFact`, ten report codes, `report_timer_id`, `report_timer_book`,
+  `BookAccounting`, `requested_report`, `account_row`, `account_end` and `book_report_code`.
+  **Migration:** exhaustive matches on `Fact`, `Tag` and `Code` need the new variants. An
+  earlier version cannot read a journal that holds them.
+- `portfolio`: a `Snapshot` can be filled row by row without allocating, and `Comparison` can be
+  saved and restored. **Migration:** exhaustive matches on `SnapshotError` need `Full`.
+- `connector-client`: `OrdersClient::connect` refuses a manifest in which
+  `orders_client.behaviour` and `execution.venues[].behaviour` of the connector's venue differ,
+  or the venue is not listed (`ConnectError::Behaviour`, `ListedVenue`, `BehaviourMismatch`).
+  **Migration:** pass `connect` the venue and the manifest's `execution.venues`.
+- `connector-client`: the `contract` module (`test-support`), with which a connector's author
+  runs the write checks and the venue contract suite against their connector;
+  `fake::FakeConnector::broker`, `replace_book` and `restart`.
 - `execution-engine`: the setting `execution.venues`, the declared behaviour of each venue, which
   the retry decision now reads instead of an argument. **Migration:** `not_found` no longer takes
   `VenueGuarantees`; list the venues in the manifest, or every unknown command stays unknown.

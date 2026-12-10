@@ -472,7 +472,9 @@ fn node() -> Node<Test> {
         }],
         "accounting_capacity": 4,
         "waiting_fee_capacity": 2,
-        "fee_execution_grace": 100
+        "fee_execution_grace": 100,
+        "report_max_age": 1000000000,
+        "capacity": {"report_rows": 8, "comparison_step": 8, "foreign_evidence": 4}
     }))
     .unwrap();
     let risk = risk_engine::Config {

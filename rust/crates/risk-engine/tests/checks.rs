@@ -19,8 +19,9 @@ use money::{Currency, Notional, Price, Quantity, Size};
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
 use portfolio::{Balance, Book, Limits};
 use risk_engine::{
-    Check, Config, CurrencyCaps, Denial, ExposureCaps, Mark, OrderKind, Owner, Period, Policies, Policy,
-    PositionRule, Rate, RiskScope, RiskState, RuleId, View, WindowConfig,
+    Breach, Check, Config, CurrencyCaps, Denial, Excess, ExposureCaps, Mark, Measure, OrderKind, Owner,
+    Period, Policies, Policy, PositionRule, Rate, Reference, RiskScope, RiskState, RuleId, Unit, View,
+    WindowConfig,
 };
 use rust_decimal::Decimal;
 use strategy_engine::Proposal;
@@ -837,4 +838,290 @@ fn a_recheck_judges_the_current_state_without_counting_the_order_twice() {
             Denial::State(risk_engine::Refusal::UnknownReservation)
         );
     }
+}
+
+impl Fixture {
+    fn excesses(&self) -> Vec<Excess> {
+        let mut found = Vec::new();
+        self.state
+            .breaches(&self.policies, &self.marks, &[&self.book], |excess| {
+                found.push(excess)
+            })
+            .unwrap();
+        found
+    }
+
+    /// The broken measures as (rule, measure, measured, cap).
+    fn broken(&self) -> Vec<(Option<u32>, Measure, Decimal, Decimal)> {
+        self.excesses()
+            .into_iter()
+            .map(|excess| match excess {
+                Excess::Breach(b) => (b.rule.map(|rule| rule.0), b.measure, b.measured, b.cap),
+                Excess::Unvalued { .. } => panic!("{excess:?}"),
+            })
+            .collect()
+    }
+
+    fn mark(&mut self, name: &str, reference: &str) {
+        for mark in &mut self.marks {
+            if mark.instrument == instrument(name) {
+                mark.reference = Some(price(reference));
+            }
+        }
+    }
+}
+
+/// Quantity and gross value both capped, at 10 and 1000.
+fn capped() -> Policy {
+    let mut policy = policy();
+    policy.max_position = size("10");
+    policy.max_exposure = ExposureCaps {
+        quantity: size("10"),
+        notional: cap("1000"),
+    };
+    policy
+}
+
+#[test]
+fn nothing_is_broken_at_exactly_a_cap() {
+    let mut f = fixture_with(capped());
+    f.pass(1, &proposal("o1", "ACME", OrderSide::Buy, "10", "100"));
+    assert_eq!(f.broken(), []);
+}
+
+#[test]
+fn a_mark_takes_an_exposure_above_its_cap() {
+    let mut f = fixture_with(capped());
+    f.pass(1, &proposal("o1", "ACME", OrderSide::Buy, "10", "100"));
+    f.mark("ACME", "101");
+    assert_eq!(
+        f.excesses(),
+        [Excess::Breach(Breach {
+            rule: Some(RuleId(1)),
+            scope: RiskScope::Node,
+            instrument: None,
+            measure: Measure::ExposureNotional,
+            measured: dec("1010"),
+            partial: false,
+            cap: dec("1000"),
+            unit: Unit::Money(usd()),
+            reference: None,
+        })]
+    );
+}
+
+#[test]
+fn a_quantity_above_its_cap_names_the_instrument_and_its_reference() {
+    let mut f = fixture_with(capped());
+    f.hold("OTHER", OrderSide::Buy, "11", "50");
+    assert_eq!(
+        f.broken(),
+        [
+            (Some(1), Measure::Position, dec("11"), dec("10")),
+            (Some(1), Measure::ExposureQuantity, dec("11"), dec("10")),
+        ]
+    );
+    let Some(Excess::Breach(first)) = f.excesses().first().copied() else {
+        panic!("a breach")
+    };
+    assert_eq!(first.instrument, Some(instrument("OTHER")));
+    assert_eq!(
+        first.reference,
+        Some(Reference {
+            price: price("50"),
+            revision: 1
+        })
+    );
+}
+
+#[test]
+fn a_short_position_breaks_a_long_only_rule() {
+    let mut only_long = policy();
+    only_long.position_rule = PositionRule::LongOnly;
+    let mut f = fixture_with(only_long);
+    f.hold("ACME", OrderSide::Sell, "2", "100");
+    assert_eq!(
+        f.broken(),
+        [(Some(1), Measure::ShortPosition, dec("2"), dec("0"))]
+    );
+}
+
+#[test]
+fn every_matching_scope_is_judged() {
+    let scopes = [
+        RiskScope::Node,
+        RiskScope::Account(account()),
+        RiskScope::Strategy(ME),
+        RiskScope::Instrument(instrument("ACME")),
+    ];
+    let mut f = fixture();
+    let rules: Vec<Policy> = scopes
+        .into_iter()
+        .zip(1..)
+        .map(|(scope, rule)| Policy {
+            rule: RuleId(rule),
+            scope,
+            instruments: vec![instrument("ACME")],
+            ..capped()
+        })
+        .collect();
+    let windows = scopes.map(|scope| WindowConfig {
+        scope,
+        retention: Duration::from_secs(100),
+        entries: NonZeroUsize::new(4).unwrap(),
+    });
+    let config = Config {
+        windows: windows.to_vec(),
+        ..config()
+    };
+    f.policies = Policies::new(1, rules, &config).unwrap();
+    f.hold("ACME", OrderSide::Buy, "11", "100");
+    let mut broken: Vec<_> = f
+        .broken()
+        .into_iter()
+        .filter(|found| found.1 == Measure::ExposureNotional)
+        .map(|found| found.0.unwrap())
+        .collect();
+    broken.sort_unstable();
+    assert_eq!(broken, [1, 2, 3, 4]);
+}
+
+#[test]
+fn an_instrument_rule_counts_its_own_instrument_only() {
+    let mut rule = capped();
+    rule.scope = RiskScope::Instrument(instrument("ACME"));
+    rule.instruments = vec![instrument("ACME")];
+    let config = Config {
+        windows: vec![WindowConfig {
+            scope: rule.scope,
+            retention: Duration::from_secs(100),
+            entries: NonZeroUsize::new(4).unwrap(),
+        }],
+        ..config()
+    };
+    let mut f = fixture();
+    f.state = RiskState::try_new(&config).unwrap();
+    f.policies = Policies::new(1, vec![rule], &config).unwrap();
+    // Ten of OTHER are 500: with them counted, the order's 600 would pass the cap of 1000.
+    f.hold("OTHER", OrderSide::Buy, "10", "50");
+    f.unmark("OTHER");
+    f.pass(1, &proposal("o1", "ACME", OrderSide::Buy, "6", "100"));
+    assert_eq!(f.excesses(), []);
+}
+
+#[test]
+fn an_unknown_value_is_named_and_a_closed_stream_is_not() {
+    let mut f = fixture_with(capped());
+    f.hold("OTHER", OrderSide::Buy, "1", "50");
+    f.unmark("OTHER");
+    assert_eq!(
+        f.excesses(),
+        [Excess::Unvalued {
+            rule: RuleId(1),
+            scope: RiskScope::Node,
+            instrument: instrument("OTHER"),
+        }]
+    );
+    f.marks[1].closed = true;
+    assert_eq!(f.excesses(), []);
+    // The known part alone is already above the cap, and is reported as a part.
+    f.hold("ACME", OrderSide::Buy, "10", "100");
+    f.mark("ACME", "101");
+    assert_eq!(
+        f.broken(),
+        [(Some(1), Measure::ExposureNotional, dec("1010"), dec("1000"))]
+    );
+    assert!(matches!(f.excesses()[0], Excess::Breach(breach) if breach.partial));
+}
+
+#[test]
+fn every_instrument_without_a_mark_is_named_once() {
+    let mut f = fixture_with(capped());
+    f.hold("OTHER", OrderSide::Buy, "1", "50");
+    f.hold("ACME", OrderSide::Buy, "1", "100");
+    f.pass(1, &proposal("o1", "ACME", OrderSide::Buy, "1", "100"));
+    f.marks.clear();
+    let mut named: Vec<_> = f
+        .excesses()
+        .into_iter()
+        .map(|excess| match excess {
+            Excess::Unvalued { instrument, .. } => instrument,
+            Excess::Breach(breach) => panic!("{breach:?}"),
+        })
+        .collect();
+    named.sort_unstable();
+    assert_eq!(named, [instrument("ACME"), instrument("OTHER")]);
+}
+
+#[test]
+fn a_restriction_stands_while_its_rule_is_broken_or_unknown_at_the_scope() {
+    let mut f = fixture_with(capped());
+    f.hold("ACME", OrderSide::Buy, "10", "100");
+    let stands = |f: &Fixture, rule: Option<u32>, scope| {
+        let books = [&f.book];
+        f.state
+            .stands(&f.policies, &f.marks, &books, rule.map(RuleId), scope)
+    };
+    let node = RiskScope::Node;
+    let own = RiskScope::Account(account());
+    assert_eq!(stands(&f, Some(1), node), Ok(false));
+    f.mark("ACME", "101");
+    assert_eq!(stands(&f, Some(1), node), Ok(true));
+    // Another rule, another scope and the account's cash have nothing broken.
+    assert_eq!(stands(&f, Some(2), node), Ok(false));
+    assert_eq!(stands(&f, Some(1), own), Ok(false));
+    assert_eq!(stands(&f, None, own), Ok(false));
+
+    // Without a reference the value is not shown to be under the cap, closed or not.
+    let acme = RiskScope::Instrument(instrument("ACME"));
+    f.unmark("ACME");
+    assert_eq!(stands(&f, Some(1), node), Ok(true));
+    assert_eq!(stands(&f, Some(1), acme), Ok(true));
+    f.marks[0].closed = true;
+    assert_eq!(stands(&f, Some(1), node), Ok(true));
+    assert_eq!(stands(&f, Some(1), acme), Ok(true));
+    let other = RiskScope::Instrument(instrument("OTHER"));
+    assert_eq!(stands(&f, Some(1), other), Ok(false));
+
+    // Cash of an account without a book cannot be judged.
+    let absent = RiskScope::Account(Scope::new("XNAS", "NONE").unwrap());
+    assert!(stands(&f, None, absent).is_err());
+}
+
+#[test]
+fn reservations_beyond_the_cash_are_a_breach_of_no_rule() {
+    let mut f = fixture();
+    f.pass(1, &proposal("o1", "ACME", OrderSide::Buy, "10", "100"));
+    f.book = Book::new(account(), f.book.limits(), vec![Balance::new(dec("1000"), usd())]).unwrap();
+    assert_eq!(f.broken(), []);
+    f.book = Book::new(account(), f.book.limits(), vec![Balance::new(dec("999"), usd())]).unwrap();
+    assert_eq!(f.broken(), [(None, Measure::Cash, dec("1000"), dec("999"))]);
+}
+
+#[test]
+fn a_copied_partition_finds_the_same_and_judging_changes_and_allocates_nothing() {
+    let mut f = fixture_with(capped());
+    f.hold("ACME", OrderSide::Buy, "4", "100");
+    f.pass(1, &proposal("o1", "ACME", OrderSide::Buy, "6", "100"));
+    f.mark("ACME", "101");
+    let found = f.excesses();
+    assert_eq!(found.len(), 1);
+    let before = footprint(&f);
+    let books = [&f.book];
+    let mut count = 0;
+    let allocated = allocation_counter::measure(|| {
+        f.state
+            .breaches(&f.policies, &f.marks, &books, |_| count += 1)
+            .unwrap();
+    });
+    assert_eq!((allocated.count_total, count), (0, 1));
+    assert_eq!(footprint(&f), before);
+
+    let mut copy = RiskState::try_new(&config()).unwrap();
+    copy.copy_from(&f.state);
+    // The state changes, and restoring it from the copy brings the same result back.
+    f.state.release(ClientOrderId::new("o1").unwrap()).unwrap();
+    assert_eq!(f.excesses(), []);
+    f.state.copy_from(&copy);
+    assert_eq!(f.excesses(), found);
 }

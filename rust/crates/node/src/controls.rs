@@ -4,11 +4,12 @@
 use bus::QueueFull;
 use clock::Timestamp;
 use controls_engine::{
-    ApprovalDecision, ApprovalRecord, ControlId, ControlsState as Partition, Evidence, FindingRecord, Output,
-    Reason as HoldReason, Restriction as HoldRestriction, Severity as FindingSeverity, Source, SubmitError,
-    TradingState as HoldState,
+    ApprovalDecision, ApprovalRecord, BrokenLimits, ControlId, ControlsState as Partition, Evidence,
+    FindingRecord, Output, Reason as HoldReason, Restriction as HoldRestriction, Severity as FindingSeverity,
+    Source, SubmitError, TradingState as HoldState,
 };
-use risk_engine::RiskScope;
+use portfolio::Book;
+use risk_engine::{Mark, Policies, RiskScope, RiskState, RuleId};
 use timers::TimerId;
 
 use crate::{
@@ -59,6 +60,53 @@ pub fn killed_scope(change: &HoldChange) -> Option<RiskScope> {
     kill.then(|| risk_scope(change.hold.scope))
 }
 
+/// The hold risk asks for on a broken limit, as controls places it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BreachHold {
+    /// The rule whose [`controls_engine::Emitter`] asks; none for cash, which no rule sets and
+    /// so needs the emitter of a control.
+    pub rule: Option<RuleId>,
+    pub scope: RiskScope,
+    pub restriction: HoldRestriction,
+}
+
+/// The hold to place, if `request` is risk's for a broken limit. Ask for it with
+/// [`controls_engine::Reason::Breach`] and [`controls_engine::ReleaseRule::Operator`].
+#[must_use]
+pub fn breach_hold(request: &HoldRequest) -> Option<BreachHold> {
+    let Reason::Breach { rule } = request.reason else {
+        return None;
+    };
+    (request.source == Engine::Risk).then(|| BreachHold {
+        rule: rule.map(RuleId),
+        scope: risk_scope(request.scope),
+        restriction: match request.restriction {
+            Restriction::ReduceOnly => HoldRestriction::ReduceOnly,
+            Restriction::Halt => HoldRestriction::Halt,
+        },
+    })
+}
+
+/// What controls asks of risk before it releases a breach's hold: give it to
+/// [`controls_engine::ControlsState::release_breach`] with the same rules, marks and books as
+/// [`risk_engine::RiskState::breaches`].
+#[derive(Debug, Clone, Copy)]
+pub struct StandingLimits<'a> {
+    pub state: &'a RiskState,
+    pub policies: &'a Policies,
+    pub marks: &'a [Mark],
+    pub books: &'a [&'a Book],
+}
+
+impl BrokenLimits for StandingLimits<'_> {
+    /// Yes when it cannot be judged.
+    fn stands(&self, rule: Option<RuleId>, scope: RiskScope) -> bool {
+        self.state
+            .stands(self.policies, self.marks, self.books, rule, scope)
+            .unwrap_or(true)
+    }
+}
+
 /// The code a turn fails with when [`controls_engine::ControlsState::submit`] cannot take an
 /// order for any reason but a refusal, whose evidence you publish instead.
 #[must_use]
@@ -85,7 +133,7 @@ fn fault_code(number: u16) -> Code {
         .unwrap_or(Code::InvariantViolation)
 }
 
-fn scope(scope: RiskScope) -> Scope {
+pub(crate) fn scope(scope: RiskScope) -> Scope {
     match scope {
         RiskScope::Node => Scope::Node,
         RiskScope::Account(account) => Scope::Account(account),
@@ -122,6 +170,12 @@ fn reason(source: Source, reason: HoldReason) -> Reason {
         HoldReason::TimerLate => finding(None),
         HoldReason::Kill => Reason::Kill,
         HoldReason::FeeOverdue => Reason::Fault(Code::FeeExecutionOverdue),
+        HoldReason::Breach => Reason::Breach {
+            rule: match source {
+                Source::Limit(rule) => Some(rule.0),
+                Source::Control(_) | Source::Operator | Source::Strategy | Source::Kernel => None,
+            },
+        },
     }
 }
 
@@ -208,7 +262,8 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
                 | HoldReason::Fault(_)
                 | HoldReason::TimerLate
                 | HoldReason::Kill
-                | HoldReason::FeeOverdue => None,
+                | HoldReason::FeeOverdue
+                | HoldReason::Breach => None,
             },
             restriction: restriction(record.restriction),
             observed: record.observed,

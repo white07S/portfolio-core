@@ -83,7 +83,7 @@ fn arrived(input: AccountingInput, now: i64) -> ReceivedInput {
         // The test books take confirmations from their own source.
         source: SourceTag::new(match input {
             AccountingInput::Confirmation(_) => 2,
-            AccountingInput::Fee(_) | AccountingInput::Movement(_) => 1,
+            AccountingInput::Fee(_) | AccountingInput::Movement(_) | AccountingInput::Classification(_) => 1,
         }),
         source_key: None,
         input: Input::Accounting(input),
@@ -634,7 +634,7 @@ fn a_saved_book_in_an_earlier_form_or_with_broken_accounting_is_refused() {
     let good = serde_json::to_value(snapshot).unwrap();
     let refused = |edit: &dyn Fn(&mut serde_json::Value)| {
         let mut bad = good.clone();
-        edit(&mut bad["state"]["portfolio"]["books"][0]);
+        edit(&mut bad["state"]["portfolio"]["books"][0]["contents"]);
         assert_ne!(bad, good);
         match serde_json::from_str(&bad.to_string()) {
             // The form itself refuses it.

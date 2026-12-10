@@ -21,12 +21,18 @@ pub mod wire;
 #[cfg(doctest)]
 mod compile_fail;
 
-pub use accounting::{confirmation, fee_owner, overdue_fee_account, overdue_fees_resolved};
+pub use accounting::{
+    BookAccounting, account_end, account_row, confirmation, fee_owner, overdue_fee_account,
+    overdue_fees_resolved, requested_report,
+};
 pub use booking::{Books, accounting_code, booking_code};
 pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
-pub use controls::{approval_decision, controls_timer_owner, killed_scope, risk_scope, submit_code};
+pub use controls::{
+    BreachHold, StandingLimits, approval_decision, breach_hold, controls_timer_owner, killed_scope,
+    risk_scope, submit_code,
+};
 pub use controls_engine::{ApprovalStatus, ApprovalTerms, DecisionCode, EvidenceKind};
 pub use data::{DataSnapshot, hold_code};
 pub use dispatch::{DispatchGuard, Eligibility};
@@ -36,17 +42,17 @@ pub use durable::{
 };
 pub use emit::{
     ControlsEmitter, DataEmitter, ExecutionEmitter, Mailbox, PortfolioEmitter, RiskEmitter, StrategyEmitter,
-    ValidatorsEmitter,
+    ValidatorsEmitter, book_report_code,
 };
 pub use execution::{CommandData, ExecutionSnapshot, execution_code, fill_code, report_row};
 pub use execution_engine::Query;
 pub use market_data::SourceTag;
 pub use message::{
-    Approval, ApprovalFact, Chain, CommandResult, DataFact, Delivery, Engine, Evidence, Fact, Finding,
-    HoldChange, HoldRequest, Input, LifecycleInput, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, MarketData,
-    Message, Notice, OperatorCommand, OperatorInput, OrderChange, Output, OutputEnvelope, PrincipalTag,
-    Reason, ReceivedInput, ReconciliationResult, ReconciliationRow, Restriction, Severity, TimerRequest,
-    TradingState, VenueFact,
+    Approval, ApprovalFact, BreachCause, Chain, CommandResult, DataFact, Delivery, Engine, Evidence, Fact,
+    Finding, HoldChange, HoldRequest, Input, LifecycleInput, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES,
+    MarketData, Message, Notice, OperatorCommand, OperatorInput, OrderChange, Output, OutputEnvelope,
+    PrincipalTag, Reason, ReceivedInput, ReconciliationResult, ReconciliationRow, Restriction, Severity,
+    TimerRequest, TradingState, VenueFact,
 };
 pub use portfolio_engine::{
     AccountingId, AccountingInput, AccountingRefusal, Confirmation, FeeChange, MovementChange,
@@ -54,7 +60,7 @@ pub use portfolio_engine::{
 };
 pub use schedule::{
     DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, data_timer, portfolio_timer,
-    portfolio_timer_book, strategy_timer,
+    portfolio_timer_book, report_timer_book, report_timer_id, strategy_timer,
 };
 pub use state::{
     ControlsState, ControlsViews, DataViews, ExecutionViews, FillViews, Kernel, NodeState, Partitions,

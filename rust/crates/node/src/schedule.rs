@@ -16,6 +16,7 @@ const STRATEGY: u64 = 1;
 const CONTROLS: u64 = 2;
 const DATA: u64 = 3;
 const PORTFOLIO: u64 = 4;
+const REPORT: u64 = 5;
 
 const fn owned(owner: u64, local: u32) -> TimerId {
     TimerId::new((owner << 32) | local as u64)
@@ -55,6 +56,21 @@ pub fn portfolio_timer_book(id: TimerId) -> Option<u32> {
     (portfolio_timer(book) == id).then_some(book)
 }
 
+/// The id of the report timer of the book numbered `book`, as
+/// [`portfolio_engine::Output::report_timer`] numbers it.
+#[must_use]
+pub const fn report_timer_id(book: u32) -> TimerId {
+    owned(REPORT, book)
+}
+
+/// The book whose report timer `id` is, to give its firing to
+/// [`portfolio_engine::report_timer`]; `None` for any other timer.
+#[must_use]
+pub fn report_timer_book(id: TimerId) -> Option<u32> {
+    let book = u32::try_from(id.get() & u64::from(u32::MAX)).ok()?;
+    (report_timer_id(book) == id).then_some(book)
+}
+
 /// The id of the node's timer at the end of the coverage of the calendar at `index` in
 /// [`crate::StateConfig::calendars`].
 #[must_use]
@@ -72,11 +88,11 @@ pub(crate) fn is_coverage_end(id: TimerId, calendars: &[Calendar]) -> bool {
 }
 
 /// Whether a saved timer is one the node could have armed: the strategy's, controls', the data
-/// engine's, the portfolio engine's, or the
+/// engine's, one of the portfolio engine's, or the
 /// end of a configured calendar's coverage at exactly that time.
 pub(crate) fn is_node_timer(id: TimerId, deadline: Timestamp, calendars: &[Calendar]) -> bool {
     match id.get() >> 32 {
-        STRATEGY | CONTROLS | DATA | PORTFOLIO => true,
+        STRATEGY | CONTROLS | DATA | PORTFOLIO | REPORT => true,
         COVERAGE => usize::try_from(id.get())
             .ok()
             .and_then(|index| calendars.get(index))

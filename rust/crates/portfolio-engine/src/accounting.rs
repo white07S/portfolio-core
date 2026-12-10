@@ -16,6 +16,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 
 use crate::fill::Output;
+use crate::report::{Classification, ReportFault};
 use crate::state::{Held, PortfolioState};
 
 /// A fee, a cash movement or an execution confirmation that arrived on a port. The values of a
@@ -27,6 +28,8 @@ pub enum AccountingInput {
     Fee(ExecutionFee),
     Movement(CashMovement),
     Confirmation(Confirmation),
+    /// Evidence about an execution a report lists and the ledger does not know.
+    Classification(Classification),
 }
 
 /// Retained evidence that an execution was booked earlier, for fees that arrive after the
@@ -48,6 +51,7 @@ impl AccountingInput {
             Self::Fee(fee) => fee.scope(),
             Self::Movement(movement) => movement.scope(),
             Self::Confirmation(confirmation) => &confirmation.scope,
+            Self::Classification(classification) => &classification.scope,
         }
     }
 
@@ -57,6 +61,7 @@ impl AccountingInput {
             Self::Fee(fee) => AccountingId::Fee(fee.id()),
             Self::Movement(movement) => AccountingId::Movement(movement.id()),
             Self::Confirmation(confirmation) => AccountingId::Confirmation(confirmation.execution),
+            Self::Classification(classification) => AccountingId::Classification(classification.execution),
         }
     }
 
@@ -66,6 +71,7 @@ impl AccountingInput {
             Self::Fee(fee) => fee.evidence(),
             Self::Movement(movement) => movement.evidence(),
             Self::Confirmation(confirmation) => confirmation.evidence,
+            Self::Classification(classification) => classification.evidence,
         }
     }
 
@@ -74,6 +80,7 @@ impl AccountingInput {
         match self {
             Self::Fee(_) => AccountingKind::Fee,
             Self::Confirmation(_) => AccountingKind::Confirmation,
+            Self::Classification(_) => AccountingKind::ForeignEvidence,
             Self::Movement(movement) => match movement.kind() {
                 MovementKind::Deposit => AccountingKind::Deposit,
                 MovementKind::Withdrawal => AccountingKind::Withdrawal,
@@ -97,6 +104,7 @@ pub enum AccountingKind {
     Dividend,
     Charge,
     Confirmation,
+    ForeignEvidence,
 }
 
 impl AccountingKind {
@@ -111,6 +119,7 @@ pub enum AccountingId {
     Fee(FeeId),
     Movement(MovementId),
     Confirmation(ExecutionId),
+    Classification(ExecutionId),
 }
 
 /// Why an input changed nothing. A committed, ordinary outcome.
@@ -146,6 +155,8 @@ pub enum Alert {
     Conflict,
     /// The grace of a waiting fee passed with no booked execution.
     FeeOverdue,
+    /// A report did not agree with the book, was defective, or the last agreement expired.
+    Report(ReportFault),
 }
 
 /// Why an accounting turn failed. Discard the whole turn.
@@ -156,6 +167,8 @@ pub enum AccountingError<E: std::error::Error> {
     Book(#[from] ApplyError),
     #[error("the book's revision cannot go higher")]
     RevisionExhausted,
+    #[error("no room is left for foreign evidence")]
+    EvidenceFull,
     #[error("an accounting fact or request was refused: {0}")]
     Output(E),
 }
@@ -188,6 +201,9 @@ pub fn accounting<O: Output>(
             .refused(refused(AccountingRefusal::EvidenceMissing))
             .map_err(AccountingError::Output);
     }
+    if let AccountingInput::Classification(classification) = input {
+        return classify(held, classification, refused, out);
+    }
     // Checked before the book changes.
     let revision = held
         .revision
@@ -196,6 +212,8 @@ pub fn accounting<O: Output>(
     let before = held.book.next_fee_deadline();
     let mut order = None;
     let admitted = match input {
+        // Returned above.
+        AccountingInput::Classification(_) => return Ok(()),
         AccountingInput::Confirmation(confirmation) => {
             let applied = confirm(state, index, confirmation, revision)?;
             if applied == 0 {
@@ -234,8 +252,16 @@ pub fn accounting<O: Output>(
     }
     held.revision = revision;
     match input {
+        AccountingInput::Fee(fee) => match held.book.fee(&fee.id()) {
+            Some((_, FeeStatus::Applied)) => held.reports.posted(fee.effective_at()),
+            _ => held.reports.admitted(fee.effective_at()),
+        },
+        AccountingInput::Movement(movement) => held.reports.posted(movement.effective_at()),
+        AccountingInput::Confirmation(_) | AccountingInput::Classification(_) => {}
+    }
+    match input {
         // Returned above.
-        AccountingInput::Confirmation(_) => {}
+        AccountingInput::Confirmation(_) | AccountingInput::Classification(_) => {}
         AccountingInput::Fee(fee) => {
             let change = fee_change(&held.book, fee.id(), order, true, revision)?;
             out.fee(change).map_err(AccountingError::Output)?;
@@ -246,6 +272,38 @@ pub fn accounting<O: Output>(
         }
     }
     rearm(index, before, held.book.next_fee_deadline(), now, out).map_err(AccountingError::Output)
+}
+
+/// Record the evidence about one execution. It changes no balance, so no revision.
+fn classify<O: Output>(
+    held: &mut Held,
+    classification: &Classification,
+    refused: impl Fn(AccountingRefusal) -> Refused,
+    out: &mut O,
+) -> Result<(), AccountingError<O::Error>> {
+    match held.reports.classification(&classification.execution) {
+        Ok(at) => {
+            let same = held.reports.classifications.get(at) == Some(classification);
+            let reason = if same {
+                AccountingRefusal::Duplicate
+            } else {
+                AccountingRefusal::Conflict
+            };
+            out.refused(refused(reason)).map_err(AccountingError::Output)?;
+            if !same {
+                out.alert(classification.scope, Alert::Conflict)
+                    .map_err(AccountingError::Output)?;
+            }
+        }
+        Err(at) => {
+            let table = &mut held.reports.classifications;
+            if table.len() >= table.capacity() {
+                return Err(AccountingError::EvidenceFull);
+            }
+            table.insert(at, *classification);
+        }
+    }
+    Ok(())
 }
 
 /// Apply the fees waiting for the confirmed execution and note their ids in the scratch list.
@@ -265,6 +323,10 @@ fn confirm(
     );
     if applied.is_empty() {
         return Ok(0);
+    }
+    // Noted before the book forgets that they wait.
+    for fee in held.book.waiting_for(&confirmation.execution) {
+        held.reports.posted(fee.effective_at());
     }
     let count = held
         .book

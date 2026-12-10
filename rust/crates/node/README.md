@@ -152,6 +152,43 @@ composition can publish evidence of its own with `ControlsEmitter::evidence`. Si
 made on a delivery after a command was staged has the command judged again. Subscribe controls
 only to what your detectors read.
 
+## Broken limits
+
+Admission judges an order. A mark, a fill, a fee or a cash movement can put what was already
+admitted past a limit with no order to refuse. In a turn that carried an accepted market record, a
+booked fill, a fee fact (waiting, overdue or applied) or a cash movement, the node calls
+`Engines::breaches`: before the next intent is checked, or else once nothing is left to deliver.
+It needs no subscription.
+
+1. There, call `risk_engine::RiskState::breaches` with your rules, marks and the books of every
+   account, and give each result to `RiskEmitter::excess` with controls' view. It judges the position and exposure
+   caps of every rule at its scope, and each account's cash as admission does: the book's cash
+   less the waiting fees, then less the reservations. A value at its cap is not broken.
+2. A broken limit publishes `Fact::Breach` (rule, scope, instrument, measured value, cap, unit,
+   reference price and cause) and asks for reduce-only at that scope. A gross value that cannot be
+   known, because an instrument has a defective or missing reference, asks for a halt of every
+   such instrument and reduce-only at the rule's scope. A closed stream does neither. When the
+   instruments that have a reference are already above the cap, the report says `partial`: the
+   measured value is their part, and the total is at least that.
+3. From `Engines::apply_hold`, when `breach_hold` names a request, place it with
+   `Reason::Breach` and `ReleaseRule::Operator`, with the emitter of the rule it names
+   (`Emitters::take_rule`). Cash is no rule's: use the emitter of a register control that risk
+   enforces.
+
+A limit that stays broken is reported once. While the hold of a rule (or of an account's cash) is
+in force at a scope, `excess` repeats neither the report nor the request, so a breach that lasts
+takes no room in later turns. One hold covers every measure of its rule at its scope.
+
+Nothing releases such a hold by itself, and `release_by_operator` refuses it. An operator releases
+it with `ControlsState::release_breach`, giving it `StandingLimits`: your rules, marks and the
+books of every account. It refuses with `ReleaseError::LimitBroken` while a limit of that rule is
+broken at the scope (for cash: that account's), or while the rule's value cannot be known, also
+because a stream is closed. After a release, the next judgment that still finds an excess reports
+and asks again. Under reduce-only a proven reduction still passes, except that cash which is
+already short refuses every order, as at admission. Each newly broken measure takes a fact and a
+hold request of the turn, so size `messages` and `outputs` for your rules, instruments and
+accounts; a full queue fails the turn.
+
 ## Kill switch
 
 `OperatorCommand::Kill` is the input; `OperatorCommand::Halt` cancels nothing.
@@ -333,6 +370,8 @@ the code. The rules are in
 [`portfolio-engine`](../portfolio-engine/README.md#fees-and-cash-movements).
 
 Risk needs no subscription for these: it reads the book, and deducts the waiting fees from cash.
+A fee or withdrawal is booked even when it breaks a limit; [the restriction](#broken-limits)
+follows.
 
 **Strategies.** Subscribe `Engine::Strategy` to `Tag::FeeFact` and `Tag::MovementFact` and
 deliver them as `strategy_engine::Event::Fee`, with `fee_owner` as the owner, and
@@ -351,6 +390,25 @@ whether the account has agreed since the time it is given.
 **A fee for an execution the ledger has dropped.** Give the retained record of the booked
 execution to `ExecutionState::association`, and send `confirmation` of the result as an
 `Input::Accounting` from a source bound for `confirmation`.
+
+## Account reports
+
+The portfolio engine compares a venue's report with the books
+([how](../portfolio-engine/README.md#reports)). The composition maps the node's values:
+
+- On `Fact::VenueQuery` of a report, `requested_report` gives what to pass to `report_begin`.
+  Subscribe `Engine::Portfolio` to `Tag::QueryFact`, `Tag::VenueInput`, `Tag::TimerInput` and
+  `Tag::LifecycleInput`.
+- Give each `VenueFact::ReconciliationRow` to `report_row` through `account_row`, and the end
+  marker to `report_end` through `account_end`; the venue's one `complete` flag covers positions,
+  cash and executions.
+- On `LifecycleInput::ReportContinue` call `report_continue`. A timer named by
+  `report_timer_book` goes to `report_timer`.
+- `BookAccounting` is the `AccountAccounting` that controls reads before it releases an overdue
+  fee's hold.
+
+The books publish `Fact::BookReport` and `Fact::BookDifference`, apart from execution's
+`Fact::Reconciliation` of orders for the same request.
 
 ## Strategies
 

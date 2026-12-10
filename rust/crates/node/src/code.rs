@@ -54,11 +54,31 @@ pub enum Code {
     FeeExecutionOverdue,
     /// A killed order may still be open: its cancel did not succeed or has no known outcome.
     CancelIncomplete,
+    /// A report was asked for again before the earlier one had ended.
+    ReportMissing,
+    /// A report is not complete.
+    ReportIncomplete,
+    /// A book cannot be compared as of a report's cutoff.
+    ReportUnaligned,
+    /// A report, or the last agreement, is older than the configured age.
+    ReportStale,
+    /// A report's position differs from the book's.
+    PositionMismatch,
+    /// A report's cash differs from the book's.
+    CashMismatch,
+    /// A report lists an execution nothing accounts for.
+    ForeignExecution,
+    /// A report lists an instrument, currency or execution twice.
+    ReportDuplicateRow,
+    /// A report lists a row of another venue or account.
+    ReportForeignScope,
+    /// A report gives one currency code two definitions.
+    ReportCurrency,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 40] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -89,6 +109,16 @@ impl Code {
         Self::AccountingNothingWaiting,
         Self::FeeExecutionOverdue,
         Self::CancelIncomplete,
+        Self::ReportMissing,
+        Self::ReportIncomplete,
+        Self::ReportUnaligned,
+        Self::ReportStale,
+        Self::PositionMismatch,
+        Self::CashMismatch,
+        Self::ForeignExecution,
+        Self::ReportDuplicateRow,
+        Self::ReportForeignScope,
+        Self::ReportCurrency,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -125,6 +155,16 @@ impl Code {
             Self::AccountingNothingWaiting => "accounting_nothing_waiting",
             Self::FeeExecutionOverdue => "fee_execution_overdue",
             Self::CancelIncomplete => "cancel_incomplete",
+            Self::ReportMissing => "report_missing",
+            Self::ReportIncomplete => "report_incomplete",
+            Self::ReportUnaligned => "report_unaligned",
+            Self::ReportStale => "report_stale",
+            Self::PositionMismatch => "position_mismatch",
+            Self::CashMismatch => "cash_mismatch",
+            Self::ForeignExecution => "foreign_execution",
+            Self::ReportDuplicateRow => "report_duplicate_row",
+            Self::ReportForeignScope => "report_foreign_scope",
+            Self::ReportCurrency => "report_currency",
         }
     }
 }

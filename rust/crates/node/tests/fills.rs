@@ -205,21 +205,21 @@ fn saved_books_that_break_a_rule_or_capacity_are_refused() {
         *bad.pointer_mut(path).unwrap() = value;
         bad
     };
-    let mut swapped = book["positions"].clone();
+    let mut swapped = book["contents"]["positions"].clone();
     swapped.as_array_mut().unwrap().reverse();
     let cases = [
         changed("/books/0/scope/account", "ACC-0002".into()),
         changed("/books", serde_json::json!([])),
         changed("/books/0/revision", 1.into()),
-        changed("/books/0/cash", serde_json::json!([])),
+        changed("/books/0/contents/cash", serde_json::json!([])),
         changed(
-            "/books/0/cash",
-            serde_json::json!([book["cash"][0], book["cash"][0]]),
+            "/books/0/contents/cash",
+            serde_json::json!([book["contents"]["cash"][0], book["contents"]["cash"][0]]),
         ),
-        changed("/books/0/positions", swapped),
-        changed("/books/0/positions/0/quantity", "5".into()),
-        changed("/books/0/positions/0/lots", 9.into()),
-        changed("/books/0/lots/0/quantity", "0".into()),
+        changed("/books/0/contents/positions", swapped),
+        changed("/books/0/contents/positions/0/quantity", "5".into()),
+        changed("/books/0/contents/positions/0/lots", 9.into()),
+        changed("/books/0/contents/lots/0/quantity", "0".into()),
     ];
     let mut target = node(2, 8);
     for (index, bad) in cases.into_iter().enumerate() {

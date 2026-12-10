@@ -17,8 +17,18 @@
         "$ref": "#/$defs/BookSettings"
       }
     },
+    "capacity": {
+      "description": "The storage and per-turn work of reports.",
+      "$ref": "#/$defs/ReportCapacity"
+    },
     "fee_execution_grace": {
       "description": "How long, in nanoseconds, a fee may wait for its execution after its first admission;\npositive.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "report_max_age": {
+      "description": "How long, in nanoseconds from a report's cutoff, its agreement lasts; positive.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
@@ -35,7 +45,9 @@
     "books",
     "accounting_capacity",
     "waiting_fee_capacity",
-    "fee_execution_grace"
+    "fee_execution_grace",
+    "report_max_age",
+    "capacity"
   ],
   "$defs": {
     "AccountingKind": {
@@ -48,7 +60,8 @@
         "interest",
         "dividend",
         "charge",
-        "confirmation"
+        "confirmation",
+        "foreign_evidence"
       ]
     },
     "BookSettings": {
@@ -135,6 +148,36 @@
         "positions",
         "lots_per_position",
         "currencies"
+      ]
+    },
+    "ReportCapacity": {
+      "description": "What each book reserves for reports, and how much of a comparison one turn does.",
+      "type": "object",
+      "properties": {
+        "comparison_step": {
+          "description": "The most comparison steps of one turn; positive. A step visits one row or compares one\ncash balance.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "foreign_evidence": {
+          "description": "The most executions a book holds foreign evidence for; positive. None is evicted.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "report_rows": {
+          "description": "The most position, cash and execution rows of one report, together; positive.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "report_rows",
+        "comparison_step",
+        "foreign_evidence"
       ]
     },
     "SourceSettings": {

@@ -1,6 +1,3 @@
-use std::collections::{BTreeMap, HashSet};
-use std::ops::Bound;
-
 use money::Currency;
 use rust_decimal::Decimal;
 
@@ -20,14 +17,26 @@ pub struct ReportedPosition {
 
 /// Complete positions and cash for one scope, plus a caller-selected execution window.
 /// Missing rows mean zero only in this explicitly complete report.
+///
+/// A report that arrives a row at a time is staged with [`Self::with_capacity`] and the
+/// `push_` methods, which allocate nothing; each row is checked as it is added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     scope: Scope,
-    positions: BTreeMap<InstrumentId, ReportedPosition>,
+    /// The most rows of all three kinds together.
+    capacity: usize,
+    /// Sorted by instrument.
+    positions: Vec<ReportedPosition>,
+    /// In the order added.
     cash: Vec<Balance>,
-    /// Index into `cash` by currency code, so that finding a row costs a lookup, not a scan.
-    cash_by_code: BTreeMap<String, usize>,
+    /// Indexes into `cash`, sorted by currency code, so that finding a row does not scan.
+    cash_by_code: Vec<usize>,
+    /// In the order added.
     executions: Vec<Execution>,
+    /// Indexes into `executions`, sorted by execution id.
+    by_id: Vec<usize>,
+    /// The one definition of each currency code seen, sorted by code.
+    currencies: Vec<Currency>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -42,6 +51,9 @@ pub enum SnapshotError {
     ScopeMismatch,
     #[error("currency code has inconsistent definitions in report")]
     CurrencyMismatch,
+    /// The row does not fit the capacity the report was built with.
+    #[error("the report has no room for another row")]
+    Full,
 }
 
 impl Snapshot {
@@ -53,58 +65,185 @@ impl Snapshot {
         cash: Vec<Balance>,
         executions: Vec<Execution>,
     ) -> Result<Self, SnapshotError> {
-        let mut rows = BTreeMap::new();
-        let mut currencies = BTreeMap::new();
-        let mut record_currency = |currency: Currency| {
-            if currencies
-                .insert(currency.code().to_owned(), currency)
-                .is_some_and(|old| old != currency)
-            {
-                Err(SnapshotError::CurrencyMismatch)
-            } else {
-                Ok(())
-            }
-        };
+        let rows = positions
+            .len()
+            .saturating_add(cash.len())
+            .saturating_add(executions.len());
+        let mut snapshot = Self::with_capacity(scope, rows).ok_or(SnapshotError::Full)?;
         for row in positions {
-            record_currency(row.currency)?;
-            if rows.insert(row.instrument, row).is_some() {
-                return Err(SnapshotError::DuplicatePosition);
-            }
+            snapshot.push_position(row)?;
         }
-        let mut cash_by_code = BTreeMap::new();
-        for (index, balance) in cash.iter().enumerate() {
-            if cash_by_code
-                .insert(balance.currency().code().to_owned(), index)
-                .is_some()
-            {
-                return Err(SnapshotError::DuplicateCurrency);
-            }
-            record_currency(balance.currency())?;
+        for row in cash {
+            snapshot.push_cash(row)?;
         }
-        let mut ids = HashSet::new();
-        for execution in &executions {
-            if execution.scope != scope {
-                return Err(SnapshotError::ScopeMismatch);
-            }
-            record_currency(execution.currency)?;
-            if !ids.insert(&execution.fill.execution_id) {
-                return Err(SnapshotError::DuplicateExecution);
-            }
+        for row in executions {
+            snapshot.push_execution(row)?;
         }
-        Ok(Self {
+        Ok(snapshot)
+    }
+
+    /// An empty report of `scope` with room for `rows` rows of all kinds together; `None` if
+    /// that memory cannot be reserved.
+    #[must_use]
+    pub fn with_capacity(scope: Scope, rows: usize) -> Option<Self> {
+        let mut snapshot = Self {
             scope,
-            positions: rows,
-            cash,
-            cash_by_code,
-            executions,
+            capacity: rows,
+            positions: Vec::new(),
+            cash: Vec::new(),
+            cash_by_code: Vec::new(),
+            executions: Vec::new(),
+            by_id: Vec::new(),
+            currencies: Vec::new(),
+        };
+        snapshot.positions.try_reserve_exact(rows).ok()?;
+        snapshot.cash.try_reserve_exact(rows).ok()?;
+        snapshot.cash_by_code.try_reserve_exact(rows).ok()?;
+        snapshot.executions.try_reserve_exact(rows).ok()?;
+        snapshot.by_id.try_reserve_exact(rows).ok()?;
+        snapshot.currencies.try_reserve_exact(rows).ok()?;
+        Some(snapshot)
+    }
+
+    /// Drop every row, keeping the storage.
+    pub fn clear(&mut self) {
+        self.positions.clear();
+        self.cash.clear();
+        self.cash_by_code.clear();
+        self.executions.clear();
+        self.by_id.clear();
+        self.currencies.clear();
+    }
+
+    /// Replace the rows with those of `source`, which has the same scope and capacity. Does
+    /// not allocate.
+    pub fn copy_from(&mut self, source: &Self) {
+        debug_assert_eq!(self.capacity, source.capacity);
+        self.scope = source.scope;
+        self.positions.clone_from(&source.positions);
+        self.cash.clone_from(&source.cash);
+        self.cash_by_code.clone_from(&source.cash_by_code);
+        self.executions.clone_from(&source.executions);
+        self.by_id.clone_from(&source.by_id);
+        self.currencies.clone_from(&source.currencies);
+    }
+
+    /// Add one position row. A refused row changes nothing.
+    pub fn push_position(&mut self, row: ReportedPosition) -> Result<(), SnapshotError> {
+        self.room()?;
+        let currency = self.currency_slot(row.currency)?;
+        let Err(at) = self
+            .positions
+            .binary_search_by(|held| held.instrument.cmp(&row.instrument))
+        else {
+            return Err(SnapshotError::DuplicatePosition);
+        };
+        self.positions.insert(at, row);
+        self.record(currency);
+        Ok(())
+    }
+
+    /// Add one cash row. A refused row changes nothing.
+    pub fn push_cash(&mut self, row: Balance) -> Result<(), SnapshotError> {
+        self.room()?;
+        let Err(at) = self.find_cash(row.currency().code()) else {
+            return Err(SnapshotError::DuplicateCurrency);
+        };
+        let currency = self.currency_slot(row.currency())?;
+        self.cash_by_code.insert(at, self.cash.len());
+        self.cash.push(row);
+        self.record(currency);
+        Ok(())
+    }
+
+    /// Add one execution of the report's window. A refused row changes nothing.
+    pub fn push_execution(&mut self, execution: Execution) -> Result<(), SnapshotError> {
+        self.room()?;
+        if execution.scope != self.scope {
+            return Err(SnapshotError::ScopeMismatch);
+        }
+        let currency = self.currency_slot(execution.currency)?;
+        let Err(at) = self.by_id.binary_search_by(|&index| {
+            self.executions
+                .get(index)
+                .map(|held| held.fill.execution_id)
+                .cmp(&Some(execution.fill.execution_id))
+        }) else {
+            return Err(SnapshotError::DuplicateExecution);
+        };
+        self.by_id.insert(at, self.executions.len());
+        self.executions.push(execution);
+        self.record(currency);
+        Ok(())
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+    /// In instrument order.
+    pub fn positions(&self) -> &[ReportedPosition] {
+        &self.positions
+    }
+    /// In the order added.
+    pub fn cash(&self) -> &[Balance] {
+        &self.cash
+    }
+    /// In the order added.
+    pub fn executions(&self) -> &[Execution] {
+        &self.executions
+    }
+
+    fn room(&self) -> Result<(), SnapshotError> {
+        let rows = self
+            .positions
+            .len()
+            .saturating_add(self.cash.len())
+            .saturating_add(self.executions.len());
+        if rows >= self.capacity {
+            return Err(SnapshotError::Full);
+        }
+        Ok(())
+    }
+
+    /// Where `currency` goes among the codes seen, if it is new.
+    fn currency_slot(&self, currency: Currency) -> Result<Option<(usize, Currency)>, SnapshotError> {
+        match self
+            .currencies
+            .binary_search_by(|held| held.code().cmp(currency.code()))
+        {
+            Ok(at) if self.currencies.get(at) == Some(&currency) => Ok(None),
+            Ok(_) => Err(SnapshotError::CurrencyMismatch),
+            Err(at) => Ok(Some((at, currency))),
+        }
+    }
+
+    fn record(&mut self, slot: Option<(usize, Currency)>) {
+        if let Some((at, currency)) = slot {
+            self.currencies.insert(at, currency);
+        }
+    }
+
+    fn find_cash(&self, code: &str) -> Result<usize, usize> {
+        self.cash_by_code.binary_search_by(|&index| {
+            self.cash
+                .get(index)
+                .map(|held| held.currency().code().cmp(code))
+                .unwrap_or(std::cmp::Ordering::Less)
         })
     }
 
     /// The reported cash row for a currency code: one lookup, however many rows are reported.
     fn cash_row(&self, code: &str) -> Option<&Balance> {
-        self.cash_by_code
-            .get(code)
-            .and_then(|&index| self.cash.get(index))
+        let &index = self.cash_by_code.get(self.find_cash(code).ok()?)?;
+        self.cash.get(index)
+    }
+
+    fn position(&self, instrument: &InstrumentId) -> Option<&ReportedPosition> {
+        let at = self
+            .positions
+            .binary_search_by(|held| held.instrument.cmp(instrument))
+            .ok()?;
+        self.positions.get(at)
     }
 }
 
@@ -218,6 +357,17 @@ pub enum Finding<'a> {
     PreAdopted(&'a Execution),
 }
 
+/// The place of a [`Comparison`] as plain data, for saving it with the book and the report it
+/// is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedComparison {
+    pub stage: ComparisonStage,
+    pub index: usize,
+    pub after: Option<InstrumentId>,
+    pub scanned: usize,
+    pub held: bool,
+}
+
 /// Whether a [`Comparison`] has visited everything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
@@ -226,8 +376,9 @@ pub enum Progress {
     Done,
 }
 
+/// What a [`Comparison`] is walking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stage {
+pub enum ComparisonStage {
     BookPositions,
     VenuePositions,
     BookCash,
@@ -247,7 +398,7 @@ enum Stage {
 /// reports them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Comparison {
-    stage: Stage,
+    stage: ComparisonStage,
     /// Rows of the current stage already visited, for the stages walked by index.
     index: usize,
     /// The last venue-only position visited; the next one is the first key after it.
@@ -267,7 +418,7 @@ impl Default for Comparison {
 impl Comparison {
     pub fn new() -> Self {
         Self {
-            stage: Stage::BookPositions,
+            stage: ComparisonStage::BookPositions,
             index: 0,
             after: None,
             scanned: 0,
@@ -275,8 +426,32 @@ impl Comparison {
         }
     }
 
+    #[must_use]
+    pub fn saved(&self) -> SavedComparison {
+        SavedComparison {
+            stage: self.stage,
+            index: self.index,
+            after: self.after,
+            scanned: self.scanned,
+            held: self.held,
+        }
+    }
+
+    /// The comparison at a saved place. Continue it only over the book and report it was
+    /// saved with.
+    #[must_use]
+    pub fn restored(saved: SavedComparison) -> Self {
+        Self {
+            stage: saved.stage,
+            index: saved.index,
+            after: saved.after,
+            scanned: saved.scanned,
+            held: saved.held,
+        }
+    }
+
     pub fn is_done(&self) -> bool {
-        self.stage == Stage::Done
+        self.stage == ComparisonStage::Done
     }
 
     /// Take at most `max_steps` steps, calling `visit` for each finding. A step is one book
@@ -296,7 +471,7 @@ impl Comparison {
             return Err(SnapshotError::ScopeMismatch);
         }
         let mut budget = max_steps;
-        while budget > 0 && self.stage != Stage::Done {
+        while budget > 0 && self.stage != ComparisonStage::Done {
             if self.visit_row(book, ledger, snapshot, &policy, &mut visit) {
                 budget = budget.saturating_sub(1);
             } else {
@@ -308,20 +483,20 @@ impl Comparison {
                 self.held = false;
             }
         }
-        Ok(if self.stage == Stage::Done {
+        Ok(if self.stage == ComparisonStage::Done {
             Progress::Done
         } else {
             Progress::More
         })
     }
 
-    fn next_stage(&self) -> Stage {
+    fn next_stage(&self) -> ComparisonStage {
         match self.stage {
-            Stage::BookPositions => Stage::VenuePositions,
-            Stage::VenuePositions => Stage::BookCash,
-            Stage::BookCash => Stage::VenueCash,
-            Stage::VenueCash => Stage::Executions,
-            Stage::Executions | Stage::Done => Stage::Done,
+            ComparisonStage::BookPositions => ComparisonStage::VenuePositions,
+            ComparisonStage::VenuePositions => ComparisonStage::BookCash,
+            ComparisonStage::BookCash => ComparisonStage::VenueCash,
+            ComparisonStage::VenueCash => ComparisonStage::Executions,
+            ComparisonStage::Executions | ComparisonStage::Done => ComparisonStage::Done,
         }
     }
 
@@ -335,12 +510,12 @@ impl Comparison {
         visit: &mut impl FnMut(Finding<'a>),
     ) -> bool {
         match self.stage {
-            Stage::BookPositions => {
+            ComparisonStage::BookPositions => {
                 let Some((instrument, position)) = book.positions().nth(self.index) else {
                     return false;
                 };
                 self.index = self.index.saturating_add(1);
-                let row = snapshot.positions.get(&instrument);
+                let row = snapshot.position(&instrument);
                 let venue = row.map_or(Decimal::ZERO, |r| r.quantity);
                 if position.quantity() != venue {
                     visit(Finding::Position {
@@ -359,12 +534,14 @@ impl Comparison {
                     });
                 }
             }
-            Stage::VenuePositions => {
-                let lower = self.after.map_or(Bound::Unbounded, Bound::Excluded);
-                let Some((instrument, row)) = snapshot.positions.range((lower, Bound::Unbounded)).next()
-                else {
+            ComparisonStage::VenuePositions => {
+                let next = self.after.map_or(0, |after| {
+                    snapshot.positions.partition_point(|row| row.instrument <= after)
+                });
+                let Some(row) = snapshot.positions.get(next) else {
                     return false;
                 };
+                let instrument = &row.instrument;
                 self.after = Some(*instrument);
                 if book.position(instrument).is_none() && !row.quantity.is_zero() {
                     visit(Finding::Position {
@@ -374,7 +551,7 @@ impl Comparison {
                     });
                 }
             }
-            Stage::BookCash => {
+            ComparisonStage::BookCash => {
                 let Some(balance) = book.cash.get(self.index) else {
                     return false;
                 };
@@ -397,7 +574,7 @@ impl Comparison {
                     });
                 }
             }
-            Stage::VenueCash => {
+            ComparisonStage::VenueCash => {
                 let Some(row) = snapshot.cash.get(self.index) else {
                     return false;
                 };
@@ -423,7 +600,7 @@ impl Comparison {
                 self.scanned = 0;
                 self.held = false;
             }
-            Stage::Executions => {
+            ComparisonStage::Executions => {
                 let Some(execution) = snapshot.executions.get(self.index) else {
                     return false;
                 };
@@ -441,7 +618,7 @@ impl Comparison {
                     }),
                 }
             }
-            Stage::Done => return false,
+            ComparisonStage::Done => return false,
         }
         true
     }

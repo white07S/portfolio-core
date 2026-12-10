@@ -57,6 +57,48 @@ after the fee. The source vouches for the booking: bind only one that holds that
 bound for `confirmation` may be bound for no other kind of that book, so the source of a fee cannot
 vouch for the execution the fee names; the settings check refuses a book that tries.
 
+## Reports
+
+A venue's report of one account is compared with the book as it stood at the report's cutoff.
+Nothing a report says changes a balance.
+
+1. `report_begin` opens it, when the venue is asked. The cutoff must not be earlier.
+2. `report_row` stages each position, cash and execution row. A repeated row, an execution of
+   another account or a currency with two definitions makes the report `Defective` and asks for
+   a halt at once.
+3. `report_end` takes the marker. Positions, cash and the execution window are each asserted
+   complete; only then does an omitted row mean zero. The book is copied and compared in steps
+   of `portfolio.capacity.comparison_step`; call `report_continue` while `report_pending` asks.
+
+Each difference is a `ReportFinding`, with one halt of the account per report, and the report
+ends in one `ReportSummary`:
+
+| `ReportResult` | When |
+|---|---|
+| `Agreed` | complete, aligned, no difference |
+| `Differs` | a position, cash, currency or conflicting execution differs, or an execution is foreign |
+| `Missing` | a new report was asked for before the end marker arrived |
+| `Incomplete` | not asserted complete, rows missing or more than the capacity, observed before it was asked for, or superseded while being compared |
+| `Unaligned` | the book holds a fact effective after the cutoff, a fee effective by the cutoff is still waiting, such an input arrived during the comparison, or the ledger may have dropped a reported execution during it; ask again |
+| `Stale` | the cutoff is `report_max_age` old or more |
+| `Defective` | see above |
+
+A waiting fee alone asks for no halt: its own grace governs. A cash difference between zero and
+the sum of the fees waiting in its currency by the cutoff, with the venue holding less than the
+book, is therefore not listed. Any cash difference beyond that, and every position difference, is
+listed and halts whether or not a fee waits.
+
+`PortfolioState::reconciled_since` says whether a report with a cutoff after a given time agreed
+and still holds. A fee, movement or fill effective by that cutoff, admitted afterwards, or a
+later report that differs, makes it out of date. It expires `report_max_age` after the cutoff:
+give the firing of `Output::report_timer` to `report_timer`, which asks for a halt.
+
+**Executions the ledger does not know** are foreign. A `Classification`, an accounting input from
+a source bound for `foreign_evidence`, records that one is `Excluded` from the accounting scope
+or was `PreAdopted`; it is listed for audit and is no difference. It excuses nothing else: no
+position or cash difference and no conflicting id. The same evidence again is a duplicate and
+another decision for the same execution is a conflict.
+
 ## Settings
 
 The `portfolio` settings are in the [configuration reference](../../../README.md#configuration-reference).
@@ -71,7 +113,9 @@ orders and executions that made them.
 
 `PortfolioState` is `node::Persist`, so a node with this partition can be `node::Durable`. The
 saved form holds every book's cash, positions, FIFO lots and revision, the fees and movements it
-remembers, their totals and each waiting fee's admission time, deadline and status. Restoring goes
+remembers, their totals and each waiting fee's admission time, deadline and status, and its
+reports: a report under way with its frozen book, the last agreement and the foreign evidence.
+Restoring goes
 through
 `restore_book`, which uses `Book::restore`: the configured books must all be there, in order,
 within their limits, or the node refuses the snapshot. A snapshot in the earlier form, without

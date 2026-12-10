@@ -183,6 +183,10 @@ pub enum ReleaseError {
     FeesUnresolved,
     #[error("the account has no agreeing reconciliation since the hold last asked for it")]
     AccountNotReconciled,
+    /// A breach's hold is released only by [`ControlsState::release_breach`], once nothing of
+    /// its rule is broken or unknown at its scope.
+    #[error("the limit is still broken, or its value cannot be known")]
+    LimitBroken,
 }
 
 impl From<ReleaseError> for DecisionCode {
@@ -215,6 +219,7 @@ impl From<ReleaseError> for DecisionCode {
             ReleaseError::SweepIncomplete => Self::ReleaseSweepIncomplete,
             ReleaseError::FeesUnresolved => Self::ReleaseFeesUnresolved,
             ReleaseError::AccountNotReconciled => Self::ReleaseAccountNotReconciled,
+            ReleaseError::LimitBroken => Self::ReleaseLimitBroken,
         }
     }
 }
@@ -254,6 +259,8 @@ pub enum PlaceError {
     KillOnly,
     #[error("an overdue fee's hold is a control's operator-released halt of one account")]
     OverdueFeeHold,
+    #[error("a breach's hold is a limit's or a control's and only an operator releases it")]
+    BreachHold,
 }
 
 /// What controls reads of the orders before it releases a kill's hold. The owner of the orders
@@ -273,6 +280,14 @@ pub trait AccountAccounting {
     /// Whether a complete, aligned reconciliation of `account` with a cutoff after `since`
     /// agreed with the book, and nothing since has made it out of date. Without one, say no.
     fn reconciled_since(&self, account: &Scope, since: Timestamp) -> bool;
+}
+
+/// What controls asks of risk before it releases a breach's hold. The owner of the limits
+/// implements it; controls recalculates none of them.
+pub trait BrokenLimits {
+    /// Whether anything of `rule` (none: cash, of the account `scope` names) stands at `scope`:
+    /// a broken limit, or a value that cannot be known. When it cannot be judged, say yes.
+    fn stands(&self, rule: Option<RuleId>, scope: RiskScope) -> bool;
 }
 
 /// A kill switch that abandons the turn.
@@ -517,6 +532,13 @@ impl ControlsState {
         {
             return Err(PlaceError::OverdueFeeHold);
         }
+        // So `release_by_operator` and `release_condition` cannot lift it without asking risk.
+        if request.key.reason == Reason::Breach
+            && !(matches!(request.key.source, Source::Control(_) | Source::Limit(_))
+                && request.release == ReleaseRule::Operator)
+        {
+            return Err(PlaceError::BreachHold);
+        }
         let conditional = match emitter.source() {
             Source::Control(control) => {
                 self.register.get(control).ok_or(PlaceError::UnknownSource)?;
@@ -687,6 +709,46 @@ impl ControlsState {
         self.finish_release(id, result, now)
     }
 
+    /// An operator releases a breach's hold `id`. It needs the release role at the hold's
+    /// scope, and `limits` must show that nothing of the hold's rule stands at that scope: for
+    /// the hold of a control, which is cash's, the account's cash.
+    pub fn release_breach(
+        &mut self,
+        id: HoldId,
+        principal: PrincipalTag,
+        limits: &impl BrokenLimits,
+        now: Timestamp,
+    ) -> ReleaseDecision {
+        let result = match self.holds.find(id) {
+            None => Err(ReleaseError::UnknownHold),
+            Some(hold) if hold.key.reason != Reason::Breach => Err(ReleaseError::WrongRule),
+            Some(hold)
+                if !self
+                    .principals
+                    .allows(principal, Role::ReleaseHold, hold.key.scope) =>
+            {
+                Err(ReleaseError::NotAuthorised)
+            }
+            Some(hold) if limits.stands(breached_rule(hold), hold.key.scope) => {
+                Err(ReleaseError::LimitBroken)
+            }
+            Some(_) => Ok(()),
+        };
+        self.finish_release(id, result, now)
+    }
+
+    /// Whether a breach's hold of `rule` (none for cash) at `scope` is in force and restricts
+    /// at least as much as `restriction`. Risk asks before it reports a broken limit again.
+    #[must_use]
+    pub fn holds_breach(&self, rule: Option<RuleId>, scope: RiskScope, restriction: Restriction) -> bool {
+        self.holds.iter().any(|hold| {
+            hold.key.reason == Reason::Breach
+                && hold.key.scope == scope
+                && breached_rule(hold) == rule
+                && hold.restriction >= restriction
+        })
+    }
+
     /// A turn failed with `code`: place the node-wide fault halt in its reserved slot, or update
     /// it, and require every fault prerequisite again before it can be released.
     ///
@@ -719,7 +781,8 @@ impl ControlsState {
             | Reason::Finding(_)
             | Reason::TimerLate
             | Reason::Kill
-            | Reason::FeeOverdue => None,
+            | Reason::FeeOverdue
+            | Reason::Breach => None,
         }
     }
 
@@ -800,6 +863,7 @@ impl ControlsState {
                 | Reason::Shutdown
                 | Reason::Finding(_)
                 | Reason::TimerLate => Ok(()),
+                Reason::Breach => Err(ReleaseError::WrongRule),
                 Reason::Kill => Err(ReleaseError::SweepIncomplete),
                 Reason::FeeOverdue => Err(ReleaseError::WrongRule),
             },
@@ -986,5 +1050,13 @@ impl ControlsState {
             .position(control)
             .and_then(|at| self.last_runs.get(at))
             .copied()
+    }
+}
+
+/// The rule of a breach's hold: none for the hold of a control, which is cash's.
+fn breached_rule(hold: &Hold) -> Option<RuleId> {
+    match hold.key.source {
+        Source::Limit(rule) => Some(rule),
+        Source::Control(_) | Source::Operator | Source::Strategy | Source::Kernel => None,
     }
 }

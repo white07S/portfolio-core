@@ -14,7 +14,9 @@ use market_data::{Bar, Quote, SourceTag, Trade};
 use money::{Quantity, Size};
 use orders::{CommandOutcome, Execution, OrderEvent, Status};
 use portfolio::{Balance, ReportedPosition};
-use portfolio_engine::{AccountingInput, FeeChange, MovementChange, PortfolioChange, Refused};
+use portfolio_engine::{
+    AccountingInput, FeeChange, MovementChange, PortfolioChange, Refused, ReportFinding, ReportSummary,
+};
 use rust_decimal::Decimal;
 use timers::{TimerFired, TimerId};
 
@@ -274,6 +276,11 @@ pub enum Reason {
         /// The detector's own reason number; `None` when its timer fired too late.
         number: Option<u16>,
     },
+    /// Risk found a limit already broken, or a value it cannot know, with no order to refuse.
+    Breach {
+        /// The rule whose limit it is; none for cash, which no rule sets.
+        rule: Option<u32>,
+    },
 }
 
 /// A request that controls turns, or does not turn, into a hold.
@@ -404,12 +411,30 @@ pub struct ApprovalFact {
     pub expires_at: Timestamp,
 }
 
+/// What made risk judge its limits again in a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreachCause {
+    /// An accepted market record.
+    Mark,
+    /// A booked fill.
+    Fill,
+    /// A fee that is waiting, overdue or applied.
+    Fee,
+    /// A cash movement.
+    Movement,
+}
+
 /// A fact to publish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
     Data(DataFact),
     /// An ordinary refusal, such as an order that fails a risk check.
     Rejected(TurnError),
+    /// A limit that is already broken.
+    Breach {
+        breach: risk_engine::Breach,
+        cause: BreachCause,
+    },
     Order(OrderChange),
     Portfolio(PortfolioChange),
     /// A fee was admitted, applied or became overdue.
@@ -417,6 +442,10 @@ pub enum Fact {
     Movement(MovementChange),
     /// A fee or movement that changed nothing.
     AccountingRefused(Refused),
+    /// How the books' comparison with a report ended.
+    BookReport(ReportSummary),
+    /// One difference between a book and a report.
+    BookDifference(ReportFinding),
     TimerScheduled(TimerFired),
     TimerCancelled(TimerFired),
     Hold(HoldChange),
