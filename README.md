@@ -616,8 +616,8 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `approval.principals[].scopes[].account` | string | account id; for `account` | none | `A1` |
 | `approval.principals[].scopes[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
 | `approval.principals[].scopes[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
-| `approval.max_age` | integer | longest accepted age of a signed request, milliseconds (positive); it does not bound how long the decision is valid | `60000` | `60000` |
-| `approval.validity` | integer | milliseconds after its signing for which a decision that states no `valid_until_ms` is valid (positive) | `300000` | `300000` |
+| `approval.max_age` | integer | longest accepted age of a signed request, milliseconds (positive, at most 365 days); it does not bound how long the decision is valid | `60000` | `60000` |
+| `approval.validity` | integer | milliseconds after its signing for which a decision that states no `valid_until_ms` is valid (positive, at most 365 days) | `300000` | `300000` |
 | `approval.publisher` | string | the `source` of the envelopes; the `name` of the endpoint's entry in `facts.publishers` | required | `approvals` |
 | `approval.subject` | string | subject the envelopes are published on; the broker must permit it to the endpoint alone | required | `facts.approvals` |
 | `approval.broker` | object | the message broker | required | `{"urls": ["nats://127.0.0.1:4222"]}` |

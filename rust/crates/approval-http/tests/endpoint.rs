@@ -14,7 +14,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use approval_http::{Endpoint, Publish, PublishError, Refused, Settings, approval_input};
+use approval_http::{ConfigError, Endpoint, Publish, PublishError, Refused, Settings, approval_input};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use clock::{Clock, Timestamp};
@@ -271,6 +271,16 @@ async fn a_replay_is_refused_and_after_a_restart_is_the_same_delivery() {
 }
 
 #[tokio::test]
+async fn a_listener_off_loopback_is_refused() {
+    let test = start();
+    let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+    assert_eq!(
+        test.endpoint.serve(listener, std::future::pending()).await,
+        Err(ConfigError::PlaintextNotLoopback)
+    );
+}
+
+#[tokio::test]
 async fn what_the_broker_does_not_confirm_is_never_ok() {
     let mut test = start();
     for (nonce, does) in [(1, FAILS), (2, HANGS)] {
@@ -356,7 +366,8 @@ async fn over_http_a_request_is_published_or_refused_alike() {
     let server = test.endpoint.serve(listener, async {
         let _ = stopped.await;
     });
-    let ((), id) = tokio::join!(server, client);
+    let (served, id) = tokio::join!(server, client);
+    served.unwrap();
     let envelope = Envelope::decode(&test.published.try_recv().unwrap()).unwrap();
     assert_eq!(envelope.id.as_str(), id);
     assert!(test.published.try_recv().is_err());

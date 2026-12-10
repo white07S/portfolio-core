@@ -9,6 +9,9 @@ use contracts::{Source, Subject};
 use risk_engine::{RiskScope, scope_of};
 use serde::Deserialize;
 
+/// Largest `max_age` and `validity`, so that times computed from them stay representable.
+const MAX_PERIOD_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+
 /// A refused setting, named by its option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
@@ -22,8 +25,11 @@ pub enum ConfigError {
     BadScope,
     #[error("approval.principals: a key_file is unreadable, writable by others or not a base64 key")]
     BadKey,
-    #[error("approval.max_age, approval.validity and approval.publish_timeout must be positive")]
-    ZeroDuration,
+    #[error(
+        "approval.max_age, approval.validity and approval.publish_timeout must be positive, \
+         and the first two at most 365 days"
+    )]
+    BadDuration,
     #[error("approval.publisher and approval.subject must name a publisher and one subject")]
     BadPublisher,
     #[error("approval.broker.urls needs nats:// or tls:// addresses, tls:// unless loopback")]
@@ -48,10 +54,11 @@ pub struct Settings {
     pub listen: String,
     /// Who may decide.
     pub principals: Vec<Credential>,
-    /// Longest accepted age of a signed request, in milliseconds.
+    /// Longest accepted age of a signed request, in milliseconds; at most 365 days.
     #[serde(default = "default_max_age")]
     pub max_age: u64,
-    /// Milliseconds after its signing for which a decision that states no time is valid.
+    /// Milliseconds after its signing for which a decision that states no time is valid; at most
+    /// 365 days.
     #[serde(default = "default_validity")]
     pub validity: u64,
     /// The publisher name of the envelopes, as the node's `facts.publishers` lists it.
@@ -140,6 +147,8 @@ pub(crate) struct Principal {
 #[derive(Debug)]
 pub(crate) struct Checked {
     pub(crate) listen: SocketAddr,
+    pub(crate) max_age_ms: i64,
+    pub(crate) validity_ms: i64,
     pub(crate) principals: Vec<Principal>,
     pub(crate) source: Source,
     pub(crate) subject: Subject,
@@ -153,9 +162,11 @@ impl Settings {
         if !listen.ip().is_loopback() {
             return Err(ConfigError::PlaintextNotLoopback);
         }
-        if self.max_age == 0 || self.validity == 0 || self.publish_timeout == 0 {
-            return Err(ConfigError::ZeroDuration);
+        if self.publish_timeout == 0 {
+            return Err(ConfigError::BadDuration);
         }
+        let max_age_ms = period(self.max_age)?;
+        let validity_ms = period(self.validity)?;
         let source = Source::new(self.publisher.as_str()).map_err(|_| ConfigError::BadPublisher)?;
         let subject = Subject::new(self.subject.as_str()).map_err(|_| ConfigError::BadPublisher)?;
         if subject.as_str().split('.').any(str::is_empty) {
@@ -190,11 +201,20 @@ impl Settings {
         }
         Ok(Checked {
             listen,
+            max_age_ms,
+            validity_ms,
             principals,
             source,
             subject,
         })
     }
+}
+
+fn period(milliseconds: u64) -> Result<i64, ConfigError> {
+    i64::try_from(milliseconds)
+        .ok()
+        .filter(|_| (1..=MAX_PERIOD_MS).contains(&milliseconds))
+        .ok_or(ConfigError::BadDuration)
 }
 
 impl ScopeSettings {
@@ -285,9 +305,18 @@ mod tests {
                 Err(ConfigError::PlaintextNotLoopback)
             );
         }
-        assert_eq!(error(|s| s.max_age = 0), ConfigError::ZeroDuration);
-        assert_eq!(error(|s| s.validity = 0), ConfigError::ZeroDuration);
-        assert_eq!(error(|s| s.publish_timeout = 0), ConfigError::ZeroDuration);
+        assert_eq!(error(|s| s.max_age = 0), ConfigError::BadDuration);
+        assert_eq!(error(|s| s.validity = 0), ConfigError::BadDuration);
+        assert_eq!(error(|s| s.publish_timeout = 0), ConfigError::BadDuration);
+        // 365 days is the longest period; beyond it, times could not be computed.
+        let longest = Settings {
+            max_age: 31_536_000_000,
+            validity: 31_536_000_000,
+            ..good.clone()
+        };
+        assert!(longest.check().is_ok());
+        assert_eq!(error(|s| s.max_age = 31_536_000_001), ConfigError::BadDuration);
+        assert_eq!(error(|s| s.validity = u64::MAX), ConfigError::BadDuration);
         assert_eq!(
             error(|s| s.subject = "facts.*".to_owned()),
             ConfigError::BadPublisher

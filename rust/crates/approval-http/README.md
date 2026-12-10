@@ -70,7 +70,7 @@ async fn run(settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     let endpoint = Endpoint::new(settings, publisher, RealClock::new())?;
     let listener = tokio::net::TcpListener::bind(endpoint.listen()).await?;
-    endpoint.serve(listener, std::future::pending()).await;
+    endpoint.serve(listener, std::future::pending()).await?;
     Ok(())
 }
 ```
@@ -101,8 +101,8 @@ fn translate(from: SourceTag, envelope: &Envelope) -> Result<Input, PoisonReason
 
 - **The broker must enforce the subject.** Whoever can publish on the endpoint's subject can
   approve: give the endpoint its own broker account, and no other account that right.
-- The endpoint serves plain HTTP and listens on loopback only. To reach it from elsewhere, put a
-  TLS proxy in front.
+- The endpoint serves plain HTTP and listens on loopback only: `serve` refuses any other
+  listener. To reach it from elsewhere, put a TLS proxy in front.
 - It stores only public keys. A key file that others can write is refused.
 - The node's `controls.principals` still decides what a principal tag may do.
 

@@ -21,6 +21,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::endpoint::{Endpoint, Publish, Refused};
+use crate::settings::ConfigError;
 
 /// Connections served at once; more wait to be accepted.
 const CONNECTIONS: usize = 32;
@@ -33,8 +34,19 @@ const ACCEPT_AGAIN: Duration = Duration::from_secs(1);
 
 impl<P: Publish, C: Clock + Send + Sync + 'static> Endpoint<P, C> {
     /// Serve `listener` until `shutdown` completes, then finish the open connections. It needs a
-    /// Tokio runtime with timers.
-    pub async fn serve(self, listener: TcpListener, shutdown: impl Future<Output = ()>) {
+    /// Tokio runtime with timers. A listener that is not on a loopback address is refused, and
+    /// nothing is served: the endpoint speaks plain HTTP.
+    pub async fn serve(
+        self,
+        listener: TcpListener,
+        shutdown: impl Future<Output = ()>,
+    ) -> Result<(), ConfigError> {
+        if !listener
+            .local_addr()
+            .is_ok_and(|address| address.ip().is_loopback())
+        {
+            return Err(ConfigError::PlaintextNotLoopback);
+        }
         let endpoint = Arc::new(self);
         let slots = Arc::new(Semaphore::new(CONNECTIONS));
         // Headers, body and publish have their own limits; this ends a peer that does not read.
@@ -77,6 +89,7 @@ impl<P: Publish, C: Clock + Send + Sync + 'static> Endpoint<P, C> {
         }
         drop(listener);
         while connections.join_next().await.is_some() {}
+        Ok(())
     }
 }
 

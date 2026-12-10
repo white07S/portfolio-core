@@ -8,7 +8,7 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 use risk_engine::RiskScope;
 use serde::Deserialize;
 
-use crate::settings::{Checked, Principal, Settings};
+use crate::settings::{Checked, Principal};
 
 /// How far ahead of this clock a signer's clock may be, in milliseconds.
 const MAX_AHEAD_MS: i64 = 5_000;
@@ -45,7 +45,6 @@ pub(crate) struct Accepted {
 /// The envelope depends on the request and the settings alone, not on `now_ms`, and its id is a
 /// digest of its content: the same decision published again is the same delivery.
 pub(crate) fn accept(
-    settings: &Settings,
     checked: &Checked,
     credential: &str,
     signature: &[u8],
@@ -60,10 +59,9 @@ pub(crate) fn accept(
         .verify(body, signature)
         .ok()?;
     let request: Request = serde_json::from_slice(body).ok()?;
-    let max_age = i64::try_from(settings.max_age).ok()?;
     let nonce_length = request.nonce.len();
     let in_time = request.signed_at_ms <= now_ms.checked_add(MAX_AHEAD_MS)?
-        && now_ms.checked_sub(request.signed_at_ms)? <= max_age
+        && now_ms.checked_sub(request.signed_at_ms)? <= checked.max_age_ms
         && now_ms < request.expires_at_ms;
     if request.version != 1
         || !(16..=64).contains(&nonce_length)
@@ -74,9 +72,7 @@ pub(crate) fn accept(
     }
     let valid_until_ms = match request.valid_until_ms {
         Some(stated) => stated,
-        None => request
-            .signed_at_ms
-            .checked_add(i64::try_from(settings.validity).ok()?)?,
+        None => request.signed_at_ms.checked_add(checked.validity_ms)?,
     };
     let mut envelope = Envelope {
         id: EventId::new("approval").ok()?,
@@ -95,7 +91,7 @@ pub(crate) fn accept(
     Some(Accepted {
         credential: principal.name.clone(),
         nonce: request.nonce,
-        acceptable_until_ms: request.signed_at_ms.checked_add(max_age)?,
+        acceptable_until_ms: request.signed_at_ms.checked_add(checked.max_age_ms)?,
         envelope,
     })
 }

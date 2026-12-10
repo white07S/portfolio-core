@@ -93,8 +93,8 @@ impl<P: Publish, C: Clock + Send + Sync + 'static> Endpoint<P, C> {
     /// first envelope did arrive after all, the node takes a repeated equal decision as one.
     pub async fn submit(&self, credential: &str, signature: &[u8], body: &[u8]) -> Result<EventId, Refused> {
         let now = milliseconds(self.clock.now());
-        let accepted = accept(&self.settings, &self.checked, credential, signature, body, now)
-            .ok_or(Refused::Unauthorised)?;
+        let accepted =
+            accept(&self.checked, credential, signature, body, now).ok_or(Refused::Unauthorised)?;
         {
             let mut spent = self.spent.lock().await;
             // Read again under the lock: no nonce is forgotten while its request could still pass.

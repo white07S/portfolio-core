@@ -13,7 +13,7 @@
       "type": "string"
     },
     "max_age": {
-      "description": "Longest accepted age of a signed request, in milliseconds.",
+      "description": "Longest accepted age of a signed request, in milliseconds; at most 365 days.",
       "type": "integer",
       "format": "uint64",
       "default": 60000,
@@ -42,7 +42,7 @@
       "type": "string"
     },
     "validity": {
-      "description": "Milliseconds after its signing for which a decision that states no time is valid.",
+      "description": "Milliseconds after its signing for which a decision that states no time is valid; at most\n365 days.",
       "type": "integer",
       "format": "uint64",
       "default": 300000,
