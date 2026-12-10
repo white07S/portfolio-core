@@ -177,6 +177,8 @@ struct Composed {
     probed: Option<Result<(), Check>>,
     reconciled: Vec<(orders::Scope, Timestamp)>,
     released: Option<Result<(), ReleaseError>>,
+    /// When set, the order a fee's change is made to name before its owner is looked up.
+    renamed: Option<Option<ClientOrderId>>,
 }
 
 /// What controls reads before it releases an overdue fee's hold.
@@ -300,10 +302,14 @@ impl Engines<Test> for Composed {
         mut out: StrategyEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
         let event = match event {
-            Event::Fact(Fact::Fee(change)) => strategy_engine::Event::Fee {
-                change,
-                owner: fee_owner(views.execution.get(), change),
-            },
+            Event::Fact(Fact::Fee(change)) => {
+                let mut named = *change;
+                named.order = self.renamed.unwrap_or(change.order);
+                strategy_engine::Event::Fee {
+                    change,
+                    owner: fee_owner(views.execution.get(), &named),
+                }
+            }
             Event::Fact(Fact::Movement(change)) => strategy_engine::Event::Movement(change),
             Event::Input(_) | Event::Fact(_) => return Ok(()),
         };
@@ -668,6 +674,7 @@ impl Run {
                 probed: None,
                 reconciled: Vec::new(),
                 released: None,
+                renamed: None,
             },
             turns: 0,
         };
@@ -865,6 +872,22 @@ fn risk_deducts_a_waiting_fee_and_then_its_booked_debit_once() {
     assert_eq!(run.told(), [1, 0, 1, 1]);
     // The applied fee is the order owner's alone; the rest is the account's.
     assert_eq!(run.told_to(OTHER), [1, 0, 0, 1]);
+}
+
+#[test]
+fn an_applied_fee_without_a_known_owner_reaches_no_strategy() {
+    // The change names no order, or one the execution partition does not hold.
+    for named in [None, Some(ClientOrderId::new("gone").unwrap())] {
+        let mut run = Run::new();
+        run.composed.renamed = Some(named);
+        assert_eq!(run.propose("a", 5, 600), 1);
+        run.fee("fee-1", "exec-1", 100, 601);
+        run.fill(&execution("exec-1", 5, 602), 602);
+        assert_eq!(run.cash(), (dec(400), dec(0)));
+        // Both are registered for the account and were told of the waiting fee.
+        assert_eq!(run.told(), [1, 0, 0, 0]);
+        assert_eq!(run.told_to(OTHER), [1, 0, 0, 0]);
+    }
 }
 
 #[test]
