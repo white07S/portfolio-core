@@ -25,6 +25,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   **Migration:** exhaustive matches on `Fact` and `Tag` need the new arms, the largest output
   envelope grows by 8 bytes, and a journal or snapshot holding an approval or a waiting order is
   not readable by an earlier version.
+- `closes-file`: new crate. `ClosesSource` is an `Arrivals` source of daily bars read from a CSV
+  file of closing prices, for the `cross_source_price` detector. Its source is reference-only: it
+  refuses to start if a data reference names its tag. A bad file or row is a coded `ClosesFault`.
+  Adds the `closes.*` settings (README configuration reference). **Migration:** none.
 - `controls-engine`: the built-in `cross_source_price` detector (`PriceComparison`) compares one
   price of two sources' bars with the same expected close. A distance above the threshold, or a
   bar that is absent or has a quality defect at the close plus the grace, is a finding with both

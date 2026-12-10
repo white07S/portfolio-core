@@ -261,6 +261,38 @@ name = "clock"
 version = "0.1.0"
 
 [[package]]
+name = "closes-file"
+version = "0.1.0"
+dependencies = [
+ "cache",
+ "clock",
+ "contracts",
+ "controls-engine",
+ "csv",
+ "data-engine",
+ "ids",
+ "instruments",
+ "jiff",
+ "journal",
+ "market-data",
+ "money",
+ "node",
+ "node-runtime",
+ "orders",
+ "portfolio",
+ "risk-engine",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "strategy-engine",
+ "tempfile",
+ "thiserror",
+ "timers",
+ "tokio",
+]
+
+[[package]]
 name = "connector-client"
 version = "0.1.0"
 dependencies = [
