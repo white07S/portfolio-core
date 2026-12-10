@@ -15,7 +15,7 @@ use crate::position::Lot;
 use crate::{ApplyError, Balance, Capacity, Position};
 use crate::{
     CashMovement, ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, MovementDisposition,
-    MovementTotals, WaitingFee,
+    MovementKind, MovementTotals, WaitingFee,
 };
 
 /// The most a [`Book`] holds, set when it is built. Every limit is required and above zero.
@@ -234,7 +234,8 @@ impl Book {
     /// movements, their totals and the waiting fees with their original deadlines. Every rule
     /// and limit is checked first, so a refusal changes nothing. Does not allocate.
     ///
-    /// Cash, realized profit and the totals are taken as saved; they are not derived again.
+    /// Cash and realized profit are taken as saved; they are not derived again. The totals must
+    /// be what the saved movements, and the saved fees that are not waiting, add up to.
     pub fn restore<C, P, L, F, M, FT, MT>(
         &mut self,
         cash: C,
@@ -426,6 +427,22 @@ impl Book {
                 return Err(ApplyError::BrokenState);
             }
             last = Some(movement.id());
+        }
+        for total in fee_totals.clone() {
+            let mut applied = Decimal::ZERO;
+            for RestoredFee { fee, waiting } in fees.clone() {
+                if waiting.is_none() && fee.amount().currency() == total.currency() {
+                    applied = exact_add(applied, fee.amount().amount())?;
+                }
+            }
+            if applied != total.amount() {
+                return Err(ApplyError::BrokenState);
+            }
+        }
+        for total in movement_totals.clone() {
+            if movements_total(movements, total.currency())? != total {
+                return Err(ApplyError::BrokenState);
+            }
         }
         if identities > self.limits.accounting_identities {
             return Err(ApplyError::CapacityReached(Capacity::AccountingIdentities));
@@ -811,6 +828,43 @@ impl Book {
     /// Where `instrument` is, or where it would be inserted.
     fn find(&self, instrument: &InstrumentId) -> Result<usize, usize> {
         self.positions.binary_search_by(|(held, _)| held.cmp(instrument))
+    }
+}
+
+/// What the movements of `currency` in `movements` add up to. Interest has both signs and the
+/// order it was admitted in is not saved, so its terms are taken from whichever side pulls the
+/// sum toward zero: a partial sum then leaves the range of `Decimal` only if the total does.
+fn movements_total<M>(movements: &M, currency: Currency) -> Result<MovementTotals, ApplyError>
+where
+    M: IntoIterator<Item = CashMovement> + Clone,
+{
+    let of_currency = || {
+        movements
+            .clone()
+            .into_iter()
+            .filter(move |movement| movement.amount().currency() == currency)
+    };
+    let interest = |negative: bool| {
+        of_currency().filter(move |movement| {
+            movement.kind() == MovementKind::Interest
+                && movement.amount().amount().is_sign_negative() == negative
+        })
+    };
+    let mut totals = MovementTotals::empty(currency);
+    for movement in of_currency().filter(|movement| movement.kind() != MovementKind::Interest) {
+        totals.add(&movement)?;
+    }
+    let (mut credits, mut debits) = (interest(false), interest(true));
+    loop {
+        let next = if totals.interest().is_sign_negative() {
+            credits.next().or_else(|| debits.next())
+        } else {
+            debits.next().or_else(|| credits.next())
+        };
+        let Some(movement) = next else {
+            return Ok(totals);
+        };
+        totals.add(&movement)?;
     }
 }
 
