@@ -1,10 +1,13 @@
-//! A run over a made-up recording, and its journal replayed from its own manifest.
+//! Runs over made-up recordings: the journal replayed from its own manifest, and the order of
+//! inputs that share a time.
 
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
     reason = "tests fail by panicking and use small invented numbers"
 )]
 
@@ -16,15 +19,18 @@ use std::task::{Context, Poll, Waker};
 
 use backtest::{
     Backtest, CalendarSettings, DriverError, Finished, NodeCapacities, NodeSettings, NodeSetup,
-    RevisionSettings, RunManifest, RunSettings, read_recording, run,
+    ReplayRefused, RevisionSettings, RunManifest, RunSettings, read_recording, run,
 };
 use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag};
-use journal::{BuildId, Capacity, Codec, Journal, Limits, ManifestId, MemoryStore, StreamId};
+use journal::{
+    BuildId, Capacity, Codec, Frame, Journal, Limits, ManifestId, MemoryStore, RecordSeq, StreamId,
+};
 use market_data::SourceTag;
 use money::{Price, Quantity};
-use node_runtime::{Config, RestoreFailure, RestoreFrom, restore};
+use node::{CommandData, DurableTurn, Input, MarketData, OperatorCommand, VenueFact, decode_turn};
+use node_runtime::{Config, RestoreFailure, RestoreFrom};
 use orders::Status as OrderStatus;
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -35,7 +41,7 @@ const STREAM: StreamId = StreamId::new([1; 16]);
 const MANIFEST: ManifestId = ManifestId::new([2; 16]);
 const SECOND: i64 = 1_000_000_000;
 
-/// Buys one at the ask when the bid is 10.00, leaves an order far below the market when it is
+/// Buys one at the ask when the bid is 10.00, and arms a timer for 4 s; leaves an order far below the market when it is
 /// 9.99 and sells one at the bid when it is 10.50.
 struct Scripted;
 
@@ -61,6 +67,9 @@ impl Strategy for Scripted {
             "10.50" | "10.5" => ("sell", OrderSide::Sell, bid),
             _ => return Ok(()),
         };
+        if id == "buy" {
+            out.schedule_timer(0, clock::Timestamp::from_unix_nanos(4 * SECOND))?;
+        }
         out.place(Proposal {
             client_order_id: ClientOrderId::new(id).unwrap(),
             account: orders::Scope::new("V1", "A1").unwrap(),
@@ -261,15 +270,23 @@ fn store(setup: &NodeSetup) -> MemoryStore {
 }
 
 fn written(setup: &NodeSetup, journal: MemoryStore) -> Result<Finished<MemoryStore>, DriverError> {
-    let recording = read_recording(Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/run"
-    )))
-    .unwrap();
+    written_from("run", &run_settings(), setup, journal)
+}
+
+fn written_from(
+    fixture: &str,
+    settings: &RunSettings,
+    setup: &NodeSetup,
+    journal: MemoryStore,
+) -> Result<Finished<MemoryStore>, DriverError> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
+    let recording = read_recording(&directory).unwrap();
     block_on(run(Backtest {
         recording: &recording,
         node: setup,
-        settings: &run_settings(),
+        settings,
         script: Script::new(),
         strategies: vec![(StrategyTag(1), Scripted)],
         detectors: &[],
@@ -298,14 +315,14 @@ struct Ended {
 }
 
 /// Replays the whole journal on a node of `setup`.
-fn replayed(setup: &NodeSetup, journal: &mut MemoryStore) -> Result<Ended, RestoreFailure> {
-    let (node, chain) = setup.compose(vec![(StrategyTag(1), Scripted)], &[]).unwrap();
-    let (node, _) = block_on(restore(
-        node,
-        chain,
+fn replayed(setup: &NodeSetup, journal: &mut MemoryStore) -> Result<Ended, ReplayRefused> {
+    let (node, _) = block_on(setup.replay(
         journal,
-        &manifest(setup),
+        vec![(StrategyTag(1), Scripted)],
+        &[],
         &runtime(),
+        id(),
+        id(),
         RestoreFrom::Genesis,
     ))?;
     let scope = orders::Scope::new("V1", "A1").unwrap();
@@ -364,7 +381,10 @@ fn a_replay_composed_with_other_settings_does_not_start() {
     resending.settings.execution["venues"][0]["behaviour"]["duplicate_send"] = json!("idempotent");
     for other in [audited, resending] {
         let refused = replayed(&other, &mut journal).unwrap_err();
-        assert!(matches!(refused, RestoreFailure::Setup(_)), "{refused}");
+        assert!(
+            matches!(refused, ReplayRefused::Restore(RestoreFailure::Setup(_))),
+            "{refused}"
+        );
     }
 }
 
@@ -375,4 +395,77 @@ fn a_journal_of_another_setup_is_not_written() {
     other.settings.audit_monitor = Some(9);
     let refused = written(&setup, store(&other)).unwrap_err();
     assert!(matches!(refused, DriverError::Manifest), "{refused}");
+}
+
+/// What each turn at `time` took in, in the journal's order.
+fn inputs_at(journal: &mut MemoryStore, time: i64) -> Vec<String> {
+    let codec = Codec::new(runtime().limits);
+    let mut bytes = vec![0; 1024 * 1024];
+    let mut frames = [Frame::default(); 256];
+    let page = block_on(journal.read(RecordSeq::BEFORE_FIRST, &mut bytes, &mut frames)).unwrap();
+    let mut scratch = vec![0; codec.limits().turn_bytes()];
+    let mut used = 0;
+    let mut inputs = Vec::new();
+    for frame in &frames[..page.turns] {
+        let document = &bytes[used..used + frame.len];
+        used += frame.len;
+        let turn: DurableTurn<CommandData> = decode_turn(codec, document, &mut scratch).unwrap();
+        if turn.input().now().unix_nanos() != time {
+            continue;
+        }
+        inputs.push(match &turn.input().payload().0 {
+            Input::Timer(_) => "timer".to_owned(),
+            Input::Venue(VenueFact::CommandDelivery { .. }) => "send outcome".to_owned(),
+            Input::Venue(VenueFact::Order { .. }) => "order report".to_owned(),
+            Input::Venue(VenueFact::Execution(_)) => "execution".to_owned(),
+            Input::Venue(VenueFact::ReconciliationRow { .. }) => "report row".to_owned(),
+            Input::Venue(VenueFact::ReconciliationEnd { .. }) => "report end".to_owned(),
+            Input::Operator(operator) => match operator.command {
+                OperatorCommand::ReleaseHold { .. } => "release".to_owned(),
+                _ => "reconcile".to_owned(),
+            },
+            Input::Accounting(_) => "fee".to_owned(),
+            Input::Market(MarketData::Observation(observation)) => match observation.value {
+                Value::Quote(quote) => format!("quote {:.2}", quote.bid.unwrap().0.to_decimal()),
+                _ => "other data".to_owned(),
+            },
+            other => format!("{other:?}"),
+        });
+    }
+    inputs
+}
+
+#[test]
+fn at_one_time_timers_go_first_then_the_venue_then_data_in_recorded_order() {
+    let setup = setup();
+    // With a second of latency, what the venue does with the order sent at 3 s arrives at 4 s,
+    // when the strategy's timer is due and two quotes were recorded.
+    let mut settings = run_settings();
+    settings.latency = SECOND as u64;
+    let mut journal = written_from("tie", &settings, &setup, store(&setup))
+        .unwrap()
+        .journal;
+    // The report asked for at 2 s arrives at 3 s, and the hold is released after its end,
+    // ahead of the quote of that time.
+    assert_eq!(
+        inputs_at(&mut journal, 3 * SECOND),
+        [
+            "report row",
+            "report end",
+            "release",
+            "quote 10.00",
+            "send outcome"
+        ]
+    );
+    assert_eq!(
+        inputs_at(&mut journal, 4 * SECOND),
+        [
+            "timer",
+            "order report",
+            "execution",
+            "fee",
+            "quote 10.10",
+            "quote 10.11",
+        ]
+    );
 }

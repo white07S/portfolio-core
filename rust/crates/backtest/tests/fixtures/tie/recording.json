@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "instruments": ["ACME"],
+  "sources": [{"tag": 1, "name": "made-up", "continuity": "ingress_counter"}]
+}

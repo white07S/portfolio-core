@@ -17,7 +17,8 @@ pub use run::{Backtest, DriverError, Finished, run};
 pub use settings::{FeeSettings, FeeTimingSettings, RunSettings};
 pub use setup::{
     BarScheduleSettings, CalendarSettings, InstrumentSettings, ListingSettings, NodeCapacities, NodeSettings,
-    NodeSetup, PhaseSettings, RevisionSettings, RunManifest, SessionSettings, SetupError, Span,
+    NodeSetup, PhaseSettings, ReplayRefused, RevisionSettings, RunManifest, SessionSettings, SetupError,
+    Span,
 };
 
 /// The three kinds of recorded event, each from its own file.

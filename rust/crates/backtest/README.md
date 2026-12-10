@@ -111,10 +111,11 @@ capacities, each engine's section exactly as given (`execution.venues` included,
 policies and strategy registrations as parts of theirs), whether the audit log is enabled and
 under which source tag, the instrument definitions and the trading calendar.
 
-To replay a journal, read its manifest, build the node with
-`NodeSetup::from_manifest(&manifest).compose(strategies, detectors)` and give both to
-`node_runtime::restore` with the manifest you expect. A manifest that differs in any of these
-settings is refused, and so is a turn that comes out differently.
+To replay a journal, read its manifest and call
+`NodeSetup::from_manifest(&manifest).replay(journal, strategies, detectors, runtime,
+strategy_id, build_id, from)`. It composes the node and makes the manifest the journal must
+record from that one setup, so a setup that differs from the run's in any of these settings is
+refused, and so is a turn that comes out differently.
 
 ## Configuration
 

@@ -9,10 +9,11 @@ use controls_engine::Detector;
 use data_engine::{DataConfig, Revision};
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag, VenueId};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
-use journal::{BuildId, Manifest, ManifestData, ManifestId, StreamId};
+use journal::{BuildId, Journal, Manifest, ManifestData, ManifestId, Snapshots, StreamId};
 use market_data::SourceTag;
 use money::Currency;
 use node::{Node, NodeConfig, Production, ProductionChain, StateConfig};
+use node_runtime::{RestoreFailure, RestoreFrom, restore};
 use risk_engine::Policies;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
@@ -31,6 +32,15 @@ pub struct SetupError {
     pub setting: &'static str,
     #[source]
     pub source: Box<dyn std::error::Error + Send + Sync>,
+}
+
+/// Why a journal was not replayed.
+#[derive(Debug, thiserror::Error)]
+pub enum ReplayRefused {
+    #[error(transparent)]
+    Setup(#[from] SetupError),
+    #[error(transparent)]
+    Restore(#[from] RestoreFailure),
 }
 
 pub(crate) trait Setting<T> {
@@ -312,14 +322,33 @@ impl NodeSetup {
         Ok((risk.config().setting("risk")?, risk.policies().setting("risk")?))
     }
 
-    /// A new node and its production chain. `strategies` implement the registrations of the
-    /// `strategy` section, in ascending tag order; `detectors` are your control detectors.
-    ///
-    /// A replay of a run's journal takes both from the setup of its manifest.
+    /// Replays a run's journal on a node of this setup, up to its committed end. The manifest
+    /// the journal must record is made from the same setup the node and chain are composed
+    /// from, so a journal of other settings does not start. `strategies` and `detectors` are as
+    /// [`crate::Backtest`] takes them; `runtime`, `strategy_id` and `build_id` are the run's.
     ///
     /// # Errors
-    /// A setting that an engine or the node refuses.
-    pub fn compose<S: Strategy>(
+    /// A setting that an engine or the node refuses, or a journal that
+    /// [`node_runtime::restore`] refuses: another manifest, or a turn that comes out
+    /// differently.
+    #[allow(clippy::too_many_arguments, reason = "what a manifest and a node are made of")]
+    pub async fn replay<S: Strategy, J: Journal + Snapshots>(
+        &self,
+        journal: &mut J,
+        strategies: Vec<(StrategyTag, S)>,
+        detectors: &[Arc<dyn Detector>],
+        runtime: &node_runtime::Config,
+        strategy_id: BuildId,
+        build_id: BuildId,
+        from: RestoreFrom,
+    ) -> Result<(Node<ProductionChain>, Production<S>), ReplayRefused> {
+        let (node, chain) = self.compose(strategies, detectors)?;
+        let expected = self.manifest(runtime.stream, runtime.manifest, strategy_id, build_id);
+        Ok(restore(node, chain, journal, &expected, runtime, from).await?)
+    }
+
+    /// A new node and its production chain.
+    pub(crate) fn compose<S: Strategy>(
         &self,
         strategies: Vec<(StrategyTag, S)>,
         detectors: &[Arc<dyn Detector>],

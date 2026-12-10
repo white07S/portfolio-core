@@ -50,8 +50,10 @@ pub struct Backtest<'a, S, J> {
     pub settings: &'a RunSettings,
     /// The faults the venue makes; [`Script::new`] for none.
     pub script: Script,
-    /// The implementations of the registrations, as [`NodeSetup::compose`] takes them.
+    /// The implementations of the registrations, in ascending tag order of the `strategy` section's
+    /// registrations.
     pub strategies: Vec<(StrategyTag, S)>,
+    /// Your control detectors.
     pub detectors: &'a [Arc<dyn Detector>],
     /// A new journal, created with [`NodeSetup::manifest`] of the same ids.
     pub journal: J,
@@ -304,7 +306,9 @@ where
             self.command(request, OperatorCommand::Reconcile { scope })
                 .await?;
         }
-        if self.reconciling.as_ref().is_some_and(|waiting| waiting.ended) {
+        // `ready` still holds the end of the report until the node has it.
+        let reported = self.reconciling.as_ref().is_some_and(|waiting| waiting.ended);
+        if reported && self.ready.is_empty() {
             self.reconciling = None;
             let release = OperatorCommand::ReleaseHold {
                 source: Engine::Kernel,
