@@ -25,9 +25,9 @@ use journal::{Disposition, RecordSeq, TurnId};
 use market_data::SourceTag;
 use money::Currency;
 use node::{
-    AccountingId, AccountingInput, AccountingRefusal, Code, Fact, FeeChange, Input, MovementChange, Node,
-    Output, Reason, ReceivedInput, Recorder, Refused, Restriction, Scope, Selection, decode_snapshot,
-    decode_turn, received_input,
+    AccountingId, AccountingInput, AccountingRefusal, Code, Confirmation, Fact, FeeChange, Input,
+    MovementChange, Node, Output, Reason, ReceivedInput, Recorder, Refused, Restriction, Scope, Selection,
+    decode_snapshot, decode_turn, received_input,
 };
 use portfolio::{Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind};
 use rust_decimal::Decimal;
@@ -163,6 +163,11 @@ fn book(node: &Node<Test>, scope: orders::Scope) -> (Decimal, Decimal, Decimal, 
     })
 }
 
+/// The fault hold controls has placed.
+fn fault_hold(node: &Node<books::Test>) -> Option<Code> {
+    node.read(|state| state.get().views().controls.get().1)
+}
+
 fn dec(value: i64) -> Decimal {
     Decimal::from(value)
 }
@@ -272,10 +277,11 @@ fn the_grace_ends_at_the_deadline_once_and_a_late_fill_still_applies_the_fee() {
     assert_eq!(seen.fees.len(), 1);
     assert_eq!(due(&node, 10_000), None);
 
-    // The late fill applies its fee and asks for no release.
+    // The late fill applies its fee and asks for no release: the hold stays.
     let (_, seen) = run(&mut node, &fill_at(200));
     assert_eq!(seen.fees[0].status, FeeStatus::Applied);
     assert!(seen.halts.is_empty());
+    assert_eq!(fault_hold(&node), Some(Code::FeeExecutionOverdue));
     assert_eq!(book(&node, account()), (dec(987), dec(3), dec(4), 5));
 }
 
@@ -460,6 +466,76 @@ fn a_full_table_or_a_failed_fill_rolls_the_whole_turn_back() {
     assert_eq!(book(&small, account()), (dec(1000), dec(0), dec(2), 2));
 }
 
+fn confirmation(scope: orders::Scope, execution: &str) -> AccountingInput {
+    AccountingInput::Confirmation(Confirmation {
+        scope,
+        execution: ExecutionId::new(execution).unwrap(),
+        order: ids::ClientOrderId::new("order-1").unwrap(),
+        evidence: ids::EvidenceId::new("record-1").unwrap(),
+    })
+}
+
+/// The execution was booked earlier and the ledger no longer holds it, so its fees wait until
+/// retained evidence confirms the booking.
+#[test]
+fn a_confirmation_applies_the_waiting_fees_without_booking_a_fill() {
+    let mut node = node(1, 16);
+    run(&mut node, &arrived(fee("fee-2", 3), 2));
+    run(&mut node, &arrived(fee("fee-1", 2), 3));
+    expire(&mut node, 102);
+    expire(&mut node, 103);
+
+    let (disposition, seen) = run(&mut node, &arrived(confirmation(account(), "exec-1"), 200));
+    assert_eq!(disposition, Disposition::Applied);
+    let applied: Vec<_> = seen
+        .fees
+        .iter()
+        .map(|fee| (fee.id.to_string(), fee.status, fee.cash_delta, fee.cash))
+        .collect();
+    assert_eq!(
+        applied,
+        [
+            ("fee-1".to_owned(), FeeStatus::Applied, dec(-2), dec(995)),
+            ("fee-2".to_owned(), FeeStatus::Applied, dec(-3), dec(995)),
+        ]
+    );
+    // It releases nothing: no request leaves this turn, and the hold stays.
+    assert!(seen.halts.is_empty() && seen.refused.is_empty());
+    assert_eq!(fault_hold(&node), Some(Code::FeeExecutionOverdue));
+    assert_eq!(book(&node, account()), (dec(995), dec(5), dec(0), 5));
+
+    let (_, seen) = run(&mut node, &arrived(confirmation(account(), "exec-1"), 201));
+    assert_eq!(seen.refused[0].reason, AccountingRefusal::NothingWaiting);
+    assert_eq!(
+        seen.refused[0].id,
+        AccountingId::Confirmation(ExecutionId::new("exec-1").unwrap())
+    );
+    assert!(seen.fees.is_empty());
+    assert_eq!(book(&node, account()), (dec(995), dec(5), dec(0), 5));
+}
+
+#[test]
+fn a_confirmation_cancels_the_grace_timer_and_needs_a_bound_source() {
+    let mut node = node(1, 16);
+    run(&mut node, &arrived(fee("fee-1", 3), 2));
+    let unbound = ReceivedInput {
+        source: SourceTag::new(2),
+        ..arrived(confirmation(account(), "exec-1"), 3)
+    };
+    // ACC-0002 takes fees only.
+    for input in [unbound, arrived(confirmation(other(), "exec-1"), 3)] {
+        let (_, seen) = run(&mut node, &input);
+        assert_eq!(seen.refused[0].reason, AccountingRefusal::EvidenceMissing);
+        assert!(seen.fees.is_empty());
+    }
+    assert_eq!(book(&node, account()).2, dec(3));
+
+    let (_, seen) = run(&mut node, &arrived(confirmation(account(), "exec-1"), 4));
+    assert_eq!(seen.fees[0].status, FeeStatus::Applied);
+    assert_eq!(seen.timers_cancelled, 1);
+    assert_eq!(due(&node, 1_000), None);
+}
+
 /// A waiting fee, an overdue one, an applied one and a movement.
 fn history() -> Vec<ReceivedInput> {
     let later = AccountingInput::Fee(fee_of(account(), "fee-2", "exec-2", 4));
@@ -512,6 +588,7 @@ fn replaying_the_journal_gives_the_same_records_and_books() {
     // A redelivery after a reconnect, a conflict and the expiry.
     inputs.push(arrived(fee("fee-1", 3), 70));
     inputs.push(arrived(fee("fee-1", 9), 71));
+    inputs.push(arrived(confirmation(account(), "exec-2"), 72));
     let mut position = RecordSeq::BEFORE_FIRST;
     for index in 0..=inputs.len() {
         let mut input = match inputs.get(index) {
@@ -565,6 +642,8 @@ fn a_saved_book_in_an_earlier_form_or_with_broken_accounting_is_refused() {
         book["fees"][0].as_object_mut().unwrap().remove("waiting");
     });
     refused(&|book| book["fees"].as_array_mut().unwrap().reverse());
+    refused(&|book| book["fee_totals"][0]["amount"] = serde_json::json!("0"));
+    refused(&|book| book["movement_totals"][0]["dividends"] = serde_json::json!("0"));
     refused(&|book| book["fee_totals"] = serde_json::json!([]));
     refused(&|book| book["movement_totals"] = serde_json::json!([]));
     refused(&|book| book["fees"][1]["waiting"]["deadline"] = serde_json::json!(0));

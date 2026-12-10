@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use clock::Timestamp;
-use ids::{EvidenceId, ExecutionId, FeeId, MovementId};
+use ids::{ClientOrderId, EvidenceId, ExecutionId, FeeId, MovementId};
 use market_data::SourceTag;
 use money::Currency;
 use orders::{ExecutionLedger, Scope};
@@ -18,13 +18,27 @@ use serde::Deserialize;
 use crate::fill::Output;
 use crate::state::{Held, PortfolioState};
 
-/// A fee or cash movement that arrived on a port. Its values are checked by the constructors
-/// of [`ExecutionFee`] and [`CashMovement`]; whether its source may report it is checked here,
-/// against `portfolio.books[].accounting_sources`.
+/// A fee, a cash movement or an execution confirmation that arrived on a port. The values of a
+/// fee and a movement are checked by the constructors of [`ExecutionFee`] and
+/// [`CashMovement`]; whether the source may report the input is checked here, against
+/// `portfolio.books[].accounting_sources`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountingInput {
     Fee(ExecutionFee),
     Movement(CashMovement),
+    Confirmation(Confirmation),
+}
+
+/// Retained evidence that an execution was booked earlier, for fees that arrive after the
+/// execution ledger dropped it. It books no fill: it applies the fees waiting for the
+/// execution, as [`Book::confirm_execution`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Confirmation {
+    pub scope: Scope,
+    pub execution: ExecutionId,
+    pub order: ClientOrderId,
+    /// The record that shows the execution was booked.
+    pub evidence: EvidenceId,
 }
 
 impl AccountingInput {
@@ -33,6 +47,7 @@ impl AccountingInput {
         match self {
             Self::Fee(fee) => fee.scope(),
             Self::Movement(movement) => movement.scope(),
+            Self::Confirmation(confirmation) => &confirmation.scope,
         }
     }
 
@@ -41,6 +56,7 @@ impl AccountingInput {
         match self {
             Self::Fee(fee) => AccountingId::Fee(fee.id()),
             Self::Movement(movement) => AccountingId::Movement(movement.id()),
+            Self::Confirmation(confirmation) => AccountingId::Confirmation(confirmation.execution),
         }
     }
 
@@ -49,6 +65,7 @@ impl AccountingInput {
         match self {
             Self::Fee(fee) => fee.evidence(),
             Self::Movement(movement) => movement.evidence(),
+            Self::Confirmation(confirmation) => confirmation.evidence,
         }
     }
 
@@ -56,6 +73,7 @@ impl AccountingInput {
     pub fn kind(&self) -> AccountingKind {
         match self {
             Self::Fee(_) => AccountingKind::Fee,
+            Self::Confirmation(_) => AccountingKind::Confirmation,
             Self::Movement(movement) => match movement.kind() {
                 MovementKind::Deposit => AccountingKind::Deposit,
                 MovementKind::Withdrawal => AccountingKind::Withdrawal,
@@ -78,6 +96,7 @@ pub enum AccountingKind {
     Interest,
     Dividend,
     Charge,
+    Confirmation,
 }
 
 impl AccountingKind {
@@ -86,11 +105,12 @@ impl AccountingKind {
     }
 }
 
-/// A fee or movement id. The two are separate identities.
+/// A fee or movement id, which are separate identities, or the execution a confirmation names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountingId {
     Fee(FeeId),
     Movement(MovementId),
+    Confirmation(ExecutionId),
 }
 
 /// Why an input changed nothing. A committed, ordinary outcome.
@@ -106,6 +126,8 @@ pub enum AccountingRefusal {
     Conflict,
     /// The identical input was already admitted. No deadline restarts.
     Duplicate,
+    /// A confirmation of an execution no fee is waiting for. It is not remembered.
+    NothingWaiting,
 }
 
 /// An input that changed nothing.
@@ -178,7 +200,8 @@ pub enum AccountingError<E: std::error::Error> {
 }
 
 /// Admit `input`, which arrived from `source`, at `now`. A fee is applied at once when
-/// `ledger` has recorded its execution in the same scope, and waits for it otherwise.
+/// `ledger` has recorded its execution in the same scope, and waits for it otherwise. A
+/// confirmation applies the fees waiting for its execution, in fee-id order.
 pub fn accounting<O: Output>(
     state: &mut PortfolioState,
     input: &AccountingInput,
@@ -211,6 +234,15 @@ pub fn accounting<O: Output>(
         .ok_or(AccountingError::RevisionExhausted)?;
     let before = held.book.next_fee_deadline();
     let admitted = match input {
+        AccountingInput::Confirmation(confirmation) => {
+            let applied = confirm(state, index, confirmation, revision)?;
+            if applied == 0 {
+                return out
+                    .refused(refused(AccountingRefusal::NothingWaiting))
+                    .map_err(AccountingError::Output);
+            }
+            return publish_confirmed(state, index, before, now, out);
+        }
         AccountingInput::Fee(fee) => {
             let confirmed = ExecutionConfirmation::from_ledger(ledger, fee.scope(), &fee.execution());
             held.book
@@ -239,6 +271,8 @@ pub fn accounting<O: Output>(
     }
     held.revision = revision;
     match input {
+        // Returned above.
+        AccountingInput::Confirmation(_) => {}
         AccountingInput::Fee(fee) => {
             let change = fee_change(&held.book, fee.id(), true, revision)?;
             out.fee(change).map_err(AccountingError::Output)?;
@@ -248,6 +282,55 @@ pub fn accounting<O: Output>(
             out.movement(change).map_err(AccountingError::Output)?;
         }
     }
+    rearm(index, before, held.book.next_fee_deadline(), now, out).map_err(AccountingError::Output)
+}
+
+/// Apply the fees waiting for the confirmed execution and note their ids in the scratch list.
+/// Returns how many; with none nothing changes.
+fn confirm(
+    state: &mut PortfolioState,
+    index: u32,
+    confirmation: &Confirmation,
+    revision: u64,
+) -> Result<usize, ApplyError> {
+    let (held, applied) = state.held_and_scratch(index).ok_or(ApplyError::BrokenState)?;
+    applied.clear();
+    applied.extend(
+        held.book
+            .waiting_for(&confirmation.execution)
+            .map(ExecutionFee::id),
+    );
+    if applied.is_empty() {
+        return Ok(0);
+    }
+    let count = held
+        .book
+        .confirm_execution(&ExecutionConfirmation::from_evidence(
+            confirmation.scope,
+            confirmation.execution,
+            confirmation.order,
+            confirmation.evidence,
+        ))?;
+    held.revision = revision;
+    Ok(count)
+}
+
+/// The facts of the fees a confirmation applied, and the timer they leave behind.
+fn publish_confirmed<O: Output>(
+    state: &mut PortfolioState,
+    index: u32,
+    before: Option<Timestamp>,
+    now: Timestamp,
+    out: &mut O,
+) -> Result<(), AccountingError<O::Error>> {
+    let (held, applied) = state
+        .held_and_scratch(index)
+        .ok_or(AccountingError::Book(ApplyError::BrokenState))?;
+    for id in applied.iter() {
+        let change = fee_change(&held.book, *id, true, held.revision)?;
+        out.fee(change).map_err(AccountingError::Output)?;
+    }
+    applied.clear();
     rearm(index, before, held.book.next_fee_deadline(), now, out).map_err(AccountingError::Output)
 }
 

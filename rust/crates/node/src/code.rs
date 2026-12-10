@@ -49,13 +49,14 @@ pub enum Code {
     AccountingEvidenceMissing,
     /// An identical fee or movement was already admitted.
     DuplicateAccounting,
+    AccountingNothingWaiting,
     /// A fee's grace passed with no booked execution.
     FeeExecutionOverdue,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -83,6 +84,7 @@ impl Code {
         Self::AccountingConflict,
         Self::AccountingEvidenceMissing,
         Self::DuplicateAccounting,
+        Self::AccountingNothingWaiting,
         Self::FeeExecutionOverdue,
     ];
 
@@ -117,6 +119,7 @@ impl Code {
             Self::AccountingConflict => "accounting_conflict",
             Self::AccountingEvidenceMissing => "accounting_evidence_missing",
             Self::DuplicateAccounting => "duplicate_accounting",
+            Self::AccountingNothingWaiting => "accounting_nothing_waiting",
             Self::FeeExecutionOverdue => "fee_execution_overdue",
         }
     }

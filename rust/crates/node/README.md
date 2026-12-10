@@ -303,7 +303,8 @@ fees with their original deadlines.
 
 ## Fees and cash movements
 
-`Input::Accounting` carries a fee or a cash movement. Subscribe `Engine::Portfolio` to
+`Input::Accounting` carries a fee, a cash movement or a `Confirmation` that an execution was
+booked. Subscribe `Engine::Portfolio` to
 `Tag::AccountingInput` and `Tag::TimerInput`; from `Engines::portfolio`, give an input to
 `portfolio_engine::accounting`, with the turn's `source` and execution's ledger, and a firing that
 `portfolio_timer_book` names to `portfolio_engine::fee_timer`. The portfolio emitter is their

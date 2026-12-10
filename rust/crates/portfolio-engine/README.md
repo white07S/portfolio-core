@@ -26,7 +26,8 @@ a `node::Books` in `Engines::fill`.
 
 ## Fees and cash movements
 
-An `AccountingInput` is a fee for an execution or a cash movement, with its own id and evidence.
+An `AccountingInput` is a fee for an execution or a cash movement, with its own id and evidence,
+or a `Confirmation` that an execution was booked.
 `accounting` admits it through the book, if the source it came from is bound to that book for its
 kind. A fee whose execution the execution ledger has recorded is applied at once. Otherwise it
 waits: cash is unchanged, `Book::waiting_amount` holds the amount, and booking the execution
@@ -46,8 +47,11 @@ give its firing to `fee_timer`. The deadline is the first admission's time plus
 In a [`node`](../node/README.md) an alert is a request for an account-wide halt. A full table or
 failed arithmetic is an error: discard the turn.
 
-An execution the ledger no longer remembers cannot be confirmed here: a fee that names it stays
-waiting.
+A fee for an execution the ledger no longer remembers waits until a `Confirmation` arrives from a
+source bound to the book for `confirmation`. It names the execution, its order and the retained
+record that shows the booking, books no fill, and applies every fee waiting for the execution in
+fee-id order. With none waiting it is refused as `NothingWaiting` and not remembered, so send it
+after the fee. The source vouches for the booking: bind only one that holds that record.
 
 ## Settings
 

@@ -47,7 +47,8 @@ pub use message::{
     TradingState, VenueFact,
 };
 pub use portfolio_engine::{
-    AccountingId, AccountingInput, AccountingRefusal, FeeChange, MovementChange, PortfolioChange, Refused,
+    AccountingId, AccountingInput, AccountingRefusal, Confirmation, FeeChange, MovementChange,
+    PortfolioChange, Refused,
 };
 pub use schedule::{
     DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, data_timer, portfolio_timer,

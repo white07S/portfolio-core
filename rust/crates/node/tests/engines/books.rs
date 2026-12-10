@@ -15,7 +15,7 @@ use money::Currency;
 use node::{
     Books, Chain, Code, ControlsEmitter, ControlsViews, Correlation, Durable, Engine, Engines, Event,
     ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig, NodeData,
-    OrderChange, Output, Partitions, Persist, PortfolioChange, PortfolioEmitter, PortfolioViews,
+    OrderChange, Output, Partitions, Persist, PortfolioChange, PortfolioEmitter, PortfolioViews, Reason,
     ReceivedInput, RiskEmitter, RiskViews, Scope, StateConfig, StateRefused, Subscriptions, Tag, TurnError,
     VenueFact, Verdict, booking_code, portfolio_timer_book,
 };
@@ -257,11 +257,15 @@ impl Engines<Test> for Booker {
     fn apply_hold(
         &mut self,
         _: &ReceivedInput,
-        _: HoldRequest,
-        _: Write<'_, Holds>,
+        request: HoldRequest,
+        mut holds: Write<'_, Holds>,
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
+        // Kept and never released: these engines have no release.
+        if let Reason::Fault(code) = request.reason {
+            holds.get_mut().1 = Some(code);
+        }
         Ok(())
     }
 
@@ -313,7 +317,7 @@ pub(crate) fn node(positions: usize, outputs: usize) -> Node<Test> {
             "limits": {"positions": positions, "lots_per_position": 4, "currencies": 1},
             "accounting_sources": [{
                 "source": 1,
-                "kinds": ["fee", "deposit", "withdrawal", "interest", "dividend", "charge"]
+                "kinds": ["fee", "deposit", "withdrawal", "interest", "dividend", "charge", "confirmation"]
             }]
         }, {
             "venue": "XNAS", "account": "ACC-0002",

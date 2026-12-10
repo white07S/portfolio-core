@@ -146,5 +146,6 @@ pub fn accounting_code(refusal: AccountingRefusal) -> Code {
         AccountingRefusal::NotEffective => Code::AccountingNotEffective,
         AccountingRefusal::Conflict => Code::AccountingConflict,
         AccountingRefusal::Duplicate => Code::DuplicateAccounting,
+        AccountingRefusal::NothingWaiting => Code::AccountingNothingWaiting,
     }
 }

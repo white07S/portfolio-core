@@ -47,7 +47,8 @@
         "withdrawal",
         "interest",
         "dividend",
-        "charge"
+        "charge",
+        "confirmation"
       ]
     },
     "BookSettings": {

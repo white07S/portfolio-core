@@ -26,7 +26,8 @@ use portfolio::{
     Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, MovementTotals, ReportedPosition,
 };
 use portfolio_engine::{
-    AccountingId, AccountingInput, AccountingRefusal, FeeChange, MovementChange, PortfolioChange, Refused,
+    AccountingId, AccountingInput, AccountingRefusal, Confirmation, FeeChange, MovementChange,
+    PortfolioChange, Refused,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -1092,6 +1093,17 @@ through!(
 enum AccountingInputDef {
     Fee(#[serde(with = "execution_fee")] ExecutionFee),
     Movement(#[serde(with = "cash_movement")] CashMovement),
+    Confirmation(#[serde(with = "ConfirmationDef")] Confirmation),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Confirmation", deny_unknown_fields)]
+struct ConfirmationDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    execution: ExecutionId,
+    order: ClientOrderId,
+    evidence: EvidenceId,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1099,6 +1111,7 @@ enum AccountingInputDef {
 enum AccountingIdDef {
     Fee(FeeId),
     Movement(MovementId),
+    Confirmation(ExecutionId),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1109,6 +1122,7 @@ enum AccountingRefusalDef {
     NotEffective,
     Conflict,
     Duplicate,
+    NothingWaiting,
 }
 
 #[derive(Serialize, Deserialize)]

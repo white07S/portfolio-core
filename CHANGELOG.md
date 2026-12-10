@@ -9,6 +9,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `portfolio-engine`: fee and cash-movement inputs. `accounting` admits an `AccountingInput` from
   a source bound to its book; a fee whose execution is not booked waits and is applied by the fill
   that books it; `fee_timer` makes it overdue once at its deadline and asks for an account halt.
+  A `Confirmation` from a source bound for `confirmation` applies the waiting fees of an
+  execution that was booked earlier and that the execution ledger no longer holds.
   New required settings `portfolio.fee_execution_grace` and
   `portfolio.books[].accounting_sources`. **Migration:** add the settings; `Output` gains `fee`,
   `movement`, `refused`, `alert` and `fee_timer`; `fill` takes the turn's time; `FillError` gains
@@ -16,7 +18,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `node`: `Input::Accounting`, `Fact::Fee`, `Fact::Movement` and `Fact::AccountingRefused` with
   their `Tag`s, `portfolio_timer`, `portfolio_timer_book`, `accounting_code`, and the codes
   `accounting_not_effective`, `accounting_conflict`, `accounting_evidence_missing`,
-  `duplicate_accounting` and `fee_execution_overdue`. `Books::apply` publishes the fees a fill
+  `duplicate_accounting`, `accounting_nothing_waiting` and `fee_execution_overdue`. `Books::apply` publishes the fees a fill
   applied. The portfolio snapshot keeps fees, movements, totals and waiting fees. **Migration:**
   exhaustive matches need the new arms; size `timers` for one timer per book; a portfolio
   snapshot in the earlier form is refused; an earlier version cannot read the new records. Output
@@ -24,7 +26,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `node-runtime`: `External::new` takes an accounting input.
 - `portfolio`: `Book::restore` also takes the saved fees, movements and totals
   (`RestoredAccounting`); `saved_fees`, `movements`, `net_income` and `MovementTotals::restored`
-  are new. **Migration:** pass an empty `RestoredAccounting` for a book that has admitted none.
+  are new. It refuses totals that the saved fees and movements do not add up to.
+  **Migration:** pass an empty `RestoredAccounting` for a book that has admitted none.
 - `node-runtime`: `VenueQueries`, the read-only query port (`ask`, `poll_answer`), with `Query`
   and `QueryAnswer`: a venue fact with the question it answers and the observation cutoff. The
   runner does not call it; your program asks and gives each answer's fact to the node as an
