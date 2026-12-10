@@ -322,7 +322,7 @@ fn waiting_for_a_fill() -> Process {
 }
 
 #[test]
-fn a_waiting_fee_keeps_its_deadline_and_a_late_fill_applies_it() {
+fn a_waiting_fee_keeps_its_deadline_and_late_fills_and_fees_are_applied() {
     accepted(waiting_for_a_fill, |process| {
         let mut released = process.pass(DUE - 1);
         assert!(!process.holds().contains(&HoldReason::FeeOverdue));
@@ -332,6 +332,14 @@ fn a_waiting_fee_keeps_its_deadline_and_a_late_fill_applies_it() {
         released.extend(process.step(DUE + 11, fee("fee-1", "exec-2")));
         // Booked once, and the halt stands until the account is reconciled.
         let booked = [Decimal::from(1_079), Decimal::ONE, Decimal::ZERO];
+        assert_eq!(process.book(), booked);
+        assert!(process.holds().contains(&HoldReason::FeeOverdue));
+        // A late fee, first seen long after the restored ledger booked its fill, is debited at
+        // once without waiting, and its redelivery is not debited again.
+        let booked = [Decimal::from(1_078), Decimal::from(2), Decimal::ZERO];
+        released.extend(process.step(DUE + 12, fee("fee-2", "exec-1")));
+        assert_eq!(process.book(), booked);
+        released.extend(process.step(DUE + 13, fee("fee-2", "exec-1")));
         assert_eq!(process.book(), booked);
         assert!(process.holds().contains(&HoldReason::FeeOverdue));
         released
