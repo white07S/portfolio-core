@@ -2,8 +2,9 @@
 
 Reads a recorded market-data history from files, refusing before any run starts what it
 cannot place unambiguously, and runs it through a node and a simulated venue, writing the node's
-journal. The self-check (`--verify`) and the report are not built yet, and there is no
-command-line tool.
+journal, which it can then check by replaying it. The report is not built yet. There is no
+command-line tool: it and its `--verify` flag are built with the first example strategy, which
+gives it something to run. Until then [the self-check](#the-self-check) is a library call.
 
 ```rust,no_run
 let recording = backtest::read_recording(std::path::Path::new("history"))?;
@@ -116,6 +117,29 @@ To replay a journal, read its manifest and call
 strategy_id, build_id, from)`. It composes the node and makes the manifest the journal must
 record from that one setup, so a setup that differs from the run's in any of these settings is
 refused, and so is a turn that comes out differently.
+
+## The self-check
+
+`Finished::verify` replays the journal the run just wrote, from genesis and from a snapshot it
+takes half way through, and requires of both every recorded output and the state the run ended
+in (`Finished::state`). It only reads the journal. It is a library call, with no setting; run it
+in your tests:
+
+```rust,ignore
+finished
+    .verify(Verify {
+        node: &setup,
+        strategies: || vec![(StrategyTag(1), strategy())],   // made anew for each replay
+        detectors: &[],
+        runtime: &runtime,
+        strategy_id,
+        build_id,
+    })
+    .await?;
+```
+
+The same recording, setup, settings, strategies and build also write the same journal, byte
+for byte.
 
 ## Configuration
 

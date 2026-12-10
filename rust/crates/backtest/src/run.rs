@@ -38,6 +38,7 @@ use timers::Calendar;
 
 use crate::events::{Unfit, closing_session, observations, received};
 use crate::setup::{NodeSetup, RunManifest, Setting, SetupError};
+use crate::verify::{RunState, SnapshotError, state_of};
 use crate::{Recording, RunSettings};
 
 /// The destination of the journal's command obligations.
@@ -71,6 +72,8 @@ pub struct Finished<J> {
     pub turns: u64,
     /// The turns that failed and were not applied. A run with one holds the node's fault halt.
     pub not_applied: u64,
+    /// The state of the node after the last turn, which [`Finished::verify`] compares with.
+    pub state: RunState,
 }
 
 /// Why a run did not finish.
@@ -97,6 +100,8 @@ pub enum DriverError {
     /// A broken invariant of the driver: the node did not take an input it was offered.
     #[error("the node did not take an input")]
     Stalled,
+    #[error(transparent)]
+    Snapshot(#[from] SnapshotError),
 }
 
 /// The runner owns its clock, so the driver keeps a second handle to move it.
@@ -575,6 +580,7 @@ where
     orders.script(script);
     let capacity = NonZeroUsize::new(composed.output_room()).unwrap_or(NonZeroUsize::MIN);
     let sending = Dispatcher::try_new(Committed::default(), orders, Latch, ORDERS, capacity)?;
+    let (stream, manifest_id, limits) = (runtime.stream, runtime.manifest, runtime.limits);
     let runner = Runner::try_new(composed, chain, journal, clock.clone(), sending, runtime)?;
     let mut driver = Driver {
         runner,
@@ -591,9 +597,11 @@ where
     driver.run(events).await?;
     let committed = driver.runner.release_mut().inner_mut();
     let (turns, not_applied) = (committed.turns, committed.not_applied);
+    let state = state_of(driver.runner.node(), stream, manifest_id, limits)?;
     Ok(Finished {
         journal: driver.runner.into_journal(),
         turns,
         not_applied,
+        state,
     })
 }

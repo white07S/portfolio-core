@@ -6,6 +6,7 @@ mod read;
 mod run;
 mod settings;
 mod setup;
+mod verify;
 
 use clock::Timestamp;
 use market_data::{Bar, Quote, SourceTag, Trade};
@@ -20,6 +21,7 @@ pub use setup::{
     NodeSetup, PhaseSettings, ReplayRefused, RevisionSettings, RunManifest, SessionSettings, SetupError,
     Span,
 };
+pub use verify::{RunState, SnapshotError, Verify, VerifyError};
 
 /// The three kinds of recorded event, each from its own file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
