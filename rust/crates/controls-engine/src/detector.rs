@@ -14,7 +14,9 @@ use orders::Status;
 use portfolio_engine::PortfolioChange;
 use risk_engine::{Owner, RiskScope};
 use rust_decimal::Decimal;
+use timers::BarSchedule;
 
+use crate::comparison::{Comparison, PriceComparison};
 use crate::hold::{Hold, ReleaseRule, Restriction};
 use crate::register::ControlId;
 
@@ -127,6 +129,14 @@ impl<'a> ScopedData<'a> {
             .flatten()
     }
 
+    /// The bars the calendar expects of a bar stream within the detector's scopes.
+    #[must_use]
+    pub fn expected_bars(&self, key: &StreamKey) -> Option<&'a BarSchedule> {
+        self.covers(key.instrument)
+            .then(|| self.data.expected_bars(key))
+            .flatten()
+    }
+
     /// The instrument's reference price at `now`; `None` outside the detector's scopes.
     #[must_use]
     pub fn reference(&self, instrument: &InstrumentId, now: Timestamp) -> Option<Result<Price, Unusable>> {
@@ -167,6 +177,8 @@ pub struct Finding {
     pub observed: [Option<Decimal>; 2],
     /// The limit they were judged against.
     pub limit: Option<Decimal>,
+    /// What was compared, when the finding is about a pair of bars.
+    pub comparison: Option<Comparison>,
 }
 
 /// What one evaluation concluded about a scope and reason.
@@ -212,6 +224,12 @@ impl<'a> Findings<'a> {
         Ok(())
     }
 
+    /// How many more outcomes this evaluation may add.
+    #[must_use]
+    pub fn remaining(&self) -> usize {
+        self.limit.saturating_sub(self.outcomes.len())
+    }
+
     pub(crate) fn is_full(&self) -> bool {
         self.full
     }
@@ -247,6 +265,15 @@ pub trait Detector: Send + Sync {
         state: &mut [u8],
         out: &mut Findings<'_>,
     ) -> Result<(), DetectorFault>;
+
+    /// When the detector's timer should next fire, for a detector driven by its own deadlines
+    /// instead of a register period. It is asked when no timer is armed and after each
+    /// evaluation of a detector without a period; a later answer replaces the armed timer. The
+    /// time must not be earlier than `context.now`. `None` asks for nothing.
+    fn deadline(&self, context: &Context<'_>, state: &mut [u8]) -> Result<Option<Timestamp>, DetectorFault> {
+        let _ = (context, state);
+        Ok(None)
+    }
 }
 
 /// One detector as the application registers it. Its id is that of its register entry, which
@@ -263,8 +290,11 @@ pub struct Registration {
     pub restriction: Restriction,
     /// How the holds of its findings are released.
     pub release: ReleaseRule,
+    /// Zero for the built-in price comparison, which sizes its own.
     pub state_bytes: usize,
     pub max_findings: usize,
+    /// The parameters of the built-in [`crate::CROSS_SOURCE`] detector; `None` for any other.
+    pub price_comparison: Option<PriceComparison>,
 }
 
 /// A registration that cannot be activated.
@@ -278,6 +308,12 @@ pub enum InvalidDetector {
     NoImplementation(ControlId),
     #[error("detector {} needs a scope, a subscription or timer, and a finding capacity", .0.0)]
     Incomplete(ControlId),
+    /// The built-in price comparison and its parameters go together, and need: two distinct
+    /// sources, a nonnegative threshold, room for a pending pair and two findings, a scope that
+    /// covers the instrument, a `data` subscription and an `on_fact` register entry of its
+    /// version.
+    #[error("detector {} is not a valid price comparison", .0.0)]
+    Comparison(ControlId),
 }
 
 #[derive(Clone)]

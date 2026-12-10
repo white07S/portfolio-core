@@ -12,6 +12,7 @@ cache.workspace = true
 clock.workspace = true
 data-engine = { path = "../data-engine" }
 ids.workspace = true
+market-data = { path = "../market-data" }
 money.workspace = true
 orders.workspace = true
 portfolio-engine = { path = "../portfolio-engine" }
@@ -26,7 +27,6 @@ timers.workspace = true
 allocation-counter.workspace = true
 contracts.workspace = true
 instruments.workspace = true
-market-data = { path = "../market-data" }
 portfolio = { path = "../portfolio" }
 schemars = "1"
 serde_json.workspace = true

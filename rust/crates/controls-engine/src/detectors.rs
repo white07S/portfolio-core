@@ -3,7 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::detector::{Detector, Entry, InvalidDetector, Registration};
+use risk_engine::RiskScope;
+
+use crate::comparison::{CROSS_SOURCE, CrossSource};
+use crate::detector::{Detector, Entry, FactKind, InvalidDetector, Registration};
 use crate::register::ControlId;
 use crate::register::{ControlType, Enforcer, Register, Trigger};
 
@@ -30,10 +33,6 @@ impl Detectors {
                     control.kind == ControlType::Detective && control.enforcer == Enforcer::Controls
                 })
                 .ok_or(InvalidDetector::NotRegistered(id))?;
-            let code = implementations
-                .iter()
-                .find(|code| code.name() == registration.implementation && code.version() == control.version)
-                .ok_or(InvalidDetector::NoImplementation(id))?;
             let period = match control.trigger {
                 Trigger::Timer(period) => Some(period),
                 Trigger::BothBarriers | Trigger::PerOrder | Trigger::OnFact => None,
@@ -44,6 +43,40 @@ impl Detectors {
             {
                 return Err(InvalidDetector::Incomplete(id));
             }
+            let mut state_bytes = registration.state_bytes;
+            let code: Arc<dyn Detector> = match registration.price_comparison {
+                Some(comparison) => {
+                    let built_in = CrossSource::new(comparison, registration.restriction);
+                    state_bytes = comparison
+                        .state_bytes()
+                        .filter(|_| {
+                            registration.implementation == CROSS_SOURCE
+                                && control.version == built_in.version()
+                                && registration.state_schema_version == built_in.version()
+                                && period.is_none()
+                                && registration.state_bytes == 0
+                                && registration.max_findings >= 2
+                                && registration.subscriptions.contains(&FactKind::Data)
+                                && comparison.is_valid()
+                                && registration.scopes.iter().any(|scope| {
+                                    *scope == RiskScope::Node
+                                        || *scope == RiskScope::Instrument(comparison.instrument)
+                                })
+                        })
+                        .ok_or(InvalidDetector::Comparison(id))?;
+                    Arc::new(built_in)
+                }
+                None if registration.implementation == CROSS_SOURCE => {
+                    return Err(InvalidDetector::Comparison(id));
+                }
+                None => implementations
+                    .iter()
+                    .find(|code| {
+                        code.name() == registration.implementation && code.version() == control.version
+                    })
+                    .map(Arc::clone)
+                    .ok_or(InvalidDetector::NoImplementation(id))?,
+            };
             entries.push(Entry {
                 control: id,
                 version: control.version,
@@ -57,9 +90,9 @@ impl Detectors {
                 state_schema_version: registration.state_schema_version,
                 restriction: registration.restriction,
                 release: registration.release,
-                state_bytes: registration.state_bytes,
+                state_bytes,
                 max_findings: registration.max_findings,
-                code: Arc::clone(code),
+                code,
             });
         }
         entries.sort_by_key(|entry| entry.control);

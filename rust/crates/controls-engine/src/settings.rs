@@ -4,10 +4,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clock::Timestamp;
-use ids::PrincipalTag;
+use data_engine::BarInterval;
+use ids::{InstrumentId, PrincipalTag};
+use market_data::SourceTag;
+use money::Price;
 use risk_engine::{Policies, RiskScope, RuleId, scope_of};
+use rust_decimal::Decimal;
 use serde::Deserialize;
 
+use crate::comparison::{BarField, PriceComparison};
 use crate::detector::{Detector, FactKind, InvalidDetector, Registration};
 use crate::hold::{ReleaseRule, Restriction};
 use crate::principals::{InvalidPrincipals, Principal, Principals, Role};
@@ -63,10 +68,39 @@ pub enum ReleaseSetting {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DetectorCapacitySettings {
-    /// Bytes of state kept for the detector.
-    pub state_bytes: usize,
+    /// Bytes of state kept for the detector; required, except for the price comparison, which
+    /// sizes its own.
+    pub state_bytes: Option<usize>,
     /// The most outcomes of one evaluation; positive.
     pub max_findings: usize,
+    /// For the price comparison only, and required there: pairs that can wait at once.
+    pub pending_comparisons: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BarFieldSetting {
+    Open,
+    High,
+    Low,
+    Close,
+}
+
+/// The parameters of the built-in price comparison.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PriceComparisonSettings {
+    /// The two source stream tags.
+    pub sources: [u16; 2],
+    pub instrument: String,
+    pub bar_interval: u16,
+    pub field: BarFieldSetting,
+    /// A decimal price distance; a larger one is a divergence.
+    pub threshold: String,
+    /// Nanoseconds after the expected close.
+    pub grace: u64,
 }
 
 /// A detector. `id` is that of its register entry.
@@ -85,6 +119,8 @@ pub struct DetectorSettings {
     pub restriction: RestrictionSetting,
     pub release: ReleaseSetting,
     pub capacity: DetectorCapacitySettings,
+    /// Required for the `cross_source_price` implementation and refused for any other.
+    pub price_comparison: Option<PriceComparisonSettings>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -229,6 +265,13 @@ pub enum InvalidSettings {
     BadScope { tag: u16 },
     #[error("controls.detectors[id {id}]: a scope is not valid for its kind")]
     BadDetectorScope { id: u32 },
+    #[error("controls.detectors[id {id}].price_comparison: an instrument or threshold is not valid")]
+    BadComparison { id: u32 },
+    #[error(
+        "controls.detectors[id {id}].capacity: the price comparison takes pending_comparisons, any \
+         other detector state_bytes, and neither takes both"
+    )]
+    DetectorCapacity { id: u32 },
     #[error(transparent)]
     Detector(#[from] InvalidDetector),
 }
@@ -325,7 +368,42 @@ impl PrincipalSettings {
 }
 
 impl DetectorSettings {
+    fn comparison(&self, pending: usize) -> Option<PriceComparison> {
+        let settings = self.price_comparison.as_ref()?;
+        let [first, second] = settings.sources;
+        Some(PriceComparison {
+            sources: [SourceTag::new(first), SourceTag::new(second)],
+            instrument: InstrumentId::new(&settings.instrument).ok()?,
+            bar_interval: BarInterval(settings.bar_interval),
+            field: match settings.field {
+                BarFieldSetting::Open => BarField::Open,
+                BarFieldSetting::High => BarField::High,
+                BarFieldSetting::Low => BarField::Low,
+                BarFieldSetting::Close => BarField::Close,
+            },
+            threshold: Price::from_decimal(Decimal::from_str_exact(&settings.threshold).ok()?).ok()?,
+            grace: Duration::from_nanos(settings.grace),
+            pending,
+        })
+    }
+
     fn registration(&self) -> Result<Registration, InvalidSettings> {
+        let capacity = self.capacity;
+        let (state_bytes, price_comparison) = match (
+            &self.price_comparison,
+            capacity.state_bytes,
+            capacity.pending_comparisons,
+        ) {
+            (None, Some(bytes), None) => (bytes, None),
+            (Some(_), None, Some(pending)) => (
+                0,
+                Some(
+                    self.comparison(pending)
+                        .ok_or(InvalidSettings::BadComparison { id: self.id })?,
+                ),
+            ),
+            _ => return Err(InvalidSettings::DetectorCapacity { id: self.id }),
+        };
         Ok(Registration {
             control: ControlId(self.id),
             implementation: self.implementation.clone(),
@@ -355,8 +433,9 @@ impl DetectorSettings {
                 ReleaseSetting::Condition => ReleaseRule::Condition,
                 ReleaseSetting::Operator => ReleaseRule::Operator,
             },
-            state_bytes: self.capacity.state_bytes,
-            max_findings: self.capacity.max_findings,
+            state_bytes,
+            max_findings: capacity.max_findings,
+            price_comparison,
         })
     }
 }
@@ -549,5 +628,43 @@ mod tests {
         assert!(serde_json::from_str::<Settings>(&extra).is_err());
         let enforcer = RISK_RULE.replace("\"enforcer\": \"risk\"", "\"enforcer\": \"strategy\"");
         assert!(serde_json::from_str::<Settings>(&json(&enforcer, OPERATOR, 8)).is_err());
+    }
+
+    #[test]
+    fn a_price_comparison_is_read_with_its_own_capacity() {
+        let detector = |capacity: &str, threshold: &str| {
+            format!(
+                r#"{{"id": 20, "implementation": "cross_source_price",
+                "scopes": [{{"scope": "node"}}], "subscriptions": ["data"],
+                "state_schema_version": 1, "restriction": "halt", "release": "operator",
+                "capacity": {capacity},
+                "price_comparison": {{"sources": [2, 3], "instrument": "ACME", "bar_interval": 1,
+                "field": "close", "threshold": "{threshold}", "grace": 5}}}}"#
+            )
+        };
+        let registration = |text: &str| {
+            serde_json::from_str::<DetectorSettings>(text)
+                .expect("settings")
+                .registration()
+        };
+        let capacity = r#"{"max_findings": 2, "pending_comparisons": 3}"#;
+        let read = registration(&detector(capacity, "0.05")).unwrap();
+        let comparison = read.price_comparison.expect("comparison");
+        assert_eq!((comparison.pending, read.state_bytes), (3, 0));
+        assert_eq!(comparison.threshold.to_decimal(), Decimal::new(5, 2));
+        assert_eq!(
+            registration(&detector(capacity, "5 cents")).unwrap_err(),
+            InvalidSettings::BadComparison { id: 20 }
+        );
+        for wrong in [
+            r#"{"max_findings": 2}"#,
+            r#"{"max_findings": 2, "state_bytes": 8}"#,
+            r#"{"max_findings": 2, "state_bytes": 8, "pending_comparisons": 3}"#,
+        ] {
+            assert_eq!(
+                registration(&detector(wrong, "0.05")).unwrap_err(),
+                InvalidSettings::DetectorCapacity { id: 20 }
+            );
+        }
     }
 }

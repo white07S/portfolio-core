@@ -25,6 +25,8 @@ use std::time::Duration;
 use cache::{Read, Write};
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+use controls_engine::{BarField, Comparison};
+use data_engine::{BarInterval, Defects};
 use engines::{Counter, controls, execution, risk, strategy};
 use ids::{InstrumentId, VenueId, VenueOrderId};
 use journal::{Codec, Limits, MAX_MESSAGE_BYTES, ManifestId, Record, RecordSeq, SourceKey, StreamId, TurnId};
@@ -32,9 +34,9 @@ use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
 use money::{Currency, Price, Quantity, Size};
 use node::{
     Approval, Code, CommandResult, ControlsEmitter, ControlsViews, Correlation, DataFact, Durable, Engine,
-    Engines, Event, ExecutionEmitter, ExecutionViews, Fact, HoldChange, HoldRequest, Input, InputData,
-    LifecycleInput, MarketData, Node, NodeConfig, NodeData, Notice, OperatorCommand, OperatorInput,
-    OrderChange, OutputData, Persist, PortfolioChange, PrincipalTag, Reason, ReceivedInput,
+    Engines, Event, ExecutionEmitter, ExecutionViews, Fact, Finding, HoldChange, HoldRequest, Input,
+    InputData, LifecycleInput, MarketData, Node, NodeConfig, NodeData, Notice, OperatorCommand,
+    OperatorInput, OrderChange, OutputData, Persist, PortfolioChange, PrincipalTag, Reason, ReceivedInput,
     ReconciliationResult, ReconciliationRow, RecordError, Recorder, RestoreError, Restriction, RiskEmitter,
     RiskViews, Scope, Severity, StateConfig, StateRefused, StrategyEmitter, StrategyTag, StrategyViews,
     Subscriptions, Tag, TimerData, TradingState, TurnError, VenueFact, Verdict, decode_snapshot, decode_turn,
@@ -500,6 +502,21 @@ fn every_input_reads_back_as_recorded_within_the_message_bound() {
     assert_eq!(size_of::<InputData>(), size_of::<Input>());
 }
 
+fn finding(comparison: Option<Comparison>) -> Finding {
+    Finding {
+        id: 1,
+        control: 20,
+        version: 1,
+        scope: Scope::Node,
+        severity: Severity::Critical,
+        reason: Some(2),
+        restriction: Restriction::Halt,
+        observed: [Some(Decimal::TEN), None],
+        limit: Some(Decimal::ONE),
+        comparison,
+    }
+}
+
 #[test]
 fn every_kind_of_output_reads_back() {
     let error = TurnError {
@@ -553,6 +570,15 @@ fn every_kind_of_output_reads_back() {
             request_id: command_id(),
             result: ReconciliationResult::Differs,
         },
+        Fact::Finding(finding(None)),
+        Fact::Finding(finding(Some(Comparison {
+            sources: [SourceTag::new(1), SourceTag::new(2)],
+            bar_interval: BarInterval(1),
+            field: BarField::Close,
+            close_time: at(10),
+            quality: [Defects::NONE, Defects::GAP],
+            deadline: at(15),
+        }))),
     ];
     let notice = Notice {
         source: Engine::Risk,

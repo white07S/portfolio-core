@@ -7,7 +7,7 @@
 
 use clock::Timestamp;
 use contracts::OrderSide;
-use controls_engine::{DecisionCode, EvidenceKind};
+use controls_engine::{BarField, Comparison, DecisionCode, EvidenceKind};
 use data_engine::{
     Admitted, BarInterval, Continuity, Defects, Freshness, MissingRange, Observation, QualityChange,
     Recovered, Refusal, Rejection, StreamKey, StreamKind, Value,
@@ -1014,6 +1014,72 @@ struct FindingDef {
     observed: [Option<Decimal>; 2],
     #[serde(with = "optional_decimal")]
     limit: Option<Decimal>,
+    /// Absent in findings that are not about a pair of bars.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "comparison")]
+    comparison: Option<Comparison>,
+}
+
+mod comparison {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(remote = "BarField", rename_all = "snake_case")]
+    enum BarFieldDef {
+        Open,
+        High,
+        Low,
+        Close,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Data {
+        sources: [u16; 2],
+        #[serde(with = "BarIntervalDef")]
+        bar_interval: BarInterval,
+        #[serde(with = "BarFieldDef")]
+        field: BarField,
+        #[serde(with = "timestamp")]
+        close_time: Timestamp,
+        quality: [u8; 2],
+        #[serde(with = "timestamp")]
+        deadline: Timestamp,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<Comparison>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value
+            .map(|value| Data {
+                sources: value.sources.map(SourceTag::get),
+                bar_interval: value.bar_interval,
+                field: value.field,
+                close_time: value.close_time,
+                quality: value.quality.map(Defects::bits),
+                deadline: value.deadline,
+            })
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Comparison>, D::Error> {
+        let defects = |bits| Defects::from_bits(bits).ok_or_else(|| de::Error::custom("unknown defect"));
+        Option::<Data>::deserialize(deserializer)?
+            .map(|data| {
+                let [first, second] = data.quality;
+                Ok(Comparison {
+                    sources: data.sources.map(SourceTag::new),
+                    bar_interval: data.bar_interval,
+                    field: data.field,
+                    close_time: data.close_time,
+                    quality: [defects(first)?, defects(second)?],
+                    deadline: data.deadline,
+                })
+            })
+            .transpose()
+    }
 }
 
 #[derive(Serialize, Deserialize)]

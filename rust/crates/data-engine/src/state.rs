@@ -7,6 +7,7 @@ use clock::Timestamp;
 use ids::InstrumentId;
 use money::Price;
 use rust_decimal::Decimal;
+use timers::BarSchedule;
 
 use crate::admit::{represented, skew};
 use crate::fresh::{evaluate, expected, next_change, overtaken_due};
@@ -194,6 +195,15 @@ impl DataState {
             continuity: rule.continuity,
             entry: self.entries.get(index)?,
         })
+    }
+
+    /// The bars the calendar expects of a bar stream; `None` for another or unknown stream.
+    #[must_use]
+    pub fn expected_bars(&self, key: &StreamKey) -> Option<&BarSchedule> {
+        match self.tables.streams.get(self.tables.stream(key)?)?.freshness {
+            FreshnessRule::Bars { schedule, .. } => self.tables.calendar.bar_schedule(schedule),
+            FreshnessRule::Age { .. } => None,
+        }
     }
 
     /// Every configured instrument with its selected revision, in id order.

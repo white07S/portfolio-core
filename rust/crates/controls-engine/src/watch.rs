@@ -9,6 +9,7 @@ use data_engine::DataState;
 use risk_engine::RiskScope;
 use rust_decimal::Decimal;
 
+use crate::comparison::Comparison;
 use crate::detector::{Context, Entry, Fact, Finding, Findings, Outcome, ScopedData, Severity};
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
 use crate::hold::{Hold, HoldChange, HoldKey, HoldRequest, Reason, ReleaseRule, Restriction, Source};
@@ -31,6 +32,8 @@ pub struct FindingRecord {
     /// For a late timer, the lateness and the allowed lateness in nanoseconds.
     pub observed: [Option<Decimal>; 2],
     pub limit: Option<Decimal>,
+    /// What was compared, when the finding is about a pair of bars.
+    pub comparison: Option<Comparison>,
     pub at: Timestamp,
 }
 
@@ -85,14 +88,40 @@ fn deadline<E>(now: Timestamp, entry: &Entry) -> Result<Option<Timestamp>, Watch
         .transpose()
 }
 
+fn context<'a>(entry: &'a Entry, data: &'a DataState, now: Timestamp) -> Context<'a> {
+    Context {
+        now,
+        parameters: &entry.parameters,
+        scopes: &entry.scopes,
+        data: ScopedData::new(data, &entry.scopes),
+    }
+}
+
+/// The deadline a detector without a period asks for.
+fn own_deadline<E>(
+    entry: &Entry,
+    data: &DataState,
+    now: Timestamp,
+    state: &mut [u8],
+) -> Result<Option<Timestamp>, WatchError<E>> {
+    if entry.period.is_some() {
+        return Ok(None);
+    }
+    entry
+        .code
+        .deadline(&context(entry, data, now), state)
+        .map_err(|_| WatchError::Fault(entry.control))
+}
+
 impl ControlsState {
-    /// Arms the timer of every detector that has a period and none armed. Call it at the first
-    /// barrier; it does nothing once they run.
+    /// Arms the timer of every detector that has a period or a deadline and none armed. Call it
+    /// at the first barrier; it does nothing once they run.
     ///
     /// # Errors
     /// [`WatchError`]; the turn is rolled back.
     pub fn arm_detectors<O: Output>(
         &mut self,
+        data: &DataState,
         now: Timestamp,
         out: &mut O,
     ) -> Result<(), WatchError<O::Error>> {
@@ -100,9 +129,14 @@ impl ControlsState {
             let Some(slot) = self.slots.get_mut(at) else {
                 continue;
             };
-            if slot.armed.is_none()
-                && let Some(next) = deadline(now, entry)?
-            {
+            if slot.armed.is_some() {
+                continue;
+            }
+            let next = match deadline(now, entry)? {
+                Some(next) => Some(next),
+                None => own_deadline(entry, data, now, &mut slot.state)?,
+            };
+            if let Some(next) = next {
                 out.schedule_timer(entry.control, next)
                     .map_err(WatchError::Output)?;
                 slot.armed = Some(next);
@@ -174,6 +208,7 @@ impl ControlsState {
                 restriction: Restriction::Halt,
                 observed: [nanos(late), None],
                 limit: nanos(allowed),
+                comparison: None,
                 at: now,
             };
             self.publish_finding(entry, record, ReleaseRule::Operator, out)?;
@@ -196,18 +231,20 @@ impl ControlsState {
         out: &mut O,
     ) -> Result<(), WatchError<O::Error>> {
         let slot = self.slots.get_mut(at).ok_or(WatchError::Unregistered)?;
-        let context = Context {
-            now,
-            parameters: &entry.parameters,
-            scopes: &entry.scopes,
-            data: ScopedData::new(data, &entry.scopes),
-        };
+        let context = context(entry, data, now);
         let mut findings = Findings::new(&mut self.outcomes, entry.max_findings);
         let result = entry
             .code
             .evaluate(&context, fact, &mut slot.state, &mut findings);
         if findings.is_full() || result.is_err() {
             return Err(WatchError::Fault(entry.control));
+        }
+        if let Some(next) = own_deadline(entry, data, now, &mut slot.state)?
+            && slot.armed != Some(next)
+        {
+            out.schedule_timer(entry.control, next)
+                .map_err(WatchError::Output)?;
+            slot.armed = Some(next);
         }
         let mut found = None;
         // By index: applying an outcome borrows the whole state.
@@ -267,6 +304,7 @@ impl ControlsState {
             restriction: finding.restriction,
             observed: finding.observed,
             limit: finding.limit,
+            comparison: finding.comparison,
             at: now,
         };
         self.publish_finding(entry, record, entry.release, out)?;

@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `controls-engine`: the built-in `cross_source_price` detector (`PriceComparison`) compares one
+  price of two sources' bars with the same expected close. A distance above the threshold, or a
+  bar that is absent or has a quality defect at the close plus the grace, is a finding with both
+  values that asks for the configured hold. New settings
+  `controls.detectors[].price_comparison` and `.capacity.pending_comparisons`. A `Detector` may
+  now drive its timer by its own `deadline`; `data-engine` gains `DataState::expected_bars`.
+  **Migration:** `ControlsState::arm_detectors` also takes the `DataState`; `Registration` gains
+  `price_comparison`, `Finding` and `FindingRecord` gain `comparison`, and
+  `DetectorCapacitySettings.state_bytes` is optional. `node::Finding` gains `comparison`; a
+  journal holding a finding with one is not readable by an earlier version.
 - `execution-engine`: new crate, the execution partition. `ExecutionState` turns a
   `ClearedOrder` into a `PendingNew` order and an opaque, move-only place `Command`, stages one
   cancel per order, applies venue order facts, closes a command refused before it left as

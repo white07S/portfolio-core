@@ -478,7 +478,7 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `controls.timer_lateness` | integer | nanoseconds a detector's timer may fire late; later than that halts the node until an operator releases it | required | `1000000000` |
 | `controls.detectors` | array | read-only detectors (none when absent), each with a detective register entry that `controls` enforces; the entry holds its version, test evidence and, for a `timer` trigger, its period | none | see below |
 | `controls.detectors[].id` | integer | the id of its register entry | required | `20` |
-| `controls.detectors[].implementation` | string | the name of the implementation your application registers, in the register entry's version | required | `my-detector` |
+| `controls.detectors[].implementation` | string | the name of the implementation your application registers, in the register entry's version, or the built-in `cross_source_price` (version 1) | required | `my-detector` |
 | `controls.detectors[].scopes` | array | what it sees and may restrict; `node` covers everything; not empty | required | `[{"scope": "node"}]` |
 | `controls.detectors[].scopes[].scope` | one of `node`, `account`, `strategy`, `instrument` | as for a principal's scope | required | `node` |
 | `controls.detectors[].scopes[].venue` | string | venue id; for `account` | none | `V1` |
@@ -491,8 +491,16 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `controls.detectors[].restriction` | one of `reduce_only`, `halt` | the strictest hold its findings may ask for | required | `halt` |
 | `controls.detectors[].release` | one of `condition`, `operator` | how its holds are released | required | `operator` |
 | `controls.detectors[].capacity` | object | preallocated storage | required | see below |
-| `controls.detectors[].capacity.state_bytes` | integer | bytes of state kept for it | required | `64` |
-| `controls.detectors[].capacity.max_findings` | integer | most outcomes of one evaluation; more fails the turn (positive) | required | `4` |
+| `controls.detectors[].capacity.state_bytes` | integer | bytes of state kept for it; required for your own detector, refused for `cross_source_price`, which sizes its own | none | `64` |
+| `controls.detectors[].capacity.max_findings` | integer | most outcomes of one evaluation; more fails the turn (positive; at least 2 for `cross_source_price`) | required | `4` |
+| `controls.detectors[].capacity.pending_comparisons` | integer | for `cross_source_price` only, and required there: expected closes that can wait for their other bar at once; one more fails the turn (positive) | none | `4` |
+| `controls.detectors[].price_comparison` | object | the built-in comparison of two sources' bars; required for `cross_source_price`, refused for any other implementation. It needs `data` in `subscriptions`, a scope that covers the instrument, an `on_fact` register entry and `state_schema_version` 1 | none | `{"sources": [1, 2], "instrument": "ACME", "bar_interval": 1, "field": "close", "threshold": "0.05", "grace": 60000000000}` |
+| `controls.detectors[].price_comparison.sources` | array | two distinct source stream tags, each with a bar stream in `data.streams` of the instrument and interval, both on one bar schedule | required | `[1, 2]` |
+| `controls.detectors[].price_comparison.instrument` | string | instrument id | required | `ACME` |
+| `controls.detectors[].price_comparison.bar_interval` | integer | the bar interval's number | required | `1` |
+| `controls.detectors[].price_comparison.field` | one of `open`, `high`, `low`, `close` | the price compared | required | `close` |
+| `controls.detectors[].price_comparison.threshold` | string | decimal price distance, zero or above; a larger one is a finding, an equal one passes | required | `"0.05"` |
+| `controls.detectors[].price_comparison.grace` | integer | nanoseconds after the expected close at which a pair without two usable bars is a finding | required | `60000000000` |
 | `controls.capacity.holds` | integer | most ordinary holds in force at once; a full table refuses a new hold and the turn faults. The startup hold and the kernel's fault hold have slots of their own (positive) | required | `64` |
 | `controls.register` | array | every control and risk rule, one entry each; it must hold each mandatory control once | required | see below |
 | `controls.register[].id` | integer | the control's number, unique | required | `1` |

@@ -330,6 +330,8 @@ pub struct Finding {
     /// The values observed, `None` where one was missing, and the limit they were judged against.
     pub observed: [Option<Decimal>; 2],
     pub limit: Option<Decimal>,
+    /// What was compared, when the finding is about a pair of bars.
+    pub comparison: Option<controls_engine::Comparison>,
 }
 
 /// The record of one controls decision about a hold, as controls made it.

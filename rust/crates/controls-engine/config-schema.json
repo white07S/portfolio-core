@@ -40,6 +40,15 @@
     "timer_lateness"
   ],
   "$defs": {
+    "BarFieldSetting": {
+      "type": "string",
+      "enum": [
+        "open",
+        "high",
+        "low",
+        "close"
+      ]
+    },
     "CapacitySettings": {
       "type": "object",
       "properties": {
@@ -168,16 +177,27 @@
           "format": "uint",
           "minimum": 0
         },
+        "pending_comparisons": {
+          "description": "For the price comparison only, and required there: pairs that can wait at once.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
         "state_bytes": {
-          "description": "Bytes of state kept for the detector.",
-          "type": "integer",
+          "description": "Bytes of state kept for the detector; required, except for the price comparison, which\nsizes its own.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint",
           "minimum": 0
         }
       },
       "additionalProperties": false,
       "required": [
-        "state_bytes",
         "max_findings"
       ]
     },
@@ -202,6 +222,17 @@
             "type": "string"
           },
           "default": {}
+        },
+        "price_comparison": {
+          "description": "Required for the `cross_source_price` implementation and refused for any other.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceComparisonSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "release": {
           "$ref": "#/$defs/ReleaseSetting"
@@ -298,6 +329,55 @@
         "holds",
         "approval",
         "command_deadline"
+      ]
+    },
+    "PriceComparisonSettings": {
+      "description": "The parameters of the built-in price comparison.",
+      "type": "object",
+      "properties": {
+        "bar_interval": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "field": {
+          "$ref": "#/$defs/BarFieldSetting"
+        },
+        "grace": {
+          "description": "Nanoseconds after the expected close.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "instrument": {
+          "type": "string"
+        },
+        "sources": {
+          "description": "The two source stream tags.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "threshold": {
+          "description": "A decimal price distance; a larger one is a divergence.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sources",
+        "instrument",
+        "bar_interval",
+        "field",
+        "threshold",
+        "grace"
       ]
     },
     "PrincipalSettings": {

@@ -147,6 +147,7 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
             restriction: restriction(record.restriction),
             observed: record.observed,
             limit: record.limit,
+            comparison: record.comparison,
         })
     }
 

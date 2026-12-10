@@ -77,6 +77,19 @@
 //! registered for fails the turn. Its state is preallocated bytes in this partition, so it is
 //! copied, saved and restored with it.
 //!
+//! # The price comparison
+//!
+//! The built-in [`CROSS_SOURCE`] detector ([`PriceComparison`]) compares one price of the bars of
+//! two sources that close at the same expected time. A pair is judged as soon as both bars are
+//! usable (admitted without a quality defect), and otherwise at the close plus the comparison
+//! grace: a distance above the threshold is [`SOURCE_DIVERGENCE`], a bar that is absent or
+//! defective is [`SOURCE_MISSING`]. A pair within the threshold clears both, unless a later close
+//! has already failed. Only the calendar's expected bars are owed, so a holiday raises nothing.
+//! The comparison needs both streams on one bar schedule; otherwise it fails the turn.
+//! Comparing starts with the first deadline not yet passed when the detector first runs. Its one
+//! timer is armed for the next deadline, so a deadline that passed while the node was down fires
+//! late and halts the node like any other late timer.
+//!
 //! A hold's source cannot be claimed: [`HoldKey`] and [`HoldRequest`] have no public fields, and
 //! the only way to build a request is an [`Emitter`]. Building the state ([`ControlsState::new`],
 //! [`ControlsState::restore`]) returns beside it one [`Emitters`] bundle, with an emitter for every
@@ -124,6 +137,7 @@
 //! ```
 
 mod barrier;
+mod comparison;
 mod detector;
 mod detectors;
 mod evidence;
@@ -136,6 +150,9 @@ mod state;
 mod watch;
 
 pub use barrier::{ClearedOrder, Market, Permission, Refused};
+pub use comparison::{
+    BarField, CROSS_SOURCE, Comparison, PriceComparison, SOURCE_DIVERGENCE, SOURCE_MISSING,
+};
 pub use detector::{
     Context, Detector, DetectorFault, Fact, FactKind, Finding, Findings, InvalidDetector, OrderFact, Outcome,
     Registration, ScopedData, Severity,
@@ -152,9 +169,10 @@ pub use register::{
     Register, Trigger,
 };
 pub use settings::{
-    CapacitySettings, ControlSettings, ControlTypeSetting, DetectorCapacitySettings, DetectorSettings,
-    EnforcerSetting, FactSetting, InvalidSettings, LastTestSettings, MandatorySetting, PrincipalSettings,
-    ReleaseSetting, RestrictionSetting, RoleSetting, ScopeKind, ScopeSettings, Settings, TriggerSetting,
+    BarFieldSetting, CapacitySettings, ControlSettings, ControlTypeSetting, DetectorCapacitySettings,
+    DetectorSettings, EnforcerSetting, FactSetting, InvalidSettings, LastTestSettings, MandatorySetting,
+    PriceComparisonSettings, PrincipalSettings, ReleaseSetting, RestrictionSetting, RoleSetting, ScopeKind,
+    ScopeSettings, Settings, TriggerSetting,
 };
 pub use state::{
     Config, ControlsSnapshot, ControlsState, FindingId, InvalidConfig, LastRun, OrderDecision, Permit,

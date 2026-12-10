@@ -41,6 +41,7 @@ fn finding(scope: RiskScope, restriction: Restriction) -> Outcome {
         restriction,
         observed: [None, None],
         limit: None,
+        comparison: None,
     })
 }
 
@@ -126,6 +127,7 @@ fn registration(id: u32, script: &str, release: ReleaseRule) -> Registration {
         release,
         state_bytes: 4,
         max_findings: 2,
+        price_comparison: None,
     }
 }
 
@@ -266,8 +268,8 @@ fn a_detector_that_fails_or_oversteps_fails_the_turn() {
 fn timers_are_owned_rearmed_and_lateness_halts() {
     let mut state = state(vec![registration(20, "", ReleaseRule::Condition)]);
     let (data, mut sink) = (data(), Sink::default());
-    state.arm_detectors(at(100), &mut sink).unwrap();
-    state.arm_detectors(at(101), &mut sink).unwrap();
+    state.arm_detectors(&data, at(100), &mut sink).unwrap();
+    state.arm_detectors(&data, at(101), &mut sink).unwrap();
     assert_eq!(sink.timers, [(ControlId(20), at(110))]);
 
     assert_eq!(
@@ -345,7 +347,7 @@ fn state_copies_and_restores_without_allocating() {
     let mut copy = ControlsState::try_new(&config).unwrap();
     let startup = control_fact(&state);
     let counted = allocation_counter::measure(|| {
-        state.arm_detectors(at(1), &mut sink).unwrap();
+        state.arm_detectors(&data, at(1), &mut sink).unwrap();
         state
             .observe(Fact::Control(&startup), &data, at(2), &mut sink)
             .unwrap();

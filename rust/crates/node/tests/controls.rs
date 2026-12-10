@@ -101,6 +101,7 @@ impl Detector for Probe {
                     restriction: Restriction::Halt,
                     observed: [None, None],
                     limit: None,
+                    comparison: None,
                 }))
             }
             Seen::Data(_) | Seen::Accounting(_) | Seen::Order(_) | Seen::Control(_) | Seen::Timer { .. } => {
@@ -170,7 +171,7 @@ impl Engines<Fakes> for Wiring {
             | Input::Venue(_)
             | Input::Operator(_)
             | Input::Approval(_)
-            | Input::Lifecycle(_) => state.arm_detectors(received.now, &mut out).map_err(fault),
+            | Input::Lifecycle(_) => state.arm_detectors(data, received.now, &mut out).map_err(fault),
         }
     }
 
@@ -282,6 +283,7 @@ fn node() -> Node<Fakes> {
                 release,
                 state_bytes: 1,
                 max_findings: 1,
+                price_comparison: None,
             })
             .into(),
         &[Arc::new(Probe)],
