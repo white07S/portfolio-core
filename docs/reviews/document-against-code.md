@@ -1,6 +1,6 @@
 # Review: the architecture document against the code
 
-**Result: 28 findings block v0.2.0, 60 should be fixed, 24 are notes.** Reviewed: `docs/architecture.md` against all of `rust/crates` at commit `bcd9dfdbcf03f70579846adb6728a1da70718136`. No finding is fixed here.
+**Result: 28 findings block v0.2.0, 66 should be fixed, 26 are notes.** Reviewed: `docs/architecture.md` against all of `rust/crates` at commit `bcd9dfdbcf03f70579846adb6728a1da70718136`. No finding is fixed here.
 
 ## Summary
 
@@ -94,6 +94,12 @@
 | [R86](#r86) | should be fixed | Adapters | Approval settings and replay limits are missing | Add approval settings, replay behaviour and the broker permission requirement |
 | [R87](#r87) | should be fixed | Adapters | Audit chain check: the running monitor checks only the last row | State that the full chain check must be scheduled |
 | [R88](#r88) | should be fixed | Adapters | Closing prices reach strategy callbacks | State that strategies see reference-only bars and must skip them |
+| [R113](#r113) | should be fixed | Data, strategy, risk and controls | A reference that is only unusable requests no data hold | Request a hold for an unusable required reference, or narrow the failure table |
+| [R114](#r114) | should be fixed | Data, strategy, risk and controls | Risk's state and arithmetic failures are reported as capacity, and only withdraw an approval | Give risk failures their own codes and roll back a failed approval recheck |
+| [R115](#r115) | should be fixed | Data, strategy, risk and controls | Evidence for an order decision names no order and drops the hold reason | Record the order and the cause in controls evidence |
+| [R116](#r116) | should be fixed | Execution, portfolio and turn order | A command reported as not sent is recorded as unknown and halts the account | Say how `NotSent` and a read-only client end in the node, or release what was provably unsent |
+| [R117](#r117) | should be fixed | Adapters | `session.timeout` bounds only the Logon, not a silent connector | Document what each liveness setting bounds |
+| [R118](#r118) | should be fixed | Adapters | The liveness link's access rules are not in the architecture | Add the liveness link to the security table |
 | [R89](#r89) | note | Node, journal, delivery and replay | "validators" appears as an engine stage but the production chain has none | Say validators is an optional hook, or drop it from the chain diagram |
 | [R90](#r90) | note | Node, journal, delivery and replay | Ports table and diagram omit ports and misplace venue facts | Add the query and inbound ports to the table and correct the diagram label |
 | [R91](#r91) | note | Node, journal, delivery and replay | The runner never projects input records for audit | Remove the sentence or limit it to a caller of the journal port |
@@ -118,6 +124,8 @@
 | [R110](#r110) | note | Adapters | Smaller undocumented behaviour | Add these limits where each adapter is described |
 | [R111](#r111) | note | Outside the document | node-runtime README: the wrong hold after `Stop` | Correct the Stop description in the node-runtime README |
 | [R112](#r112) | note | Outside the document | node README: reconciliation described as not built | Correct the failed-turn section of the node README |
+| [R119](#r119) | note | Data, strategy, risk and controls | An instrument not yet observed is halted although its session is closed | Treat a closed session without an observation as closed, or say that it halts |
+| [R120](#r120) | note | Node, journal, delivery and replay | No snapshot is taken unless the caller asks or a shutdown drains in time | Say when snapshots are taken and what a crash replays |
 
 ## How to read this record
 
@@ -125,7 +133,7 @@
 - **Two directions.** "Document not held by code" is a statement of the document that main does not hold. "Behaviour not in the document" is something main does that the document does not say.
 - **Paths and lines** are those of the reviewed commit. A code path that starts with a crate name is under `rust/crates/`. A bare `:123` or "lines 12-14" refers to `docs/architecture.md`.
 - **Proposed item** is the title of a follow-up issue. Where a finding can be closed either by changing the code or by changing the text, the choice is left to that item.
-- **Method.** The document was compared section by section, in both directions, by reading and searching the code. The findings were not reproduced by running the node: unless a finding says otherwise, its evidence is the code at the cited lines.
+- **Method.** The document was compared section by section, in both directions, by reading and searching the code. The findings were not reproduced by running the node: unless a finding says otherwise, its evidence is the code at the cited lines. The document's lists of tests were not matched against the test files, nor its slice tables row by row; each area's "Not checked" below says what else was left out.
 
 ## Blocks v0.2.0
 
@@ -975,6 +983,60 @@
 - Code: the source refuses to start if a data reference names its tag (closes-file/src/source.rs), but every admitted bar still goes to strategy callbacks, which can price an order from it. rust/crates/closes-file/README.md says a strategy must pass over them.
 - Proposed item: State that strategies see reference-only bars and must skip them
 
+### R113
+
+**A reference that is only unusable requests no data hold**
+
+- Direction: document not held by code
+- Document: docs/architecture.md:1612 "Known gaps/conflicts/time defects or an unusable required reference request hold"
+- Code: an accepted observation requests a hold only for a sequence gap, a missed bar, a stale quote or trade, or an unavailable calendar (`rust/crates/data-engine/src/admit.rs`, `freshness_cause` at line 168 and its caller). A one-sided quote, an observation flagged `ClockSkew` and an instrument never observed have no usable reference (`reference_price` and `reference` in `data-engine/src/state.rs`) and request none. Risk still refuses what needs the reference.
+- Proposed item: Request a hold for an unusable required reference, or narrow the failure table
+
+### R114
+
+**Risk's state and arithmetic failures are reported as capacity, and only withdraw an approval**
+
+- Direction: document not held by code
+- Document: docs/architecture.md:1614 "unknown state halts; arithmetic/capacity faults roll back"
+- Code: every state failure of an admission, including `Arithmetic`, `UnknownBook` and `UnknownWindow`, rolls the turn back as `capacity_reached` (`rust/crates/node/src/production/trading.rs:244`, and line 77 for reservation changes); every failure of the breach evaluation is `arithmetic_overflow` (`node/src/production.rs:433`). When an approved order is rechecked, the same state failures are not rolled back: `Err(_)` only withdraws the request (`trading.rs:133`).
+- Proposed item: Give risk failures their own codes and roll back a failed approval recheck
+
+### R115
+
+**Evidence for an order decision names no order and drops the hold reason**
+
+- Direction: document not held by code
+- Document: docs/architecture.md:1197-1199 "Evidence records for pass, refusal, finding, approval and release contain control/rule id, version, phase, scope, cause, evaluated state revisions and decision code"
+- Code: the published evidence has no client order id or request id (`rust/crates/node/src/controls.rs:255`). A pass or refusal at clearance and at the final barrier is published with `cause` set to none (`node/src/production/controls.rs:391-398, 493`), although the barrier sets the hold's reason (`controls-engine/src/barrier.rs:369`). Of the evaluated revisions it keeps the permission epoch, rule version and reference revision, none for order or book state. A reader has to infer the order from the other records of the turn.
+- Proposed item: Record the order and the cause in controls evidence
+
+### R116
+
+**A command reported as not sent is recorded as unknown and halts the account**
+
+- Direction: document not held by code
+- Document: docs/architecture.md:2166 "`NotSent(code)` | provably unsent; reservation may be released"; :1189-1191 "a read-only connection has no write or cancel operation"
+- Code: a port's `NotSent` returns as `DeliveryFailed` (`rust/crates/node-runtime/src/dispatch.rs:294`) and execution records it as an unknown outcome, never as unsent (`execution-engine/src/state/recovery.rs`, `undelivered`; stated in `node/README.md`). The reservation is kept, the venue is asked and the account is halted. The node has no access setting, so with a `read_only` orders client it still stages orders and each one ends this way.
+- Proposed item: Say how `NotSent` and a read-only client end in the node, or release what was provably unsent
+
+### R117
+
+**`session.timeout` bounds only the Logon, not a silent connector**
+
+- Direction: behaviour not in the document
+- Document: docs/architecture.md:2253 "`session.endpoint`, `session.heartbeat`, `session.timeout` | Per the existing session configuration"
+- Code: `session.timeout` is only the logon timeout (`rust/crates/connector-client/src/liveness.rs:74`). A silent connector is declared lost after 2.4 heartbeat intervals (`session/src/machine.rs`, `tick`). The logout timeout, the SendingTime tolerance (120 s, past which a message ends the session) and the transport settings keep their defaults and cannot be set (`liveness.rs:85`).
+- Proposed item: Document what each liveness setting bounds
+
+### R118
+
+**The liveness link's access rules are not in the architecture**
+
+- Direction: behaviour not in the document
+- Document: docs/architecture.md:2231-2232 names a Unix-socket transport "when the connector is on the same host"; the security table ("Security of each link") has no row for the liveness link
+- Code: the Unix socket is the only transport, so there is no liveness link across hosts. Trust rests on both processes running as one user; there is no token. The accepting side checks that the socket's directory is private (mode 0700) and the initiating node does not (`rust/crates/session-uds/src/socket.rs`; stated in the `session-uds` README).
+- Proposed item: Add the liveness link to the security table
+
 ## Notes
 
 ### R89
@@ -1168,7 +1230,7 @@
 **Small inaccuracies**
 
 - Direction: document not held by code
-- Document and code: 
+- Document and code:
   - :2103 "the connector's two HTTP interfaces": `connector-wire` has three (`data`, `execution`, `orders` with `/v1/access`).
   - :2104-2105 dependency list of `connector-client`: it also depends on `clock`, `contracts`, `data-engine`, `ids`, `instruments`, `journal`, `node`, `session`, `session-uds`, `timers`, `venue-contract` (its Cargo.toml).
   - :2127 `MissingExpectedBar`: the code has `Cause::MissingBar` with `Code::IngressGap` (data-engine/src/record.rs:333, node/src/data.rs:24).
@@ -1184,7 +1246,7 @@
 
 - Direction: behaviour not in the document
 - Document: not stated in the section.
-- Code: 
+- Code:
   - A message on a subject no publisher has is parked and, like any parked input, halts the node (facts-nats/README.md).
   - The journal store takes an exclusive advisory lock per stream and never reconnects (journal-postgres/src/lib.rs).
   - `closes-file`: one price becomes open, high, low and close; a later change to a sent close is a `Conflict` and the first is kept; no back-fill beyond the latest closed bar.
@@ -1210,6 +1272,24 @@
 - Code: the same README's production-chain section, and rust/crates/node/src/production/trading.rs:338 (`OperatorCommand::Reconcile`), contradict it
 - Proposed item: Correct the failed-turn section of the node README
 
+### R119
+
+**An instrument not yet observed is halted although its session is closed**
+
+- Direction: document not held by code
+- Document: docs/architecture.md:998 "A stream being closed is not a missing-mark defect and must not itself trigger these holds or findings"
+- Code: a mark counts as closed only when the reference is `NotFresh(Closed)` (`rust/crates/node/src/production.rs:330`). Before the first observation, or after a revision change, it is `NoObservation` or `OldRevision` whatever the session, so the breach evaluation halts a held or working instrument (`risk-engine/src/breach.rs:242`).
+- Proposed item: Treat a closed session without an observation as closed, or say that it halts
+
+### R120
+
+**No snapshot is taken unless the caller asks or a shutdown drains in time**
+
+- Direction: behaviour not in the document
+- Document: docs/architecture.md:479 "taking snapshots is optional at first"; :273 "Take an optional snapshot only at a committed boundary"
+- Code: the runner stores a snapshot when the caller calls `store_snapshot`, or at shutdown only if the drain finished before the deadline (`rust/crates/node-runtime/src/runner.rs:499`). It takes none on its own, so after a crash the replay starts at the last of those.
+- Proposed item: Say when snapshots are taken and what a crash replays
+
 ## Checked and held
 
 What was compared and found to hold, and what was not checked, by area.
@@ -1227,8 +1307,11 @@ What was compared and found to hold, and what was not checked, by area.
 - Cache (373-418): partitions and writers, required capacities, fault reserve (`rust/crates/node/src/state.rs`, `rust/crates/cache/src/`).
 - Journal format, port, inbox receipt, delivery guard (420-524): JSON schema, 16 KiB record, unknown fields refused, already-recorded receipts, snapshots, progress and suppression, same-transaction outbox, stable event id, unknown send halts the account (`rust/crates/journal/src/`, `rust/crates/journal-postgres/src/`, `rust/crates/inbox/src/`, `rust/crates/execution-engine/src/state/recovery.rs`).
 - Timers, calendars, replay (526-577): ordering, one-shot, burst limit 64, generations, clock-behind refusal, immutable calendar and coverage timer, record-by-record replay comparison (`rust/crates/timers/src/`, `rust/crates/node/src/schedule.rs`, `rust/crates/node-runtime/src/replay.rs`).
+- `session` (lines 58-81, 700, 2231, 2537, 2546): the state machine is pure and does no I/O, reads no clock, and its refusals end the session as its README says; nothing in the decision kernel depends on it. `session-uds` takes time through `Clock` (2708, 2715) and carries liveness only in the connector link (`rust/crates/session/src/`, `session-uds/src/`, `connector-client/src/liveness.rs`). What differs is in R27, R117 and R118.
+- Snapshot restore (260-268, 465-481): manifest checked before the snapshot is read, stream and manifest of the snapshot checked, canonical bytes only, configured timers only, each partition refuses data outside its rules and a refusal leaves the node unchanged, replay of the suffix compares every output and footer, no delivery, and `compare_state` compares the full state for a caller that has one (`rust/crates/node/src/{durable,saved}.rs`, the `restore` of each partition, `node-runtime/src/{restore,replay}.rs`). See also R95 and R120.
+- `contracts`, `inbox` and `outbox` against what the Journal section says of them (482-524): `rust/crates/{contracts,inbox,outbox}/src/`. See R35, R77 and R94.
 
-Not checked or only partly: the individual risk checks and register-driven detector behaviour inside the engines (lines 143-150, 159-162); the compile-fail tests (356) were not read one by one; `session` and `session-uds`: lines 1-585 state nothing about their behaviour, so only their READMEs, configuration and reason names were sampled, with no code-to-document comparison against later sections; `contracts`, `inbox` and `outbox` were read only where these lines touch them.
+Not checked or only partly: the individual risk checks and register-driven detector behaviour for lines 143-150 and 159-162 were taken from the engine sections; the compile-fail tests (356) were not read one by one.
 
 ### Crates, status and order of work
 
@@ -1247,7 +1330,7 @@ Not checked or only partly: the individual risk checks and register-driven detec
 - Every library crate is named somewhere in the document. The workspace members `tests` (adapter-acceptance) and `benches` (decision-checks) are not; they are test tooling. ibkr-gateway and ibkr-connector are named (line 2482) and do not exist, which the document marks as unscheduled.
 - Open questions on a fast profile, binary encoding or local store, archival, and per-venue resend guarantees: nothing on main answers them (searched briefly).
 
-Not checked: no cargo, cargo-deny or test run, so transitive third-party graphs and test results were not verified. Slice completion criteria were checked by the presence of the crate, feature and tests, not test by test. Statements in engine, proof, adapter and base-type sections were read only where they state crate lists or dependency rules.
+Not checked: no cargo, cargo-deny or test run, so transitive third-party graphs and test results were not verified. Slice completion criteria were checked by the presence of the crate, feature and tests, not test by test. For this area, statements in engine, proof, adapter and base-type sections were read only where they state crate lists or dependency rules; the other areas cover the rest.
 
 ### Data, strategy, risk and controls
 
@@ -1257,12 +1340,12 @@ Not checked: no cargo, cargo-deny or test run, so transitive third-party graphs 
 - Risk: check order, no mutation on refusal, exposure interval and gross valuation, unknown aggregate, cash with waiting fees and reservations, negative prices, collar, rolling windows and rate, no recheck double charge, release only on a resolved terminal fact, late fills booked, breach requests reduce-only (risk-engine/src/check.rs, holdings.rs, usage.rs, state.rs, breach.rs; node/src/production/trading.rs).
 - Controls: register validation, strictest hold, node starts halted, reserved startup and fault slots, three approval policies with strictest wins, expiry, duplicate and conflicting decisions, principals and roles, kill placing a halt and release only when orders resolve, session entry interval and cut-off, detector bounds and restrictions, price comparison threshold and missing-source rules, `approval_policy` default (controls-engine/src/register.rs, hold.rs, state.rs, approval.rs, detectors.rs, comparison.rs).
 
+- Failure table, Data row (1612): refusals, duplicates and flagged acceptance, holds for gaps, conflicts and time defects, none for closure, queue exhaustion as `NotApplied`; except R113. Strategy row (1613): refusals are dispositions without a proof; a callback fault or a full output or pending budget rolls back and halts (`node/src/production/strategy.rs`). Risk row (1614): a refusal keeps no reservation, a breach requests reduce-only, a defective mark halts the instrument and restricts the aggregate in the breach evaluation; except R12, R46, R114 and R119.
+- Data port and equivalence (811-835, 2524-2528): bounded ingress, the source tag set by the adapter's handle, receive time stamped with the adapter's clock, one admission path for history, simulation, live input and replay (`node-runtime/src/ingress.rs`, `connector-client/src/data_client.rs`, `closes-file/src/source.rs`).
+- Kill sweep and read-only connections (1183-1191): the sweep continues over turns, never replaces an unknown cancel and reports `cancel_incomplete`; a read-only orders client sends nothing (`execution-engine/src/state/sweep.rs`, `connector-client/src/orders_client.rs`). See R116.
+
 Not checked:
 - No tests were run, and the "Tests:" paragraphs were not compared with the test files line by line.
-- Data port backpressure and receipt acknowledgement, adapter receive-time stamping, and history/live/replay equivalence (node-runtime).
-- Execution-side kill sweep details and the read-only connection rule (execution-engine, venue-access).
-- Journal record content for approval and evidence beyond the node message types.
-- The other engine configuration rows (execution, portfolio) are covered under execution and portfolio.
 
 ### Execution, portfolio and turn order
 
@@ -1279,7 +1362,7 @@ Not checked:
 - Committed dispatch capability made only by the runtime; transport results return as inputs: `node-runtime/src/dispatch.rs`.
 - Open engine questions (1698-1725): nothing found beyond the modify point above.
 
-Not checked: nothing was built or run. The test lists (1297-1300, 1532-1548) were not matched test by test. Not read in detail: the snapshot restore code in `node`, `node/src/{wire,state,message,schedule,durable}.rs`, and the risk, data and strategy halves of the failure table beyond what the production chain shows. Individual slice rows E1-E23 were not verified one by one.
+Not checked: nothing was built or run. The test lists (1297-1300, 1532-1548) were not matched test by test. `node/src/{wire,state,message,schedule}.rs` were read only for what these sections and the snapshot restore touch. Individual slice rows E1-E23 were not verified one by one.
 
 ### Proof and base types
 
@@ -1299,9 +1382,10 @@ Not checked: nothing was built or run. The test lists (1297-1300, 1532-1548) wer
 - Market-data header and events, size tests: market-data/src/lib.rs, tests/events.rs
 - Order totals, 4 unresolved commands, ledger key, duplicate and conflict, horizon, full ledger, scope and instrument check: orders/src, execution-engine/src/state.rs
 - Data port and venue link (:2524-2536): node/src/message.rs `MarketData`, facts-nats, connector-client (liveness over `session`)
+- Interfaces the proof needs, maintainer decisions and open questions (1980-2071): the query port, `TimedFacts` and the closing-auction default exist as written (node-runtime/src/queries.rs, sim-venue/src/{facts,venue}.rs); differences are in the proof findings above
 - `venue-access` (parse values, read-only default, mismatch refuses start-up, checked by the orders client): venue-access/src/lib.rs, connector-client/src/orders_client.rs. No finding here.
 
-Not checked: whether the connector's write routes authenticate (the connector is not in this repository); whether the node maps source tags to feed names at start-up; `session-uds` use of `Clock`; the proof slice table row by row (:2014-2029), covered by the design-status finding; whether any test was passing, since nothing was run. The README quick start and CI workflows were not read.
+Not checked: whether the connector's write routes authenticate (the connector is not in this repository); the proof slice table row by row (:2014-2029), covered by the design-status finding; whether any test was passing, since nothing was run. The README quick start and CI workflows were not read.
 
 ### Adapters
 
@@ -1317,9 +1401,10 @@ Not checked: whether the connector's write routes authenticate (the connector is
 - Approval: Ed25519-signed request with expiry and nonce, one `unauthorised` answer, "not published" is an error, `max_age` 60 s, loopback only (approval-http).
 - Closes file: exact decimals, whole-file read, refusal by row number, conflicting duplicate refused, `poll_interval` default 60 s (closes-file/src).
 - Secret and token files are refused if group or others can read them (connector-client, facts-nats, notify-http).
+- Adapter maintainer decisions and open questions (2485-2523): the audit head is exported only when `export_head` is set, as decision 8 says (projections-postgres/src/audit/mod.rs); decision 4 is in R84.
 - `connector-wire`: exact decimals as text, `deny_unknown_fields`, `v1` path, golden fixtures. `ibkr-mapping`: pure, with pacing, hours and window code. No node or engine crate depends on an adapter crate named here; rust/dependency-policy.json classifies them as adapters.
 
-Not checked: nothing was built or run, including the service-backed tests; the contract test lists in the section were not matched case by case against test files; `ibkr-mapping` field mappings, `connector-wire` fixtures and `session-uds` internals were not reviewed line by line; `outbox` behaviour was compared only with the Journal section's mention of its retry and parking.
+Not checked: nothing was built or run, including the service-backed tests; the contract test lists in the section were not matched case by case against test files; `ibkr-mapping` field mappings and `connector-wire` fixtures were not reviewed line by line.
 
 ## Existing checks
 
