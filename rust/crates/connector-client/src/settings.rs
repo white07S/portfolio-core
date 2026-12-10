@@ -1,4 +1,4 @@
-//! The `orders_client` and `data_client` sections of a node's manifest.
+//! The `orders_client`, `data_client` and `session` sections of a node's manifest.
 
 use connector_wire::data::BarsOf;
 use ids::InstrumentId;
@@ -16,6 +16,41 @@ pub struct ConnectorClientSettings {
     /// The client of the connector's data interface; absent if the node reads no bars from it.
     #[serde(default)]
     pub data_client: Option<DataClientSettings>,
+    /// The liveness link to the connector; absent if the node watches none.
+    #[serde(default)]
+    pub session: Option<SessionSettings>,
+}
+
+/// The `session` settings: the liveness link to the connector. Unknown keys are refused.
+/// Durations are in milliseconds.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct SessionSettings {
+    /// The Unix socket the connector accepts the session on.
+    pub endpoint: String,
+    /// The heartbeat interval: whole seconds.
+    pub heartbeat: u64,
+    /// Bounds the logon of each connection.
+    pub timeout: u64,
+    /// The venue whose status the facts report.
+    pub venue: String,
+    /// The source tag the facts carry.
+    pub source: u16,
+    /// The node's session id.
+    #[serde(default = "node_id")]
+    pub node_id: String,
+    /// The connector's session id.
+    #[serde(default = "connector_id")]
+    pub connector_id: String,
+}
+
+fn node_id() -> String {
+    "node".to_owned()
+}
+
+fn connector_id() -> String {
+    "connector".to_owned()
 }
 
 /// The `orders_client` settings. Unknown keys are refused.

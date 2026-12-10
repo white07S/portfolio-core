@@ -21,6 +21,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   `Tag::SweepFact`, `Reason::Kill`, the code `cancel_incomplete`, and `risk_scope` and
   `killed_scope`. **Migration:** exhaustive matches need the new arms; an earlier version cannot
   read the new records.
+- `connector-client`: `LivenessClient`, an `Arrivals` source that tells the node
+  `SessionStatus` facts from a `session` with the connector over a Unix socket. New optional
+  settings section `session`. **Migration:** code that builds `ConnectorClientSettings` adds
+  `session`; a manifest needs no change.
 - `projections-postgres`: `projection_fee`, the latest state of each fee, projected from the
   journal. The projection schema version is 2. **Migration:** apply `FEE_MIGRATION` after
   `MIGRATION` and grant the projector's role the new table; the projector then applies the
