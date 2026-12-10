@@ -1,0 +1,61 @@
+[package]
+name = "adapter-acceptance"
+description = "One end-to-end run of the node over its adapters, against a fake connector, NATS and PostgreSQL."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[[test]]
+name = "adapters"
+path = "adapters.rs"
+
+[dev-dependencies]
+approval-http = { path = "../crates/approval-http" }
+async-nats = "0.53"
+base64 = "0.22"
+cache.workspace = true
+clock.workspace = true
+connector-client = { path = "../crates/connector-client", features = ["test-support"] }
+connector-wire = { path = "../crates/connector-wire" }
+contracts.workspace = true
+controls-engine = { path = "../crates/controls-engine" }
+data-engine = { path = "../crates/data-engine" }
+execution-engine = { path = "../crates/execution-engine" }
+facts-nats = { path = "../crates/facts-nats" }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ids.workspace = true
+inbox = { path = "../crates/inbox" }
+instruments.workspace = true
+journal.workspace = true
+journal-postgres = { path = "../crates/journal-postgres" }
+market-data = { path = "../crates/market-data" }
+money.workspace = true
+node = { path = "../crates/node" }
+node-runtime = { path = "../crates/node-runtime" }
+notify-http = { path = "../crates/notify-http" }
+orders.workspace = true
+outbox = { path = "../crates/outbox" }
+portfolio = { path = "../crates/portfolio" }
+portfolio-engine = { path = "../crates/portfolio-engine" }
+projections-postgres = { path = "../crates/projections-postgres" }
+reqwest = { version = "0.12", default-features = false }
+ring = "0.17"
+risk-engine.workspace = true
+rust_decimal.workspace = true
+serde_json.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+strategy-engine = { path = "../crates/strategy-engine" }
+tempfile.workspace = true
+timers.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "net", "time", "sync"] }
+venue-access = { path = "../crates/venue-access" }
+
+[lints]
+workspace = true

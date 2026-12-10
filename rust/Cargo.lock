@@ -3,6 +3,53 @@
 version = 4
 
 [[package]]
+name = "adapter-acceptance"
+version = "0.1.0"
+dependencies = [
+ "approval-http",
+ "async-nats",
+ "base64 0.22.1",
+ "cache",
+ "clock",
+ "connector-client",
+ "connector-wire",
+ "contracts",
+ "controls-engine",
+ "data-engine",
+ "execution-engine",
+ "facts-nats",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ids",
+ "inbox",
+ "instruments",
+ "journal",
+ "journal-postgres",
+ "market-data",
+ "money",
+ "node",
+ "node-runtime",
+ "notify-http",
+ "orders",
+ "outbox",
+ "portfolio",
+ "portfolio-engine",
+ "projections-postgres",
+ "reqwest",
+ "ring",
+ "risk-engine",
+ "rust_decimal",
+ "serde_json",
+ "sqlx",
+ "strategy-engine",
+ "tempfile",
+ "timers",
+ "tokio",
+ "venue-access",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

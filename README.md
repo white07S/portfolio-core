@@ -179,8 +179,13 @@ job against service containers. To run them locally, with Docker and [`just`](ht
 just database-tests
 ```
 
-It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox -p projections-postgres
---locked -- --ignored --test-threads=1` against them and stops them.
+It starts throwaway PostgreSQL and NATS containers, runs `cargo test -p journal-postgres -p outbox
+-p projections-postgres -p facts-nats -p adapter-acceptance --locked -- --ignored --test-threads=1`
+against them and stops them.
+
+`adapter-acceptance` (in [`rust/tests`](rust/tests/adapters.rs)) is one end-to-end run of a node
+over its adapters: an order is approved through the approval endpoint, sent to a fake connector
+that loses its answer, asked about, filled over the broker, noticed and written to the audit log.
 
 ## How it works
 

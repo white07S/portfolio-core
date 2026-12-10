@@ -6,6 +6,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `adapter-acceptance`: an end-to-end test of a node over its adapters, with a fake connector,
+  NATS and PostgreSQL ([run it](rust/tests/adapters.rs)). No library change, nothing to migrate.
 - `projections-postgres`, `controls-engine`, `node`: a stopped, broken or lagging audit log now
   halts trading until its cause is gone
   ([how](rust/crates/projections-postgres/README.md#holds)). `AuditMonitor`,
