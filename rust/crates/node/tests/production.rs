@@ -11,64 +11,46 @@
     reason = "tests fail by panicking and use small invented numbers"
 )]
 
-#[path = "../../controls-engine/tests/common/mod.rs"]
-mod common;
-#[allow(dead_code, reason = "shared with the data tests; this file uses some of it")]
-#[path = "../../data-engine/tests/common/mod.rs"]
-mod data;
-#[path = "../../controls-engine/tests/common/market.rs"]
-mod market;
+mod chain;
 
 use std::cell::RefCell;
-use std::num::NonZeroUsize;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
 
+use cache::State as _;
 use cache::{Read, Write};
-use clock::Timestamp;
-use common::{APPROVER, OPERATOR, account, instrument};
+use chain::common::{self, APPROVER, OPERATOR, account, instrument};
+use chain::market::{CONTINUOUS, ns};
+use chain::{
+    GRACE_MS, MONITOR, Setup, compose, controls_config, data, ms, policies, risk_config, state_config, usd,
+};
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{
-    ApprovalPolicy, ApprovalRule, ApprovalStatus, Approvals, Control, ControlId, ControlType, ControlsState,
-    DecisionCode, Detector, DetectorFault, Emitters, FactKind, Finding, Findings, Outcome,
-    Reason as HoldReason, Register, Registration, ReleaseRule, Restriction, Severity, TradingState, Trigger,
+    ApprovalStatus, ControlsState, DecisionCode, Emitters, PlaceError, Reason as HoldReason, ReleaseRule,
+    Restriction, TradingState,
 };
-use data_engine::{DataConfig, DataState};
+use data_engine::DataState;
 use execution_engine::{Command, ExecutionState};
-use journal::{Disposition, RecordSeq, TurnId};
-use market::{CONTINUOUS, milliseconds, ns};
+use journal::{Codec, Disposition, Limits, ManifestId, RecordSeq, StreamId, TurnId};
 use market_data::SourceTag;
-use money::{Currency, Notional, Price, Quantity};
+use money::{Price, Quantity};
 use node::{
     AUDIT_LOG_VENUE, AccountingInput, Approval, ApprovalFact, Books, BreachCause, Cleared, Code, CommandData,
     ControlsEmitter, ControlsViews, DataEmitter, DataViews, Engine, Engines, Event, ExecutionEmitter,
-    ExecutionViews, Fact, FillViews, HoldRequest, Input, LifecycleInput, MarketData, Node, NodeConfig,
-    OperatorCommand, OperatorInput, OrderChange, OutputData, Passed, Persist, PortfolioEmitter,
-    PortfolioViews, Production, ProductionChain, ProductionError, Reason, ReceivedInput, ReconciliationRow,
-    RiskEmitter, RiskViews, Scope, Selection, StateConfig, StrategyEmitter, StrategyViews, TurnError,
-    VenueFact, Verdict, Views,
+    ExecutionViews, Fact, FillViews, HoldRequest, Input, LifecycleInput, MarketData, Node, OperatorCommand,
+    OperatorInput, OrderChange, OutputData, Passed, Persist, PortfolioEmitter, PortfolioViews, Production,
+    ProductionChain, ProductionError, Reason, ReceivedInput, ReconciliationRow, RiskEmitter, RiskViews,
+    Scope, Selection, StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict, Views, decode_snapshot,
 };
 use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{Balance, ExecutionFee, ReportedPosition};
 use portfolio_engine::PortfolioState;
-use risk_engine::{Policies, RiskScope, RiskState};
+use risk_engine::{RiskScope, RiskState};
 use rust_decimal::Decimal;
 use strategy_engine::{
     Context, Emitter as Out, Intent, OrderFact, Proposal, Strategy, StrategyFault, StrategyState,
 };
 
-const MONITOR: SourceTag = SourceTag::new(9);
-const GRACE_MS: i64 = 100;
 type Outputs = Vec<OutputData<CommandData>>;
-
-fn ms(millis: i64) -> Timestamp {
-    ns(millis * 1_000_000)
-}
-
-fn usd() -> Currency {
-    Currency::new("USD", 2).unwrap()
-}
 
 fn other_account() -> orders::Scope {
     orders::Scope::new("V1", "A2").unwrap()
@@ -250,208 +232,11 @@ impl Engines<ProductionChain> for Chain {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Setup {
-    each_order: bool,
-    audit: bool,
-    each_activation: bool,
-    /// A detector that finds once, at the instrument's scope.
-    detector: bool,
-}
-
-/// Raises one finding on the first hold it hears of.
-struct Probe;
-
-impl Detector for Probe {
-    fn name(&self) -> &str {
-        "probe"
-    }
-
-    fn version(&self) -> u32 {
-        3
-    }
-
-    fn evaluate(
-        &self,
-        _: &controls_engine::Context<'_>,
-        _: controls_engine::Fact<'_>,
-        state: &mut [u8],
-        out: &mut Findings<'_>,
-    ) -> Result<(), DetectorFault> {
-        if std::mem::replace(&mut state[0], 1) != 0 {
-            return Ok(());
-        }
-        out.push(Outcome::Found(Finding {
-            scope: RiskScope::Instrument(instrument("ACME")),
-            severity: Severity::Critical,
-            reason: 3,
-            restriction: Restriction::Halt,
-            observed: [None, None],
-            limit: None,
-            comparison: None,
-        }))
-    }
-}
-
-fn policies() -> Policies {
-    let mut policy = common::policy(1);
-    policy.max_exposure.notional = risk_engine::CurrencyCaps(vec![(
-        usd(),
-        Notional::from_decimal(Decimal::from(5_000)).unwrap(),
-    )]);
-    let config = risk_config();
-    Policies::new(7, vec![policy], &config).unwrap()
-}
-
-fn risk_config() -> risk_engine::Config {
-    risk_engine::Config {
-        reservations: NonZeroUsize::new(8).unwrap(),
-        positions: NonZeroUsize::new(8).unwrap(),
-        windows: vec![risk_engine::WindowConfig {
-            scope: RiskScope::Node,
-            retention: Duration::from_secs(100),
-            entries: NonZeroUsize::new(32).unwrap(),
-        }],
-    }
-}
-
-fn controls_config(setup: Setup) -> controls_engine::Config {
-    let activation = ApprovalRule {
-        scope: RiskScope::Node,
-        policy: ApprovalPolicy::EachActivation,
-    };
-    let asked = |rules| Approvals::new(rules, Duration::from_millis(1_000), 4).unwrap();
-    let approvals = if setup.each_order {
-        asked(Vec::new())
-    } else if setup.each_activation {
-        asked(vec![activation])
-    } else {
-        Approvals::none()
-    };
-    let mut register = common::controls();
-    if setup.detector {
-        register.push(Control {
-            kind: ControlType::Detective,
-            trigger: Trigger::Timer(Duration::from_secs(10)),
-            ..common::control(20)
-        });
-    }
-    let config = controls_engine::Config::new(
-        Arc::new(Register::new(register).unwrap()),
-        Arc::new(common::principals()),
-        NonZeroUsize::new(8).unwrap(),
-        &policies(),
-    )
-    .unwrap()
-    .with_approvals(approvals);
-    if !setup.detector {
-        return config;
-    }
-    let registration = Registration {
-        control: ControlId(20),
-        implementation: "probe".to_owned(),
-        scopes: vec![RiskScope::Instrument(instrument("ACME"))],
-        subscriptions: vec![FactKind::Control],
-        parameters: std::collections::BTreeMap::new(),
-        state_schema_version: 1,
-        restriction: Restriction::Halt,
-        release: ReleaseRule::Operator,
-        state_bytes: 1,
-        max_findings: 1,
-        price_comparison: None,
-    };
-    config
-        .with_detectors(vec![registration], &[Arc::new(Probe)], Duration::from_secs(1))
-        .unwrap()
-}
-
-fn data_config() -> DataConfig {
-    let settings = serde_json::from_value(serde_json::json!({
-        "capacity": {"instruments": 1, "revisions": 2, "streams": 1},
-        "streams": [{
-            "source": 1, "instrument": "ACME", "revision": 1, "kind": "quote",
-            "continuity": "ingress_counter", "generation": 7, "baseline_sequence": 0,
-            "venue": "V1", "max_age": 20_000_000_000_u64,
-            "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "1000"}
-        }],
-        "references": [{"instrument": "ACME", "source": 1, "field": "midpoint"}]
-    }))
-    .unwrap();
-    DataConfig {
-        settings,
-        revisions: data::config().revisions,
-        calendar: Arc::new(milliseconds()),
-    }
-}
-
-fn state_config(controls: controls_engine::Config) -> StateConfig<ProductionChain> {
-    let strategy = serde_json::from_value(serde_json::json!({
-        "registrations": [{
-            "tag": common::ME.0, "implementation": "scripted", "version": 1, "state_schema_version": 1,
-            "accounts": [{"venue": "V1", "account": "A1"}], "instruments": ["ACME"],
-            "capacity": {"state_bytes": 1, "pending": 8, "timers": 1, "emissions": 2}
-        }]
-    }))
-    .unwrap();
-    let execution = serde_json::from_value(serde_json::json!({
-        "id_namespace": "node-a",
-        "command_ttl": 5_000_000_000_u64,
-        "capacity": {"orders": 8, "report_rows": 8, "report_step": 8, "sweep_step": 1},
-        "ledger": {"capacity": 8, "retention": 100_000_000_000_u64}
-    }))
-    .unwrap();
-    let book = |account: &str| {
-        serde_json::json!({
-            "venue": "V1", "account": account,
-            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
-            "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
-            "accounting_sources": [{"source": 1, "kinds": ["fee"]}]
-        })
-    };
-    let portfolio = serde_json::from_value(serde_json::json!({
-        "books": [book("A1"), book("A2")],
-        "accounting_capacity": 4,
-        "waiting_fee_capacity": 2,
-        "fee_execution_grace": GRACE_MS * 1_000_000,
-        "report_max_age": 100_000_000_000_u64,
-        "capacity": {"report_rows": 8, "comparison_step": 8, "foreign_evidence": 4}
-    }))
-    .unwrap();
-    StateConfig {
-        timers: 8,
-        calendars: Vec::new().into(),
-        data: data_config(),
-        strategy,
-        risk: risk_config(),
-        controls,
-        execution,
-        portfolio,
-    }
-}
-
-/// A node and its chain, built as a process would build them.
+/// A node and its chain with the scripted strategy, able to fail one turn.
 fn build(setup: Setup, bundle: Option<Emitters>) -> (Node<ProductionChain>, Chain, Scripted) {
-    let (controls, emitters) = controls_config(setup).issue_emitters();
-    let state = state_config(controls);
     let scripted = Scripted::default();
     scripted.0.borrow_mut().told.reserve(64);
-    let chain = Production::try_new(
-        &state,
-        bundle.unwrap_or(emitters),
-        policies(),
-        vec![(common::ME, scripted.clone())],
-        setup.audit.then_some(MONITOR),
-    )
-    .unwrap();
-    let node = Node::try_new(NodeConfig {
-        messages: 64,
-        outputs: 64,
-        timer_burst_limit: None,
-        timer_late_after: Duration::from_secs(100),
-        subscriptions: Production::<Scripted>::subscriptions().unwrap(),
-        state,
-    })
-    .unwrap();
+    let (node, chain) = compose(setup, bundle, scripted.clone());
     let chain = Chain { chain, fail: None };
     (node, chain, scripted)
 }
@@ -1292,12 +1077,6 @@ fn a_second_venue_is_refused_and_another_venues_session_does_not_count() {
 }
 
 /// Each node built has its own emitter partition number, which is no part of what a turn does.
-fn without_partition_number(controls: &str) -> String {
-    let (head, tail) = controls.split_once("partition: ").expect("the field");
-    let (_, rest) = tail.split_once(", ").expect("a field after it");
-    format!("{head}{rest}")
-}
-
 /// The state a partition saves, which leaves out its scratch buffers.
 fn saved<S: Persist>(partition: &S) -> String
 where
@@ -1308,15 +1087,15 @@ where
     format!("{data:?}")
 }
 
-/// What each of the six partitions holds. Risk and controls save nothing yet.
+/// What each of the six partitions holds.
 fn partitions(run: &Run) -> [String; 6] {
     run.node.read(|state| {
         let views = state.get().views();
         [
             saved(views.data.get()),
             saved(views.strategy.get()),
-            format!("{:?}", views.risk.get()),
-            without_partition_number(&format!("{:?}", views.controls.get())),
+            saved(views.risk.get()),
+            saved(views.controls.get()),
             saved(views.execution.get()),
             saved(views.portfolio.get()),
         ]
@@ -1420,4 +1199,277 @@ fn a_whole_order_turn_allocates_nothing() {
     });
     assert_eq!(allocated.count_total, 0);
     assert_eq!(run.status("b"), Some(Status::PendingNew));
+}
+
+const SAVED_STREAM: StreamId = StreamId::new([1; 16]);
+const SAVED_MANIFEST: ManifestId = ManifestId::new([2; 16]);
+
+/// A node with something in every risk and controls table: reservations, a booked fill, usage,
+/// a detector's finding and its hold, a granted and a pending approval and a released hold.
+fn busy() -> (Setup, Run) {
+    let setup = Setup {
+        each_order: true,
+        detector: true,
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    // The detector halted the instrument at the first hold it heard of.
+    run.release(
+        Engine::Controls,
+        Scope::Instrument(instrument("ACME")),
+        Reason::Finding {
+            control: 20,
+            number: Some(3),
+        },
+        150,
+    );
+    let first = request(&run.propose("a", 5, 200));
+    run.answer(first, true, 201);
+    run.fill("a", "exec-1", 2, 202);
+    run.propose("b", 1, 203);
+    // Of the other account, so that the pending request stays.
+    let scope = Scope::Account(other_account());
+    run.operator(OperatorCommand::Halt { scope }, 204);
+    (setup, run)
+}
+
+fn codec() -> Codec {
+    Codec::new(Limits::new(64, 64 * 1024, 256 * 1024).unwrap())
+}
+
+fn document(node: &Node<ProductionChain>) -> Vec<u8> {
+    let mut data = node.empty_data();
+    let snapshot = node.snapshot(SAVED_STREAM, SAVED_MANIFEST, &mut data).unwrap();
+    let mut bytes = vec![0; codec().limits().snapshot_bytes()];
+    let len = codec().encode_snapshot(&snapshot, &mut bytes).unwrap();
+    bytes.truncate(len);
+    bytes
+}
+
+fn json<S: Persist>(partition: &S) -> serde_json::Value {
+    let mut data = partition.empty_data();
+    partition.save(&mut data);
+    serde_json::to_value(&data).unwrap()
+}
+
+/// Whether `partition` takes `saved`, which must at least not read back as something else.
+fn takes<S: Persist>(partition: &mut S, saved: &serde_json::Value) -> bool {
+    serde_json::from_str::<S::Data>(&saved.to_string()).is_ok_and(|data| partition.restore(&data).is_ok())
+}
+
+/// A partition's `Debug` text without its identity and the buffers it only works in.
+fn tables(partition: &ControlsState) -> String {
+    let text = format!("{partition:?}");
+    let (head, tail) = text.split_once("partition: ").expect("the field");
+    let (_, rest) = tail.split_once(", ").expect("a field after it");
+    let (kept, _) = rest.split_once("outcomes: ").expect("the scratch buffer");
+    let (_, counter) = rest.split_once("next_finding: ").expect("the counter");
+    let (counter, _) = counter.split_once(", ").expect("a field after it");
+    format!("{head}{kept}{counter}")
+}
+
+fn fresh_risk() -> RiskState {
+    RiskState::try_new(&risk_config()).unwrap()
+}
+
+fn fresh_controls(setup: Setup) -> ControlsState {
+    let (config, _) = controls_config(setup).issue_emitters();
+    ControlsState::try_new(&config).unwrap()
+}
+
+#[test]
+fn a_restored_partition_equals_the_saved_one_in_every_table() {
+    let (setup, run) = busy();
+    run.node.read(|state| {
+        let views = state.get().views();
+        let (risk, controls) = (views.risk.get(), views.controls.get());
+        assert!(risk.reservations().len() == 2 && risk.positions().len() == 1);
+        assert!(controls.approvals().count() == 2 && controls.holds().count() == 1);
+
+        let mut restored = fresh_risk();
+        let mut data = risk.empty_data();
+        risk.save(&mut data);
+        let read = serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+        let allocated = allocation_counter::measure(|| {
+            risk.save(&mut data);
+            Persist::restore(&mut restored, &read).unwrap();
+        });
+        assert_eq!(allocated.count_total, 0);
+        assert_eq!(format!("{restored:?}"), format!("{risk:?}"));
+
+        let mut restored = fresh_controls(setup);
+        let mut data = controls.empty_data();
+        controls.save(&mut data);
+        let read = serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+        let allocated = allocation_counter::measure(|| {
+            controls.save(&mut data);
+            Persist::restore(&mut restored, &read).unwrap();
+        });
+        assert_eq!(allocated.count_total, 0);
+        assert_eq!(tables(&restored), tables(controls));
+    });
+}
+
+#[test]
+fn equal_states_save_to_equal_bytes() {
+    // Two processes: their emitters have different identities, which are not saved.
+    let (_, first) = busy();
+    let (_, second) = busy();
+    assert_eq!(document(&first.node), document(&second.node));
+}
+
+#[test]
+fn a_restored_partition_takes_its_own_configurations_emitters_alone() {
+    let (config, mut own) = controls_config(Setup::default()).issue_emitters();
+    let (_, mut other) = controls_config(Setup::default()).issue_emitters();
+    let (own, other) = (own.take_strategy().unwrap(), other.take_strategy().unwrap());
+    let ask = |emitter: &controls_engine::Emitter| {
+        emitter.request(
+            RiskScope::Node,
+            HoldReason::Strategy,
+            Restriction::Halt,
+            ReleaseRule::Operator,
+        )
+    };
+    let mut saved_from = ControlsState::try_new(&config).unwrap();
+    saved_from.place(&own, ask(&own), ms(1)).unwrap();
+    let mut restored = ControlsState::try_new(&config).unwrap();
+    assert!(takes(&mut restored, &json(&saved_from)));
+    assert_eq!(
+        restored.place(&other, ask(&other), ms(2)),
+        Err(PlaceError::ForeignEmitter)
+    );
+    assert!(restored.place(&own, ask(&own), ms(2)).is_ok());
+}
+
+/// A name for a change to a saved document, and the change.
+type Change<'a> = (&'a str, &'a dyn Fn(&mut serde_json::Value));
+
+/// Each change must be refused; the unchanged document is taken.
+fn all_refused<S: Persist>(saved: &serde_json::Value, mut fresh: impl FnMut() -> S, changes: &[Change<'_>]) {
+    assert!(takes(&mut fresh(), saved));
+    for (what, change) in changes {
+        let mut changed = saved.clone();
+        change(&mut changed);
+        assert!(!takes(&mut fresh(), &changed), "{what}");
+    }
+}
+
+fn items(value: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+    value.as_array_mut().expect("a list")
+}
+
+/// Repeats the first item until there are `len`.
+fn grow(value: &mut serde_json::Value, len: usize) {
+    let list = items(value);
+    let first = list[0].clone();
+    list.resize(len, first);
+}
+
+#[test]
+fn a_saved_risk_state_of_another_version_shape_or_size_is_refused() {
+    let (_, run) = busy();
+    let saved = run.node.read(|state| json(state.get().views().risk.get()));
+    all_refused(
+        &saved,
+        fresh_risk,
+        &[
+            ("unknown version", &|v| v["version"] = 2.into()),
+            ("unknown field", &|v| v["extra"] = 1.into()),
+            ("missing field", &|v| {
+                v.as_object_mut().unwrap().remove("positions");
+            }),
+            ("no window", &|v| items(&mut v["windows"]).clear()),
+            ("another window", &|v| {
+                v["windows"][0]["scope"] = serde_json::json!({"strategy": 1});
+            }),
+            ("reservations", &|v| grow(&mut v["reservations"], 9)),
+            ("totals", &|v| grow(&mut v["positions"], 9)),
+            ("admissions", &|v| grow(&mut v["windows"][0]["entries"], 33)),
+            ("a repeated order", &|v| grow(&mut v["reservations"], 3)),
+            ("a generation not given out", &|v| v["next_generation"] = 0.into()),
+        ],
+    );
+}
+
+#[test]
+fn a_saved_controls_state_of_another_version_shape_or_size_is_refused() {
+    let (setup, run) = busy();
+    let saved = run.node.read(|state| json(state.get().views().controls.get()));
+    all_refused(
+        &saved,
+        || fresh_controls(setup),
+        &[
+            ("unknown version", &|v| v["version"] = 2.into()),
+            ("unknown field", &|v| v["state"]["extra"] = 1.into()),
+            ("missing field", &|v| {
+                v["state"].as_object_mut().unwrap().remove("approvals");
+            }),
+            ("a control short", &|v| {
+                items(&mut v["state"]["last_runs"]).pop();
+            }),
+            ("holds", &|v| grow(&mut v["state"]["holds"]["slots"], 11)),
+            ("approvals", &|v| grow(&mut v["state"]["approvals"], 5)),
+            ("detector bytes", &|v| {
+                grow(&mut v["state"]["detectors"][0]["state"], 2)
+            }),
+            ("a repeated approval", &|v| {
+                let first = v["state"]["approvals"][0].clone();
+                v["state"]["approvals"][1] = first;
+            }),
+            ("a number not given out", &|v| {
+                v["state"]["next_approval"] = 0.into()
+            }),
+        ],
+    );
+}
+
+#[test]
+fn a_restored_node_goes_on_alike_and_allocates_nothing_in_a_turn() {
+    let (setup, mut live) = busy();
+    let bytes = document(&live.node);
+    let mut scratch = vec![0; bytes.len()];
+    let snapshot = decode_snapshot::<node::NodeData<ProductionChain>>(codec(), &bytes, &mut scratch).unwrap();
+    let mut restored = Run {
+        turns: live.turns,
+        quotes: live.quotes,
+        reports: live.reports,
+        ..Run::new(setup)
+    };
+    let allocated = allocation_counter::measure(|| {
+        restored
+            .node
+            .restore(SAVED_STREAM, SAVED_MANIFEST, &snapshot)
+            .unwrap();
+    });
+    assert_eq!(allocated.count_total, 0);
+    assert_eq!(document(&restored.node), bytes);
+
+    let inputs = [
+        Input::Lifecycle(LifecycleInput::Start),
+        live.quote_input(301),
+        Input::Operator(OperatorInput {
+            command_id: CommandId::new("op-2").unwrap(),
+            principal: OPERATOR,
+            command: OperatorCommand::Kill { scope: Scope::Node },
+        }),
+        Input::Lifecycle(LifecycleInput::SweepContinue),
+    ];
+    for (at, input) in (300..).zip(inputs) {
+        let turn = restored.turns + 1;
+        let received = ReceivedInput {
+            turn: TurnId::new(RecordSeq::BEFORE_FIRST.checked_add(turn * 100).unwrap()).unwrap(),
+            now: ms(at),
+            source: SourceTag::new(1),
+            source_key: None,
+            input: input.clone(),
+        };
+        let allocated = allocation_counter::measure(|| {
+            restored.node.step(&received, &mut restored.chain).commit();
+        });
+        assert_eq!(allocated.count_total, 0, "{input:?}");
+        restored.turns = turn;
+        live.apply(SourceTag::new(1), at, input);
+    }
+    assert_eq!(document(&restored.node), document(&live.node));
 }

@@ -35,8 +35,8 @@ pub struct Usage {
 pub(crate) struct Window {
     scope: RiskScope,
     retention: Duration,
-    limit: usize,
-    entries: VecDeque<UsageEntry>,
+    pub(crate) limit: usize,
+    pub(crate) entries: VecDeque<UsageEntry>,
 }
 
 impl Window {

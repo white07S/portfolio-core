@@ -4,6 +4,7 @@ use money::{Currency, Notional, Price, Quantity, Size, notional};
 use orders::Scope as AccountScope;
 
 use crate::refusal::Refusal;
+use crate::saved::{SavedReservation, SavedTerms};
 
 /// A scope a limit or a usage window applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -240,4 +241,53 @@ impl Reservation {
 pub struct Released {
     pub generation: u64,
     pub held: Exposure,
+}
+
+impl Reservation {
+    /// What the reservation holds, as plain data for a snapshot.
+    #[must_use]
+    pub fn saved(&self) -> SavedReservation {
+        SavedReservation {
+            order: self.order,
+            generation: self.generation,
+            owner: self.owner,
+            side: self.side,
+            currency: self.currency,
+            terms: self.terms.saved(),
+            proposed: self.proposed.map(Terms::saved),
+        }
+    }
+
+    /// The reservation `saved` describes, if its terms have a worst case.
+    pub(crate) fn from_saved(saved: &SavedReservation) -> Result<Self, Refusal> {
+        let reservation = Self {
+            order: saved.order,
+            generation: saved.generation,
+            owner: saved.owner,
+            side: saved.side,
+            currency: saved.currency,
+            terms: Terms::from(saved.terms),
+            proposed: saved.proposed.map(Terms::from),
+        };
+        reservation.held()?;
+        Ok(reservation)
+    }
+}
+
+impl Terms {
+    fn saved(self) -> SavedTerms {
+        SavedTerms {
+            remaining: self.remaining,
+            price: self.price,
+        }
+    }
+}
+
+impl From<SavedTerms> for Terms {
+    fn from(saved: SavedTerms) -> Self {
+        Self {
+            remaining: saved.remaining,
+            price: saved.price,
+        }
+    }
 }

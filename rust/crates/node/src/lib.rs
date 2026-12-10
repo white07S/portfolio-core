@@ -12,6 +12,8 @@ mod emit;
 mod execution;
 mod message;
 mod production;
+mod risk;
+mod saved;
 mod schedule;
 mod state;
 mod strategy;
@@ -31,8 +33,8 @@ pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
 pub use controls::{
-    AUDIT_LOG_VENUE, BreachHold, StandingLimits, approval_decision, audit_log_health, breach_hold,
-    controls_timer_owner, killed_scope, risk_scope, submit_code,
+    AUDIT_LOG_VENUE, BreachHold, ControlsStateSnapshot, StandingLimits, approval_decision, audit_log_health,
+    breach_hold, controls_timer_owner, killed_scope, risk_scope, submit_code,
 };
 pub use controls_engine::{ApprovalStatus, ApprovalTerms, DecisionCode, EvidenceKind};
 pub use data::{DataSnapshot, hold_code};
@@ -60,6 +62,7 @@ pub use portfolio_engine::{
     PortfolioChange, Refused,
 };
 pub use production::{Cleared, MAX_PRODUCTION_BOOKS, Passed, Production, ProductionChain, ProductionError};
+pub use risk::RiskSnapshot;
 pub use schedule::{
     DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, data_timer, portfolio_timer,
     portfolio_timer_book, report_timer_book, report_timer_id, strategy_timer,

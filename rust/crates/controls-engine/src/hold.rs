@@ -81,6 +81,17 @@ pub struct HoldKey {
 }
 
 impl HoldKey {
+    /// A key read back from a saved partition. It names a hold and grants nothing: a request
+    /// still takes an [`Emitter`].
+    #[must_use]
+    pub fn new(source: Source, scope: RiskScope, reason: Reason) -> Self {
+        Self {
+            source,
+            scope,
+            reason,
+        }
+    }
+
     #[must_use]
     pub fn source(&self) -> Source {
         self.source
@@ -231,6 +242,19 @@ impl Emitters {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HoldId(u64);
 
+impl HoldId {
+    /// An id read back from a saved partition.
+    #[must_use]
+    pub fn new(number: u64) -> Self {
+        Self(number)
+    }
+
+    #[must_use]
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// A hold in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hold {
@@ -294,7 +318,7 @@ pub enum InvalidSnapshot {
 pub struct CountersExhausted;
 
 /// Everything in the table of holds, as plain data for a durable snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HoldsSnapshot {
     /// The startup slot, the fault slot, then the ordinary slots.
     pub slots: Vec<Option<Hold>>,
@@ -389,11 +413,10 @@ impl Holds {
         out.next_id = self.next_id;
     }
 
-    /// Rebuilds the table with `ordinary` ordinary slots from a snapshot, checking that it could
-    /// have been made by this table.
-    pub(crate) fn restore(ordinary: usize, snapshot: &HoldsSnapshot) -> Result<Self, InvalidSnapshot> {
-        let mut table = Self::with_slots(ordinary).ok_or(InvalidSnapshot::Shape)?;
-        if snapshot.slots.len() != table.slots.len() || snapshot.released.len() != table.released.len() {
+    /// Replaces the table with a snapshot of one of the same size, checking first that it could
+    /// have been made by this table. Nothing is allocated; a refusal changes nothing.
+    pub(crate) fn load(&mut self, snapshot: &HoldsSnapshot) -> Result<(), InvalidSnapshot> {
+        if snapshot.slots.len() != self.slots.len() || snapshot.released.len() != self.released.len() {
             return Err(InvalidSnapshot::Shape);
         }
         if snapshot.floor > snapshot.epoch {
@@ -452,12 +475,12 @@ impl Holds {
         {
             return Err(InvalidSnapshot::Counters);
         }
-        table.slots.clone_from(&snapshot.slots);
-        table.released.clone_from(&snapshot.released);
-        table.epoch = snapshot.epoch;
-        table.floor = snapshot.floor;
-        table.next_id = snapshot.next_id;
-        Ok(table)
+        self.slots.copy_from_slice(&snapshot.slots);
+        self.released.copy_from_slice(&snapshot.released);
+        self.epoch = snapshot.epoch;
+        self.floor = snapshot.floor;
+        self.next_id = snapshot.next_id;
+        Ok(())
     }
 
     pub(crate) fn epoch(&self) -> u64 {

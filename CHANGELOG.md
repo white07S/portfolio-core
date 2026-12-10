@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node`: the production chain is durable: `RiskState` and `ControlsState` are `Persist`
+  (`RiskSnapshot`, `ControlsStateSnapshot`, both version 1) and `ProductionChain` is `Durable`, so
+  the commit runner drives it and `restore` rebuilds it from a snapshot or the journal. A
+  restored controls state keeps accepting the emitters of its own configuration; their identity is
+  not saved. `controls-engine` adds `ControlsState::load`, `save_into`, `empty_snapshot`,
+  `HoldId::new`, `HoldId::get` and `HoldKey::new`, and refuses two approval requests with one
+  number. `risk-engine` adds `RiskState::restore`, `Reservation::saved`, the capacity and window
+  accessors and their saved types. **Migration:** none for stored data: there was no journal or
+  snapshot of this chain to read. A program that rebuilt it by replaying its own inputs can now
+  run it with the commit runner and a journal that starts empty.
 - `node`: the production chain: `ProductionChain` and `Production` compose the six engines into
   one node ([how](rust/crates/node/README.md#the-production-chain)), with `Engines::disposition`
   for deferred order facts, `Engines::continuation` and `Node::continuation` for waiting work,

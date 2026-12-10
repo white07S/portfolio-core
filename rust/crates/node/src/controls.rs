@@ -1,6 +1,10 @@
 //! The node's mapping of the controls engine: its partition as the node's holder of the fault
 //! hold, and its detectors' output over the controls emitter.
 
+mod snapshot;
+
+pub use snapshot::ControlsStateSnapshot;
+
 use bus::QueueFull;
 use clock::Timestamp;
 use controls_engine::{

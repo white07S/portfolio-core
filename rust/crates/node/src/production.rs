@@ -32,11 +32,11 @@ use risk_engine::{Excess, Mark, PassedOrder, Policies, RiskState, RuleId};
 use strategy_engine::{AttributedPosition, Intent, PlacedOrder, Strategy, StrategyState};
 
 use crate::{
-    Books, BreachCause, Chain, Code, ControlsEmitter, ControlsViews, Correlation, DataEmitter, DataViews,
-    Engine, Engines, Event, ExecutionEmitter, ExecutionViews, FillViews, HoldRequest, LifecycleInput,
-    OrderChange, Partitions, PortfolioEmitter, PortfolioViews, ReceivedInput, RiskEmitter, RiskViews, Scope,
-    StateConfig, StrategyEmitter, StrategyViews, SubscriptionError, Subscriptions, Tag, TurnError, Verdict,
-    Views, fill_code,
+    Books, BreachCause, Chain, Code, CommandData, ControlsEmitter, ControlsViews, Correlation, DataEmitter,
+    DataViews, Durable, Engine, Engines, Event, ExecutionEmitter, ExecutionViews, FillViews, HoldRequest,
+    LifecycleInput, OrderChange, Partitions, PortfolioEmitter, PortfolioViews, ReceivedInput, RiskEmitter,
+    RiskViews, Scope, StateConfig, StrategyEmitter, StrategyViews, SubscriptionError, Subscriptions, Tag,
+    TurnError, Verdict, Views, fill_code,
 };
 
 /// The most books, one per venue and account, a production node holds.
@@ -83,6 +83,14 @@ impl Chain for ProductionChain {
 
     fn command_id(command: &Command) -> CommandId {
         command.command_id()
+    }
+}
+
+impl Durable for ProductionChain {
+    type CommandData = CommandData;
+
+    fn command_data(command: &Command) -> CommandData {
+        CommandData::from(command)
     }
 }
 

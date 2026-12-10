@@ -170,8 +170,14 @@ What it does in a turn:
 Limits of this composition: one venue (a second one, among the books or in `execution.venues`,
 is refused as `TooManyVenues`); at most `MAX_PRODUCTION_BOOKS` (16) books; a strategy's modify
 intent is refused as `unsupported_intent`; a risk refusal is published as `risk_refused` without
-the rule's number. The risk and controls partitions are not yet `Persist`, so this chain has no
-journal records or snapshots: it is rebuilt by replaying its inputs.
+the rule's number.
+
+The chain is `Durable`: the commit runner drives it, and `node_runtime::restore` rebuilds it from
+its latest snapshot and the turns after it, or from the journal alone. Give it the same
+configuration and strategies as before. The identity of the controls emitters belongs to the
+process and is not saved, so build the node and `Production` from a newly issued bundle. The
+first turn after a restore halts the node, and the runner then asks for waiting work, such as the
+rest of a kill's sweep, by itself.
 
 ## The turn
 

@@ -133,10 +133,10 @@ struct CurrencyData<'a> {
     scale: u32,
 }
 
-mod currency {
+pub(crate) mod currency {
     use super::*;
 
-    pub(super) fn serialize<S: Serializer>(value: &Currency, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: Serializer>(value: &Currency, serializer: S) -> Result<S::Ok, S::Error> {
         let data = CurrencyData {
             code: value.code(),
             scale: value.scale(),
@@ -144,7 +144,7 @@ mod currency {
         data.serialize(serializer)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Currency, D::Error> {
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Currency, D::Error> {
         let data = CurrencyData::deserialize(deserializer)?;
         Currency::new(data.code, data.scale).map_err(de::Error::custom)
     }
@@ -705,7 +705,7 @@ struct PrincipalTagDef(u16);
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "StrategyTag")]
-struct StrategyTagDef(u16);
+pub(crate) struct StrategyTagDef(u16);
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Engine", rename_all = "snake_case")]

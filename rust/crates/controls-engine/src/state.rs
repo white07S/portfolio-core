@@ -334,7 +334,7 @@ pub enum KillError<E: std::error::Error> {
 }
 
 /// A durable image of a partition's logical state, from [`ControlsState::snapshot`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ControlsSnapshot {
     pub holds: HoldsSnapshot,
     /// In register order.
@@ -978,16 +978,37 @@ impl ControlsState {
     /// restart. Holds, epochs, last runs and the release prerequisites are all in it. It is
     /// refreshed in a buffer made at construction, so taking it never allocates.
     pub fn snapshot(&mut self) -> &ControlsSnapshot {
-        self.holds.snapshot_into(&mut self.image.holds);
-        self.image.last_runs.clone_from(&self.last_runs);
-        self.image.startup = self.startup;
-        self.image.fault = self.fault;
-        copy_slots(&mut self.image.detectors, &self.slots);
-        self.image.next_finding = self.next_finding;
-        self.image.approvals.clone_from(&self.approvals.slots);
-        self.image.next_approval = self.approvals.next;
-        self.image.approval_timer = self.approvals.armed;
+        // Taken out so that the rest of the state can be read while it is written.
+        let mut image = std::mem::take(&mut self.image);
+        self.save_into(&mut image);
+        self.image = image;
         &self.image
+    }
+
+    /// Room for the largest snapshot of this partition, to reserve once and pass to
+    /// [`Self::save_into`].
+    #[must_use]
+    pub fn empty_snapshot(&self) -> ControlsSnapshot {
+        self.image.clone()
+    }
+
+    /// [`Self::snapshot`] into `out`, without allocating if `out` came from
+    /// [`Self::empty_snapshot`].
+    pub fn save_into(&self, out: &mut ControlsSnapshot) {
+        self.holds.snapshot_into(&mut out.holds);
+        out.last_runs.clone_from(&self.last_runs);
+        out.startup = self.startup;
+        out.fault = self.fault;
+        if out.detectors.len() == self.slots.len() {
+            // Keeps each detector's storage, which cloning a slot would not.
+            copy_slots(&mut out.detectors, &self.slots);
+        } else {
+            out.detectors.clone_from(&self.slots);
+        }
+        out.next_finding = self.next_finding;
+        out.approvals.clone_from(&self.approvals.slots);
+        out.next_approval = self.approvals.next;
+        out.approval_timer = self.approvals.armed;
     }
 
     /// Rebuilds a partition from a snapshot made under the same register and capacity, with a new
@@ -1001,35 +1022,54 @@ impl ControlsState {
     ) -> Result<(Self, Emitters), InvalidSnapshot> {
         let (config, emitters) = config.clone().issue_emitters();
         let mut state = Self::try_new(&config).map_err(|_| InvalidSnapshot::Shape)?;
-        if snapshot.last_runs.len() != state.last_runs.len() {
-            return Err(InvalidSnapshot::Shape);
-        }
-        state.holds = Holds::restore(config.holds.get(), &snapshot.holds)?;
-        state.last_runs.copy_from_slice(&snapshot.last_runs);
-        state.startup = snapshot.startup;
-        state.fault = snapshot.fault;
-        let fits = snapshot.detectors.len() == state.slots.len()
-            && snapshot.detectors.iter().zip(&state.slots).all(|(saved, slot)| {
+        state.load(snapshot)?;
+        Ok((state, emitters))
+    }
+
+    /// Replaces this partition with a snapshot made under the same register and capacity,
+    /// keeping its identity: the bundle its configuration issued stays the one it accepts.
+    /// Nothing is allocated. For a node that restores its own banks.
+    ///
+    /// # Errors
+    /// A snapshot of another size, or one no partition could have produced. Nothing changes.
+    pub fn load(&mut self, snapshot: &ControlsSnapshot) -> Result<(), InvalidSnapshot> {
+        let detectors_fit = snapshot.detectors.len() == self.slots.len()
+            && snapshot.detectors.iter().zip(&self.slots).all(|(saved, slot)| {
                 saved.state_schema_version == slot.state_schema_version
                     && saved.state.len() == slot.state.len()
             });
-        if !fits {
+        if snapshot.last_runs.len() != self.last_runs.len()
+            || snapshot.approvals.len() != self.approvals.slots.len()
+            || !detectors_fit
+        {
             return Err(InvalidSnapshot::Shape);
         }
-        copy_slots(&mut state.slots, &snapshot.detectors);
-        let numbered = snapshot
-            .approvals
-            .iter()
-            .flatten()
-            .all(|entry| entry.number < snapshot.next_approval);
-        if snapshot.approvals.len() != state.approvals.slots.len() || !numbered {
-            return Err(InvalidSnapshot::Shape);
+        for (at, entry) in snapshot.approvals.iter().enumerate() {
+            let Some(entry) = entry else { continue };
+            if entry.number >= snapshot.next_approval {
+                return Err(InvalidSnapshot::Counters);
+            }
+            let twin = snapshot
+                .approvals
+                .iter()
+                .take(at)
+                .flatten()
+                .any(|other| other.number == entry.number);
+            if twin {
+                return Err(InvalidSnapshot::Duplicate);
+            }
         }
-        state.approvals.slots.clone_from(&snapshot.approvals);
-        state.approvals.next = snapshot.next_approval;
-        state.approvals.armed = snapshot.approval_timer;
-        state.next_finding = snapshot.next_finding;
-        Ok((state, emitters))
+        // The last check, and it writes only if it passes.
+        self.holds.load(&snapshot.holds)?;
+        self.last_runs.copy_from_slice(&snapshot.last_runs);
+        self.startup = snapshot.startup;
+        self.fault = snapshot.fault;
+        copy_slots(&mut self.slots, &snapshot.detectors);
+        self.approvals.slots.clone_from(&snapshot.approvals);
+        self.approvals.next = snapshot.next_approval;
+        self.approvals.armed = snapshot.approval_timer;
+        self.next_finding = snapshot.next_finding;
+        Ok(())
     }
 
     /// Whether the holds in force allow `order`: a halt stops everything, reduce-only stops an

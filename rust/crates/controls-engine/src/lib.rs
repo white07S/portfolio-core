@@ -49,7 +49,9 @@
 //! released hold still makes older clearances stale: the table remembers what each freed slot
 //! last restricted, and once a slot is reused every clearance older than that is stale.
 //! [`ControlsState::snapshot`] and [`ControlsState::restore`] carry the whole state across a
-//! restart; taking one refreshes a buffer made at construction and never allocates.
+//! restart; taking one refreshes a buffer made at construction and never allocates. A node that
+//! restores its own banks uses [`ControlsState::load`], which keeps the partition's identity and
+//! with it the emitters its configuration issued.
 //!
 //! # Orders
 //!

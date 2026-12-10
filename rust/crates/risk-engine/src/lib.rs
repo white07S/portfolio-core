@@ -90,6 +90,7 @@ mod passed;
 mod policy;
 mod refusal;
 mod reservation;
+mod saved;
 mod state;
 mod usage;
 
@@ -105,5 +106,6 @@ pub use policy::{
 };
 pub use refusal::Refusal;
 pub use reservation::{Exposure, NewReservation, Owner, Released, Reservation, RiskScope};
+pub use saved::{SavedReservation, SavedTerms, SavedWindow, StateRefused};
 pub use state::{AttributedPosition, FillOutcome, Outstanding, RiskState};
 pub use usage::{Usage, UsageEntry};

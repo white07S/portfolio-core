@@ -42,11 +42,11 @@ pub enum FillOutcome {
 #[derive(Debug)]
 pub struct RiskState {
     pub(crate) reservations: Vec<Reservation>,
-    reservation_limit: usize,
-    positions: Vec<AttributedPosition>,
-    position_limit: usize,
-    windows: Vec<Window>,
-    next_generation: u64,
+    pub(crate) reservation_limit: usize,
+    pub(crate) positions: Vec<AttributedPosition>,
+    pub(crate) position_limit: usize,
+    pub(crate) windows: Vec<Window>,
+    pub(crate) next_generation: u64,
 }
 
 fn table<T>(len: usize) -> Result<Vec<T>, InvalidConfig> {
