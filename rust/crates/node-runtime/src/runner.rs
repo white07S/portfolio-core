@@ -305,6 +305,13 @@ where
         &self.node
     }
 
+    /// Give the journal back, to read what was committed or to restore from it. The runner is
+    /// gone; what it had not committed is dropped.
+    #[must_use]
+    pub fn into_journal(self) -> J {
+        self.journal
+    }
+
     /// The journal, for its snapshot and delivery operations. Do not append through this.
     pub fn journal_mut(&mut self) -> &mut J {
         &mut self.journal

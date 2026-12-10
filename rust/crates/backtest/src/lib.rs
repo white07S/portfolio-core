@@ -1,13 +1,24 @@
 #![doc = include_str!("../README.md")]
 
+mod events;
 mod header;
 mod read;
+mod run;
+mod settings;
+mod setup;
 
 use clock::Timestamp;
 use market_data::{Bar, Quote, SourceTag, Trade};
 
+pub use events::Unfit;
 pub use header::{Recording, RecordingHeader, SourceDeclaration};
 pub use read::{Refusal, RefusalReason, read_recording};
+pub use run::{Backtest, DriverError, Finished, run};
+pub use settings::{FeeSettings, FeeTimingSettings, RunSettings};
+pub use setup::{
+    BarScheduleSettings, CalendarSettings, InstrumentSettings, ListingSettings, NodeCapacities, NodeSettings,
+    NodeSetup, PhaseSettings, RevisionSettings, RunManifest, SessionSettings, SetupError, Span,
+};
 
 /// The three kinds of recorded event, each from its own file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

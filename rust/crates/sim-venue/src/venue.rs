@@ -383,6 +383,18 @@ impl SimVenue {
         Ok(self.deliver(now, out))
     }
 
+    /// The earliest time at which [`SimVenue::poll`] has something to do: a late command
+    /// arrives or a working order reaches its deadline. `None` while neither is waiting.
+    #[must_use]
+    pub fn next_due(&self) -> Option<Timestamp> {
+        let deadlines = self
+            .orders
+            .iter()
+            .filter(|entry| matches!(entry.life, Life::Open(_)))
+            .map(|entry| Timestamp::from_unix_millis(entry.deadline_ms));
+        self.late.iter().map(|(at, _)| *at).chain(deadlines).min()
+    }
+
     /// Lets time pass: commands that were on their way arrive, and working orders whose
     /// deadline has come are cancelled.
     pub fn poll(&mut self, now: Timestamp) -> Result<Vec<Timed>, SimError> {

@@ -339,6 +339,11 @@ Its replay driver takes the original manifest and implementation manifest and th
 tag; it uses the node's existing capacities and no live clock or
 delivery ports ([replay](rust/crates/node-runtime/README.md#replay)).
 
+**backtest** takes the node's setup (`NodeSetup`: the node's capacities, the audit monitor's
+source tag, the engine sections below as given, the instrument definitions and the calendar) and
+`RunSettings` for the run itself (start time, venue, fees, latency, operator and source tags).
+There are no defaults ([settings](rust/crates/backtest/README.md#configuration)).
+
 **portfolio** takes required `Limits` through `Book::new`: positions, open lots per position,
 cash currencies, fee identities and waiting fees, each a `usize` of at least 1 (`waiting_fees` at
 most `accounting_identities`). Their memory is reserved there. There is no default. Example:

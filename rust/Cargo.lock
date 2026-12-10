@@ -163,16 +163,29 @@ name = "backtest"
 version = "0.1.0"
 dependencies = [
  "clock",
+ "contracts",
+ "controls-engine",
  "csv",
  "data-engine",
  "ids",
+ "instruments",
+ "journal",
  "market-data",
  "money",
+ "node",
+ "node-runtime",
+ "orders",
+ "portfolio",
+ "portfolio-engine",
+ "risk-engine",
  "rust_decimal",
  "serde",
  "serde_json",
+ "sim-venue",
+ "strategy-engine",
  "tempfile",
  "thiserror",
+ "timers",
 ]
 
 [[package]]
