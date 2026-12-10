@@ -739,6 +739,19 @@ fn the_guard_passes_a_committed_place_until_the_latch_or_its_deadline() {
 }
 
 #[test]
+fn the_guard_holds_a_place_whose_reference_aged_out_while_it_waited() {
+    let setup = Setup {
+        quote_max_age_ms: Some(1_000),
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    // Against the quote of 200 ms, well before the command's own deadline.
+    let place = command(&run.propose("a", 1, 200));
+    assert_eq!(guarded(&run, &place, 1_199, false), Ok(()));
+    assert_eq!(guarded(&run, &place, 1_300, false), Err(Code::StaleData));
+}
+
+#[test]
 fn the_guard_holds_a_place_after_each_change_to_what_cleared_it() {
     let stale = Err(Code::StaleClearance);
 

@@ -392,11 +392,19 @@ stale price or stop latch keeps it back. A place goes only if all of this still 
 | reconciliation, no hold, and the phase's entry interval and cut-off | `trading_halted` |
 | no restriction since it was cleared, and its approval or activation still in force | `stale_clearance` |
 
-A held command returns as `LifecycleInput::DeliveryCheck`, and the chain records it as never sent:
-a place closes as `NeverSent` and releases its reservation, and the strategy is told; a cancel is
-forgotten. A command the port answers `NotSent` or of unknown outcome is never treated so. After
-`NotSent`, as after `DeliveryFailed` for a command left by an earlier process, the chain changes
-nothing: the order keeps its reservation until the venue says what became of it.
+A held command returns as `LifecycleInput::DeliveryCheck`. The chain publishes a `Fact::Rejected`
+with the command id, the client order id and the guard's code, and records the command as never
+sent: a place closes as `NeverSent` and releases its reservation, and the strategy is told; a
+cancel is forgotten and its order stays as it was.
+
+A command nothing reports a send of returns as `LifecycleInput::DeliveryFailed`: the port answered
+`NotSent`, or it was left by an earlier process or beyond the capacity. The chain never takes that
+as proof that nothing was sent. It records the outcome as unknown, as for a lost reply: the
+reservation stays, the account is halted and the venue is asked about the command by its ids. An
+acknowledgement or fill then settles it. "Not found" settles it only for a venue declared
+`absence_is_final` in [`execution.venues`](../execution-engine/README.md#retrying): the place
+closes as `NeverSent`, or the cancel counts as refused. Without that guarantee the command stays
+unknown, and the start-up hold with it, until the venue reports it.
 
 ## Data admission
 

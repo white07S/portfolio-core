@@ -11,11 +11,17 @@ no stable API: a minor version may change any public item, and the entry says ho
   never sent, which releases its reservation. `Code::StaleClearance` is new.
   `execution_engine::Clearance` gains `book_revision`, kept by
   `ExecutionState::record_book_revision`, and `controls-engine` adds
-  `ControlsState::approval_lapsed`. **Migration:** `LifecycleInput::DeliveryCheck` also carries the
-  held command's `command_id` and the guard's `code`, so a journal that holds the earlier form
-  cannot be read. `Runner::request` now refuses it with `RequestError::RunnersOwn`: only the
-  dispatcher makes it. Build `Clearance` with `book_revision`, and add `StaleClearance` to
-  exhaustive matches on `Code`. An execution snapshot made before reads as before.
+  `ControlsState::approval_lapsed`. A held command is also reported as a `Fact::Rejected` with its
+  ids and the guard's code. On `LifecycleInput::DeliveryFailed` the chain now records the
+  command's outcome as unknown and asks the venue about it (`ExecutionState::undelivered`); a
+  "not found" answer from a venue declared `absence_is_final` settles an unknown command
+  (`ExecutionState::absent`): a place closes as `NeverSent`, a cancel counts as refused.
+  **Migration:** `LifecycleInput::DeliveryCheck` and `DeliveryFailed` also carry the command's
+  `command_id` and `client_order_id`, and `DeliveryCheck` the guard's `code`, so a journal that
+  holds the earlier forms cannot be read. `Runner::request` now refuses `DeliveryCheck` with
+  `RequestError::RunnersOwn`: only the dispatcher makes it. Build `Clearance` with
+  `book_revision`, and add `StaleClearance` to exhaustive matches on `Code`. An execution snapshot
+  made before reads as before.
 - `node`: the production chain is durable: `RiskState` and `ControlsState` are `Persist`
   (`RiskSnapshot`, `ControlsStateSnapshot`, both version 1) and `ProductionChain` is `Durable`, so
   the commit runner drives it and `restore` rebuilds it from a snapshot or the journal. A

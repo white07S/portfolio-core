@@ -61,7 +61,8 @@ pub enum Transport {
     /// refusal. Returns as [`VenueFact::CommandDelivery`].
     Called(CommandOutcome),
     /// Nothing left this process and nothing will. Returns as
-    /// [`LifecycleInput::DeliveryFailed`].
+    /// [`LifecycleInput::DeliveryFailed`], which the production chain records as an unknown
+    /// outcome: a question to the venue settles it.
     NotSent(Code),
 }
 
@@ -99,7 +100,7 @@ pub enum Dispatched {
         command_id: CommandId,
     },
     /// A command this dispatcher does not hold is still owed. It is not sent: it returns to the
-    /// node in the next turn.
+    /// node, by its ids, in the next turn.
     Returned { record: RecordSeq },
 }
 
@@ -117,7 +118,8 @@ struct Report {
 /// until [`Runner::dispatch`] sends them; every committed turn also goes to your own `inner`.
 ///
 /// Nothing allocates after [`Dispatcher::try_new`], if your port, guard, `inner` and the
-/// command record's `Clone` do not.
+/// command record's `Clone` do not, except to read back from the journal a command it does not
+/// hold (see [`Runner::dispatch`]).
 pub struct Dispatcher<C, R, P, G> {
     inner: R,
     port: P,
@@ -136,6 +138,10 @@ pub struct Dispatcher<C, R, P, G> {
     scanned: RecordSeq,
     /// Whether this process has committed a turn.
     started: bool,
+    /// A turn end from which the next such command is searched for.
+    searched: RecordSeq,
+    /// The end of the last turn released.
+    released: RecordSeq,
 }
 
 impl<C, R, P, G> Dispatcher<C, R, P, G> {
@@ -170,6 +176,8 @@ impl<C, R, P, G> Dispatcher<C, R, P, G> {
             unheld_through: RecordSeq::BEFORE_FIRST,
             scanned: RecordSeq::BEFORE_FIRST,
             started: false,
+            searched: RecordSeq::BEFORE_FIRST,
+            released: RecordSeq::BEFORE_FIRST,
         })
     }
 
@@ -243,11 +251,16 @@ where
                 continue;
             };
             if self.queue.len() >= self.capacity {
+                // With no older command left to find, the search can begin at this turn.
+                if self.scanned >= self.unheld_through {
+                    self.searched = self.released;
+                }
                 self.unheld_through = record.seq();
             } else {
                 self.queue.push_back((record.seq(), command.clone()));
             }
         }
+        self.released = turn.footer().end;
     }
 
     fn poll_report(&mut self, context: &mut Context<'_>) -> Poll<()> {
@@ -279,7 +292,13 @@ where
                     });
                 }
                 Transport::NotSent(code) => {
-                    self.give_back(record, LifecycleInput::DeliveryFailed { record, code });
+                    let failed = LifecycleInput::DeliveryFailed {
+                        record,
+                        command_id: identity.command_id,
+                        client_order_id: identity.client_order_id,
+                        code,
+                    };
+                    self.give_back(record, failed);
                 }
             }
         }
@@ -316,8 +335,9 @@ where
     ///
     /// A command that is owed but not held here, left by an earlier process or beyond the
     /// capacity, may have been sent: it is never sent from that record, but returns as
-    /// [`LifecycleInput::DeliveryFailed`] with [`Code::DeliveryUnknown`]. A retry is a new
-    /// command your engines commit under the same ids.
+    /// [`LifecycleInput::DeliveryFailed`] with [`Code::DeliveryUnknown`] and its ids, which are
+    /// read back from the journal. A retry is a new command your engines commit under the same
+    /// ids.
     ///
     /// A [`StoreError`] sends nothing; call again.
     pub async fn dispatch(&mut self) -> Result<Dispatched, StoreError> {
@@ -356,12 +376,23 @@ where
             {
                 break;
             }
-            dispatcher.scanned = record;
-            if !dispatcher.in_flight.iter().any(|(sent, _)| *sent == record) {
-                let code = Code::DeliveryUnknown;
-                dispatcher.give_back(record, LifecycleInput::DeliveryFailed { record, code });
-                return Ok(Dispatched::Returned { record });
+            if dispatcher.in_flight.iter().any(|(sent, _)| *sent == record) {
+                dispatcher.scanned = record;
+                continue;
             }
+            let mut searched = dispatcher.searched;
+            let command = self.committed_command(&mut searched, record).await?;
+            let dispatcher = self.release_mut();
+            (dispatcher.searched, dispatcher.scanned) = (searched, record);
+            let identity = dispatcher.port.identity(&command);
+            let failed = LifecycleInput::DeliveryFailed {
+                record,
+                command_id: identity.command_id,
+                client_order_id: identity.client_order_id,
+                code: Code::DeliveryUnknown,
+            };
+            dispatcher.give_back(record, failed);
+            return Ok(Dispatched::Returned { record });
         }
         let Some((node, dispatcher, now, latch)) = self.send_parts() else {
             return Ok(Dispatched::Blocked);
@@ -387,6 +418,7 @@ where
                 let check = LifecycleInput::DeliveryCheck {
                     record,
                     command_id,
+                    client_order_id: dispatcher.port.identity(&command).client_order_id,
                     code,
                 };
                 dispatcher.give_back(record, check);

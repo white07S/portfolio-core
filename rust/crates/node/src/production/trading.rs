@@ -358,7 +358,7 @@ pub(super) fn execution(
                 observed_at,
             } => state
                 .not_found(*scope, *command_id, *client_order_id, *observed_at, now, &mut out)
-                .map(drop),
+                .and_then(|_| state.absent(*scope, *command_id, *client_order_id, *observed_at, &mut out)),
             VenueFact::ReconciliationRow {
                 request_id,
                 scope,
@@ -385,9 +385,33 @@ pub(super) fn execution(
             VenueFact::Execution(_) | VenueFact::SessionStatus { .. } => Ok(()),
         },
         // Only the dispatcher makes this input, for a command it never gave to the port.
-        Event::Input(Input::Lifecycle(LifecycleInput::DeliveryCheck { command_id, .. })) => {
+        Event::Input(Input::Lifecycle(LifecycleInput::DeliveryCheck {
+            command_id,
+            client_order_id,
+            code,
+            ..
+        })) => {
+            let scope = state
+                .order(client_order_id)
+                .map_or(Scope::Node, |tracked| Scope::Account(tracked.order().scope()));
+            // What was held, and why: a held cancel changes no order that would say it.
+            out.rejected(TurnError {
+                code: *code,
+                scope,
+                correlation: Correlation {
+                    command_id: Some(*command_id),
+                    client_order_id: Some(*client_order_id),
+                    execution_id: None,
+                },
+            })
+            .map_err(full)?;
             state.command_refused(*command_id, &mut out)
         }
+        Event::Input(Input::Lifecycle(LifecycleInput::DeliveryFailed {
+            command_id,
+            client_order_id,
+            ..
+        })) => state.undelivered(*command_id, *client_order_id, now, &mut out),
         Event::Input(Input::Lifecycle(LifecycleInput::SweepContinue)) => state.sweep(now, &mut out),
         Event::Input(Input::Lifecycle(LifecycleInput::ReportContinue { request_id, scope })) => {
             state.report_continue(*request_id, *scope, &mut out)

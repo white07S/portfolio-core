@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use cache::{Read, Write};
 use clock::Timestamp;
+use contracts::ClientOrderId;
 use engines::{Counter, controls, execution, risk, strategy};
 use journal::{
     Append, Appended, BuildId, Capacity, Codec, Disposition, Fault, Frame, Journal, Limits, Manifest,
@@ -250,6 +251,7 @@ fn tick(now: i64) -> ReceivedInput {
     let check = LifecycleInput::DeliveryCheck {
         record,
         command_id,
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
         code,
     };
     received(now, Input::Lifecycle(check))

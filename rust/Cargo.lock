@@ -1620,6 +1620,7 @@ dependencies = [
  "contracts",
  "controls-engine",
  "data-engine",
+ "execution-engine",
  "ids",
  "inbox",
  "instruments",

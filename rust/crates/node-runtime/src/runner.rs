@@ -12,7 +12,7 @@ use journal::{
 };
 use node::{
     Durable, DurableTurn, Engines, Input, LifecycleInput, Node, NodeData, OutputData, ReceivedInput,
-    Recorder, Selection, SourceTag,
+    Recorder, Selection, SourceTag, decode_turn,
 };
 
 use crate::ingress::Ingress;
@@ -213,7 +213,7 @@ pub struct Runner<N: Durable, E, J, C, R> {
     /// The pending turn's records, kept here so that a dropped call does not lose their storage.
     staged: Option<DurableTurn<N::CommandData>>,
     obligations: Vec<Obligation>,
-    /// Room to compare a stored turn with the pending one.
+    /// Room to read a stored turn.
     stored: Vec<u8>,
     encoded: Vec<u8>,
     stopped: Option<Stop>,
@@ -331,6 +331,36 @@ where
             || self.stopped.is_some()
             || self.pending.is_some()
             || self.ingress.has_gap()
+    }
+
+    /// The command of the committed `record`, read from the journal from `after`, a turn end
+    /// before it. `after` moves up to the end of the last turn passed, so that records asked
+    /// for in ascending order are each searched from there. Decoding allocates.
+    pub(crate) async fn committed_command(
+        &mut self,
+        after: &mut RecordSeq,
+        record: RecordSeq,
+    ) -> Result<N::CommandData, StoreError> {
+        loop {
+            let mut frames = [Frame::default()];
+            let page = self.journal.read(*after, &mut self.stored, &mut frames).await?;
+            let [frame] = frames;
+            let document = self.stored.get(..frame.len).filter(|_| page.turns == 1);
+            let turn = document
+                .and_then(|document| {
+                    decode_turn::<N::CommandData>(self.codec, document, &mut self.encoded).ok()
+                })
+                .ok_or(StoreError::Corrupt)?;
+            if turn.footer().end < record {
+                *after = turn.footer().end;
+                continue;
+            }
+            let found = turn.outputs().iter().find(|output| output.seq() == record);
+            return match found.map(|output| output.payload()) {
+                Some(OutputData::Command(command)) => Ok(command.clone()),
+                _ => Err(StoreError::Corrupt),
+            };
+        }
     }
 
     /// What the dispatch step needs, if the node may send now: live, with no turn unresolved.

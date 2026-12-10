@@ -119,9 +119,9 @@ stopping or stopped: `shutdown` leaves what is owed in the journal.
 | What happens | The node's next input | The obligation, once that turn is applied |
 |---|---|---|
 | the guard answers `NeedsDisposition` | `LifecycleInput::DeliveryCheck` | suppressed |
-| the port reports `Transport::NotSent` | `LifecycleInput::DeliveryFailed` with its code | suppressed |
+| the port reports `Transport::NotSent` | `LifecycleInput::DeliveryFailed` with the command's ids and its code | suppressed |
 | the port reports `Transport::Called`, an unknown outcome included | `VenueFact::CommandDelivery` | acknowledged |
-| a command is owed but not held: left by an earlier process, or beyond `capacity` | `LifecycleInput::DeliveryFailed` with `Code::DeliveryUnknown` | suppressed |
+| a command is owed but not held: left by an earlier process, or beyond `capacity` | `LifecycleInput::DeliveryFailed` with the command's ids and `Code::DeliveryUnknown` | suppressed |
 
 `Runner::request` refuses a `DeliveryCheck`, which states that nothing was sent. A `Release` of
 your own must not hand one to the runner for a command that may have left.
@@ -134,8 +134,12 @@ settled, the command stays owed and a restored runner returns it as unknown.
 Allow for a turn's commands at least. The port must not block in `send` and must report every
 send, with `CommandOutcome::Unknown` after a time limit of its own.
 
+The ids of a command the dispatcher does not hold are read back from the journal, by reading
+turns forward to its record: after a restart that search starts at the first turn.
+
 The dispatcher's own steps allocate nothing, if your port, guard, `inner` and the command
-record's `Clone` do not.
+record's `Clone` do not. Reading a command back from the journal is the exception: it decodes
+turns.
 
 ## Queries
 

@@ -816,11 +816,14 @@ enum LifecycleInputDef {
     DeliveryCheck {
         record: RecordSeq,
         command_id: CommandId,
+        client_order_id: ClientOrderId,
         #[serde(with = "code")]
         code: Code,
     },
     DeliveryFailed {
         record: RecordSeq,
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
         #[serde(with = "code")]
         code: Code,
     },

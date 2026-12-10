@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use cache::{Read, Write};
 use clock::{Clock, Timestamp};
-use ids::{CommandId, VenueId};
+use ids::{ClientOrderId, CommandId, VenueId};
 use journal::{
     Append, Appended, BuildId, Capacity, Codec, Deliveries, Destination, Disposition, Fault, Frame, Journal,
     Limits, Manifest, ManifestData, ManifestId, MemoryStore, Page, Record, RecordSeq, Snapshot, Snapshots,
@@ -560,6 +560,15 @@ fn arrivals_during_an_append_wait_in_the_bounded_queue_in_order() {
     }
 }
 
+fn failed_delivery(record: RecordSeq, code: Code) -> LifecycleInput {
+    LifecycleInput::DeliveryFailed {
+        record,
+        command_id: CommandId::new("command-1").unwrap(),
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        code,
+    }
+}
+
 #[test]
 fn a_gap_and_then_lifecycle_go_before_queued_input_even_when_the_queue_is_full() {
     let mut runner = runner();
@@ -572,11 +581,12 @@ fn a_gap_and_then_lifecycle_go_before_queued_input_even_when_the_queue_is_full()
     assert!(feed.inputs.is_empty() && feed.gaps.is_empty());
     let record = RecordSeq::FIRST;
     let code = Code::DeliveryUnknown;
-    let failed = LifecycleInput::DeliveryFailed { record, code };
+    let failed = failed_delivery(record, code);
     // Only the dispatcher may say that a command was held back unsent.
     let held = LifecycleInput::DeliveryCheck {
         record,
         command_id: CommandId::new("command-1").unwrap(),
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
         code,
     };
     for own in [
@@ -787,9 +797,7 @@ fn nothing_allocates_after_construction() {
     let allocated = allocation_counter::measure(|| {
         let record = RecordSeq::FIRST;
         let code = Code::DeliveryUnknown;
-        runner
-            .request(LifecycleInput::DeliveryFailed { record, code })
-            .unwrap();
+        runner.request(failed_delivery(record, code)).unwrap();
         run(runner.wait(&mut feed));
         // The gap, the lifecycle input, then "a".
         committed(turn(&mut runner, &mut feed));

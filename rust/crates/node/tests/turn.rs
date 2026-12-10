@@ -18,7 +18,7 @@ mod wiring;
 
 use cache::{Read, Write};
 use clock::Timestamp;
-use contracts::CommandId;
+use contracts::{ClientOrderId, CommandId};
 use engines::{controls, execution, risk, strategy};
 use journal::{Disposition, RecordSeq, TurnId};
 use market_data::SourceTag;
@@ -332,6 +332,7 @@ fn received() -> ReceivedInput {
         input: Input::Lifecycle(LifecycleInput::DeliveryCheck {
             record: RecordSeq::FIRST,
             command_id: CommandId::new("command-1").unwrap(),
+            client_order_id: ClientOrderId::new("order-1").unwrap(),
             code: Code::StaleClearance,
         }),
     }

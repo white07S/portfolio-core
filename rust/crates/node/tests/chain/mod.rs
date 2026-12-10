@@ -56,6 +56,10 @@ pub(crate) struct Setup {
     pub(crate) each_activation: bool,
     /// A detector that finds once, at the instrument's scope.
     pub(crate) detector: bool,
+    /// How old the reference quote may grow; 20 seconds if not set.
+    pub(crate) quote_max_age_ms: Option<u64>,
+    /// Venue `V1` guarantees that a command it has not seen never takes effect.
+    pub(crate) final_absence: bool,
 }
 
 /// Raises one finding on the first hold it hears of.
@@ -236,7 +240,14 @@ pub(crate) fn compose<S: Strategy>(
     strategy: S,
 ) -> (Node<ProductionChain>, Production<S>) {
     let (controls, emitters) = controls_config(setup).issue_emitters();
-    let state = state_config(controls);
+    let mut state = state_config(controls);
+    if let Some(age) = setup.quote_max_age_ms {
+        state.data.settings.streams[0].max_age = Some(age * 1_000_000);
+    }
+    if setup.final_absence {
+        let venue = serde_json::json!({"venue": "V1", "behaviour": {"duplicate_send": "refused", "absence_is_final": true}});
+        state.execution.venues = vec![serde_json::from_value(venue).unwrap()];
+    }
     let chain = Production::try_new(
         &state,
         bundle.unwrap_or(emitters),
