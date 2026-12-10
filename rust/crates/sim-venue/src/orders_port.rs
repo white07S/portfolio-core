@@ -74,6 +74,19 @@ impl SimOrders {
         &mut self.fees
     }
 
+    /// The answers to questions not yet handed out, queued like [`SimOrders::facts`]. A driver
+    /// that delays them takes them here; others use `poll_answer`.
+    pub fn answers(&mut self) -> &mut TimedFacts<QueryAnswer> {
+        &mut self.answers
+    }
+
+    /// When time alone next makes the venue do something; see [`SimVenue::next_due`]. Call
+    /// [`SimOrders::advance`] with it.
+    #[must_use]
+    pub fn next_due(&self) -> Option<Timestamp> {
+        self.venue.next_due()
+    }
+
     /// What a dropped link kept from being reported; see [`SimVenue::lost`].
     #[must_use]
     pub fn lost(&self) -> &[Timed] {

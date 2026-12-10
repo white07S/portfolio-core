@@ -37,7 +37,8 @@ while let Some((at, fact)) = orders.facts().pop_due(now) { /* deliver as an inpu
 ```
 
 `facts().next_at()` is when the earliest queued fact becomes visible, for a driver that merges
-sources by time. A `SimError` stops the adapter (`broken()` holds it): later commands are
+sources by time; `fees()` and `answers()` are queued the same way. `next_due()` is when time
+alone next does something, a deadline or a late command: advance to it. A `SimError` stops the adapter (`broken()` holds it): later commands are
 answered as not sent. The adapter passes the `venue-contract` suite.
 
 `set_session` names the session the venue takes new orders for; a place for another session is

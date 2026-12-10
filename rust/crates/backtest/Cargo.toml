@@ -1,6 +1,6 @@
 [package]
 name = "backtest"
-description = "Reads a recorded market-data history from CSV files and refuses what it cannot place, with the row."
+description = "Reads a recorded market-data history and runs it through a node and a simulated venue, writing a journal."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,15 +9,28 @@ license.workspace = true
 
 [dependencies]
 clock.workspace = true
+contracts.workspace = true
+controls-engine = { path = "../controls-engine" }
 csv = "1.4"
 data-engine = { path = "../data-engine" }
 ids.workspace = true
+instruments.workspace = true
+journal.workspace = true
 market-data = { path = "../market-data" }
 money.workspace = true
+node = { path = "../node" }
+node-runtime = { path = "../node-runtime" }
+orders.workspace = true
+portfolio = { path = "../portfolio" }
+portfolio-engine = { path = "../portfolio-engine" }
+risk-engine.workspace = true
 rust_decimal.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sim-venue = { path = "../sim-venue" }
+strategy-engine = { path = "../strategy-engine" }
 thiserror.workspace = true
+timers.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

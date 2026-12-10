@@ -22,6 +22,12 @@ no stable API: a minor version may change any public item, and the entry says ho
   `RequestError::RunnersOwn`: only the dispatcher makes it. Build `Clearance` with
   `book_revision`, and add `StaleClearance` to exhaustive matches on `Code`. An execution snapshot
   made before reads as before.
+- `backtest`: the driver. `run` feeds a recording through a node of the production chain and the
+  simulated venue over a simulated clock and writes the node's journal, whose manifest records
+  what the node was built from, so a replay under other settings is refused
+  ([how](rust/crates/backtest/README.md#a-run)). `sim-venue` adds `SimVenue::next_due`,
+  `SimOrders::next_due` and `SimOrders::answers`; `node-runtime` adds `Runner::into_journal`.
+  **Migration:** none.
 - `node`: the production chain is durable: `RiskState` and `ControlsState` are `Persist`
   (`RiskSnapshot`, `ControlsStateSnapshot`, both version 1) and `ProductionChain` is `Durable`, so
   the commit runner drives it and `restore` rebuilds it from a snapshot or the journal. A

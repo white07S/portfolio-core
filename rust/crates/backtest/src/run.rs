@@ -1,0 +1,599 @@
+//! The deterministic driver: a live-mode node over a simulated clock, fed by a recording and a
+//! simulated venue.
+//!
+//! The merge rule: simulated time advances to the earliest of the next recorded event, the next
+//! due timer and the next thing the venue does. At one time, timers run first, then the venue's
+//! reports, then recorded events in the recording's order.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::num::NonZeroUsize;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use clock::{Clock, SimulatedClock, Timestamp};
+use contracts::CommandId;
+use controls_engine::{Detector, Reason as HoldReason};
+use data_engine::{Freshness, Observation, Unusable, Value};
+use ids::{InstrumentId, PrincipalTag, StrategyTag};
+use journal::{BuildId, Codec, CodecError, Deliveries, Destination, Disposition, Journal, StoreError};
+use market_data::SourceTag;
+use money::{Currency, MoneyError};
+use node::{
+    Code, CommandData, DispatchGuard, DurableTurn, Eligibility, Engine, Fact, Input, MarketData,
+    OperatorCommand, OperatorInput, OutputData, Production, ProductionChain, Reason, ReconciliationRow,
+    Scope, VenueFact, Views,
+};
+use node_runtime::{
+    Arrivals, Dispatched, Dispatcher, External, Query, Release, RunError, Runner, SetupError as RunnerError,
+    Turned,
+};
+use portfolio::Balance;
+use rust_decimal::Decimal;
+use sim_venue::{Script, SimError, SimOrders, SimVenue};
+use strategy_engine::Strategy;
+use timers::Calendar;
+
+use crate::events::{Unfit, closing_session, observations, received};
+use crate::setup::{NodeSetup, RunManifest, Setting, SetupError};
+use crate::{Recording, RunSettings};
+
+/// The destination of the journal's command obligations.
+const ORDERS: Destination = Destination(1);
+
+/// What one run is made of.
+pub struct Backtest<'a, S, J> {
+    pub recording: &'a Recording,
+    pub node: &'a NodeSetup,
+    pub settings: &'a RunSettings,
+    /// The faults the venue makes; [`Script::new`] for none.
+    pub script: Script,
+    /// The implementations of the registrations, in ascending tag order of the `strategy` section's
+    /// registrations.
+    pub strategies: Vec<(StrategyTag, S)>,
+    /// Your control detectors.
+    pub detectors: &'a [Arc<dyn Detector>],
+    /// A new journal, created with [`NodeSetup::manifest`] of the same ids.
+    pub journal: J,
+    /// The runner's settings; its stream and manifest ids are the journal's.
+    pub runtime: node_runtime::Config,
+    pub strategy_id: BuildId,
+    pub build_id: BuildId,
+}
+
+/// A run that reached the end of its recording.
+#[derive(Debug)]
+pub struct Finished<J> {
+    /// The record of the run: every input, order, fill and decision.
+    pub journal: J,
+    pub turns: u64,
+    /// The turns that failed and were not applied. A run with one holds the node's fault halt.
+    pub not_applied: u64,
+}
+
+/// Why a run did not finish.
+#[derive(Debug, thiserror::Error)]
+pub enum DriverError {
+    #[error(transparent)]
+    Setup(#[from] SetupError),
+    #[error(transparent)]
+    Recording(#[from] Unfit),
+    #[error("the journal's manifest is not that of this setup")]
+    Manifest,
+    #[error("cannot read the journal's manifest")]
+    ReadManifest(#[source] CodecError),
+    #[error("the journal failed")]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Runner(#[from] RunnerError),
+    #[error(transparent)]
+    Run(#[from] RunError),
+    #[error("the simulated venue failed")]
+    Venue(#[from] SimError),
+    #[error("the opening cash cannot be reported")]
+    Cash(#[from] MoneyError),
+    /// A broken invariant of the driver: the node did not take an input it was offered.
+    #[error("the node did not take an input")]
+    Stalled,
+}
+
+/// The runner owns its clock, so the driver keeps a second handle to move it.
+#[derive(Clone)]
+struct Time(Rc<RefCell<SimulatedClock>>);
+
+impl Clock for Time {
+    fn now(&self) -> Timestamp {
+        self.0.borrow().now()
+    }
+}
+
+impl Time {
+    /// Moves to `at`, or stays if that is earlier.
+    fn advance_to(&self, at: Timestamp) {
+        let mut clock = self.0.borrow_mut();
+        let at = at.max(clock.now());
+        // Not backwards, so it cannot be refused.
+        let _ = clock.advance_to(at);
+    }
+}
+
+/// The one external input the driver has released to the runner.
+struct Next(Option<External>);
+
+impl Arrivals for Next {
+    fn poll_input(&mut self, _: &mut Context<'_>) -> Poll<External> {
+        self.0.take().map_or(Poll::Pending, Poll::Ready)
+    }
+
+    fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
+        Poll::Pending
+    }
+}
+
+/// What the driver takes from committed turns.
+#[derive(Default)]
+struct Committed {
+    queries: Vec<Query>,
+    turns: u64,
+    not_applied: u64,
+}
+
+impl Release<CommandData> for Committed {
+    fn destination(&self, _: &OutputData<CommandData>) -> Option<Destination> {
+        None
+    }
+
+    fn release(&mut self, turn: &DurableTurn<CommandData>) {
+        self.turns = self.turns.saturating_add(1);
+        if turn.footer().disposition != Disposition::Applied {
+            self.not_applied = self.not_applied.saturating_add(1);
+        }
+        for record in turn.outputs() {
+            if let OutputData::Fact(Fact::VenueQuery(query)) = record.payload() {
+                self.queries.push(*query);
+            }
+        }
+    }
+}
+
+/// Between turns nothing changes in a run but what a gap would stop, so only that is checked.
+struct Latch;
+
+impl DispatchGuard<ProductionChain> for Latch {
+    fn check(
+        &self,
+        command: &CommandData,
+        _: Views<'_, ProductionChain>,
+        _: Timestamp,
+        stop_latch: bool,
+    ) -> Eligibility {
+        match command {
+            CommandData::Place { command_id, .. } if stop_latch => Eligibility::NeedsDisposition {
+                code: Code::IngressGap,
+                command_id: *command_id,
+            },
+            CommandData::Place { .. } | CommandData::Cancel { .. } => Eligibility::Eligible,
+        }
+    }
+}
+
+type Sending = Dispatcher<CommandData, Committed, SimOrders, Latch>;
+type Live<S, J> = Runner<ProductionChain, Production<S>, J, Time, Sending>;
+
+/// The start-up reconciliation the driver asked for and has not seen the end of.
+struct Reconciling {
+    request: CommandId,
+    ended: bool,
+}
+
+struct Driver<'a, S: Strategy, J> {
+    runner: Live<S, J>,
+    clock: Time,
+    next: Next,
+    settings: &'a RunSettings,
+    book: orders::Scope,
+    opening_cash: Vec<Balance>,
+    calendar: Calendar,
+    /// Inputs that go to the node before anything else of the venue.
+    ready: VecDeque<(SourceTag, Input)>,
+    reconciling: Option<Reconciling>,
+    commands: u64,
+}
+
+impl<S, J> Driver<'_, S, J>
+where
+    S: Strategy,
+    J: Journal + Deliveries,
+{
+    fn venue(&mut self) -> &mut SimOrders {
+        self.runner.release_mut().port_mut()
+    }
+
+    fn move_to(&mut self, at: Timestamp) {
+        self.clock.advance_to(at);
+        let now = self.clock.now();
+        self.venue().advance(now);
+    }
+
+    /// Runs turns and sends commands until nothing is left to do at this time.
+    async fn drain(&mut self) -> Result<(), DriverError> {
+        loop {
+            let turned = self.runner.turn(&mut self.next).await?;
+            let mut sent = false;
+            loop {
+                match self.runner.dispatch().await? {
+                    Dispatched::Sent { .. } => sent = true,
+                    Dispatched::Held { .. } | Dispatched::Returned { .. } => {
+                        sent = true;
+                        break;
+                    }
+                    Dispatched::Idle | Dispatched::Blocked => break,
+                }
+            }
+            // Asked after the commands of the same turn have been sent.
+            let queries = std::mem::take(&mut self.runner.release_mut().inner_mut().queries);
+            let venue = self.venue();
+            for query in queries {
+                node_runtime::VenueQueries::ask(venue, query);
+            }
+            if let Some(error) = venue.broken() {
+                return Err(error.clone().into());
+            }
+            if turned == Turned::Idle && !sent {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn deliver(&mut self, source: SourceTag, input: Input) -> Result<(), DriverError> {
+        self.next.0 = External::new(source, None, input);
+        self.drain().await?;
+        // Taken by the runner as soon as it is asked.
+        if self.next.0.is_some() {
+            return Err(DriverError::Stalled);
+        }
+        Ok(())
+    }
+
+    async fn command(&mut self, command_id: CommandId, command: OperatorCommand) -> Result<(), DriverError> {
+        let input = Input::Operator(OperatorInput {
+            command_id,
+            principal: PrincipalTag(self.settings.operator),
+            command,
+        });
+        let source = SourceTag::new(self.settings.operator_source);
+        self.deliver(source, input).await
+    }
+
+    fn command_id(&mut self) -> Result<CommandId, DriverError> {
+        self.commands = self.commands.saturating_add(1);
+        CommandId::new(format!("backtest-{}", self.commands)).map_err(|_| DriverError::Stalled)
+    }
+
+    /// Whether the node still holds its start-up hold with every reference usable or closed,
+    /// which is when an operator can release it.
+    fn may_release(&self) -> bool {
+        let now = self.clock.now();
+        self.runner.node().read(|state| {
+            let views = state.get().views();
+            let held = views
+                .controls
+                .get()
+                .holds()
+                .any(|hold| hold.key.reason() == HoldReason::Startup);
+            let data = views.data.get();
+            held && data.revisions().all(|(instrument, _)| {
+                matches!(
+                    data.reference(&instrument, now),
+                    Ok(_) | Err(Unusable::NotFresh(Freshness::Closed))
+                )
+            })
+        })
+    }
+
+    /// The operator of the run: reconcile once the node could be released, and release it when
+    /// the report has ended.
+    async fn operate(&mut self) -> Result<(), DriverError> {
+        if self.reconciling.is_none() && self.may_release() {
+            let request = self.command_id()?;
+            self.reconciling = Some(Reconciling {
+                request,
+                ended: false,
+            });
+            let scope = self.book;
+            self.command(request, OperatorCommand::Reconcile { scope })
+                .await?;
+        }
+        // `ready` still holds the end of the report until the node has it.
+        let reported = self.reconciling.as_ref().is_some_and(|waiting| waiting.ended);
+        if reported && self.ready.is_empty() {
+            self.reconciling = None;
+            let release = OperatorCommand::ReleaseHold {
+                source: Engine::Kernel,
+                scope: Scope::Node,
+                reason: Reason::Startup,
+            };
+            let command_id = self.command_id()?;
+            self.command(command_id, release).await?;
+        }
+        Ok(())
+    }
+
+    /// When the venue next has something to report or to do.
+    fn venue_next(&mut self) -> Option<Timestamp> {
+        if !self.ready.is_empty() {
+            return Some(self.clock.now());
+        }
+        let latency = Duration::from_nanos(self.settings.latency);
+        let venue = self.venue();
+        let due = venue.next_due();
+        let reports = [
+            venue.facts().next_at(),
+            venue.fees().next_at(),
+            venue.answers().next_at(),
+        ];
+        reports
+            .into_iter()
+            .flatten()
+            .map(|at| at.plus(latency))
+            .chain(due)
+            .min()
+    }
+
+    /// The venue's next input that has arrived by now; at one time facts go before fees and
+    /// fees before answers.
+    fn venue_input(&mut self) -> Result<Option<(SourceTag, Input)>, DriverError> {
+        if let Some(input) = self.ready.pop_front() {
+            return Ok(Some(input));
+        }
+        let latency = i64::try_from(self.settings.latency).unwrap_or(i64::MAX);
+        let made_by = Timestamp::from_unix_nanos(self.clock.now().unix_nanos().saturating_sub(latency));
+        let source = SourceTag::new(self.settings.venue_source);
+        let fee_source = SourceTag::new(self.settings.fee_source);
+        let venue = self.venue();
+        let (fact_at, fee_at, answer_at) = (
+            venue.facts().next_at(),
+            venue.fees().next_at(),
+            venue.answers().next_at(),
+        );
+        let Some(first) = [fact_at, fee_at, answer_at].into_iter().flatten().min() else {
+            return Ok(None);
+        };
+        if first > made_by {
+            return Ok(None);
+        }
+        if fact_at == Some(first) {
+            let fact = venue.facts().pop_due(made_by);
+            return Ok(fact.map(|(_, fact)| (source, Input::Venue(fact))));
+        }
+        if fee_at == Some(first) {
+            let fee = venue.fees().pop_due(made_by);
+            let input = |(_, fee)| Input::Accounting(node::AccountingInput::Fee(fee));
+            return Ok(fee.map(|fee| (fee_source, input(fee))));
+        }
+        let Some((_, answer)) = venue.answers().pop_due(made_by) else {
+            return Ok(None);
+        };
+        self.answered(source, answer.fact)?;
+        Ok(self.ready.pop_front())
+    }
+
+    /// Queues one part of an answer. The venue holds no cash, so the report the driver asked
+    /// for before any order is completed with the cash the book opened with.
+    fn answered(&mut self, source: SourceTag, mut fact: VenueFact) -> Result<(), DriverError> {
+        if let VenueFact::ReconciliationEnd {
+            request_id,
+            scope,
+            rows,
+            ..
+        } = &mut fact
+            && let Some(waiting) = &mut self.reconciling
+            && waiting.request == *request_id
+        {
+            for balance in &self.opening_cash {
+                let row = VenueFact::ReconciliationRow {
+                    request_id: *request_id,
+                    scope: *scope,
+                    row: ReconciliationRow::Cash(*balance),
+                };
+                self.ready.push_back((source, Input::Venue(row)));
+                *rows = rows.saturating_add(1);
+            }
+            waiting.ended = true;
+        }
+        self.ready.push_back((source, Input::Venue(fact)));
+        Ok(())
+    }
+
+    /// The venue sees a recorded event first, so an order sent in answer to it can fill on it.
+    async fn market(&mut self, observation: Observation) -> Result<(), DriverError> {
+        let now = self.clock.now();
+        let observation = received(observation, now);
+        match observation.value {
+            Value::Quote(quote) => self.venue().on_quote(now, &quote)?,
+            Value::Bar(bar, _) => {
+                let closes = closing_session(&self.calendar, self.book.venue(), &bar.header);
+                self.venue().on_bar(now, &bar, closes)?;
+            }
+            // Only quotes and bars fill.
+            Value::Trade(_) => {}
+        }
+        let source = observation.value.header().source;
+        let input = Input::Market(MarketData::Observation(observation));
+        self.deliver(source, input).await?;
+        self.operate().await
+    }
+
+    async fn run(&mut self, events: Vec<Observation>) -> Result<(), DriverError> {
+        // The first turn is the node's start.
+        self.drain().await?;
+        let session = VenueFact::SessionStatus {
+            venue: self.book.venue(),
+            connected: true,
+        };
+        let source = SourceTag::new(self.settings.venue_source);
+        self.deliver(source, Input::Venue(session)).await?;
+
+        let mut events = events.into_iter().peekable();
+        loop {
+            let data_at = events.peek().map(|next| next.value.header().event_time);
+            let venue_at = self.venue_next();
+            // Timers alone do not keep a run going: some are periodic.
+            let Some(next) = [data_at, venue_at].into_iter().flatten().min() else {
+                return Ok(());
+            };
+            let now = self.clock.now();
+            let timer_at = self
+                .runner
+                .node()
+                .read(|state| state.get().views().kernel.get().timers.next_deadline())
+                .filter(|at| *at > now);
+            self.move_to(timer_at.map_or(next, |timer| timer.min(next)));
+            // Due timers first.
+            self.drain().await?;
+
+            if let Some((source, input)) = self.venue_input()? {
+                self.deliver(source, input).await?;
+                self.operate().await?;
+            } else if data_at.is_some_and(|at| at <= self.clock.now())
+                && let Some(observation) = events.next()
+            {
+                self.market(observation).await?;
+            }
+        }
+    }
+}
+
+fn venue(
+    node: &NodeSetup,
+    settings: &RunSettings,
+) -> Result<(SimVenue, orders::Scope, Vec<Balance>), SetupError> {
+    let portfolio = node.portfolio()?;
+    let [book] = portfolio.books.as_slice() else {
+        return Err("a run has exactly one book").setting("portfolio.books");
+    };
+    let scope = orders::Scope::new(book.venue.as_str(), book.account.as_str()).setting("portfolio.books")?;
+    let cash = book
+        .opening_cash
+        .iter()
+        .map(|cash| {
+            let currency = Currency::new(&cash.currency, cash.scale).setting("portfolio.books")?;
+            let amount = Decimal::from_str_exact(&cash.amount).setting("portfolio.books")?;
+            Ok(Balance::new(amount, currency))
+        })
+        .collect::<Result<_, SetupError>>()?;
+    let instrument = InstrumentId::new(&settings.instrument).setting("backtest.instrument")?;
+    let revision = node
+        .data()?
+        .streams
+        .iter()
+        .find(|stream| stream.instrument == instrument)
+        .map(|stream| stream.revision);
+    let definition = node
+        .definitions
+        .iter()
+        .filter(|definitions| Some(definitions.revision) == revision)
+        .map(crate::RevisionSettings::revision)
+        .next()
+        .transpose()?;
+    let spec = definition
+        .as_ref()
+        .and_then(|definition| definition.instruments.get(&instrument))
+        .map(|instrument| instrument.spec)
+        .ok_or("no stream and definition of this instrument")
+        .setting("backtest.instrument")?;
+    let config = sim_venue::Config::new(
+        scope,
+        instrument,
+        spec,
+        settings.participation,
+        settings.fee_schedule()?,
+    )
+    .setting("backtest.participation")?;
+    Ok((SimVenue::new(config), scope, cash))
+}
+
+/// Refuses a journal that records another setup than the one that is about to write it.
+async fn check_manifest<J: Journal>(
+    journal: &mut J,
+    config: &node_runtime::Config,
+    expected: &RunManifest,
+) -> Result<(), DriverError> {
+    let mut stored = vec![0; config.limits.manifest_bytes()];
+    let len = journal.manifest(&mut stored).await?;
+    let document = stored.get(..len).ok_or(StoreError::Corrupt)?;
+    let recorded: RunManifest = Codec::new(config.limits)
+        .decode_manifest(document)
+        .map_err(DriverError::ReadManifest)?;
+    if recorded == *expected {
+        Ok(())
+    } else {
+        Err(DriverError::Manifest)
+    }
+}
+
+/// Runs the recording through a new node and the simulated venue, writing the journal. Nothing
+/// reads a real clock or a random source: the same run writes the same journal.
+///
+/// The run starts the node, reports the venue session connected and, at the first event after
+/// which every reference is usable, reconciles the account and releases the start-up hold as
+/// `operator`. It ends after the last event, once the venue has nothing left to report and no
+/// order of it is working.
+///
+/// # Errors
+/// A setup or recording that does not fit, refused before the first turn; or a journal, runner
+/// or venue that failed.
+pub async fn run<S, J>(backtest: Backtest<'_, S, J>) -> Result<Finished<J>, DriverError>
+where
+    S: Strategy,
+    J: Journal + Deliveries,
+{
+    let Backtest {
+        recording,
+        node,
+        settings,
+        script,
+        strategies,
+        detectors,
+        mut journal,
+        runtime,
+        strategy_id,
+        build_id,
+    } = backtest;
+    let start = Timestamp::from_unix_nanos(settings.start);
+    let events = observations(recording, &node.data()?.streams, start)?;
+    let (venue, book, opening_cash) = venue(node, settings)?;
+    let calendar = node.calendar.calendar()?;
+    let (composed, chain) = node.compose(strategies, detectors)?;
+    let manifest = node.manifest(runtime.stream, runtime.manifest, strategy_id, build_id);
+    check_manifest(&mut journal, &runtime, &manifest).await?;
+
+    let clock = Time(Rc::new(RefCell::new(SimulatedClock::new(start))));
+    let mut orders = SimOrders::new(venue, start);
+    orders.script(script);
+    let capacity = NonZeroUsize::new(composed.output_room()).unwrap_or(NonZeroUsize::MIN);
+    let sending = Dispatcher::try_new(Committed::default(), orders, Latch, ORDERS, capacity)?;
+    let runner = Runner::try_new(composed, chain, journal, clock.clone(), sending, runtime)?;
+    let mut driver = Driver {
+        runner,
+        clock,
+        next: Next(None),
+        settings,
+        book,
+        opening_cash,
+        calendar,
+        ready: VecDeque::new(),
+        reconciling: None,
+        commands: 0,
+    };
+    driver.run(events).await?;
+    let committed = driver.runner.release_mut().inner_mut();
+    let (turns, not_applied) = (committed.turns, committed.not_applied);
+    Ok(Finished {
+        journal: driver.runner.into_journal(),
+        turns,
+        not_applied,
+    })
+}
