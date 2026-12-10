@@ -1,0 +1,39 @@
+{
+  "name": "docs-site",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.15.0"
+  },
+  "scripts": {
+    "generate": "uv run --no-project --with-requirements requirements.txt python generate.py",
+    "browser": "uv run --no-project --with-requirements requirements.txt playwright install --only-shell chromium",
+    "test": "uv run --no-project --with-requirements requirements.txt python -m unittest",
+    "build": "npm run browser && npm run test && npm run generate && NEXT_TELEMETRY_DISABLED=1 next build && npm run check",
+    "check": "uv run --no-project --with-requirements requirements.txt python check_site.py",
+    "dev": "npm run generate && NEXT_TELEMETRY_DISABLED=1 next dev",
+    "preview": "uv run --no-project python preview.py"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.1",
+    "fumadocs-core": "16.20.3",
+    "fumadocs-mdx": "16.1.1",
+    "fumadocs-ui": "16.20.3",
+    "lucide-react": "1.89.0",
+    "mermaid": "12.4.1",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/mdx": "2.0.14",
+    "@types/node": "22.20.7",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "jsdom": "27.4.0",
+    "postcss": "8.5.34",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3"
+  }
+}

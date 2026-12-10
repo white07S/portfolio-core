@@ -724,6 +724,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `orders`: filled totals and overfill amounts use `Size`. Amounts still travel as decimal
   text with the same event fields and versions; writers omit trailing zeros. Reading amounts
   refuses precision loss, range violations and off-grid values.
+- A documentation site with search, generated from the READMEs, the architecture document, the
+  configuration schemas and this changelog; `just docs` builds it as static files
+  ([details](docs-site/README.md)).
 
 ### Price and quantity migration from v0.1.0
 

@@ -29,11 +29,9 @@ relay.run(shutdown_signal).await?;
 
 ## How it works
 
-```text
-service tx: state + outbox row ──commit──▶ relay: read unsent (in order)
-                                             publish, Nats-Msg-Id = event id
-                                             wait for JetStream ack
-                                             mark sent ──commit
+```mermaid
+flowchart LR
+  service["service tx: state + outbox row"] -- commit --> relay["relay: read unsent (in order)<br/>publish, Nats-Msg-Id = event id<br/>wait for JetStream ack<br/>mark sent, commit"]
 ```
 
 If the process dies after a publish but before the mark commits, the row is published again and

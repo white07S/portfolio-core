@@ -2,7 +2,7 @@
 
 The portfolio engine's partition: one bounded [`portfolio::Book`](../portfolio/README.md) for each
 configured venue and account, kept in the node's state banks, and booked through the one fill
-path of [`orders`](../orders/README.md). It does no I/O and has no order logic. The book stays the
+path of [`orders`](../orders). It does no I/O and has no order logic. The book stays the
 only owner of lots, positions, cash and realized profit; this crate keeps no balance of its own.
 
 ## Booking a fill

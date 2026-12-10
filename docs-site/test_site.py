@@ -1,0 +1,103 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import check_site
+import generate
+
+
+class Pages(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root / "docs").mkdir()
+        (root / "LICENSE").write_text("")
+        (root / "docs/a.md").write_text(
+            "# A\n\n[top](#a) [there](#two-parts) [file](../LICENSE)\n\n## Two parts\n\n"
+            "### Deeper\n\n```rust,no_run\n# use hidden;\n#\n## kept\nshown();\n```\n\n"
+            "| x |\n|---|\n| a <= b |\n")
+        original, generate.ROOT = generate.ROOT, root
+        self.addCleanup(setattr, generate, "ROOT", original)
+        self.site = generate.Site()
+        self.site.split("docs/a.md", "x/index", lambda slug: f"x/{slug}")
+
+    def test_split_page_rewrites_links_and_keeps_the_heading_ids(self):
+        intro, part = (self.site.render(page) for page in self.site.pages)
+        self.assertIn("[top](/x/)", intro)
+        self.assertIn("[there](/x/two-parts/)", intro)
+        self.assertIn(f"[file]({generate.REPOSITORY}/blob/main/LICENSE)", intro)
+        self.assertIn("## Deeper [#deeper]", part)
+        self.assertIn("```rust\n# kept\nshown();\n```", part)
+        self.assertIn("a <= b", part.replace("\\<", "<"))
+
+    def test_a_dead_link_or_anchor_is_refused(self):
+        for href in ("missing.md", "#missing", "../LICENSE/x", "../../outside"):
+            with self.subTest(href), self.assertRaises(ValueError):
+                self.site.link("docs/a.md", href)
+
+
+class BuiltSite(unittest.TestCase):
+    def test_dead_links_anchors_and_other_hosts_are_named(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / "index.html").write_text(
+                '<h2 id="here"></h2><a href="/base/#here">ok</a><a href="/base/#gone">x</a>'
+                '<a href="/base/none/">x</a><a href="/other">x</a>'
+                '<script src="https://example.com/a.js"></script>')
+            found = "\n".join(check_site.problems(out, "/base"))
+        for text in ("dead anchor: /base/#gone", "dead link: /base/none/",
+                     "outside the base path: /other", "another host"):
+            self.assertIn(text, found)
+        self.assertEqual(found.count("\n"), 3)
+
+    def test_a_backtick_left_as_text_is_named(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / "index.html").write_text(
+                "<p>The `data` section</p><pre><code>`kept`</code></pre>")
+            self.assertEqual(list(check_site.problems(out, "")),
+                             ["index.html: literal backtick: The `data` section"])
+
+
+class Diagrams(unittest.TestCase):
+    def problems(self, markdown):
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "a.md").write_text(markdown)
+            return list(check_site.diagram_problems(Path(folder)))
+
+    def test_a_diagram_drawn_in_text_is_named(self):
+        for drawing in ("a ──▶ b", "A --Start--> B", "└── money", "data -> strategy -> risk",
+                        "your program\n  → venue port"):
+            with self.subTest(drawing):
+                self.assertIn("drawn in text", self.problems(f"```text\n{drawing}\n```\n")[0])
+        self.assertEqual(self.problems("```\nfn size(book: &Book) -> u64\n```\n"), [])
+
+    def test_a_mermaid_block_that_does_not_parse_is_named(self):
+        self.assertEqual(self.problems('```mermaid\nflowchart LR\n  a["x"] -- y --> b\n```\n'), [])
+        found = self.problems("```mermaid\nflowchart LR\n  a -->\n```\n")
+        self.assertIn("a.md", found[0])
+
+
+class Screens(unittest.TestCase):
+    def problems(self, box, drawing='<svg width="900"></svg>'):
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "index.html").write_text(
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                f'<header>h</header><div data-diagram {box}>{drawing}</div>')
+            return list(check_site.screen_problems(Path(folder), "/base"))
+
+    def test_a_diagram_that_widens_the_page_is_named(self):
+        self.assertEqual(self.problems(""), ["index.html: wider than a 390 px screen"])
+        self.assertEqual(self.problems('style="overflow-x: auto"'), [])
+
+    def test_diagram_text_scaled_too_small_is_named(self):
+        drawing = ('<svg viewBox="0 0 700 20" style="width: 350px">'
+                   '<text y="15" font-size="14">a</text></svg>')
+        self.assertEqual(self.problems("", drawing), [
+            f"index.html: diagram text under 12 px on a {width} px screen: 7.0 px"
+            for width in (390, 1912)])
+
+
+if __name__ == "__main__":
+    unittest.main()

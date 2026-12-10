@@ -188,21 +188,22 @@ The design of the node (its engines, ports, trading state, journal and base type
 [`docs/architecture.md`](docs/architecture.md). Events pass through a fixed chain, and only what
 clears both checks reaches the venue:
 
-```text
-data -> strategy -> risk -> controls -> execution -> portfolio
+```mermaid
+flowchart LR
+  data --> strategy --> risk --> controls --> execution --> portfolio
 ```
 
 None of that chain is released yet. The building blocks fit into a program of your own like this:
 
-```text
-  your program
-  ├── money          values: Price, Quantity, Size, Notional, Money
-  ├── instruments    rules: InstrumentSpec, TickTable; InstrumentSet loaded at startup
-  ├── clock          time: Timestamp, Clock, RealClock, SimulatedClock
-  ├── venue-access   access: ReadOnly by default; check the venue before constructing operations
-  └── session        decisions: (session, event with the time) -> (session, actions)
-        ▲
-        └── session-uds   I/O: socket, codec, deadlines, reconnect; feeds events, performs actions
+```mermaid
+flowchart LR
+  program["your program"]
+  program --- money["money<br/>values: Price, Quantity, Size, Notional, Money"]
+  program --- instruments["instruments<br/>rules: InstrumentSpec, TickTable; InstrumentSet loaded at startup"]
+  program --- clock["clock<br/>time: Timestamp, Clock, RealClock, SimulatedClock"]
+  program --- access["venue-access<br/>access: ReadOnly by default; check the venue before constructing operations"]
+  program --- session["session<br/>decisions: (session, event with the time) -> (session, actions)"]
+  uds["session-uds<br/>I/O: socket, codec, deadlines, reconnect; feeds events, performs actions"] --> session
 ```
 
 **money.** `Price`, `Quantity` and `Size` are fixed-point counts of 10⁻⁹; `Notional` is a

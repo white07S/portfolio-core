@@ -1,0 +1,5 @@
+-r ../scripts/requirements.txt
+mdformat==1.0.0
+mdformat-gfm==1.0.0
+mdit-py-plugins==0.7.0
+playwright==1.65.3
