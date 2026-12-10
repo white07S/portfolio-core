@@ -89,6 +89,9 @@
 //! Comparing starts with the first deadline not yet passed when the detector first runs. Its one
 //! timer is armed for the next deadline, so a deadline that passed while the node was down fires
 //! late and halts the node like any other late timer.
+//! Overdue closes beyond the finding capacity are reported on the following timers. A pair that
+//! completes meanwhile is judged on arrival, so an older missing bar can be reported after a later
+//! pass; its hold then stays until the next pass.
 //!
 //! A hold's source cannot be claimed: [`HoldKey`] and [`HoldRequest`] have no public fields, and
 //! the only way to build a request is an [`Emitter`]. Building the state ([`ControlsState::new`],

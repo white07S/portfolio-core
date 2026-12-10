@@ -388,6 +388,38 @@ fn deadlines_beyond_the_finding_capacity_come_back_at_once() {
 }
 
 #[test]
+fn a_completed_pair_is_judged_on_arrival_ahead_of_an_overdue_backlog() {
+    let mut registration = registration(ReleaseRule::Condition);
+    registration.max_findings = 2;
+    let mut run = Run::new(registration, 1);
+    // Closes 10 to 50 are overdue: more than two callbacks can report.
+    run.bar(2, 60, "10", 60);
+    run.bar(3, 60, "20", 60);
+    // The divergence takes one of the two outcomes, so the next overdue close takes the other.
+    assert_eq!(
+        run.reasons(),
+        [(MISSING, 10), (MISSING, 20), (DIVERGED, 60), (MISSING, 30)]
+    );
+    assert_eq!(run.sink.timers.last(), Some(&nanos(60)));
+}
+
+#[test]
+fn a_bar_after_its_deadline_does_not_count_while_its_close_waits() {
+    let mut registration = registration(ReleaseRule::Condition);
+    registration.max_findings = 2;
+    let mut run = Run::new(registration, 1);
+    run.bar(2, 10, "10", 10);
+    run.bar(2, 20, "10", 10);
+    run.bar(2, 30, "10", 10);
+    // All three are overdue; only two findings fit, so close 30 still waits.
+    run.bar(3, 30, "10", 40);
+    assert_eq!(run.reasons(), [(MISSING, 10), (MISSING, 20)]);
+    assert_eq!(run.fire(), 40);
+    assert_eq!(run.reasons(), [(MISSING, 10), (MISSING, 20), (MISSING, 30)]);
+    assert_eq!(run.sink.findings[2].observed, [Some(data::decimal("10")), None]);
+}
+
+#[test]
 fn streams_that_do_not_share_expected_closes_fault() {
     let config = with(Trigger::OnFact, registration(ReleaseRule::Condition)).unwrap();
     let mut state = ControlsState::try_new(&config).unwrap();

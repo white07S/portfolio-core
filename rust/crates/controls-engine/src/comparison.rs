@@ -304,13 +304,14 @@ impl CrossSource {
     }
 
     /// Judges and passes every close whose deadline is before `now`, or also at `now`, as far as
-    /// the findings have room; the timer comes back at once for the rest.
+    /// the findings have room beyond `reserve`; the timer comes back at once for the rest.
     fn settle(
         &self,
         table: &mut Table<'_>,
         bars: &BarSchedule,
         now: Timestamp,
         include_now: bool,
+        reserve: usize,
         out: &mut Findings<'_>,
     ) -> Result<(), DetectorFault> {
         loop {
@@ -322,7 +323,8 @@ impl CrossSource {
             if !found.is_some_and(|(_, pair)| pair.judged) {
                 let deadline = close.plus(self.comparison.grace);
                 let due = deadline < now || (include_now && deadline == now);
-                if !due || out.remaining() < 2 {
+                // A pair still unjudged here lacks a usable value, which is one finding.
+                if !due || out.remaining() <= reserve {
                     return Ok(());
                 }
                 let pair = found.map_or_else(|| Pair::empty(close), |(_, pair)| pair);
@@ -401,36 +403,43 @@ impl Detector for CrossSource {
         let mut table = Table::new(state)?;
         table.start(bars, self.comparison.grace, context.now)?;
         let admitted = match fact {
-            Fact::Timer { .. } => return self.settle(&mut table, bars, context.now, true, out),
+            Fact::Timer { .. } => return self.settle(&mut table, bars, context.now, true, 0, out),
             Fact::Data(admitted) => admitted,
             Fact::Quality(_) | Fact::Accounting(_) | Fact::Order(_) | Fact::Control(_) => return Ok(()),
         };
         let Some((side, close, price)) = self.side(admitted) else {
             return Ok(());
         };
-        // At a deadline itself the order of the inputs decides, and this bar came first.
-        self.settle(&mut table, bars, context.now, false, out)?;
-        let cursor = table.cursor()?;
-        if cursor == NO_CLOSE || close < cursor {
-            return Ok(());
+        // A bar after its deadline is not usable, even while its close still waits to be settled.
+        // At the deadline itself the order of the inputs decides, and this bar came first.
+        if close.plus(self.comparison.grace) < context.now {
+            return self.settle(&mut table, bars, context.now, false, 0, out);
         }
-        let (at, mut pair) = match table.find(close)? {
-            Some(found) => found,
-            None => (table.free()?, Pair::empty(close)),
-        };
-        if pair.judged {
-            return Ok(());
-        }
+        let found = table.find(close)?;
+        let mut pair = found.map_or_else(|| Pair::empty(close), |(_, pair)| pair);
         if let Some(slot) = pair.sides.get_mut(side) {
             *slot = Some((price, admitted.defects));
         }
-        if pair.usable().is_some() && out.remaining() >= 2 {
+        // A completed pair is judged now, so older closes leave it room for the two outcomes of
+        // a pass.
+        let completes = !pair.judged && pair.usable().is_some();
+        let reserve = if completes { 2 } else { 0 };
+        self.settle(&mut table, bars, context.now, false, reserve, out)?;
+        let cursor = table.cursor()?;
+        if cursor == NO_CLOSE || close < cursor || pair.judged {
+            return Ok(());
+        }
+        let at = match found {
+            Some((at, _)) => at,
+            None => table.free()?,
+        };
+        if completes {
             self.judge(&mut table, &pair, out)?;
             pair.judged = true;
         }
         pair.encode(table.slot(at)?)?;
         // A judged pair at the cursor is done with.
-        self.settle(&mut table, bars, context.now, false, out)
+        self.settle(&mut table, bars, context.now, false, 0, out)
     }
 
     fn deadline(&self, context: &Context<'_>, state: &mut [u8]) -> Result<Option<Timestamp>, DetectorFault> {
