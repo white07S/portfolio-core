@@ -12,6 +12,8 @@ pub enum EvidenceKind {
     Refusal,
     Release,
     Finding,
+    /// A request for approval or what became of it.
+    Approval,
 }
 
 /// The decision, as a stable code. Text is rendered after commit.
@@ -43,11 +45,21 @@ pub enum DecisionCode {
     StaleProof,
     FindingRaised,
     ConditionCleared,
+    /// Waiting for approval, which is not a refusal of the order.
+    ApprovalRequired,
+    ApprovalGranted,
+    ApprovalDenied,
+    ApprovalExpired,
+    /// The request is unknown, or the state it was made in has gone.
+    ApprovalStale,
+    PrincipalNotAllowed,
+    /// The order's scope has no activation in force.
+    ActivationRequired,
 }
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 33] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
@@ -74,6 +86,13 @@ impl DecisionCode {
         Self::StaleProof,
         Self::FindingRaised,
         Self::ConditionCleared,
+        Self::ApprovalRequired,
+        Self::ApprovalGranted,
+        Self::ApprovalDenied,
+        Self::ApprovalExpired,
+        Self::ApprovalStale,
+        Self::PrincipalNotAllowed,
+        Self::ActivationRequired,
     ];
 
     /// The name under which the code is persisted. A new meaning gets a new code.
@@ -106,6 +125,13 @@ impl DecisionCode {
             Self::StaleProof => "stale_proof",
             Self::FindingRaised => "finding_raised",
             Self::ConditionCleared => "condition_cleared",
+            Self::ApprovalRequired => "approval_required",
+            Self::ApprovalGranted => "approval_granted",
+            Self::ApprovalDenied => "approval_denied",
+            Self::ApprovalExpired => "approval_expired",
+            Self::ApprovalStale => "approval_stale",
+            Self::PrincipalNotAllowed => "principal_not_allowed",
+            Self::ActivationRequired => "activation_required",
         }
     }
 }

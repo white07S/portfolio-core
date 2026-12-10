@@ -15,6 +15,7 @@ use risk_engine::{Owner, PassedOrder, RiskScope};
 use strategy_engine::Proposal;
 use timers::Calendar;
 
+use crate::approval::ApprovalSubject;
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
 use crate::hold::{Hold, Reason, Restriction, TradingState};
 use crate::register::Mandatory;
@@ -147,10 +148,10 @@ impl ClearedOrder {
 }
 
 /// What a check concerns.
-struct Subject {
-    owner: Owner,
-    phase: PhaseId,
-    reduces_exposure: bool,
+pub(crate) struct Subject {
+    pub(crate) owner: Owner,
+    pub(crate) phase: PhaseId,
+    pub(crate) reduces_exposure: bool,
 }
 
 /// The mandatory control that failed, its code and the hold that did it.
@@ -195,7 +196,9 @@ impl ControlsState {
     /// cleared order, whose deadline is the earliest of the proposal's, the decision plus
     /// `command_ttl`, the end of the entry interval and the cut-off.
     ///
-    /// Approval policies are not applied here yet.
+    /// An order whose approval policy is not satisfied is refused with
+    /// [`DecisionCode::ApprovalRequired`] or [`DecisionCode::ActivationRequired`];
+    /// [`Self::submit`] turns the first into a request.
     ///
     /// # Errors
     /// The proof back, so that its reservation can be resolved, with why.
@@ -229,10 +232,20 @@ impl ControlsState {
                 .and_then(|ttl| order.decided_at().unix_nanos().checked_add(ttl))
                 .map_or(submit_before, Timestamp::from_unix_nanos);
             let deadline = proposal.deadline.min(expires).min(submit_before);
-            if now < deadline {
-                Ok(deadline)
-            } else {
+            if now >= deadline {
                 Err((Mandatory::CommandDeadline, DecisionCode::CommandExpired, None))
+            } else if let Some(missing) = self.approval_missing(
+                &subject,
+                &ApprovalSubject::Order {
+                    proposal,
+                    strategy: order.strategy(),
+                    generation: order.generation(),
+                },
+                now,
+            ) {
+                Err((Mandatory::Approval, missing, None))
+            } else {
+                Ok(deadline)
             }
         });
         let command_deadline = match checked {
@@ -259,7 +272,7 @@ impl ControlsState {
     }
 
     /// The final barrier again, for a cleared order whose command is about to leave the turn:
-    /// the same checks on the current state. An order that does not reduce exposure is also
+    /// the same checks on the current state, its approval included. An order that does not reduce exposure is also
     /// refused after any restrictive change since it was cleared.
     ///
     /// # Errors
@@ -279,10 +292,17 @@ impl ControlsState {
             || (!order.reduces_exposure && self.restricted_since(&subject.owner, order.epoch));
         self.check(&subject, market, now)
             .and_then(|_| {
+                let approved = ApprovalSubject::Order {
+                    proposal: order.proposal,
+                    strategy: order.strategy,
+                    generation: order.generation,
+                };
                 if now >= order.command_deadline {
                     Err((Mandatory::CommandDeadline, DecisionCode::CommandExpired, None))
                 } else if stale {
                     Err((Mandatory::Holds, DecisionCode::StaleProof, None))
+                } else if let Some(missing) = self.approval_missing(&subject, &approved, now) {
+                    Err((Mandatory::Approval, missing, None))
                 } else {
                     Ok(self.passed(order, now))
                 }

@@ -5,6 +5,7 @@ last fill, and does no I/O: nothing here sends anything.
 
 ```text
 ClearedOrder ──place──▶ PendingNew + a staged place Command
+AwaitingOrder ──await_approval──▶ WaitingForApproval ──place──▶ PendingNew (or approval_ended ──▶ NeverSent)
 cancel request ───────▶ a staged cancel Command (the order waits for the venue)
 venue order fact ─────▶ the orders lifecycle
 execution ──fill──▶ ExecutionLedger::admit ──▶ NewExecution::apply ──▶ order and books
@@ -30,6 +31,14 @@ so the node can check it again before the command leaves the turn.
 - **Cancels.** One is outstanding per order; a repeated request stages nothing. A new one is
   staged after a definitive refusal, or after the deadline when no unknown outcome is recorded.
 
+## Approval waits
+
+An order that needs approval is recorded `WaitingForApproval` with no command and no command id.
+The cleared order of the same terms and reservation, which controls gives after the approval and
+risk's recheck, approves it and stages its place. `approval_ended` closes it as `NeverSent` when
+the approval is denied, expires, is withdrawn or the recheck fails, and a cancel of a waiting
+order closes it at once.
+
 ## Fills
 
 `ExecutionState::fill` is the only way a fill reaches an order. A repeated execution changes
@@ -45,5 +54,5 @@ included. A new order beyond that fails the turn.
 
 ## Not here yet
 
-Modifications, approval waits, delivery outcomes and their queries, reconciliation, and the
+Modifications, delivery outcomes and their queries, reconciliation, and the
 sweep that cancels on a halt.

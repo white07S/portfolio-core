@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 cache.workspace = true
 clock.workspace = true
+contracts.workspace = true
 data-engine = { path = "../data-engine" }
 ids.workspace = true
 market-data = { path = "../market-data" }
@@ -25,7 +26,6 @@ timers.workspace = true
 
 [dev-dependencies]
 allocation-counter.workspace = true
-contracts.workspace = true
 instruments.workspace = true
 portfolio = { path = "../portfolio" }
 schemars = "1"

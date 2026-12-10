@@ -9,6 +9,7 @@ use data_engine::DataState;
 use risk_engine::RiskScope;
 use rust_decimal::Decimal;
 
+use crate::approval::ApprovalRecord;
 use crate::comparison::Comparison;
 use crate::detector::{Context, Entry, Fact, Finding, Findings, Outcome, ScopedData, Severity};
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
@@ -37,14 +38,19 @@ pub struct FindingRecord {
     pub at: Timestamp,
 }
 
-/// What the detectors publish. The composition implements it over its own bus.
+/// What controls publishes from detectors and approvals. The composition implements it over its
+/// own bus.
 pub trait Output {
     type Error;
 
     fn finding(&mut self, record: FindingRecord) -> Result<(), Self::Error>;
     /// A hold was placed, updated or released.
     fn hold_changed(&mut self, change: HoldChange, evidence: Evidence) -> Result<(), Self::Error>;
-    /// Arm the timer of the detector `control` at `deadline`.
+    /// A request for approval, or what became of one.
+    fn approval(&mut self, record: ApprovalRecord, evidence: Evidence) -> Result<(), Self::Error>;
+    /// A decision that was not accepted and changed no request.
+    fn refused(&mut self, evidence: Evidence) -> Result<(), Self::Error>;
+    /// Arm the timer of the control `control`, a detector or the approval control, at `deadline`.
     fn schedule_timer(&mut self, control: ControlId, deadline: Timestamp) -> Result<(), Self::Error>;
 }
 

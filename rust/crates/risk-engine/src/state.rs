@@ -41,7 +41,7 @@ pub enum FillOutcome {
 /// The risk engine's partition. See the [crate documentation](crate).
 #[derive(Debug)]
 pub struct RiskState {
-    reservations: Vec<Reservation>,
+    pub(crate) reservations: Vec<Reservation>,
     reservation_limit: usize,
     positions: Vec<AttributedPosition>,
     position_limit: usize,

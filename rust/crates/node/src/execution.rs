@@ -271,7 +271,8 @@ struct Held {
     rule_version: u32,
     reference_revision: u32,
     epoch: u64,
-    place: SavedIssued,
+    /// `null` for an order that waits for approval or closed while it did.
+    place: Option<SavedIssued>,
     cancel: Option<SavedIssued>,
 }
 
@@ -303,7 +304,7 @@ impl From<SavedOrder> for Held {
             rule_version: clearance.rule_version,
             reference_revision: clearance.reference_revision,
             epoch: clearance.epoch,
-            place: place.into(),
+            place: place.map(Into::into),
             cancel: cancel.map(Into::into),
         }
     }
@@ -335,7 +336,7 @@ impl Held {
                 reference_revision: self.reference_revision,
                 epoch: self.epoch,
             },
-            place: self.place.issued(),
+            place: self.place.as_ref().map(SavedIssued::issued),
             cancel: self.cancel.as_ref().map(SavedIssued::issued),
         }
     }

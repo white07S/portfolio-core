@@ -7,7 +7,7 @@
 
 use clock::Timestamp;
 use contracts::OrderSide;
-use controls_engine::{BarField, Comparison, DecisionCode, EvidenceKind};
+use controls_engine::{ApprovalStatus, ApprovalTerms, BarField, Comparison, DecisionCode, EvidenceKind};
 use data_engine::{
     Admitted, BarInterval, Continuity, Defects, Freshness, MissingRange, Observation, QualityChange,
     Recovered, Refusal, Rejection, StreamKey, StreamKind, Value,
@@ -28,10 +28,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use timers::{Generation, TimerFired, TimerId};
 
 use crate::{
-    Approval, Code, CommandResult, Correlation, DataFact, Engine, Evidence, Fact, Finding, HoldChange,
-    HoldRequest, Input, LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange,
-    PrincipalTag, Reason, ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity, StrategyTag,
-    TradingState, TurnError, VenueFact,
+    Approval, ApprovalFact, Code, CommandResult, Correlation, DataFact, Engine, Evidence, Fact, Finding,
+    HoldChange, HoldRequest, Input, LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput,
+    OrderChange, PrincipalTag, Reason, ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity,
+    StrategyTag, TradingState, TurnError, VenueFact,
 };
 
 /// A [`Code`] as its [`Code::wire_name`].
@@ -1089,6 +1089,85 @@ enum EvidenceKindDef {
     Refusal,
     Release,
     Finding,
+    Approval,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ApprovalStatus", rename_all = "snake_case")]
+pub(crate) enum ApprovalStatusDef {
+    Pending,
+    Approved,
+    Denied,
+    Expired,
+    Withdrawn,
+}
+
+mod optional_terms {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Terms {
+        client_order_id: ClientOrderId,
+        #[serde(with = "account")]
+        account: orders::Scope,
+        instrument: InstrumentId,
+        side: OrderSide,
+        #[serde(with = "quantity")]
+        quantity: Quantity,
+        #[serde(with = "price")]
+        limit: Price,
+        #[serde(with = "phase")]
+        phase: PhaseId,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<ApprovalTerms>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value
+            .map(|terms| Terms {
+                client_order_id: terms.client_order_id,
+                account: terms.account,
+                instrument: terms.instrument,
+                side: terms.side,
+                quantity: terms.quantity,
+                limit: terms.limit,
+                phase: terms.phase,
+            })
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<ApprovalTerms>, D::Error> {
+        Ok(
+            Option::<Terms>::deserialize(deserializer)?.map(|terms| ApprovalTerms {
+                client_order_id: terms.client_order_id,
+                account: terms.account,
+                instrument: terms.instrument,
+                side: terms.side,
+                quantity: terms.quantity,
+                limit: terms.limit,
+                phase: terms.phase,
+            }),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ApprovalFact", deny_unknown_fields)]
+struct ApprovalFactDef {
+    request_id: CommandId,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    #[serde(with = "optional_terms")]
+    order: Option<ApprovalTerms>,
+    #[serde(with = "ApprovalStatusDef")]
+    status: ApprovalStatus,
+    epoch: u64,
+    #[serde(with = "timestamp")]
+    expires_at: Timestamp,
 }
 
 /// A [`DecisionCode`] as its [`DecisionCode::wire_name`].
@@ -1218,4 +1297,8 @@ pub(crate) enum FactDef {
     },
     Finding(#[serde(with = "FindingDef")] Finding),
     Evidence(#[serde(with = "EvidenceDef")] Evidence),
+    Approval(#[serde(with = "ApprovalFactDef")] ApprovalFact),
+    ApprovalRecheckFailed {
+        client_order_id: ClientOrderId,
+    },
 }

@@ -5,10 +5,12 @@ use clock::Timestamp;
 use journal::TurnId;
 use portfolio_engine::PortfolioChange;
 
+use ids::ClientOrderId;
+
 use crate::{
-    Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange, HoldRequest,
-    Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, Reason, Restriction, Scope,
-    Severity, TimerRequest, TurnError, controls_timer, data_timer, strategy_timer,
+    ApprovalFact, Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange,
+    HoldRequest, Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, Reason,
+    Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, data_timer, strategy_timer,
 };
 
 /// Where emitters write.
@@ -269,9 +271,19 @@ impl<C: Chain> RiskEmitter<'_, C> {
     pub fn rejected(&mut self, error: TurnError) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::Rejected(error)))
     }
+
+    /// The recheck of an approved order refused it: controls withdraws its request.
+    pub fn recheck_failed(&mut self, client_order_id: ClientOrderId) -> Result<(), QueueFull> {
+        self.queue
+            .push(Message::Fact(Fact::ApprovalRecheckFailed { client_order_id }))
+    }
 }
 
 impl<C: Chain> ControlsEmitter<'_, C> {
+    pub fn approval_changed(&mut self, fact: ApprovalFact) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Approval(fact)))
+    }
+
     pub fn found(&mut self, finding: Finding) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::Finding(finding)))
     }

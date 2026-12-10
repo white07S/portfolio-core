@@ -3,6 +3,7 @@
 use controls_engine::ClearedOrder;
 use ids::{ClientOrderId, CommandId};
 use orders::{CancelOrder, PlaceOrder};
+use strategy_engine::Proposal;
 
 /// What a [`Command`] says, as the plain values of `orders`. A modify is not staged yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +92,11 @@ impl Command {
 }
 
 pub(crate) fn place(command_id: CommandId, deadline_ms: i64, clearance: &ClearedOrder) -> PlaceOrder {
-    let proposal = clearance.proposal();
+    place_of(command_id, deadline_ms, clearance.proposal())
+}
+
+/// The place command of a proposal. An order records neither its command id nor its deadline.
+pub(crate) fn place_of(command_id: CommandId, deadline_ms: i64, proposal: &Proposal) -> PlaceOrder {
     PlaceOrder::new(
         command_id,
         proposal.client_order_id,

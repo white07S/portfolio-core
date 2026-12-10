@@ -15,7 +15,7 @@ use clock::Timestamp;
 use data_engine::{DataState, admit};
 use ids::{ExecutionPhase, PhaseId, SessionId};
 use market_data::SourceTag;
-use timers::{Calendar, PhaseIntervals};
+use timers::{Calendar, Listing, PhaseIntervals, SessionIntervals};
 
 use crate::common::{account, instrument};
 use crate::data;
@@ -75,7 +75,6 @@ pub fn quoted(event: i64) -> DataState {
 /// The test book trades at venue `V1`; the calendar lists `XTST`.
 pub fn listed() -> Calendar {
     use ids::VenueId;
-    use timers::{Listing, SessionIntervals};
     let base = calendar();
     let listing = Listing {
         venue: VenueId::new(account().venue().as_str()).unwrap(),
@@ -89,5 +88,29 @@ pub fn listed() -> Calendar {
     Calendar::new(1, data::span(0, 400_000), sessions, vec![listing])
         .unwrap()
         .with_phases(base.phases().iter().map(timers::PhaseRecord::intervals).collect())
+        .unwrap()
+}
+
+/// A calendar long enough for a command to live some milliseconds: entry for 10 s, cut-off at
+/// 5 s.
+pub fn milliseconds() -> Calendar {
+    let all = || data::span(0, 20_000_000_000);
+    let sessions = vec![SessionIntervals {
+        id: SessionId::new(1),
+        intervals: vec![all()],
+    }];
+    let listing = Listing {
+        venue: account().venue(),
+        instrument: instrument("ACME"),
+        session: SessionId::new(1),
+    };
+    Calendar::new(1, all(), sessions, vec![listing])
+        .unwrap()
+        .with_phases(vec![PhaseIntervals {
+            id: CONTINUOUS,
+            execution: data::span(0, 10_000_000_000),
+            entry: data::span(0, 10_000_000_000),
+            cut_off: ns(5_000_000_000),
+        }])
         .unwrap()
 }

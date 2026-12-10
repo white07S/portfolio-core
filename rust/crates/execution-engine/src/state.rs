@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use cache::State;
 use clock::Timestamp;
-use controls_engine::ClearedOrder;
+use controls_engine::{AwaitingOrder, ClearedOrder};
 use ids::{ClientOrderId, CommandId, StrategyTag};
 use orders::{
     Admission, Applied, CancelOrder, Execution, ExecutionLedger, FillRefused, LedgerError, LocalEvent, Order,
     OrderEvent, OrderRecord, Scope, Status,
 };
 
-use crate::command::{Command, Kind, place};
+use crate::command::{Command, Kind, place, place_of};
 use crate::output::{Book, Error, FillError, Output, Reason, Refusal};
 use crate::settings::{NAMESPACE_BYTES, Settings, SettingsError};
 
@@ -45,7 +45,7 @@ pub struct Issued {
 pub struct Tracked {
     order: Order,
     clearance: Clearance,
-    place: Issued,
+    place: Option<Issued>,
     cancel: Option<Issued>,
 }
 
@@ -58,9 +58,10 @@ impl Tracked {
     pub fn clearance(&self) -> Clearance {
         self.clearance
     }
-    /// The place command.
+    /// The place command; none was made for an order that waits for approval or closed while
+    /// it did.
     #[must_use]
-    pub fn place(&self) -> Issued {
+    pub fn place(&self) -> Option<Issued> {
         self.place
     }
     /// The one cancel not yet refused.
@@ -78,7 +79,7 @@ impl Tracked {
 pub struct SavedOrder {
     pub order: OrderRecord,
     pub clearance: Clearance,
-    pub place: Issued,
+    pub place: Option<Issued>,
     pub cancel: Option<Issued>,
 }
 
@@ -120,6 +121,19 @@ pub struct InvalidSaved;
 ///     out: &mut O,
 /// ) {
 ///     let _ = state.place(passed, now, out);
+/// }
+/// ```
+///
+/// Nor is an order that waits for approval:
+///
+/// ```compile_fail,E0308
+/// fn skip<O: execution_engine::Output>(
+///     state: &mut execution_engine::ExecutionState,
+///     waiting: controls_engine::AwaitingOrder,
+///     now: clock::Timestamp,
+///     out: &mut O,
+/// ) {
+///     let _ = state.place(waiting, now, out);
 /// }
 /// ```
 #[derive(Debug)]
@@ -224,9 +238,10 @@ impl ExecutionState {
     /// Takes a cleared order: records it as `PendingNew` and stages its place command, whose
     /// deadline is the clearance's, rounded down to the millisecond.
     ///
-    /// A client order id the partition holds is refused and changes nothing. A deadline that
-    /// has passed records the order as `NeverSent`, so that its reservation can be released,
-    /// and stages nothing.
+    /// The cleared order of one that is waiting for approval, with the same terms, approves that
+    /// order and stages its place. Any other client order id the partition holds is refused and
+    /// changes nothing. A deadline that has passed records the order as `NeverSent`, so that its
+    /// reservation can be released, and stages nothing.
     ///
     /// # Errors
     /// [`Error`]; discard the turn.
@@ -245,12 +260,22 @@ impl ExecutionState {
             client_order_id: Some(id),
             execution_id: None,
         };
-        let Err(at) = self.find(&id) else {
-            return out
-                .refused(refusal(Reason::DuplicateConflict, None))
-                .map_err(Error::Output);
-        };
-        if self.orders.len() >= self.capacity {
+        let found = self.find(&id);
+        if let Ok(at) = found {
+            // Never kept: it only gives the terms an order records.
+            let terms = place(self.command_id_after(self.issued)?, 0, &cleared);
+            let waits = self.orders.get(at).is_some_and(|tracked| {
+                let order = &tracked.order;
+                order.status() == Status::WaitingForApproval
+                    && order.to_record() == Order::awaiting_approval(&terms).to_record()
+                    && tracked.clearance.generation == cleared.generation()
+            });
+            if !waits {
+                return out
+                    .refused(refusal(Reason::DuplicateConflict, None))
+                    .map_err(Error::Output);
+            }
+        } else if self.orders.len() >= self.capacity {
             return Err(Error::OrdersFull);
         }
         let clearance = Clearance {
@@ -262,26 +287,39 @@ impl ExecutionState {
         };
         let deadline_ms = millis(cleared.command_deadline());
         let command_id = self.next_command_id()?;
-        let mut order = Order::new(&place(command_id, deadline_ms, &cleared));
         let expired = millis(now) >= deadline_ms;
+        let mut order = match found {
+            Ok(at) => match self.orders.get(at) {
+                Some(tracked) => tracked.order.clone(),
+                None => return Ok(()),
+            },
+            Err(_) => Order::new(&place(command_id, deadline_ms, &cleared)),
+        };
+        // A new or waiting order always takes these.
         if expired {
-            // A new order always takes this.
             order.apply_local(LocalEvent::NeverSent);
+        } else if found.is_ok() {
+            order.apply_local(LocalEvent::Approved);
         }
         let status = order.status();
         let filled = order.filled();
-        self.orders.insert(
-            at,
-            Tracked {
-                order,
-                clearance,
-                place: Issued {
-                    command_id,
-                    deadline_ms,
-                },
-                cancel: None,
-            },
-        );
+        let tracked = Tracked {
+            order,
+            clearance,
+            place: Some(Issued {
+                command_id,
+                deadline_ms,
+            }),
+            cancel: None,
+        };
+        match found {
+            Ok(at) => {
+                if let Some(slot) = self.orders.get_mut(at) {
+                    *slot = tracked;
+                }
+            }
+            Err(at) => self.orders.insert(at, tracked),
+        }
         if expired {
             out.refused(refusal(Reason::CommandExpired, Some(command_id)))
                 .map_err(Error::Output)?;
@@ -294,6 +332,81 @@ impl ExecutionState {
             .map_err(Error::Output)?;
         }
         out.order_changed(id, status, filled).map_err(Error::Output)
+    }
+
+    /// Records an order that waits for approval: `WaitingForApproval`, with no command. Its
+    /// [`Self::place`] approves it and [`Self::approval_ended`] closes it. A client order id the
+    /// partition holds is refused and changes nothing.
+    ///
+    /// # Errors
+    /// [`Error`]; discard the turn.
+    pub fn await_approval<O: Output>(
+        &mut self,
+        awaiting: AwaitingOrder,
+        out: &mut O,
+    ) -> Result<(), Error<O::Error>> {
+        let proposal = awaiting.proposal();
+        let (id, scope) = (proposal.client_order_id, proposal.account);
+        let Err(at) = self.find(&id) else {
+            return out
+                .refused(Refusal {
+                    reason: Reason::DuplicateConflict,
+                    scope: Some(scope),
+                    command_id: None,
+                    client_order_id: Some(id),
+                    execution_id: None,
+                })
+                .map_err(Error::Output);
+        };
+        if self.orders.len() >= self.capacity {
+            return Err(Error::OrdersFull);
+        }
+        // Never kept: an order records no command id.
+        let terms = place_of(self.command_id_after(self.issued)?, 0, proposal);
+        let order = Order::awaiting_approval(&terms);
+        let (status, filled) = (order.status(), order.filled());
+        let clearance = Clearance {
+            strategy: awaiting.strategy(),
+            generation: awaiting.generation(),
+            rule_version: awaiting.rule_version(),
+            reference_revision: awaiting.reference_revision(),
+            epoch: awaiting.epoch(),
+        };
+        self.orders.insert(
+            at,
+            Tracked {
+                order,
+                clearance,
+                place: None,
+                cancel: None,
+            },
+        );
+        out.order_changed(id, status, filled).map_err(Error::Output)
+    }
+
+    /// The approval of a waiting order ended without one: denied, expired, withdrawn or its
+    /// recheck failed. The order closes as `NeverSent`, so that its reservation can be released.
+    /// An order that is not waiting is left as it is.
+    ///
+    /// # Errors
+    /// [`Error`]; discard the turn.
+    pub fn approval_ended<O: Output>(
+        &mut self,
+        client_order_id: ClientOrderId,
+        out: &mut O,
+    ) -> Result<(), Error<O::Error>> {
+        let Some(tracked) = self
+            .find(&client_order_id)
+            .ok()
+            .and_then(|at| self.orders.get_mut(at))
+            .filter(|tracked| tracked.order.status() == Status::WaitingForApproval)
+        else {
+            return Ok(());
+        };
+        tracked.order.apply_local(LocalEvent::NeverSent);
+        let (status, filled) = (tracked.order.status(), tracked.order.filled());
+        out.order_changed(client_order_id, status, filled)
+            .map_err(Error::Output)
     }
 
     /// Stages a cancel of an order that may be at the venue. `requester` is the strategy
@@ -461,7 +574,7 @@ impl ExecutionState {
                 tracked.cancel = None;
                 return Ok(());
             }
-            if tracked.place.command_id != command_id {
+            if tracked.place.is_none_or(|place| place.command_id != command_id) {
                 continue;
             }
             let id = *tracked.id();
@@ -569,7 +682,22 @@ impl ExecutionState {
         for saved in orders {
             let order = Order::from_record(saved.order).map_err(|_| InvalidSaved)?;
             let cancel = saved.cancel.map(|cancel| cancel.command_id);
-            if [saved.place.command_id]
+            let place = saved.place.map(|place| place.command_id);
+            // Only an order that waits, or closed while it did, has no place command.
+            let commandless = match order.status() {
+                Status::WaitingForApproval => place.is_none(),
+                Status::NeverSent => true,
+                Status::PendingNew
+                | Status::Working
+                | Status::PartiallyFilled
+                | Status::Filled
+                | Status::Cancelled
+                | Status::Rejected => place.is_some(),
+            };
+            if !commandless {
+                return Err(InvalidSaved);
+            }
+            if place
                 .into_iter()
                 .chain(cancel)
                 .chain(order.unresolved())

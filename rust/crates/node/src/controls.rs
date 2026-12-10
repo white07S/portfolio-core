@@ -4,24 +4,54 @@
 use bus::QueueFull;
 use clock::Timestamp;
 use controls_engine::{
-    ControlId, ControlsState as Partition, Evidence, FindingRecord, Output, Reason as HoldReason,
-    Restriction as HoldRestriction, Severity as FindingSeverity, Source, TradingState as HoldState,
+    ApprovalDecision, ApprovalRecord, ControlId, ControlsState as Partition, Evidence, FindingRecord, Output,
+    Reason as HoldReason, Restriction as HoldRestriction, Severity as FindingSeverity, Source, SubmitError,
+    TradingState as HoldState,
 };
 use risk_engine::RiskScope;
 use timers::TimerId;
 
 use crate::{
-    Chain, Code, ControlsEmitter, ControlsState, Engine, Finding, HoldChange, HoldRequest, Reason,
-    Restriction, Scope, Severity, TradingState, controls_timer,
+    Approval, ApprovalFact, Chain, Code, ControlsEmitter, ControlsState, Engine, Finding, HoldChange,
+    HoldRequest, Reason, Restriction, Scope, Severity, TradingState, controls_timer,
 };
 
-/// The detector whose timer `id` is, if it is one of controls' timers. Pass it to
-/// [`controls_engine::ControlsState::fire_detector`].
+/// The control whose timer `id` is, if it is one of controls' timers. Pass a detector's to
+/// [`controls_engine::ControlsState::fire_detector`] and the approval control's to
+/// [`controls_engine::ControlsState::fire_approvals`].
 #[must_use]
 pub fn controls_timer_owner(id: TimerId) -> Option<ControlId> {
     // The lower half of a node timer id is the engine's own number.
     let local = u32::try_from(id.get() & u64::from(u32::MAX)).ok()?;
     (controls_timer(local) == id).then_some(ControlId(local))
+}
+
+/// The decision of an approval input, for
+/// [`controls_engine::ControlsState::decide_approval`].
+#[must_use]
+pub fn approval_decision(approval: &Approval) -> ApprovalDecision {
+    ApprovalDecision {
+        request_id: approval.request_id,
+        approved: approval.approved,
+        scope: match approval.scope {
+            Scope::Node => RiskScope::Node,
+            Scope::Account(account) => RiskScope::Account(account),
+            Scope::Strategy(strategy) => RiskScope::Strategy(strategy),
+            Scope::Instrument(instrument) => RiskScope::Instrument(instrument),
+        },
+        principal: approval.principal,
+        expires_at: approval.expires_at,
+    }
+}
+
+/// The code a turn fails with when [`controls_engine::ControlsState::submit`] cannot take an
+/// order for any reason but a refusal, whose evidence you publish instead.
+#[must_use]
+pub fn submit_code(error: &SubmitError<QueueFull>) -> Option<Code> {
+    match error {
+        SubmitError::Refused(_) => None,
+        SubmitError::Full | SubmitError::Output(QueueFull { .. }) => Some(Code::CapacityReached),
+    }
 }
 
 /// The number under which a fault is recorded in the controls partition.
@@ -119,6 +149,23 @@ impl ControlsState for Partition {
     }
 }
 
+/// The fact of one decision's record; `cause` is the node's reason of the hold concerned.
+fn evidence_fact(record: Evidence, cause: Option<Reason>) -> crate::Evidence {
+    crate::Evidence {
+        kind: record.kind,
+        control: record.control.0,
+        version: record.version,
+        phase: record.phase,
+        scope: scope(record.scope),
+        cause,
+        decision: record.decision,
+        permission_epoch: record.permission_epoch,
+        rule_version: record.rule_version,
+        reference_revision: record.reference_revision,
+        at: record.at,
+    }
+}
+
 /// A finding, each hold change and the evidence of that change become facts; a detector's timer is
 /// controls' timer of its id.
 impl<C: Chain> Output for ControlsEmitter<'_, C> {
@@ -158,19 +205,23 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
     ) -> Result<(), QueueFull> {
         let changed = change(placed);
         ControlsEmitter::hold_changed(self, changed)?;
-        self.evidence(crate::Evidence {
-            kind: record.kind,
-            control: record.control.0,
-            version: record.version,
-            phase: record.phase,
+        self.evidence(evidence_fact(record, record.cause.map(|_| changed.hold.reason)))
+    }
+
+    fn approval(&mut self, record: ApprovalRecord, evidence: Evidence) -> Result<(), QueueFull> {
+        self.approval_changed(ApprovalFact {
+            request_id: record.request_id,
             scope: scope(record.scope),
-            cause: record.cause.map(|_| changed.hold.reason),
-            decision: record.decision,
-            permission_epoch: record.permission_epoch,
-            rule_version: record.rule_version,
-            reference_revision: record.reference_revision,
-            at: record.at,
-        })
+            order: record.order,
+            status: record.status,
+            epoch: record.epoch,
+            expires_at: record.expires_at,
+        })?;
+        self.evidence(evidence_fact(evidence, None))
+    }
+
+    fn refused(&mut self, evidence: Evidence) -> Result<(), QueueFull> {
+        self.evidence(evidence_fact(evidence, None))
     }
 
     fn schedule_timer(&mut self, control: ControlId, deadline: Timestamp) -> Result<(), QueueFull> {

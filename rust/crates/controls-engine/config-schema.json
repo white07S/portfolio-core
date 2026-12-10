@@ -1,9 +1,25 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Settings",
-  "description": "The `controls` section of a node's manifest, as far as this engine reads it. Unknown keys are\nrefused. Approvals are settings of the slice that adds them.",
+  "description": "The `controls` section of a node's manifest, as far as this engine reads it. Unknown keys are\nrefused.",
   "type": "object",
   "properties": {
+    "approval_policy": {
+      "description": "The approval policy of each scope listed; an order no entry covers is approved each time.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ApprovalPolicySettings"
+      }
+    },
+    "approval_ttl": {
+      "description": "Nanoseconds an approval request, and an activation, lasts. Required unless the policy\nturns approval off for the node.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
     "capacity": {
       "$ref": "#/$defs/CapacitySettings"
     },
@@ -26,7 +42,7 @@
       }
     },
     "timer_lateness": {
-      "description": "Nanoseconds a detector's timer may fire late before the node is halted.",
+      "description": "Nanoseconds a mandatory control's or a detector's timer may fire late before the node is\nhalted.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
@@ -40,6 +56,22 @@
     "timer_lateness"
   ],
   "$defs": {
+    "ApprovalPolicySettings": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "$ref": "#/$defs/PolicySetting"
+        },
+        "scope": {
+          "$ref": "#/$defs/ScopeSettings"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "policy"
+      ]
+    },
     "BarFieldSetting": {
       "type": "string",
       "enum": [
@@ -52,6 +84,13 @@
     "CapacitySettings": {
       "type": "object",
       "properties": {
+        "approvals": {
+          "description": "The most approval requests remembered at once. Required where approval is enabled.",
+          "type": "integer",
+          "format": "uint",
+          "default": 0,
+          "minimum": 0
+        },
         "holds": {
           "description": "The most ordinary holds in force at once; positive.",
           "type": "integer",
@@ -329,6 +368,14 @@
         "holds",
         "approval",
         "command_deadline"
+      ]
+    },
+    "PolicySetting": {
+      "type": "string",
+      "enum": [
+        "each_order",
+        "each_activation",
+        "none"
       ]
     },
     "PriceComparisonSettings": {

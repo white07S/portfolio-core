@@ -1,5 +1,6 @@
 //! The closed input, output and bus message sets. Every value is fixed-size, with no pointers.
 
+use controls_engine::{ApprovalStatus, ApprovalTerms};
 use std::fmt::Debug;
 
 use clock::Timestamp;
@@ -353,6 +354,20 @@ pub struct Evidence {
     pub at: Timestamp,
 }
 
+/// A request for approval, or what became of it, as controls published it. The approvals port
+/// shows a pending one to an approver, who answers with an [`Approval`] naming its id and scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalFact {
+    pub request_id: CommandId,
+    pub scope: Scope,
+    /// The order's terms; `None` for an activation.
+    pub order: Option<ApprovalTerms>,
+    pub status: ApprovalStatus,
+    /// The permission epoch the request binds.
+    pub epoch: u64,
+    pub expires_at: Timestamp,
+}
+
 /// A fact to publish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
@@ -374,6 +389,11 @@ pub enum Fact {
     },
     Finding(Finding),
     Evidence(Evidence),
+    Approval(ApprovalFact),
+    /// Risk's recheck of an approved order refused it.
+    ApprovalRecheckFailed {
+        client_order_id: ClientOrderId,
+    },
 }
 
 /// Everything a turn can produce. `C` is the execution engine's [`Chain::Command`].

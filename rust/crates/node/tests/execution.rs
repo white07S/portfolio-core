@@ -40,9 +40,8 @@ use controls_engine::{ClearedOrder, ControlsState as Clearing, Market};
 use data_engine::DataState;
 use engines::Counter;
 use execution_engine::{Command, ExecutionState, Settings};
-use ids::SessionId;
 use journal::{Codec, Disposition, Limits, ManifestId, RecordSeq, StreamId, TurnId};
-use market::{CONTINUOUS, listed, ns, quoted};
+use market::{CONTINUOUS, listed, milliseconds, ns, quoted};
 use market_data::SourceTag;
 use money::{Currency, Price, Quantity};
 use node::{
@@ -56,7 +55,7 @@ use orders::{Execution, Fill, Status};
 use portfolio_engine::PortfolioState;
 use risk_engine::PassedOrder;
 use rust_decimal::Decimal;
-use timers::{Calendar, Listing, PhaseIntervals, SessionIntervals};
+use timers::Calendar;
 use wiring::Holds;
 
 struct Test;
@@ -387,30 +386,6 @@ fn status(node: &Node<Test>) -> Option<Status> {
 
 /// One millisecond in, on [`milliseconds`].
 const NOW: Timestamp = Timestamp::from_unix_nanos(1_000_000);
-
-/// A calendar long enough for a command to live some milliseconds: entry for 10 s, cut-off at
-/// 5 s.
-fn milliseconds() -> Calendar {
-    let all = || data::span(0, 20_000_000_000);
-    let sessions = vec![SessionIntervals {
-        id: SessionId::new(1),
-        intervals: vec![all()],
-    }];
-    let listing = Listing {
-        venue: account().venue(),
-        instrument: instrument("ACME"),
-        session: SessionId::new(1),
-    };
-    Calendar::new(1, all(), sessions, vec![listing])
-        .unwrap()
-        .with_phases(vec![PhaseIntervals {
-            id: CONTINUOUS,
-            execution: data::span(0, 10_000_000_000),
-            entry: data::span(0, 10_000_000_000),
-            cut_off: ns(5_000_000_000),
-        }])
-        .unwrap()
-}
 
 fn fill(quantity: i64) -> ReceivedInput {
     let execution = Execution {

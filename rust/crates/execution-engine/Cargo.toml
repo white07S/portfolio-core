@@ -16,6 +16,7 @@ ids.workspace = true
 money.workspace = true
 orders.workspace = true
 serde = { workspace = true, features = ["derive"] }
+strategy-engine = { path = "../strategy-engine" }
 thiserror.workspace = true
 
 [dev-dependencies]
@@ -28,7 +29,6 @@ risk-engine.workspace = true
 rust_decimal.workspace = true
 schemars = "1"
 serde_json.workspace = true
-strategy-engine = { path = "../strategy-engine" }
 timers.workspace = true
 
 [lints]

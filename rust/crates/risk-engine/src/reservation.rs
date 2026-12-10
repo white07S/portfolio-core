@@ -164,6 +164,11 @@ impl Reservation {
     pub fn currency(&self) -> Currency {
         self.currency
     }
+    /// Whether it holds the whole of an order of `quantity` at `limit`, with nothing filled or
+    /// being modified.
+    pub(crate) fn held_for(&self, quantity: Quantity, limit: Price) -> bool {
+        self.proposed.is_none() && self.terms.remaining == Some(quantity) && self.terms.price == limit
+    }
     /// Whether a modification is unresolved.
     #[must_use]
     pub fn modify_pending(&self) -> bool {

@@ -25,9 +25,13 @@
 //! strategy with no attributed position never reduces. Everything else is false. A measure that
 //! is already above its cap admits only a proven reduction that does not make it worse.
 //!
-//! Not part of this step: modifications and rechecks of an existing reservation, which build on
-//! the reservation operations below, and the coverage check that every enabled account and
-//! instrument has a rule, which needs the node's composition.
+//! [`RiskState::recheck`] decides an order that is already reserved, such as one that waited for
+//! approval, on the current state: without its own reservation and without charging or judging
+//! its admission again, giving a new proof of the same reservation.
+//!
+//! Not part of this step: modifications, which build on the reservation operations below, and
+//! the coverage check that every enabled account and instrument has a rule, which needs the
+//! node's composition.
 //!
 //! [`RiskState`] is a [`cache::State`] partition. Everything is sized by [`Config`] when it is
 //! built, nothing grows afterwards, and [`cache::State::copy_from`] replaces all of it without

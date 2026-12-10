@@ -782,3 +782,59 @@ fn a_rule_id_is_unique_across_scopes() {
         Err(risk_engine::InvalidPolicy::DuplicateRule { rule: 1 })
     );
 }
+
+impl Fixture {
+    fn recheck(
+        &mut self,
+        now: i64,
+        proposal: &Proposal,
+        generation: u64,
+    ) -> Result<risk_engine::PassedOrder, Denial> {
+        let view = View {
+            now: at(now),
+            spec: spec(self.sign),
+            spec_revision: 1,
+            marks: &self.marks,
+            books: &[&self.book],
+        };
+        self.state
+            .recheck(&self.policies, &view, ME, proposal, generation)
+    }
+}
+
+#[test]
+fn a_recheck_judges_the_current_state_without_counting_the_order_twice() {
+    // Room for exactly one such order: in exposure, in the period and in the rate.
+    let mut policy = policy();
+    policy.max_exposure.quantity = size("10");
+    policy.period.quantity = size("10");
+    policy.rate.max = 1;
+    let mut fixture = fixture_with(policy);
+    let order = proposal("a", "ACME", OrderSide::Buy, "10", "100");
+    let first = fixture.admit(1, &order).unwrap();
+    let before = footprint(&fixture);
+
+    let again = fixture.recheck(2, &order, first.generation()).unwrap();
+    assert_eq!(
+        (again.generation(), again.decided_at()),
+        (first.generation(), at(2))
+    );
+    assert_eq!(footprint(&fixture), before);
+
+    // The mark moved beyond the collar: refused, and the reservation is as it was.
+    fixture.marks[0].reference = Some(price("200"));
+    assert_eq!(
+        check_of(fixture.recheck(3, &order, first.generation())),
+        Check::PriceCollar
+    );
+    assert_eq!(footprint(&fixture), before);
+
+    // No reservation of this generation and these terms: nothing to recheck.
+    let other = proposal("a", "ACME", OrderSide::Buy, "9", "100");
+    for (proposal, generation) in [(&other, first.generation()), (&order, first.generation() + 1)] {
+        assert_eq!(
+            fixture.recheck(4, proposal, generation).unwrap_err(),
+            Denial::State(risk_engine::Refusal::UnknownReservation)
+        );
+    }
+}

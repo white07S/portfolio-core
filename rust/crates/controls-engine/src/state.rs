@@ -7,6 +7,7 @@ use clock::Timestamp;
 use ids::PrincipalTag;
 use risk_engine::{Owner, PassedOrder, Policies, RiskScope, RuleId};
 
+use crate::approval::{ApprovalBook, ApprovalEntry, Approvals};
 use crate::detector::{Detector, InvalidDetector, Outcome, Registration};
 use crate::detectors::Detectors;
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
@@ -28,6 +29,7 @@ pub struct Config {
     principals: Arc<Principals>,
     holds: NonZeroUsize,
     detectors: Arc<Detectors>,
+    approvals: Arc<Approvals>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -67,6 +69,7 @@ impl Config {
             principals,
             holds,
             detectors: Arc::default(),
+            approvals: Arc::default(),
         })
     }
 
@@ -89,6 +92,14 @@ impl Config {
             lateness,
         )?);
         Ok(self)
+    }
+
+    /// The same configuration with its approval policies. Without this call every order needs an
+    /// approval and none can be asked for.
+    #[must_use]
+    pub fn with_approvals(mut self, approvals: Approvals) -> Self {
+        self.approvals = Arc::new(approvals);
+        self
     }
 
     #[must_use]
@@ -237,6 +248,11 @@ pub struct ControlsSnapshot {
     /// In ascending detector id order.
     pub detectors: Vec<DetectorSlot>,
     pub next_finding: u64,
+    /// The approval table, slot by slot.
+    pub approvals: Vec<Option<ApprovalEntry>>,
+    pub next_approval: u64,
+    /// The deadline of the approval timer.
+    pub approval_timer: Option<Timestamp>,
 }
 
 /// The controls engine's partition: holds in force, the control register's live side and the
@@ -249,6 +265,8 @@ pub struct ControlsSnapshot {
 pub struct ControlsState {
     pub(crate) register: Arc<Register>,
     principals: Arc<Principals>,
+    pub(crate) policies: Arc<Approvals>,
+    pub(crate) approvals: ApprovalBook,
     /// The holds control, whose id and version stamp this partition's own evidence.
     pub(crate) holds_control: (ControlId, u32),
     pub(crate) holds: Holds,
@@ -323,6 +341,8 @@ impl State for ControlsState {
             .place_reserved(STARTUP, startup_request(), Timestamp::from_unix_nanos(i64::MIN))
             .map_err(|_| InvalidConfig::Counters)?;
         let slots = detector_slots(&config.detectors).ok_or(InvalidConfig::CapacityTooLarge)?;
+        let approvals =
+            ApprovalBook::with_slots(config.approvals.capacity()).ok_or(InvalidConfig::CapacityTooLarge)?;
         let mut outcomes = Vec::new();
         outcomes
             .try_reserve_exact(
@@ -338,6 +358,11 @@ impl State for ControlsState {
         let image = ControlsSnapshot {
             detectors: detector_slots(&config.detectors).ok_or(InvalidConfig::CapacityTooLarge)?,
             next_finding: 0,
+            approvals: ApprovalBook::with_slots(config.approvals.capacity())
+                .ok_or(InvalidConfig::CapacityTooLarge)?
+                .slots,
+            next_approval: 0,
+            approval_timer: None,
             holds: holds.snapshot(),
             last_runs: last_runs.clone(),
             startup: StartupGate::default(),
@@ -346,6 +371,8 @@ impl State for ControlsState {
         Ok(Self {
             register: Arc::clone(&config.register),
             principals: Arc::clone(&config.principals),
+            policies: Arc::clone(&config.approvals),
+            approvals,
             holds_control,
             holds,
             last_runs,
@@ -366,6 +393,7 @@ impl State for ControlsState {
         self.fault = source.fault;
         copy_slots(&mut self.slots, &source.slots);
         self.next_finding = source.next_finding;
+        self.approvals.copy_from(&source.approvals);
     }
 }
 
@@ -379,6 +407,10 @@ impl ControlsState {
         let state = Self::try_new(config)?;
         let emitters = Emitters::of(&state.register);
         Ok((state, emitters))
+    }
+
+    pub(crate) fn principals(&self) -> &Principals {
+        &self.principals
     }
 
     /// The holds in force: the startup and fault holds first, then ordinary ones in slot order.
@@ -633,6 +665,9 @@ impl ControlsState {
         self.image.fault = self.fault;
         copy_slots(&mut self.image.detectors, &self.slots);
         self.image.next_finding = self.next_finding;
+        self.image.approvals.clone_from(&self.approvals.slots);
+        self.image.next_approval = self.approvals.next;
+        self.image.approval_timer = self.approvals.armed;
         &self.image
     }
 
@@ -662,6 +697,17 @@ impl ControlsState {
             return Err(InvalidSnapshot::Shape);
         }
         copy_slots(&mut state.slots, &snapshot.detectors);
+        let numbered = snapshot
+            .approvals
+            .iter()
+            .flatten()
+            .all(|entry| entry.number < snapshot.next_approval);
+        if snapshot.approvals.len() != state.approvals.slots.len() || !numbered {
+            return Err(InvalidSnapshot::Shape);
+        }
+        state.approvals.slots.clone_from(&snapshot.approvals);
+        state.approvals.next = snapshot.next_approval;
+        state.approvals.armed = snapshot.approval_timer;
         state.next_finding = snapshot.next_finding;
         let emitters = Emitters::of(&state.register);
         Ok((state, emitters))

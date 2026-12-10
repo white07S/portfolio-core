@@ -26,9 +26,9 @@ use cache::State;
 use clock::Timestamp;
 use common::{OPERATOR, control, instrument, policies, principals};
 use controls_engine::{
-    BarField, CROSS_SOURCE, Config, Control, ControlId, ControlType, ControlsState, Evidence, Fact, FactKind,
-    FindingRecord, HoldChange, InvalidDetector, Output, PriceComparison, Reason, Register, Registration,
-    ReleaseRule, Restriction, SOURCE_DIVERGENCE, SOURCE_MISSING, Source, Trigger, WatchError,
+    ApprovalRecord, BarField, CROSS_SOURCE, Config, Control, ControlId, ControlType, ControlsState, Evidence,
+    Fact, FactKind, FindingRecord, HoldChange, InvalidDetector, Output, PriceComparison, Reason, Register,
+    Registration, ReleaseRule, Restriction, SOURCE_DIVERGENCE, SOURCE_MISSING, Source, Trigger, WatchError,
 };
 use data_engine::{Admitted, BarInterval, Continuity, DataState, Defects, Freshness, Observation, Value};
 use market_data::{Bar, Header, SourceTag};
@@ -122,6 +122,12 @@ impl Output for Sink {
     type Error = Infallible;
     fn finding(&mut self, record: FindingRecord) -> Result<(), Infallible> {
         self.findings.push(record);
+        Ok(())
+    }
+    fn approval(&mut self, _: ApprovalRecord, _: Evidence) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn refused(&mut self, _: Evidence) -> Result<(), Infallible> {
         Ok(())
     }
     fn hold_changed(&mut self, change: HoldChange, evidence: Evidence) -> Result<(), Infallible> {

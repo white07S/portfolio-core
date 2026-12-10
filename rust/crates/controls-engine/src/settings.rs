@@ -12,6 +12,7 @@ use risk_engine::{Policies, RiskScope, RuleId, scope_of};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
+use crate::approval::{ApprovalPolicy, ApprovalRule, Approvals, InvalidApprovals};
 use crate::comparison::{BarField, PriceComparison};
 use crate::detector::{Detector, FactKind, InvalidDetector, Registration};
 use crate::hold::{ReleaseRule, Restriction};
@@ -23,7 +24,7 @@ use crate::register::{
 use crate::state::{Config, InvalidConfig};
 
 /// The `controls` section of a node's manifest, as far as this engine reads it. Unknown keys are
-/// refused. Approvals are settings of the slice that adds them.
+/// refused.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -33,8 +34,32 @@ pub struct Settings {
     pub capacity: CapacitySettings,
     #[serde(default)]
     pub detectors: Vec<DetectorSettings>,
-    /// Nanoseconds a detector's timer may fire late before the node is halted.
+    /// Nanoseconds a mandatory control's or a detector's timer may fire late before the node is
+    /// halted.
     pub timer_lateness: u64,
+    /// The approval policy of each scope listed; an order no entry covers is approved each time.
+    #[serde(default)]
+    pub approval_policy: Vec<ApprovalPolicySettings>,
+    /// Nanoseconds an approval request, and an activation, lasts. Required unless the policy
+    /// turns approval off for the node.
+    pub approval_ttl: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PolicySetting {
+    EachOrder,
+    EachActivation,
+    None,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalPolicySettings {
+    pub scope: ScopeSettings,
+    pub policy: PolicySetting,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -129,6 +154,9 @@ pub struct DetectorSettings {
 pub struct CapacitySettings {
     /// The most ordinary holds in force at once; positive.
     pub holds: usize,
+    /// The most approval requests remembered at once. Required where approval is enabled.
+    #[serde(default)]
+    pub approvals: usize,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -274,6 +302,10 @@ pub enum InvalidSettings {
     DetectorCapacity { id: u32 },
     #[error(transparent)]
     Detector(#[from] InvalidDetector),
+    #[error("controls.approval_policy: a scope is not valid for its kind")]
+    BadApprovalScope,
+    #[error(transparent)]
+    Approvals(#[from] InvalidApprovals),
 }
 
 fn scope(setting: &ScopeSettings) -> Option<RiskScope> {
@@ -469,6 +501,25 @@ impl Settings {
             .iter()
             .map(DetectorSettings::registration)
             .collect::<Result<Vec<_>, _>>()?;
+        let rules = self
+            .approval_policy
+            .iter()
+            .map(|entry| {
+                Ok(ApprovalRule {
+                    scope: scope(&entry.scope).ok_or(InvalidSettings::BadApprovalScope)?,
+                    policy: match entry.policy {
+                        PolicySetting::EachOrder => ApprovalPolicy::EachOrder,
+                        PolicySetting::EachActivation => ApprovalPolicy::EachActivation,
+                        PolicySetting::None => ApprovalPolicy::None,
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>, InvalidSettings>>()?;
+        let approvals = Approvals::new(
+            rules,
+            Duration::from_nanos(self.approval_ttl.unwrap_or(0)),
+            self.capacity.approvals,
+        )?;
         Ok(Config::new(
             Arc::new(Register::new(controls)?),
             Arc::new(Principals::new(principals)?),
@@ -479,7 +530,8 @@ impl Settings {
             detectors,
             implementations,
             Duration::from_nanos(self.timer_lateness),
-        )?)
+        )?
+        .with_approvals(approvals))
     }
 }
 
@@ -508,7 +560,7 @@ mod tests {
         let mut controls: Vec<String> = mandatory.iter().zip(1..).map(|(m, id)| control(id, m)).collect();
         controls.push(extra_control.to_owned());
         format!(
-            r#"{{"timer_lateness": 5, "capacity": {{"holds": {holds}}}, "register": [{}], "principals": [{principal}]}}"#,
+            r#"{{"timer_lateness": 5, "approval_ttl": 60, "capacity": {{"holds": {holds}, "approvals": 4}}, "register": [{}], "principals": [{principal}]}}"#,
             controls.join(",")
         )
     }
@@ -628,6 +680,38 @@ mod tests {
         assert!(serde_json::from_str::<Settings>(&extra).is_err());
         let enforcer = RISK_RULE.replace("\"enforcer\": \"risk\"", "\"enforcer\": \"strategy\"");
         assert!(serde_json::from_str::<Settings>(&json(&enforcer, OPERATOR, 8)).is_err());
+    }
+
+    #[test]
+    fn approval_settings_are_validated() {
+        let with = |from: &str, to: &str| config(&json(RISK_RULE, OPERATOR, 8).replace(from, to));
+        // Approval of each order is the default, and it needs a lifetime and room.
+        assert_eq!(
+            with("\"approval_ttl\": 60, ", "").unwrap_err(),
+            InvalidSettings::Approvals(InvalidApprovals::NoTtl)
+        );
+        assert_eq!(
+            with(", \"approvals\": 4", "").unwrap_err(),
+            InvalidSettings::Approvals(InvalidApprovals::NoCapacity)
+        );
+        let off = r#""approval_policy": [{"scope": {"scope": "node"}, "policy": "none"}], "#;
+        let config_without = json(RISK_RULE, OPERATOR, 8)
+            .replace("\"approval_ttl\": 60, ", off)
+            .replace(", \"approvals\": 4", "");
+        assert!(config(&config_without).is_ok());
+        let twice = r#""approval_ttl": 60, "approval_policy": [
+            {"scope": {"scope": "node"}, "policy": "none"},
+            {"scope": {"scope": "node"}, "policy": "each_order"}], "#;
+        assert_eq!(
+            with("\"approval_ttl\": 60, ", twice).unwrap_err(),
+            InvalidSettings::Approvals(InvalidApprovals::DuplicateScope)
+        );
+        let bad = r#""approval_ttl": 60, "approval_policy": [
+            {"scope": {"scope": "node", "strategy": 1}, "policy": "none"}], "#;
+        assert_eq!(
+            with("\"approval_ttl\": 60, ", bad).unwrap_err(),
+            InvalidSettings::BadApprovalScope
+        );
     }
 
     #[test]

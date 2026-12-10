@@ -327,6 +327,20 @@ impl Holds {
         })
     }
 
+    /// Whether a hold at `scope` or the node was placed or made stricter after `epoch`, or the
+    /// record of releases that old is gone.
+    pub(crate) fn scope_restricted_since(&self, scope: RiskScope, epoch: u64) -> bool {
+        epoch < self.floor
+            || self
+                .iter()
+                .any(|hold| hold.epoch > epoch && covers(hold.key.scope, scope))
+            || self
+                .released
+                .iter()
+                .flatten()
+                .any(|released| released.epoch > epoch && covers(released.scope, scope))
+    }
+
     pub(crate) fn copy_from(&mut self, source: &Self) {
         self.slots.copy_from_slice(&source.slots);
         self.released.copy_from_slice(&source.released);

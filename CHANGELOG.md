@@ -6,6 +6,25 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `controls-engine`: approvals. `Approvals` gives each scope `EachOrder` (the default),
+  `EachActivation` or `None`. `ControlsState::submit` clears a passed order or records a durable
+  request and returns an `AwaitingOrder`; `decide_approval` checks principal, identity, epoch and
+  expiry, and `sweep_approvals` / `fire_approvals` end requests by time or a restrictive hold.
+  New settings `controls.approval_policy`, `controls.approval_ttl` and
+  `controls.capacity.approvals`. **Migration:** with no policy set, `clear` now refuses every
+  order with `ApprovalRequired`: set the settings, or give `Config::with_approvals(Approvals::none())`
+  to keep the earlier behaviour. `Output` gains `approval` and `refused`; `ControlsSnapshot`
+  gains the approval table; `DecisionCode` and `EvidenceKind` gain approval values.
+- `risk-engine`: `RiskState::recheck` judges an already reserved order on the current state
+  without charging its admission again.
+- `execution-engine`: `ExecutionState::await_approval` records a `WaitingForApproval` order,
+  `place` of its cleared order approves it and `approval_ended` closes it as `NeverSent`.
+  **Migration:** `Tracked::place` and `SavedOrder::place` are now optional.
+- `node`: `Fact::Approval` and `Fact::ApprovalRecheckFailed` with `Tag::ApprovalFact` and
+  `Tag::RecheckFact`, `RiskEmitter::recheck_failed`, `approval_decision` and `submit_code`.
+  **Migration:** exhaustive matches on `Fact` and `Tag` need the new arms, the largest output
+  envelope grows by 8 bytes, and a journal or snapshot holding an approval or a waiting order is
+  not readable by an earlier version.
 - `controls-engine`: the built-in `cross_source_price` detector (`PriceComparison`) compares one
   price of two sources' bars with the same expected close. A distance above the threshold, or a
   bar that is absent or has a quality defect at the close plus the grace, is a finding with both

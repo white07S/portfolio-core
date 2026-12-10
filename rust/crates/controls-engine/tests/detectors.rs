@@ -22,10 +22,10 @@ use cache::State;
 use clock::Timestamp;
 use common::{at, control, instrument, policies, principals};
 use controls_engine::{
-    Config, Context, Control, ControlId, ControlType, ControlsState, Detector, DetectorFault, Evidence,
-    EvidenceKind, Fact, FactKind, Finding, FindingRecord, Findings, HoldChange, InvalidDetector, Outcome,
-    Output, Reason, Register, Registration, ReleaseRule, Restriction, RunResult, Severity, Source, Trigger,
-    WatchError,
+    ApprovalRecord, Config, Context, Control, ControlId, ControlType, ControlsState, Detector, DetectorFault,
+    Evidence, EvidenceKind, Fact, FactKind, Finding, FindingRecord, Findings, HoldChange, InvalidDetector,
+    Outcome, Output, Reason, Register, Registration, ReleaseRule, Restriction, RunResult, Severity, Source,
+    Trigger, WatchError,
 };
 use data_engine::DataState;
 use risk_engine::RiskScope;
@@ -95,6 +95,12 @@ impl Output for Sink {
     type Error = Infallible;
     fn finding(&mut self, record: FindingRecord) -> Result<(), Infallible> {
         self.findings.push(record);
+        Ok(())
+    }
+    fn approval(&mut self, _: ApprovalRecord, _: Evidence) -> Result<(), Infallible> {
+        Ok(())
+    }
+    fn refused(&mut self, _: Evidence) -> Result<(), Infallible> {
         Ok(())
     }
     fn hold_changed(&mut self, change: HoldChange, evidence: Evidence) -> Result<(), Infallible> {

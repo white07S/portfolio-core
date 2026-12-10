@@ -200,7 +200,7 @@ fn message_sizes_are_pinned() {
         size_of::<Delivery<Test>>(),
         size_of::<TurnError>(),
     ];
-    assert_eq!(sizes, [360, 448, 328, 376, 212]);
+    assert_eq!(sizes, [360, 448, 336, 376, 212]);
     assert!(sizes.iter().all(|size| *size <= MAX_ENVELOPE_BYTES));
     assert!(align_of::<ReceivedInput>() <= MAX_ENVELOPE_ALIGN);
     assert!(align_of::<Delivery<Test>>() <= MAX_ENVELOPE_ALIGN);

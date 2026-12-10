@@ -17,9 +17,9 @@ use cache::State;
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{
-    Config, Control, ControlId, ControlType, ControlsSnapshot, ControlsState, Emitter, Emitters, Enforcer,
-    EvidenceSchema, HoldId, HoldRequest, LastRun, LastTest, Mandatory, Principal, Principals, Reason,
-    Register, ReleaseRule, Restriction, Role, RunResult, StartupPrerequisite, Trigger,
+    Approvals, Config, Control, ControlId, ControlType, ControlsSnapshot, ControlsState, Emitter, Emitters,
+    Enforcer, EvidenceSchema, HoldId, HoldRequest, LastRun, LastTest, Mandatory, Principal, Principals,
+    Reason, Register, ReleaseRule, Restriction, Role, RunResult, StartupPrerequisite, Trigger,
 };
 use ids::{ExecutionPhase, InstrumentId, PhaseId, PrincipalTag, SessionId, StrategyTag};
 use instruments::{InstrumentSpec, PriceSign};
@@ -36,6 +36,7 @@ use strategy_engine::Proposal;
 pub const ME: StrategyTag = StrategyTag(1);
 pub const OPERATOR: PrincipalTag = PrincipalTag(1);
 pub const DESK: PrincipalTag = PrincipalTag(2);
+pub const APPROVER: PrincipalTag = PrincipalTag(3);
 
 pub fn at(secs: i64) -> Timestamp {
     Timestamp::from_unix_nanos(secs * 1_000_000_000)
@@ -126,11 +127,21 @@ pub fn principals() -> Principals {
             scopes: vec![RiskScope::Instrument(instrument("ACME"))],
             roles: vec![Role::ReleaseHold, Role::ApproveOrder],
         },
+        Principal {
+            tag: APPROVER,
+            scopes: vec![RiskScope::Node],
+            roles: vec![Role::ApproveOrder, Role::Activate],
+        },
     ])
     .unwrap()
 }
 
 pub fn config(holds: usize) -> Config {
+    without_approvals(holds).with_approvals(Approvals::none())
+}
+
+/// As [`config`], with no approval policy set: the default.
+pub fn without_approvals(holds: usize) -> Config {
     Config::new(
         Arc::new(Register::new(controls()).unwrap()),
         Arc::new(principals()),
@@ -356,6 +367,11 @@ fn phase() -> PhaseId {
 }
 
 impl Risk {
+    /// The book with the strategy's 100 ACME, for a risk partition of your own.
+    pub fn book(&self) -> &Book {
+        &self.book
+    }
+
     /// Risk's proof for a limit order on ACME. A sale of 10 reduces; a purchase does not.
     pub fn passed(&mut self, id: &str, side: OrderSide) -> PassedOrder {
         self.passed_with(id, side, phase(), at(1000), at(5))
@@ -390,5 +406,21 @@ impl Risk {
             books: &[&self.book],
         };
         self.state.admit(&self.policies, &view, ME, &proposal).unwrap()
+    }
+
+    /// The proof of a reserved order checked again at `now`.
+    pub fn recheck(&mut self, proposal: &Proposal, generation: u64, now: Timestamp) -> PassedOrder {
+        let spec =
+            InstrumentSpec::new(dec("0.01"), dec("1"), Decimal::ZERO, usd(), PriceSign::Positive).unwrap();
+        let view = View {
+            now,
+            spec,
+            spec_revision: 1,
+            marks: &self.marks,
+            books: &[&self.book],
+        };
+        self.state
+            .recheck(&self.policies, &view, ME, proposal, generation)
+            .unwrap()
     }
 }

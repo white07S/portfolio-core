@@ -377,7 +377,7 @@ impl Scene<'_> {
 
     /// All checks, in order. Returns whether the order reduces exposure and any instrument whose
     /// missing reference a passing reduction went around.
-    fn run(&self, policies: &Policies) -> Result<(bool, Option<InstrumentId>), Denial> {
+    fn run(&self, policies: &Policies, charged: bool) -> Result<(bool, Option<InstrumentId>), Denial> {
         let proposal = self.proposal;
         let covering = || policies.covering(&self.owner);
         if covering().next().is_none() {
@@ -405,9 +405,14 @@ impl Scene<'_> {
         self.positions(policies, reduces)?;
         self.cash()?;
         self.sizes(policies)?;
-        self.periods(policies)?;
+        // An order whose admission is already counted is not counted against its windows again.
+        if !charged {
+            self.periods(policies)?;
+        }
         self.collar(policies)?;
-        self.rates(policies)?;
+        if !charged {
+            self.rates(policies)?;
+        }
         let unmarked = self.exposure(policies, reduces)?;
         Ok((reduces, unmarked))
     }
@@ -611,29 +616,17 @@ impl RiskState {
         strategy: StrategyTag,
         proposal: &Proposal,
     ) -> Result<PassedOrder, Denial> {
-        let owner = Owner {
-            account: proposal.account,
-            strategy,
-            instrument: proposal.instrument,
-        };
-        let currency = view.spec.settlement();
-        let scene = Scene {
-            state: self,
-            view,
-            owner,
-            proposal,
-            currency,
-        };
-        let (reduces, unmarked) = scene.run(policies)?;
-        let reference_revision = scene
-            .mark(&proposal.instrument)
-            .map_or(view.spec_revision, |mark| mark.revision);
+        let decision = self.decide(policies, view, strategy, proposal, false)?;
         let generation = self.commit(
             &NewReservation {
                 order: proposal.client_order_id,
-                owner,
+                owner: Owner {
+                    account: proposal.account,
+                    strategy,
+                    instrument: proposal.instrument,
+                },
                 side: proposal.side,
-                currency,
+                currency: view.spec.settlement(),
                 quantity: proposal.quantity,
                 limit_price: proposal.limit,
             },
@@ -644,12 +637,88 @@ impl RiskState {
             strategy,
             Decision {
                 generation,
-                rule_version: policies.version(),
-                reference_revision,
-                decided_at: view.now,
-                reduces_exposure: reduces,
-                unmarked,
+                ..decision
             },
         ))
+    }
+
+    /// Check an order that is already reserved, such as one that waited for approval, against
+    /// the current state: its own reservation does not count against it, and its admission,
+    /// already in the usage windows, is neither charged nor judged again. The new proof names
+    /// the same reservation, which is unchanged either way.
+    ///
+    /// # Errors
+    /// As [`Self::admit`], and [`Refusal::UnknownReservation`] when no reservation of
+    /// `generation` holds exactly this order.
+    pub fn recheck(
+        &mut self,
+        policies: &Policies,
+        view: &View<'_>,
+        strategy: StrategyTag,
+        proposal: &Proposal,
+        generation: u64,
+    ) -> Result<PassedOrder, Denial> {
+        let owner = Owner {
+            account: proposal.account,
+            strategy,
+            instrument: proposal.instrument,
+        };
+        let at = self
+            .reservations
+            .iter()
+            .position(|held| {
+                held.order() == proposal.client_order_id
+                    && held.generation() == generation
+                    && *held.owner() == owner
+                    && held.side() == proposal.side
+                    && held.held_for(proposal.quantity, proposal.limit)
+            })
+            .ok_or(Refusal::UnknownReservation)?;
+        // Taken out for the checks and put back where it was: no allocation.
+        let held = self.reservations.remove(at);
+        let decision = self.decide(policies, view, strategy, proposal, true);
+        self.reservations.insert(at, held);
+        Ok(PassedOrder::new(
+            *proposal,
+            strategy,
+            Decision {
+                generation,
+                ..decision?
+            },
+        ))
+    }
+
+    /// Every check, and the decision it makes, without a reservation generation.
+    fn decide(
+        &self,
+        policies: &Policies,
+        view: &View<'_>,
+        strategy: StrategyTag,
+        proposal: &Proposal,
+        charged: bool,
+    ) -> Result<Decision, Denial> {
+        let scene = Scene {
+            state: self,
+            view,
+            owner: Owner {
+                account: proposal.account,
+                strategy,
+                instrument: proposal.instrument,
+            },
+            proposal,
+            currency: view.spec.settlement(),
+        };
+        let (reduces, unmarked) = scene.run(policies, charged)?;
+        let reference_revision = scene
+            .mark(&proposal.instrument)
+            .map_or(view.spec_revision, |mark| mark.revision);
+        Ok(Decision {
+            generation: 0,
+            rule_version: policies.version(),
+            reference_revision,
+            decided_at: view.now,
+            reduces_exposure: reduces,
+            unmarked,
+        })
     }
 }

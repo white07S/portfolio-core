@@ -61,9 +61,23 @@
 //! session phase with its entry interval and cut-off, and a usable reference price. A proven
 //! reduction needs no reference. [`ControlsState::permission`] is the first barrier, per phase;
 //! [`ControlsState::clear`] is the final one and alone makes a [`ClearedOrder`], consuming risk's
-//! proof; [`ControlsState::recheck`] repeats it before the command leaves the turn. Approval
-//! policies are not applied yet, so a composition must not send on a clearance alone where an
-//! approval is required.
+//! proof; [`ControlsState::recheck`] repeats it before the command leaves the turn.
+//!
+//! # Approvals
+//!
+//! [`Approvals`] gives each scope one policy: [`ApprovalPolicy::EachOrder`] (the default),
+//! `EachActivation` or `None`; the strictest of the covering rules applies, and `None` removes
+//! only this discretionary step. Call [`ControlsState::submit`] with each passed order: it
+//! clears it, or consumes the proof into a durable request and returns an [`AwaitingOrder`] for
+//! execution to record as waiting. [`ControlsState::decide_approval`] checks the principal, the
+//! request's identity, its permission epoch and its expiry. After an approval, risk rechecks the
+//! stored proposal against the current state with its existing reservation, and `submit` takes
+//! the fresh proof through every check again. Duplicates change nothing; a contradicting second
+//! decision is a finding with a halt. A denial, an expiry, a failed recheck or an intervening
+//! restrictive hold ends the request, published as an [`ApprovalRecord`] on which execution
+//! closes the order and risk releases it. [`ControlsState::sweep_approvals`] ends what time and
+//! holds have ended and asks for missing activations, which are granted for one permission
+//! epoch: a new restrictive hold or [`ControlsState::restart_approvals`] ends them.
 //!
 //! # Detectors
 //!
@@ -139,6 +153,7 @@
 //! }
 //! ```
 
+mod approval;
 mod barrier;
 mod comparison;
 mod detector;
@@ -152,6 +167,11 @@ mod settings;
 mod state;
 mod watch;
 
+pub use approval::{
+    ApprovalDecision, ApprovalEntry, ApprovalPolicy, ApprovalRecord, ApprovalRule, ApprovalStatus,
+    ApprovalSubject, ApprovalTerms, Approvals, AwaitingOrder, CONFLICTING_DECISIONS, InvalidApprovals,
+    Submission, SubmitError, Submitted, approval_request_id,
+};
 pub use barrier::{ClearedOrder, Market, Permission, Refused};
 pub use comparison::{
     BarField, CROSS_SOURCE, Comparison, PriceComparison, SOURCE_DIVERGENCE, SOURCE_MISSING,
@@ -172,10 +192,10 @@ pub use register::{
     Register, Trigger,
 };
 pub use settings::{
-    BarFieldSetting, CapacitySettings, ControlSettings, ControlTypeSetting, DetectorCapacitySettings,
-    DetectorSettings, EnforcerSetting, FactSetting, InvalidSettings, LastTestSettings, MandatorySetting,
-    PriceComparisonSettings, PrincipalSettings, ReleaseSetting, RestrictionSetting, RoleSetting, ScopeKind,
-    ScopeSettings, Settings, TriggerSetting,
+    ApprovalPolicySettings, BarFieldSetting, CapacitySettings, ControlSettings, ControlTypeSetting,
+    DetectorCapacitySettings, DetectorSettings, EnforcerSetting, FactSetting, InvalidSettings,
+    LastTestSettings, MandatorySetting, PolicySetting, PriceComparisonSettings, PrincipalSettings,
+    ReleaseSetting, RestrictionSetting, RoleSetting, ScopeKind, ScopeSettings, Settings, TriggerSetting,
 };
 pub use state::{
     Config, ControlsSnapshot, ControlsState, FindingId, InvalidConfig, LastRun, OrderDecision, Permit,

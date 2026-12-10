@@ -355,12 +355,11 @@ takes its `orders_client` section, `DataClient::start` its `data_client` section
 refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
 compares this table with the settings' schema in CI.
 
-**controls-engine** takes the `controls` settings below (register, principals, hold capacity and
-detectors),
-read with serde (unknown keys are refused); `Settings::config` validates the register and the
+**controls-engine** takes the `controls` settings below (register, principals, capacities,
+detectors and approvals), read with serde (unknown keys are refused); `Settings::config` validates the register and the
 principals and takes the risk rules the register must cover and your detector implementations, and a register that lacks a mandatory control, or has a required control without a
 passing test of its configured version, is refused. A script compares this table with the settings'
-schema in CI. Approvals are settings of the slice that adds them.
+schema in CI.
 
 **projections-postgres** takes `enabled`, `batch` and `statement_timeout_ms` (the `projections-postgres.*` rows below) as `Settings`
 (read with serde, unknown keys are refused) ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
@@ -502,6 +501,16 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `controls.detectors[].price_comparison.field` | one of `open`, `high`, `low`, `close` | the price compared | required | `close` |
 | `controls.detectors[].price_comparison.threshold` | string | decimal price distance, zero or above; a larger one is a finding, an equal one passes | required | `"0.05"` |
 | `controls.detectors[].price_comparison.grace` | integer | nanoseconds after the expected close at which a pair without two usable bars is a finding | required | `60000000000` |
+| `controls.approval_policy` | array | who must approve before an order is sent, per scope; the strictest of the entries covering an order applies, and an order none covers needs `each_order` (the default when absent) | none | see below |
+| `controls.approval_policy[].scope` | object | what the entry covers; as for a principal's scope | required | `{"scope": "node"}` |
+| `controls.approval_policy[].scope.scope` | one of `node`, `account`, `strategy`, `instrument` | as for a principal's scope | required | `node` |
+| `controls.approval_policy[].scope.venue` | string | venue id; for `account` | none | `V1` |
+| `controls.approval_policy[].scope.account` | string | account id; for `account` | none | `A1` |
+| `controls.approval_policy[].scope.strategy` | integer | strategy registration number; for `strategy` | none | `1` |
+| `controls.approval_policy[].scope.instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `controls.approval_policy[].policy` | one of `each_order`, `each_activation`, `none` | `each_order` approves every order, `each_activation` the scope's current permission epoch, `none` removes this step only, never a mandatory hold or check | required | `each_activation` |
+| `controls.approval_ttl` | integer | nanoseconds an approval request, and an activation it grants, lasts; positive, and required unless the policy sets `none` for the node and nothing stricter | none | `300000000000` |
+| `controls.capacity.approvals` | integer | most approval requests remembered at once, decided ones included until they run out; a full table fails the turn (positive where approval is enabled) | `0` | `64` |
 | `controls.capacity.holds` | integer | most ordinary holds in force at once; a full table refuses a new hold and the turn faults. The startup hold and the kernel's fault hold have slots of their own (positive) | required | `64` |
 | `controls.register` | array | every control and risk rule, one entry each; it must hold each mandatory control once | required | see below |
 | `controls.register[].id` | integer | the control's number, unique | required | `1` |
@@ -666,8 +675,13 @@ lists all six mandatory controls):
 
 ```json
 {
-  "capacity": {"holds": 64},
+  "capacity": {"holds": 64, "approvals": 64},
   "timer_lateness": 1000000000,
+  "approval_policy": [
+    {"scope": {"scope": "node"}, "policy": "each_order"},
+    {"scope": {"scope": "strategy", "strategy": 1}, "policy": "each_activation"}
+  ],
+  "approval_ttl": 300000000000,
   "detectors": [
     {"id": 20, "implementation": "my-detector", "scopes": [{"scope": "node"}],
      "subscriptions": ["quality"], "state_schema_version": 1, "restriction": "halt",
@@ -685,7 +699,7 @@ lists all six mandatory controls):
      "trigger": "on_fact", "evidence_schema": 3, "evidence_version": 1, "version": 1,
      "required": false}
   ],
-  "principals": [{"tag": 1, "roles": ["release_hold"], "scopes": [{"scope": "node"}]}]
+  "principals": [{"tag": 1, "roles": ["release_hold", "approve_order", "activate"], "scopes": [{"scope": "node"}]}]
 }
 ```
 
