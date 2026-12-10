@@ -12,14 +12,19 @@ use std::num::{NonZeroU32, NonZeroUsize};
 /// Apply atomically after the journal migrations, in the same schema.
 pub const MIGRATION: &str = include_str!("../migrations/0001_projections.sql");
 
-/// The schema version this crate reads and writes.
-const SCHEMA_VERSION: i32 = 1;
+/// Adds the fee table. Apply atomically after [`MIGRATION`]. It clears the cursors, so the
+/// projector applies the journal again and fills the table with the fees already recorded.
+pub const FEE_MIGRATION: &str = include_str!("../migrations/0002_fees.sql");
 
-const TABLES: [&str; 5] = [
+/// The schema version this crate reads and writes.
+const SCHEMA_VERSION: i32 = 2;
+
+const TABLES: [&str; 6] = [
     "projection_position",
     "projection_order",
     "projection_execution",
     "projection_hold",
+    "projection_fee",
     "projection_cursor",
 ];
 
@@ -314,6 +319,40 @@ async fn write(stream: StreamId, tx: &mut sqlx::PgConnection, change: &Change) -
             .bind(quantity)
             .bind(price)
             .bind(executed_at_ns)
+            .bind(seq_sql(*seq)?)
+            .execute(&mut *tx)
+            .await?;
+        }
+        Change::Fee {
+            venue,
+            account,
+            fee_id,
+            execution_id,
+            currency,
+            amount,
+            status,
+            deadline_ns,
+            evidence,
+            seq,
+        } => {
+            sqlx::query(
+                "INSERT INTO projection_fee (stream_id, venue, account, fee_id, execution_id, currency, \
+                 amount, status, deadline_ns, evidence, seq) VALUES ($1, $2, $3, $4, $5, $6, \
+                 $7::numeric, $8, $9, $10, $11) ON CONFLICT (stream_id, venue, account, fee_id) DO \
+                 UPDATE SET execution_id = excluded.execution_id, currency = excluded.currency, amount = \
+                 excluded.amount, status = excluded.status, deadline_ns = excluded.deadline_ns, evidence \
+                 = excluded.evidence, seq = excluded.seq WHERE projection_fee.seq < excluded.seq",
+            )
+            .bind(stream.as_slice())
+            .bind(venue)
+            .bind(account)
+            .bind(fee_id)
+            .bind(execution_id)
+            .bind(currency)
+            .bind(amount)
+            .bind(status)
+            .bind(deadline_ns)
+            .bind(evidence)
             .bind(seq_sql(*seq)?)
             .execute(&mut *tx)
             .await?;

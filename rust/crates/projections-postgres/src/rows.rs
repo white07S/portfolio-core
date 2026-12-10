@@ -6,6 +6,7 @@ use node::{
     VenueFact,
 };
 use orders::Status;
+use portfolio::FeeStatus;
 
 /// One row to set. `seq` is the journal position of the record the row comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +34,18 @@ pub(crate) enum Change {
         quantity: String,
         price: String,
         executed_at_ns: i64,
+        seq: u64,
+    },
+    Fee {
+        venue: String,
+        account: String,
+        fee_id: String,
+        execution_id: String,
+        currency: String,
+        amount: String,
+        status: &'static str,
+        deadline_ns: Option<i64>,
+        evidence: String,
         seq: u64,
     },
     Hold {
@@ -99,6 +112,22 @@ pub(crate) fn changes(turn: &journal::Turn<InputData, OutputData<serde_json::Val
                 client_order_id: change.client_order_id.to_string(),
                 status: status(change.status),
                 filled: change.filled.to_decimal().to_string(),
+                seq,
+            }),
+            OutputData::Fact(Fact::Fee(change)) => found.push(Change::Fee {
+                venue: change.scope.venue().to_string(),
+                account: change.scope.account().to_string(),
+                fee_id: change.id.to_string(),
+                execution_id: change.execution.to_string(),
+                currency: change.amount.currency().code().to_string(),
+                amount: change.amount.amount().to_string(),
+                status: match change.status {
+                    FeeStatus::Applied => "applied",
+                    FeeStatus::Waiting => "waiting",
+                    FeeStatus::Overdue => "overdue",
+                },
+                deadline_ns: change.deadline.map(|deadline| deadline.unix_nanos()),
+                evidence: change.evidence.to_string(),
                 seq,
             }),
             OutputData::Fact(Fact::Hold(change)) => found.push(Change::Hold {

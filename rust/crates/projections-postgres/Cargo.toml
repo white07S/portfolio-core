@@ -1,6 +1,6 @@
 [package]
 name = "projections-postgres"
-description = "Rebuildable PostgreSQL read-side tables of positions, orders, executions and holds, projected from the journal."
+description = "Rebuildable PostgreSQL read-side tables of positions, orders, executions, fees and holds, projected from the journal."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ license.workspace = true
 journal.workspace = true
 node = { path = "../node" }
 orders.workspace = true
+portfolio = { path = "../portfolio" }
 contracts.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -18,7 +19,6 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 thiserror.workspace = true
 
 [dev-dependencies]
-portfolio = { path = "../portfolio" }
 schemars = "1"
 clock.workspace = true
 ids.workspace = true

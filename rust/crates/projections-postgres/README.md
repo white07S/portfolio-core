@@ -7,26 +7,28 @@ node.
 
 ## Tables
 
-`MIGRATION` creates, in the schema that holds the journal tables (apply it after them, atomically,
-with your migration runner; the schema version is 1):
+`MIGRATION` and then `FEE_MIGRATION` create these tables in the schema that holds the journal
+tables (apply them after the journal migrations, each atomically, with your migration runner; the
+schema version is 2):
 
 | Table | One row per | Holds |
 |---|---|---|
 | `projection_position` | venue, account, instrument | the signed position after the latest booked execution |
 | `projection_order` | client order id | the latest status and filled size; working orders are those whose status is not final |
 | `projection_execution` | venue, account, execution id | each execution the node booked, with side, quantity, price and venue time |
+| `projection_fee` | venue, account, fee id | the latest change of the fee: execution, currency, amount, status (`waiting`, `overdue` or `applied`), deadline while it waits, evidence |
 | `projection_hold` | source engine, scope and reason | the latest change of the hold; the current holds are those with `placed` |
 | `projection_cursor` | stream | the last journal position applied |
 
 Quantities and prices are `numeric`, never floating point. Every row carries `seq`, the journal
 position of the record that set it.
 
-Tables still to come: **fees**. The journal does not yet carry fee records, so no empty table is
-created. A later slice, after the one that adds those records, adds the table with its apply rule
-and extends the rebuild-equals-incremental test.
-
 The tables and their columns are a versioned public contract; a change to them is a new schema
 version.
+
+To move from version 1 to 2, stop the projector, apply `FEE_MIGRATION`, grant the projector's role
+the new table and start the new projector. The migration clears the cursors, so the projector
+applies the journal again and fills `projection_fee` with the fees already recorded.
 
 ## Running the projector
 

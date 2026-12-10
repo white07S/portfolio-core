@@ -21,6 +21,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   `Tag::SweepFact`, `Reason::Kill`, the code `cancel_incomplete`, and `risk_scope` and
   `killed_scope`. **Migration:** exhaustive matches need the new arms; an earlier version cannot
   read the new records.
+- `projections-postgres`: `projection_fee`, the latest state of each fee, projected from the
+  journal. The projection schema version is 2. **Migration:** apply `FEE_MIGRATION` after
+  `MIGRATION` and grant the projector's role the new table; the projector then applies the
+  journal again.
 - `connector-client`: `QueryClient`, the `VenueQueries` port over a connector's execution
   interface. "Not found" is reported as a fact only if the venue is declared to prove absence
   with it. New settings `orders_client.query_timeout`, `query_endpoint`, `query_retry` and
