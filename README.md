@@ -58,7 +58,8 @@ The node is being built. What you can use today are its first building blocks:
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
 - `projections-postgres`: rebuildable read-side tables of positions, orders, executions, fees
-  and holds, a hash-chained audit log with its check command, and the projectors that fill them
+  and holds, a hash-chained audit log with its check command and the monitor that holds trading
+  while it is unhealthy, and the projectors that fill them
   from the journal ([tables and roles](rust/crates/projections-postgres/README.md));
 - `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
   delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));

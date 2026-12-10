@@ -448,3 +448,22 @@ fn a_detectors_timer_is_armed_and_its_failure_halts_the_node() {
         assert!(node::ControlsState::fault_hold(controls).is_some());
     });
 }
+
+#[test]
+fn only_the_monitors_own_reading_is_the_audit_logs_health() {
+    let reading = |source, venue: &str| {
+        let mut received = received(
+            1,
+            1,
+            Input::Venue(node::VenueFact::SessionStatus {
+                venue: ids::VenueId::new(venue).unwrap(),
+                connected: false,
+            }),
+        );
+        received.source = SourceTag::new(source);
+        node::audit_log_health(&received, SourceTag::new(9))
+    };
+    assert_eq!(reading(9, node::AUDIT_LOG_VENUE), Some(false));
+    assert_eq!(reading(1, node::AUDIT_LOG_VENUE), None);
+    assert_eq!(reading(9, "XTST"), None);
+}

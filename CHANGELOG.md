@@ -6,6 +6,14 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `projections-postgres`, `controls-engine`, `node`: a stopped, broken or lagging audit log now
+  halts trading until its cause is gone
+  ([how](rust/crates/projections-postgres/README.md#holds)). `AuditMonitor`,
+  `node::AUDIT_LOG_VENUE`, `node::audit_log_health`, `ControlsState::audit_log` and
+  `Reason::AuditLog`. No setting turns the hold off. **Migration:** a composition with
+  `audit.enabled` runs the monitor and passes its readings to controls; exhaustive matches on
+  either `Reason` and on `PlaceError` need the new variants. An earlier version cannot read a
+  journal or snapshot that holds them.
 - `risk-engine`, `node`: a limit that a mark, fill, fee or cash movement breaks is now reported
   and restricts trading ([how](rust/crates/node/README.md#broken-limits)).
   `RiskState::breaches`, `Engines::breaches`, `RiskEmitter::excess`, `Fact::Breach`,

@@ -261,6 +261,8 @@ pub enum PlaceError {
     OverdueFeeHold,
     #[error("a breach's hold is a limit's or a control's and only an operator releases it")]
     BreachHold,
+    #[error("the audit log's hold is placed only from the audit log's own state")]
+    AuditLogOnly,
 }
 
 /// What controls reads of the orders before it releases a kill's hold. The owner of the orders
@@ -539,6 +541,9 @@ impl ControlsState {
         {
             return Err(PlaceError::BreachHold);
         }
+        if request.key.reason == Reason::AuditLog {
+            return Err(PlaceError::AuditLogOnly);
+        }
         let conditional = match emitter.source() {
             Source::Control(control) => {
                 self.register.get(control).ok_or(PlaceError::UnknownSource)?;
@@ -782,7 +787,8 @@ impl ControlsState {
             | Reason::TimerLate
             | Reason::Kill
             | Reason::FeeOverdue
-            | Reason::Breach => None,
+            | Reason::Breach
+            | Reason::AuditLog => None,
         }
     }
 
@@ -823,7 +829,10 @@ impl ControlsState {
         let result = match self.holds.find(id) {
             None => Err(ReleaseError::UnknownHold),
             Some(hold) if hold.key.source != emitter.source() => Err(ReleaseError::NotOwner),
-            Some(hold) if hold.release != ReleaseRule::Condition => Err(ReleaseError::WrongRule),
+            // Only the audit log's own state releases its hold, not a recorded run.
+            Some(hold) if hold.release != ReleaseRule::Condition || hold.key.reason == Reason::AuditLog => {
+                Err(ReleaseError::WrongRule)
+            }
             Some(hold) if !self.condition_cleared(hold) => Err(ReleaseError::ConditionNotCleared),
             Some(_) => Ok(()),
         };
@@ -863,7 +872,7 @@ impl ControlsState {
                 | Reason::Shutdown
                 | Reason::Finding(_)
                 | Reason::TimerLate => Ok(()),
-                Reason::Breach => Err(ReleaseError::WrongRule),
+                Reason::Breach | Reason::AuditLog => Err(ReleaseError::WrongRule),
                 Reason::Kill => Err(ReleaseError::SweepIncomplete),
                 Reason::FeeOverdue => Err(ReleaseError::WrongRule),
             },

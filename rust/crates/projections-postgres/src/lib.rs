@@ -4,7 +4,8 @@ mod audit;
 mod rows;
 
 pub use audit::{
-    AUDIT_MIGRATION, AuditFinding, AuditKind, AuditProjector, AuditSettings, Verification, verify_audit_log,
+    AUDIT_MIGRATION, AuditFinding, AuditKind, AuditMonitor, AuditProjector, AuditSettings, MonitorStartError,
+    Verification, verify_audit_log,
 };
 
 use journal::{Codec, RecordSeq, StreamId};

@@ -207,6 +207,7 @@ fn reason(reason: Reason) -> String {
         Reason::Operator => "operator".to_owned(),
         Reason::Shutdown => "shutdown".to_owned(),
         Reason::Kill => "kill".to_owned(),
+        Reason::AuditLog => "audit_log".to_owned(),
         Reason::Breach { rule } => {
             rule.map_or_else(|| "breach:cash".to_owned(), |rule| format!("breach:{rule}"))
         }

@@ -14,7 +14,8 @@ use timers::TimerId;
 
 use crate::{
     Approval, ApprovalFact, Chain, Code, ControlsEmitter, ControlsState, Engine, Finding, HoldChange,
-    HoldRequest, Reason, Restriction, Scope, Severity, TradingState, controls_timer,
+    HoldRequest, Input, Reason, ReceivedInput, Restriction, Scope, Severity, SourceTag, TradingState,
+    VenueFact, controls_timer,
 };
 
 /// The control whose timer `id` is, if it is one of controls' timers. Pass a detector's to
@@ -58,6 +59,31 @@ pub fn risk_scope(scope: Scope) -> RiskScope {
 pub fn killed_scope(change: &HoldChange) -> Option<RiskScope> {
     let kill = change.placed && change.hold.reason == Reason::Kill;
     kill.then(|| risk_scope(change.hold.scope))
+}
+
+/// The venue id under which the audit log's monitor reports whether the log is healthy, as a
+/// [`VenueFact::SessionStatus`]. Give it to no venue.
+pub const AUDIT_LOG_VENUE: &str = "audit-log";
+
+/// Whether the audit log is healthy, if `received` is a reading of its monitor: a session status
+/// of [`AUDIT_LOG_VENUE`] from `monitor`, the source tag the composition binds to the monitor
+/// and to nothing else. Give it to [`controls_engine::ControlsState::audit_log`].
+#[must_use]
+pub fn audit_log_health(received: &ReceivedInput, monitor: SourceTag) -> Option<bool> {
+    match &received.input {
+        Input::Venue(VenueFact::SessionStatus { venue, connected })
+            if received.source == monitor && venue.as_str() == AUDIT_LOG_VENUE =>
+        {
+            Some(*connected)
+        }
+        Input::Venue(_)
+        | Input::Market(_)
+        | Input::Timer(_)
+        | Input::Operator(_)
+        | Input::Approval(_)
+        | Input::Accounting(_)
+        | Input::Lifecycle(_) => None,
+    }
 }
 
 /// The hold risk asks for on a broken limit, as controls places it.
@@ -170,6 +196,7 @@ fn reason(source: Source, reason: HoldReason) -> Reason {
         HoldReason::TimerLate => finding(None),
         HoldReason::Kill => Reason::Kill,
         HoldReason::FeeOverdue => Reason::Fault(Code::FeeExecutionOverdue),
+        HoldReason::AuditLog => Reason::AuditLog,
         HoldReason::Breach => Reason::Breach {
             rule: match source {
                 Source::Limit(rule) => Some(rule.0),
@@ -263,7 +290,8 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
                 | HoldReason::TimerLate
                 | HoldReason::Kill
                 | HoldReason::FeeOverdue
-                | HoldReason::Breach => None,
+                | HoldReason::Breach
+                | HoldReason::AuditLog => None,
             },
             restriction: restriction(record.restriction),
             observed: record.observed,

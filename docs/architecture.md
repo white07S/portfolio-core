@@ -2297,6 +2297,26 @@ places a hold through controls: the projection has stopped, the chain check repo
 the journal by more than `audit.max_lag`. Whether this hold may be switched off is a maintainer
 decision (decision 10); the default is no.
 
+**How the finding reaches the node.** An `AuditMonitor`, an `Arrivals` source in
+`projections-postgres`, steps the projector and reports whether there is a finding.
+
+- **Input:** `VenueFact::SessionStatus`, the existing report that an outside part is connected,
+  under the reserved venue id `audit-log` (`node::AUDIT_LOG_VENUE`): connected means there is
+  no finding. No message type is added (rule 1), the reading is journalled like any input, and a
+  replay decides the same without a database.
+- **Source:** a source tag the composition binds to the monitor and to nothing else. The monitor
+  runs in the node's process, so no network publisher can speak under it;
+  `node::audit_log_health` ignores the venue id under any other tag.
+- **Owner of the hold:** the register's mandatory holds control, which every register has.
+  `ControlsState::audit_log` places a node-wide halt with `Reason::AuditLog` on an unhealthy
+  reading and releases it on a healthy one. Neither an operator nor an emitter can place or
+  release it, and no setting reaches it.
+
+The three conditions share this one hold, which stays while any of them does. The monitor
+reports unhealthy too when its task has ended or a step has not returned for 30 seconds. The
+composition must start the monitor whenever `audit.enabled` is set and subscribe controls to
+venue inputs.
+
 **Configuration.** `audit.enabled` (`false`), `audit.kinds` (the fixed default list; narrowing
 it is refused), `audit.export_head` (a destination or none; none by default),
 `audit.max_lag` (positive; required

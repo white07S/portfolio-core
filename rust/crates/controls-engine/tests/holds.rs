@@ -1378,3 +1378,57 @@ fn a_breach_hold_that_something_else_could_lift_is_refused() {
     }
     assert_eq!(state.state_at(account), TradingState::Active);
 }
+
+/// No register entry, principal or setting is asked: the holds control every partition has
+/// owns the hold, and only the log's own health lifts it.
+#[test]
+fn the_audit_logs_hold_is_lifted_by_nothing_but_a_healthy_log() {
+    let config = config(2);
+    let (mut state, mut emitters) = ControlsState::new(&config).unwrap();
+    let holds = emitters.take_control(ControlId(4)).unwrap();
+    let mut out = Published::default();
+    state.audit_log(true, at(1), &mut out).unwrap();
+    assert!(out.changes.is_empty());
+
+    state.audit_log(false, at(2), &mut out).unwrap();
+    let (placed, evidence) = out.changes[0];
+    assert_eq!(placed.hold.key.source(), Source::Control(ControlId(4)));
+    assert_eq!(placed.hold.key.scope(), RiskScope::Node);
+    assert_eq!(placed.hold.key.reason(), Reason::AuditLog);
+    assert_eq!(placed.hold.restriction, Restriction::Halt);
+    assert_eq!(evidence.decision, DecisionCode::FindingRaised);
+
+    let id = placed.hold.id;
+    assert_eq!(
+        state.release_by_operator(id, OPERATOR, at(3)).result,
+        Err(ReleaseError::WrongRule)
+    );
+    state.record_run(
+        &holds,
+        LastRun {
+            at: Some(at(4)),
+            result: Some(RunResult::Pass),
+            finding: None,
+        },
+    );
+    assert_eq!(
+        state.release_condition(&holds, id, at(5)).result,
+        Err(ReleaseError::WrongRule)
+    );
+    let forged = holds.request(
+        RiskScope::Node,
+        Reason::AuditLog,
+        Restriction::Halt,
+        ReleaseRule::Condition,
+    );
+    assert_eq!(state.place(&holds, forged, at(6)), Err(PlaceError::AuditLogOnly));
+
+    // It outlives a restart, and the healthy log lifts it afterwards.
+    let image = snap(&mut state);
+    let (mut restored, _) = ControlsState::restore(&config, &image).unwrap();
+    restored.audit_log(true, at(7), &mut out).unwrap();
+    let (released, evidence) = out.changes[1];
+    assert_eq!(released.hold.id, id);
+    assert_eq!(evidence.decision, DecisionCode::ConditionCleared);
+    assert!(restored.holds().all(|hold| hold.key.reason() != Reason::AuditLog));
+}

@@ -129,9 +129,26 @@ discards the rows it replaces, so keep a copy of a broken log before you rebuild
 
 `AuditProjector::finding` reports what calls for a hold: a broken chain, a projector whose last
 step failed or whose database cannot be asked, or a log more than `audit.max_lag` journal
-positions behind. The report clears only when its cause does. This crate places no hold. The
-program that runs the projector must place it through controls, and must also treat a projector
-that has ended or no longer answers as stopped. Nothing in this workspace does that yet.
+positions behind. The report clears only when its cause does.
+
+Run an enabled log with `AuditMonitor`, which turns the finding into a hold. It is a
+`node_runtime::Arrivals` source: it steps the projector itself and reports a
+`VenueFact::SessionStatus` of the venue `audit-log`, connected while there is no finding. It also
+reports unhealthy when its task has ended or a step has not returned for 30 seconds.
+
+```rust,ignore
+let monitor = AuditMonitor::start(projector, AUDIT_SOURCE)?; // a source tag of its own
+// Merge it with your other `Arrivals`, subscribe controls to `Tag::VenueInput`, and in
+// `Engines::controls`:
+if let Some(healthy) = node::audit_log_health(received, AUDIT_SOURCE) {
+    controls.audit_log(healthy, received.now, &mut out)?;
+}
+```
+
+Controls then holds a node-wide halt, `Reason::AuditLog`, until a healthy reading. No setting,
+operator or emitter lifts it. Give the venue id `audit-log` to no venue and the source tag to
+nothing else. The node starts halted by its startup hold, so release that only once the monitor
+runs.
 
 ## Tests
 
@@ -146,5 +163,6 @@ PROJECTIONS_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres 
 They cover the current-state tables, a rebuild equal to the incremental result, a record applied
 twice, a failed batch leaving neither rows nor cursor, an unknown schema version and a role without
 schema rights. For the audit log they cover the listed kinds, a rebuild with identical hashes, a
-changed, removed or swapped row, the findings, the `audit-verify` command on an intact and a
+changed, removed or swapped row, the findings, the hold placed and released for each of them,
+the `audit-verify` command on an intact and a
 damaged log, and a replayed run whose log equals the live one.

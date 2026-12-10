@@ -30,8 +30,8 @@ pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};
 pub use code::{Code, Correlation, Scope, StrategyTag, TurnError};
 pub use controls::{
-    BreachHold, StandingLimits, approval_decision, breach_hold, controls_timer_owner, killed_scope,
-    risk_scope, submit_code,
+    AUDIT_LOG_VENUE, BreachHold, StandingLimits, approval_decision, audit_log_health, breach_hold,
+    controls_timer_owner, killed_scope, risk_scope, submit_code,
 };
 pub use controls_engine::{ApprovalStatus, ApprovalTerms, DecisionCode, EvidenceKind};
 pub use data::{DataSnapshot, hold_code};

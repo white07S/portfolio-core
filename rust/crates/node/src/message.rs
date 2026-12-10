@@ -281,6 +281,8 @@ pub enum Reason {
         /// The rule whose limit it is; none for cash, which no rule sets.
         rule: Option<u32>,
     },
+    /// The audit log is stopped, broken or too far behind.
+    AuditLog,
 }
 
 /// A request that controls turns, or does not turn, into a hold.

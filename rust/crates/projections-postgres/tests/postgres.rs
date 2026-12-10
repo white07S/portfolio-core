@@ -8,27 +8,33 @@
 
 mod script;
 
+#[path = "../../controls-engine/tests/common/mod.rs"]
+mod controls_fixtures;
+
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, OrderSide};
+use controls_engine::ControlsState;
 use ids::{CommandId, EvidenceId, FeeId, InstrumentId, PrincipalTag};
 use journal::test_support::{MANIFEST, STREAM, manifest, seq};
-use journal::{Append, Codec, Disposition, Journal, Limits, Record, Turn};
+use journal::{Append, Codec, Disposition, Journal, Limits, Record, Turn, TurnId};
 use journal_postgres::PostgresJournal;
 use money::{Currency, Price, Quantity, Size};
 use node::{
     Approval, Code, Correlation, Engine, Fact, FeeChange, HoldChange, HoldRequest, Input, InputData,
     LifecycleInput, Notice, OperatorCommand, OperatorInput, OrderChange, OutputData, PortfolioChange, Reason,
-    Restriction, Scope, Severity, SourceTag, TradingState, VenueFact,
+    ReceivedInput, Restriction, Scope, Severity, SourceTag, TradingState, VenueFact,
 };
+use node_runtime::Arrivals;
 use orders::{Execution, Fill, Status};
 use portfolio::{Balance, FeeStatus};
 use projections_postgres::{
-    AuditFinding, AuditProjector, AuditSettings, Error, Projector, Settings, Verification,
+    AuditFinding, AuditMonitor, AuditProjector, AuditSettings, Error, Projector, Settings, Verification,
 };
 use rust_decimal::Decimal;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{Connection, Executor, PgConnection};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::time::Duration;
 
 type Output = OutputData<serde_json::Value>;
 type DurableTurn = Turn<InputData, Output>;
@@ -883,4 +889,173 @@ async fn a_stopped_or_lagging_audit_log_is_a_finding_until_the_cause_is_gone() {
     )
     .await;
     assert!(matches!(opened, Err(Error::MaxLag)));
+}
+
+/// The audit log's monitor and the controls it reports to.
+struct Watched {
+    monitor: AuditMonitor,
+    controls: ControlsState,
+}
+
+const MONITOR: SourceTag = SourceTag::new(9);
+
+/// Controls' output, which these tests read back from the holds.
+struct Unpublished;
+
+impl controls_engine::Output for Unpublished {
+    type Error = std::convert::Infallible;
+    fn finding(&mut self, _: controls_engine::FindingRecord) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn hold_changed(
+        &mut self,
+        _: controls_engine::HoldChange,
+        _: controls_engine::Evidence,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn approval(
+        &mut self,
+        _: controls_engine::ApprovalRecord,
+        _: controls_engine::Evidence,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn refused(&mut self, _: controls_engine::Evidence) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn schedule_timer(&mut self, _: controls_engine::ControlId, _: Timestamp) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+impl Watched {
+    async fn start(env: &Env, settings: Settings) -> Self {
+        let projector = env.audit("projections_test_auditor", settings).await;
+        Self {
+            monitor: AuditMonitor::start(projector, MONITOR).unwrap(),
+            controls: ControlsState::new(&controls_fixtures::config(2)).unwrap().0,
+        }
+    }
+
+    /// Takes the monitor's next reading into controls, as a node does, and says whether the
+    /// audit log's hold is then in force.
+    async fn next(&mut self) -> bool {
+        let reading = std::future::poll_fn(|context| self.monitor.poll_input(context));
+        let external = tokio::time::timeout(Duration::from_secs(20), reading)
+            .await
+            .expect("a reading");
+        let received = ReceivedInput {
+            turn: TurnId::new(seq(1)).unwrap(),
+            now: Timestamp::from_unix_nanos(1),
+            source: MONITOR,
+            source_key: None,
+            input: external.input().clone(),
+        };
+        let healthy = node::audit_log_health(&received, MONITOR).expect("a reading of the audit log");
+        self.controls
+            .audit_log(healthy, received.now, &mut Unpublished)
+            .unwrap();
+        self.held()
+    }
+
+    fn held(&self) -> bool {
+        self.controls
+            .holds()
+            .any(|hold| hold.key.reason() == controls_engine::Reason::AuditLog)
+    }
+
+    /// While the cause stands, nothing says it is gone.
+    async fn stays_held(&mut self) {
+        let reading = std::future::poll_fn(|context| self.monitor.poll_input(context));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1500), reading)
+                .await
+                .is_err()
+        );
+        assert!(self.held());
+    }
+}
+
+/// `count` further turns after [`audited`], each one row of the audit log.
+fn halts(count: usize) -> Vec<DurableTurn> {
+    (9..)
+        .take(count)
+        .map(|position| {
+            let halt = OperatorInput {
+                command_id: CommandId::new("halt").unwrap(),
+                principal: PrincipalTag(3),
+                command: OperatorCommand::Halt { scope: Scope::Node },
+            };
+            turn(position, Input::Operator(halt), vec![])
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn a_stopped_audit_log_holds_trading_until_it_writes_again() {
+    let mut env = Env::new("hold_stopped").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &audited(), 0).await;
+    let mut watched = Watched::start(&env, audit_settings(500, 100)).await;
+    assert!(!watched.next().await);
+    env.admin
+        .execute("REVOKE INSERT ON projection_audit FROM projections_test_auditor")
+        .await
+        .unwrap();
+    append(&mut journal, &halts(1), 8).await;
+    assert!(watched.next().await);
+    watched.stays_held().await;
+    env.admin
+        .execute("GRANT INSERT ON projection_audit TO projections_test_auditor")
+        .await
+        .unwrap();
+    assert!(!watched.next().await);
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn a_broken_audit_chain_holds_trading_until_it_is_repaired() {
+    let mut env = Env::new("hold_broken").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &audited(), 0).await;
+    let mut watched = Watched::start(&env, audit_settings(500, 100)).await;
+    assert!(!watched.next().await);
+    // The first reading follows the first step, which has written the whole log.
+    env.admin
+        .execute(
+            "CREATE TABLE saved AS TABLE projection_audit; CREATE TABLE saved_head AS TABLE \
+             projection_audit_head; DELETE FROM projection_audit WHERE position = 7",
+        )
+        .await
+        .unwrap();
+    assert!(watched.next().await);
+    watched.stays_held().await;
+    env.admin
+        .execute(
+            "BEGIN; DELETE FROM projection_audit; INSERT INTO projection_audit TABLE saved; DELETE FROM \
+             projection_audit_head; INSERT INTO projection_audit_head TABLE saved_head; COMMIT",
+        )
+        .await
+        .unwrap();
+    assert!(!watched.next().await);
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn a_lagging_audit_log_holds_trading_until_it_has_caught_up() {
+    let mut env = Env::new("hold_lag").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &audited(), 0).await;
+    append(&mut journal, &halts(200), 8).await;
+    // One turn a step, so the first readings find it far behind.
+    let mut watched = Watched::start(&env, audit_settings(1, 1)).await;
+    assert!(watched.next().await);
+    assert!(!watched.next().await);
+    let written: i64 = sqlx::query_scalar("SELECT applied_end FROM projection_audit_head")
+        .fetch_one(&mut env.admin)
+        .await
+        .unwrap();
+    assert!(written >= 207, "released only within max_lag, at {written}");
 }

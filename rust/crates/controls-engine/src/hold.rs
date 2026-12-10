@@ -58,6 +58,9 @@ pub enum Reason {
     /// A limit is already broken, or a rule's value cannot be known, with no order to refuse. The
     /// source says whose limit it is. Released only by [`crate::ControlsState::release_breach`].
     Breach,
+    /// The audit log is stopped, broken or too far behind: the holds control's node-wide halt,
+    /// placed and released only by [`crate::ControlsState::audit_log`].
+    AuditLog,
 }
 
 /// How a hold ends: its condition clears, or an authorised operator releases it. Ordered from
@@ -412,6 +415,13 @@ impl Holds {
                 && (hold.key.reason != Reason::Breach
                     || (matches!(hold.key.source, Source::Control(_) | Source::Limit(_))
                         && hold.release == ReleaseRule::Operator));
+            // The audit log's hold is a control's halt of the node, which its condition releases.
+            let fits = fits
+                && (hold.key.reason != Reason::AuditLog
+                    || (matches!(hold.key.source, Source::Control(_))
+                        && hold.key.scope == RiskScope::Node
+                        && hold.restriction == Restriction::Halt
+                        && hold.release == ReleaseRule::Condition));
             if !fits {
                 return Err(InvalidSnapshot::ReservedSlot);
             }

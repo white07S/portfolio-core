@@ -380,6 +380,58 @@ impl ControlsState {
         Ok(())
     }
 
+    /// Places the audit log's hold while `healthy` is false and releases it when it is true:
+    /// the holds control's node-wide halt, for an audit log that is stopped, fails its chain
+    /// check or is too far behind. It needs no emitter, register entry or setting beyond the
+    /// holds control every partition has, so configuration cannot take it away, and nothing
+    /// else releases it. Give it only readings of the audit log's own monitor.
+    ///
+    /// # Errors
+    /// [`WatchError`]: no free hold slot, a counter that cannot advance or the output's error.
+    /// Discard the turn.
+    pub fn audit_log<O: Output>(
+        &mut self,
+        healthy: bool,
+        now: Timestamp,
+        out: &mut O,
+    ) -> Result<(), WatchError<O::Error>> {
+        let (control, version) = self.holds_control;
+        let key = HoldKey {
+            source: Source::Control(control),
+            scope: RiskScope::Node,
+            reason: Reason::AuditLog,
+        };
+        let (change, kind, decision) = if healthy {
+            let held = self.holds.iter().find(|hold| hold.key == key).map(|hold| hold.id);
+            let Some(change) = held.and_then(|id| self.holds.remove(id)) else {
+                return Ok(());
+            };
+            (change, EvidenceKind::Release, DecisionCode::ConditionCleared)
+        } else {
+            let request = HoldRequest {
+                key,
+                restriction: Restriction::Halt,
+                release: ReleaseRule::Condition,
+            };
+            let change = self.holds.place(request, now).map_err(WatchError::Hold)?;
+            (change, EvidenceKind::Finding, DecisionCode::FindingRaised)
+        };
+        let evidence = Evidence {
+            kind,
+            control,
+            version,
+            phase: None,
+            scope: RiskScope::Node,
+            cause: Some(Reason::AuditLog),
+            decision,
+            permission_epoch: self.holds.epoch(),
+            rule_version: None,
+            reference_revision: None,
+            at: now,
+        };
+        out.hold_changed(change, evidence).map_err(WatchError::Output)
+    }
+
     fn detector_evidence(&self, entry: &Entry, hold: &Hold, now: Timestamp) -> Evidence {
         Evidence {
             kind: EvidenceKind::Finding,

@@ -1,6 +1,7 @@
 //! The audit log: a hash-chained projection of the journal's control-relevant records.
 
 mod entry;
+mod monitor;
 
 use std::io::Write as _;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -12,6 +13,7 @@ use sqlx::{PgConnection, Row};
 
 pub use entry::AuditKind;
 use entry::Entry;
+pub use monitor::{AuditMonitor, MonitorStartError};
 
 use crate::{Error, Settings, begin, check_schema_and_stream, committed_end, from_sql, read_turns, to_sql};
 
@@ -68,8 +70,8 @@ fn every_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<AuditKin
     }
 }
 
-/// A condition that calls for a hold. The composition places it through controls and releases
-/// it only once [`AuditProjector::finding`] no longer reports it.
+/// A condition that calls for a hold. [`AuditMonitor`] reports it to the node, whose controls
+/// hold trading until [`AuditProjector::finding`] no longer reports one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditFinding {
     /// The chain check failed; `position` is the first bad row. The log is not written until
@@ -498,6 +500,14 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{AuditKind, AuditSettings};
+
+    #[test]
+    fn no_setting_turns_the_hold_off() {
+        for setting in ["hold", "hold_enabled", "restriction", "release"] {
+            let json = format!(r#"{{"enabled": true, "max_lag": 1, "{setting}": false}}"#);
+            assert!(serde_json::from_str::<AuditSettings>(&json).is_err(), "{setting}");
+        }
+    }
 
     #[test]
     fn a_narrowed_list_of_kinds_is_refused() {

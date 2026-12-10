@@ -152,6 +152,11 @@ composition can publish evidence of its own with `ControlsEmitter::evidence`. Si
 made on a delivery after a command was staged has the command judged again. Subscribe controls
 only to what your detectors read.
 
+An audit log's health arrives as a session status of the venue `AUDIT_LOG_VENUE`
+(`audit-log`) under the source tag you bind to its monitor. Subscribe controls to
+`Tag::VenueInput` and give each `audit_log_health` reading to `ControlsState::audit_log`
+([audit log holds](../projections-postgres/README.md#holds)).
+
 ## Broken limits
 
 Admission judges an order. A mark, a fill, a fee or a cash movement can put what was already
