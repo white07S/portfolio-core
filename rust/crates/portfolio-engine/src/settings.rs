@@ -40,8 +40,9 @@ pub struct BookSettings {
     /// The cash the book opens with. It must be given; an empty list is zero cash.
     pub opening_cash: Vec<CashSettings>,
     pub limits: LimitSettings,
-    /// Which sources may report which fees and movements of this book. An empty list accepts
-    /// none.
+    /// Which sources may report which fees and movements of this book, and confirm its
+    /// executions. An empty list accepts none. A source bound for `confirmation` is bound for no
+    /// other kind of this book.
     pub accounting_sources: Vec<SourceSettings>,
 }
 
@@ -92,6 +93,10 @@ pub enum SettingsError {
     ZeroGrace,
     #[error("portfolio.books[{book}].accounting_sources: each source once, with kinds, each kind once")]
     Sources { book: usize },
+    #[error(
+        "portfolio.books[{book}].accounting_sources: source {tag} is bound for confirmation, so it may report no other kind of this book"
+    )]
+    ConfirmationNotAlone { book: usize, tag: u16 },
     #[error("the memory of the portfolio partition cannot be reserved")]
     Memory,
 }
@@ -161,6 +166,13 @@ impl Settings {
             }
             if kinds == 0 || sources.iter().any(|(bound, _)| *bound == source) {
                 return Err(refused);
+            }
+            let confirmation = AccountingKind::Confirmation.bit();
+            if kinds & confirmation != 0 && kinds != confirmation {
+                return Err(SettingsError::ConfirmationNotAlone {
+                    book: index,
+                    tag: settings.source,
+                });
             }
             sources.push((source, kinds));
         }
