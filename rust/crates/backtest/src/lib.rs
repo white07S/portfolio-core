@@ -6,7 +6,9 @@ extern crate self as backtest;
 
 mod events;
 mod header;
+mod holdings;
 mod read;
+mod reference;
 mod report;
 mod run;
 mod settings;
@@ -19,7 +21,7 @@ use market_data::{Bar, Quote, SourceTag, Trade};
 pub use events::Unfit;
 pub use header::{Recording, RecordingHeader, SourceDeclaration};
 pub use read::{Refusal, RefusalReason, read_recording};
-pub use report::{Report, ReportError, RunProgram, SUMMARY_SCHEMA_VERSION, report};
+pub use report::{Report, ReportError, SUMMARY_SCHEMA_VERSION, report};
 pub use run::{Backtest, DriverError, Finished, run};
 pub use settings::{FeeSettings, FeeTimingSettings, RunSettings};
 pub use setup::{

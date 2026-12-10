@@ -14,13 +14,12 @@
 use std::path::Path;
 
 use backtest::{
-    Backtest, DriverError, Finished, NodeSetup, ReplayRefused, Report, ReportError, RunManifest, RunProgram,
-    RunSettings, Verify, VerifyError, read_recording, report, run,
+    Backtest, DriverError, Finished, NodeSetup, ReplayRefused, Report, ReportError, RunManifest, RunSettings,
+    Verify, VerifyError, read_recording, report, run,
 };
 use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag};
-use journal::BuildId;
 use journal::{Codec, Journal, MemoryStore, Snapshots};
 use money::Quantity;
 use node::{Code, Input, LifecycleInput, MarketData, OperatorCommand, VenueFact};
@@ -465,20 +464,8 @@ fn a_command_held_in_a_run_is_closed_as_never_sent_and_the_journal_verifies() {
     assert_eq!(second, OrderStatus::NeverSent);
 }
 
-/// What the test program supplies to report on a run of its own.
-fn program<S>(strategy: S) -> RunProgram<'static, S> {
-    RunProgram {
-        strategies: vec![(StrategyTag(1), strategy)],
-        detectors: &[],
-        limits: runtime().limits,
-        source: runtime().source,
-        strategy_id: id(),
-        build_id: id(),
-    }
-}
-
 fn reported(journal: &mut MemoryStore) -> Result<Report, ReportError> {
-    block_on(report(journal, program(Scripted)))
+    block_on(report(journal, runtime().limits))
 }
 
 /// The files of a report, by name.
@@ -497,8 +484,11 @@ fn files_of(report: &Report) -> [(&'static str, String); 4] {
 /// 1000 - 10.02 - 0.01 + 10.00 = 999.97.
 #[test]
 fn the_report_of_a_run_holds_the_hand_checked_figures() {
-    let setup = setup();
-    let mut journal = written(&setup, store(&setup)).unwrap().journal;
+    // Only the journal outlives the run: the report has nothing else of it.
+    let mut journal = {
+        let setup = setup();
+        written(&setup, store(&setup)).unwrap().journal
+    };
     let before = bytes_of(&mut journal);
     let files = files_of(&reported(&mut journal).unwrap());
     assert_eq!(bytes_of(&mut journal), before);
@@ -548,7 +538,7 @@ fn a_refused_order_is_reported_with_its_code() {
     }))
     .unwrap()
     .journal;
-    let report = block_on(report(&mut journal, program(Pair))).unwrap();
+    let report = reported(&mut journal).unwrap();
     let files = files_of(&report);
     let second = files[0]
         .1
@@ -561,18 +551,6 @@ fn a_refused_order_is_reported_with_its_code() {
     );
     let summary: serde_json::Value = serde_json::from_str(&files[3].1).unwrap();
     assert_eq!(summary["refusals"]["trading_halted"], json!(1));
-}
-
-#[test]
-fn a_journal_of_another_build_is_not_reported() {
-    let setup = setup();
-    let mut journal = written(&setup, store(&setup)).unwrap().journal;
-    let other = RunProgram {
-        build_id: BuildId::new("other").unwrap(),
-        ..program(Scripted)
-    };
-    let refused = block_on(report(&mut journal, other)).unwrap_err();
-    assert!(matches!(refused, ReportError::ReplaySetup(_)), "{refused}");
 }
 
 /// The run of `tests/fixtures/tie` buys one at 10.02 and holds it; the last midpoint is 10.12.

@@ -1,30 +1,25 @@
-//! The report of a run. Its journal is the only data read: the node's setup comes from the
-//! manifest, the journal is replayed turn by turn, and orders, the book and reference prices are
-//! read from the replayed node. No engine rule is computed a second time here.
+//! The report of a run, read from its journal alone: the manifest, and each turn's input, facts
+//! and commands. Nothing is run again.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 
 use clock::Timestamp;
 use contracts::OrderSide;
-use controls_engine::Detector;
-use data_engine::FieldSetting;
-use ids::{ClientOrderId, ExecutionId, InstrumentId, StrategyTag};
-use journal::{BuildId, Codec, CodecError, Frame, Journal, Limits, RecordSeq, StoreError};
-use market_data::SourceTag;
+use ids::{ClientOrderId, ExecutionId, InstrumentId};
+use journal::{Codec, CodecError, Frame, Journal, Limits, RecordSeq, StoreError};
 use money::arithmetic::{exact_add, exact_mul, exact_sub};
 use money::{Currency, MoneyError, Price};
-use node::{CommandData, DurableTurn, Fact, OutputData, ProductionChain, RestoreError, decode_turn};
-use node_runtime::{Replay, ReplayError, ReplaySetupError};
-use orders::Status;
-use portfolio::{Book, FeeStatus};
+use node::{CommandData, DurableTurn, Fact, Input, OutputData, RestoreError, VenueFact, decode_turn};
+use orders::{CommandOutcome, OrderEvent, Status};
+use portfolio::FeeStatus;
 use rust_decimal::Decimal;
 use serde::Serialize;
-use strategy_engine::Strategy;
 
+use crate::holdings::{Holdings, Open};
+use crate::reference::References;
 use crate::run::{ManifestError, recorded_manifest};
-use crate::setup::{NodeSetup, SetupError};
+use crate::setup::{NodeSetup, Setting, SetupError};
 
 /// The version of `summary.json` and of the columns of the CSV files.
 pub const SUMMARY_SCHEMA_VERSION: u32 = 1;
@@ -80,19 +75,14 @@ pub enum ReportError {
     Store(#[from] StoreError),
     #[error("cannot decode the journal's manifest")]
     Manifest(#[source] CodecError),
-    #[error("cannot replay this journal with this setup and build")]
-    ReplaySetup(#[from] ReplaySetupError),
     #[error("cannot decode a turn of the journal")]
     Decode(#[from] RestoreError),
-    /// A turn came out differently.
-    #[error(transparent)]
-    Replay(#[from] ReplayError),
     #[error("a figure cannot be computed exactly")]
     Money(#[from] MoneyError),
     /// More than one open position in one currency, which a run of this crate cannot make.
     #[error("the book holds more than one position in a currency")]
     Positions,
-    #[error("an order or a book of the journal is not in the replayed state")]
+    #[error("the journal records a change of an order whose terms it does not record")]
     Missing,
     #[error("cannot name a value of the journal")]
     Name(#[from] serde_json::Error),
@@ -238,49 +228,6 @@ struct Mark {
     at: Timestamp,
 }
 
-/// The value of one currency of the book: cash and its one open position.
-struct Valued {
-    currency: Currency,
-    cash: Decimal,
-    open: Option<(InstrumentId, Decimal, Decimal)>,
-}
-
-impl Valued {
-    /// Each currency of the book's cash, with the position held in it.
-    fn of(book: &Book) -> Result<Vec<Self>, ReportError> {
-        book.cash()
-            .iter()
-            .map(|cash| {
-                let mut open = book.positions().filter(|(_, position)| {
-                    !position.quantity().is_zero() && position.cost_basis().currency() == cash.currency()
-                });
-                let first = open.next().map(|(instrument, position)| {
-                    (instrument, position.quantity(), position.cost_basis().amount())
-                });
-                if open.next().is_some() {
-                    return Err(ReportError::Positions);
-                }
-                Ok(Self {
-                    currency: cash.currency(),
-                    cash: cash.amount(),
-                    open: first,
-                })
-            })
-            .collect()
-    }
-
-    /// Cash plus the position at `price`; unknown without a price for an open position.
-    fn equity(&self, price: Option<Price>) -> Result<Option<Decimal>, MoneyError> {
-        match (self.open, price) {
-            (None, _) => Ok(Some(self.cash)),
-            (Some((_, quantity, _)), Some(price)) => {
-                exact_add(self.cash, exact_mul(quantity, price.to_decimal())?).map(Some)
-            }
-            (Some(_), None) => Ok(None),
-        }
-    }
-}
-
 #[derive(Default, Clone, Copy)]
 struct Drawdown {
     peak: Decimal,
@@ -314,16 +261,26 @@ impl Traded {
     }
 }
 
-/// What has been read from the turns replayed so far.
+/// What an order was placed with, from its place command or its approval request.
+struct Terms {
+    command_id: Option<String>,
+    venue: String,
+    account: String,
+    instrument: String,
+    side: String,
+    limit: Option<String>,
+    quantity: String,
+}
+
+/// What has been read from the turns so far.
 struct Collected {
-    scope: orders::Scope,
-    /// The configured reference field of each instrument.
-    basis: BTreeMap<InstrumentId, &'static str>,
+    references: References,
     opening: Vec<(Currency, Decimal)>,
+    holdings: Holdings,
     drawdowns: BTreeMap<String, Drawdown>,
     marks: BTreeMap<InstrumentId, Mark>,
-    revision: Option<u64>,
     turns: u64,
+    terms: BTreeMap<ClientOrderId, Terms>,
     orders: Vec<OrderRow>,
     order_rows: BTreeMap<ClientOrderId, usize>,
     fills: Vec<FillRow>,
@@ -334,22 +291,135 @@ struct Collected {
     book: Vec<BookRow>,
 }
 
-type Replayed<S> = Replay<ProductionChain, node::Production<S>>;
+/// The venue's code, if `input` is its rejection of the order `id`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only these two inputs say the venue rejected an order"
+)]
+fn rejection(input: &Input, id: ClientOrderId) -> Result<Option<String>, ReportError> {
+    let Input::Venue(fact) = input else {
+        return Ok(None);
+    };
+    let code = match fact {
+        VenueFact::Order {
+            client_order_id,
+            event: OrderEvent::Rejected { code },
+            ..
+        }
+        | VenueFact::CommandDelivery {
+            client_order_id,
+            outcome: CommandOutcome::Refused { code },
+            ..
+        } if *client_order_id == id => code,
+        _ => return Ok(None),
+    };
+    name(code).map(Some)
+}
 
 impl Collected {
-    /// Reads the outputs of a turn and the state it left.
+    fn new(setup: &NodeSetup) -> Result<Self, ReportError> {
+        let (_, book) = setup.book()?;
+        let cash = book
+            .opening_cash
+            .iter()
+            .map(portfolio_engine::CashSettings::balance)
+            .collect::<Result<Vec<_>, _>>()
+            .setting("portfolio.books")?;
+        let opening: Vec<_> = cash.iter().map(|cash| (cash.currency(), cash.amount())).collect();
+        let drawdowns = opening
+            .iter()
+            .map(|(currency, cash)| {
+                let drawdown = Drawdown {
+                    peak: *cash,
+                    worst: Decimal::ZERO,
+                };
+                (currency.code().to_string(), drawdown)
+            })
+            .collect();
+        Ok(Self {
+            references: References::new(&setup.data()?),
+            opening,
+            holdings: Holdings::opening(cash),
+            drawdowns,
+            marks: BTreeMap::new(),
+            turns: 0,
+            terms: BTreeMap::new(),
+            orders: Vec::new(),
+            order_rows: BTreeMap::new(),
+            fills: Vec::new(),
+            traded: BTreeMap::new(),
+            fill_rows: BTreeMap::new(),
+            fees: BTreeMap::new(),
+            refusals: BTreeMap::new(),
+            book: Vec::new(),
+        })
+    }
+
+    /// Reads the terms the turn records, which its order changes may precede.
     #[expect(
         clippy::wildcard_enum_match_arm,
-        reason = "the report reads four facts; any other, new ones included, is not in it"
+        reason = "only these two records hold an order's terms"
     )]
-    fn turn<S: Strategy>(
-        &mut self,
-        replay: &Replayed<S>,
-        stored: &DurableTurn<CommandData>,
-    ) -> Result<(), ReportError> {
+    fn terms(&mut self, stored: &DurableTurn<CommandData>) -> Result<(), ReportError> {
+        for record in stored.outputs() {
+            match record.payload() {
+                OutputData::Command(CommandData::Place {
+                    command_id,
+                    client_order_id,
+                    scope,
+                    instrument,
+                    side,
+                    quantity,
+                    limit_price,
+                    ..
+                }) => {
+                    let terms = Terms {
+                        command_id: Some(command_id.as_str().to_owned()),
+                        venue: scope.venue().as_str().to_owned(),
+                        account: scope.account().as_str().to_owned(),
+                        instrument: instrument.as_str().to_owned(),
+                        side: name(side)?,
+                        limit: limit_price.map(|limit| text(limit.to_decimal())),
+                        quantity: text(quantity.to_decimal()),
+                    };
+                    self.terms.insert(*client_order_id, terms);
+                }
+                OutputData::Fact(Fact::Approval(approval)) => {
+                    let Some(order) = approval.order else {
+                        continue;
+                    };
+                    if self.terms.contains_key(&order.client_order_id) {
+                        continue;
+                    }
+                    let terms = Terms {
+                        command_id: None,
+                        venue: order.account.venue().as_str().to_owned(),
+                        account: order.account.account().as_str().to_owned(),
+                        instrument: order.instrument.as_str().to_owned(),
+                        side: name(&order.side)?,
+                        limit: Some(text(order.limit.to_decimal())),
+                        quantity: text(order.quantity.to_decimal()),
+                    };
+                    self.terms.insert(order.client_order_id, terms);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads one turn: its input and what it recorded.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the report reads these facts; any other, new ones included, is not in it"
+    )]
+    fn turn(&mut self, stored: &DurableTurn<CommandData>) -> Result<(), ReportError> {
         let turn = stored.input().turn_id().seq().get();
-        let now = replay.now();
+        let now = stored.input().now();
+        let input = &stored.input().payload().0;
         self.turns = self.turns.saturating_add(1);
+        self.terms(stored)?;
+        let revision = self.holdings.revision;
         let mut changed = Vec::new();
         let mut refused = Vec::new();
         for record in stored.outputs() {
@@ -357,6 +427,7 @@ impl Collected {
                 continue;
             };
             match fact {
+                Fact::Data(data) => self.references.read(input, data),
                 Fact::Rejected(error) => {
                     let code = error.code.wire_name();
                     count(&mut self.refusals, code);
@@ -365,10 +436,17 @@ impl Collected {
                     }
                 }
                 Fact::Order(change) => {
-                    self.order(replay, turn, change.client_order_id, change.status)?;
-                    changed.push(change.client_order_id);
+                    let id = change.client_order_id;
+                    let reject = match change.status {
+                        Status::Rejected => rejection(input, id)?,
+                        _ => None,
+                    };
+                    let filled = text(change.filled.to_decimal());
+                    self.order(turn, id, change.status, filled, reject)?;
+                    changed.push(id);
                 }
                 Fact::Portfolio(fill) => {
+                    self.holdings.filled(fill)?;
                     let notional = exact_mul(fill.filled.to_decimal(), fill.price.to_decimal())?;
                     let currency = fill.cash.currency().code().to_string();
                     self.traded.entry(currency.clone()).or_default().add(
@@ -391,10 +469,14 @@ impl Collected {
                         time: now.unix_nanos(),
                     });
                 }
-                Fact::Fee(fee) if fee.status == FeeStatus::Applied => {
-                    let total = self.fees.entry(fee.execution).or_default();
-                    *total = exact_add(*total, fee.amount.amount())?;
+                Fact::Fee(fee) => {
+                    self.holdings.fee(fee);
+                    if fee.status == FeeStatus::Applied {
+                        let total = self.fees.entry(fee.execution).or_default();
+                        *total = exact_add(*total, fee.amount.amount())?;
+                    }
                 }
+                Fact::Movement(movement) => self.holdings.moved(movement),
                 _ => {}
             }
         }
@@ -407,59 +489,42 @@ impl Collected {
                 row.refusal_code.get_or_insert_with(|| code.to_owned());
             }
         }
-        self.value(replay, turn, now)
+        self.value(turn, now, revision != self.holdings.revision)
     }
 
-    fn order<S: Strategy>(
+    fn order(
         &mut self,
-        replay: &Replayed<S>,
         turn: u64,
         id: ClientOrderId,
         status: Status,
+        filled: String,
+        reject: Option<String>,
     ) -> Result<(), ReportError> {
         let status = status_name(status);
-        let (row, command_id, filled, reject) = replay.node().read(|state| {
-            let views = state.get().views();
-            let tracked = views.execution.get().order(&id).ok_or(ReportError::Missing)?;
-            let order = tracked.order();
-            let row = match self.order_rows.get(&id) {
-                Some(_) => None,
-                None => Some(OrderRow {
-                    client_order_id: id.as_str().to_owned(),
-                    command_id: None,
-                    venue: order.scope().venue().as_str().to_owned(),
-                    account: order.scope().account().as_str().to_owned(),
-                    instrument: order.instrument().as_str().to_owned(),
-                    side: name(&order.side())?,
-                    limit: order.limit_price().map(|limit| text(limit.to_decimal())),
-                    quantity: text(order.quantity().to_decimal()),
-                    filled: String::new(),
-                    first_status: status,
-                    first_turn: turn,
-                    last_status: status,
-                    last_turn: turn,
-                    refusal_code: None,
-                    changes: String::new(),
-                    venue_rejection: None,
-                }),
-            };
-            let command_id = tracked
-                .place()
-                .map(|issued| issued.command_id.as_str().to_owned());
-            let filled = text(order.filled().to_decimal());
-            let reject = order.reject_code().map(|code| name(&code)).transpose()?;
-            Ok::<_, ReportError>((row, command_id, filled, reject))
-        })?;
-        if let Some(row) = row {
-            self.order_rows.insert(id, self.orders.len());
-            self.orders.push(row);
+        let terms = self.terms.get(&id).ok_or(ReportError::Missing)?;
+        let index = *self.order_rows.entry(id).or_insert(self.orders.len());
+        if index == self.orders.len() {
+            self.orders.push(OrderRow {
+                client_order_id: id.as_str().to_owned(),
+                command_id: None,
+                venue: terms.venue.clone(),
+                account: terms.account.clone(),
+                instrument: terms.instrument.clone(),
+                side: terms.side.clone(),
+                limit: terms.limit.clone(),
+                quantity: terms.quantity.clone(),
+                filled: String::new(),
+                first_status: status,
+                first_turn: turn,
+                last_status: status,
+                last_turn: turn,
+                refusal_code: None,
+                changes: String::new(),
+                venue_rejection: None,
+            });
         }
-        let row = self
-            .order_rows
-            .get(&id)
-            .and_then(|row| self.orders.get_mut(*row))
-            .ok_or(ReportError::Missing)?;
-        row.command_id = command_id.or_else(|| row.command_id.take());
+        let row = self.orders.get_mut(index).ok_or(ReportError::Missing)?;
+        row.command_id.clone_from(&terms.command_id);
         row.filled = filled;
         if reject.is_some() {
             row.refusal_code.clone_from(&reject);
@@ -474,44 +539,28 @@ impl Collected {
         Ok(())
     }
 
-    /// Marks the book at the prices usable now, and writes its rows if the turn changed it.
-    fn value<S: Strategy>(
-        &mut self,
-        replay: &Replayed<S>,
-        turn: u64,
-        now: Timestamp,
-    ) -> Result<(), ReportError> {
-        let (revision, valued, usable) = replay.node().read(|state| {
-            let views = state.get().views();
-            let portfolio = views.portfolio.get();
-            let book = portfolio.book(&self.scope).ok_or(ReportError::Missing)?;
-            let data = views.data.get();
-            let usable: BTreeMap<_, _> = self
-                .basis
-                .keys()
-                .filter_map(|instrument| {
-                    let price = data.reference(instrument, now).ok()?;
-                    Some((*instrument, price))
-                })
-                .collect();
-            Ok::<_, ReportError>((portfolio.revision(&self.scope), Valued::of(book)?, usable))
-        })?;
-        for (instrument, price) in &usable {
-            self.marks.insert(
-                *instrument,
-                Mark {
-                    price: *price,
-                    at: now,
-                },
-            );
+    /// The one open position held in `currency`.
+    fn open(&self, currency: Currency) -> Result<Option<Open>, ReportError> {
+        let mut open = self.holdings.open(currency);
+        let first = open.next().transpose()?;
+        if open.next().is_some() {
+            return Err(ReportError::Positions);
         }
-        let changed = self.revision != revision;
-        self.revision = revision;
-        for value in valued {
-            let instrument = value.open.map(|(instrument, ..)| instrument);
-            let price = instrument.and_then(|instrument| usable.get(&instrument).copied());
-            let equity = value.equity(price)?;
-            let currency = value.currency.code().to_string();
+        Ok(first)
+    }
+
+    /// Marks the book at the prices usable now, and writes its rows if the turn changed it.
+    fn value(&mut self, turn: u64, now: Timestamp, changed: bool) -> Result<(), ReportError> {
+        for instrument in self.references.instruments() {
+            if let Some(price) = self.references.price(instrument) {
+                self.marks.insert(*instrument, Mark { price, at: now });
+            }
+        }
+        for cash in self.holdings.cash() {
+            let open = self.open(cash.currency())?;
+            let price = open.and_then(|open| self.references.price(&open.instrument));
+            let equity = Holdings::equity(cash.amount(), open, price)?;
+            let currency = cash.currency().code().to_string();
             if let Some(equity) = equity {
                 self.drawdowns.entry(currency.clone()).or_default().mark(equity)?;
             }
@@ -520,13 +569,13 @@ impl Collected {
                     turn,
                     time: now.unix_nanos(),
                     currency,
-                    instrument: instrument.map(|instrument| instrument.as_str().to_owned()),
-                    position: value.open.map(|(_, quantity, _)| text(quantity)),
-                    cash: text(value.cash),
+                    instrument: open.map(|open| open.instrument.as_str().to_owned()),
+                    position: open.map(|open| text(open.quantity)),
+                    cash: text(cash.amount()),
                     reference_price: price.map(|price| text(price.to_decimal())),
-                    valuation_basis: instrument
-                        .and_then(|instrument| self.basis.get(&instrument))
-                        .map(|basis| (*basis).to_owned()),
+                    valuation_basis: open
+                        .and_then(|open| self.references.basis(&open.instrument))
+                        .map(str::to_owned),
                     equity: equity.map(text),
                 });
             }
@@ -535,7 +584,7 @@ impl Collected {
     }
 
     /// The report, with the totals of the book the last turn left.
-    fn finish<S: Strategy>(mut self, replay: &Replayed<S>) -> Result<Report, ReportError> {
+    fn finish(mut self) -> Result<Report, ReportError> {
         for (execution, fee) in &self.fees {
             if let Some(row) = self
                 .fill_rows
@@ -545,18 +594,12 @@ impl Collected {
                 row.fee = Some(text(*fee));
             }
         }
-        let currencies = replay.node().read(|state| {
-            let views = state.get().views();
-            let book = views
-                .portfolio
-                .get()
-                .book(&self.scope)
-                .ok_or(ReportError::Missing)?;
-            Valued::of(book)?
-                .into_iter()
-                .map(|value| self.currency(book, &value))
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let currencies = self
+            .holdings
+            .cash()
+            .iter()
+            .map(|cash| self.currency(cash.currency(), cash.amount()))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut orders = BTreeMap::new();
         let mut venue_rejections = BTreeMap::new();
         for row in &self.orders {
@@ -580,35 +623,23 @@ impl Collected {
         })
     }
 
-    fn currency(&self, book: &Book, value: &Valued) -> Result<CurrencySummary, ReportError> {
-        let currency = value.currency.code().to_string();
+    fn currency(&self, held: Currency, cash: Decimal) -> Result<CurrencySummary, ReportError> {
+        let currency = held.code().to_string();
         let traded = self.traded.get(&currency).copied().unwrap_or_default();
         let sides = |[buy, sell]: [Decimal; 2]| Sides {
             buy: text(buy),
             sell: text(sell),
         };
         let [bought, sold] = traded.notional;
-        let mut realized = Decimal::ZERO;
-        for (_, position) in book.positions() {
-            if position.realized_profit().currency() == value.currency {
-                realized = exact_add(realized, position.realized_profit().amount())?;
-            }
-        }
-        let fees = book
-            .applied_fees()
-            .iter()
-            .find(|fees| fees.currency() == value.currency)
-            .map_or(Decimal::ZERO, |fees| fees.amount());
-
-        let mark = value
-            .open
-            .and_then(|(instrument, ..)| self.marks.get(&instrument));
-        let equity = value.equity(mark.map(|mark| mark.price))?;
-        let unrealized = match (value.open, mark) {
+        let open = self.open(held)?;
+        let mark = open.and_then(|open| self.marks.get(&open.instrument));
+        let equity = Holdings::equity(cash, open, mark.map(|mark| mark.price))?;
+        let unrealized = match (open, mark) {
             (None, _) => Some(Decimal::ZERO),
-            (Some((_, held, basis)), Some(mark)) => {
-                Some(exact_sub(exact_mul(held, mark.price.to_decimal())?, basis)?)
-            }
+            (Some(open), Some(mark)) => Some(exact_sub(
+                exact_mul(open.quantity, mark.price.to_decimal())?,
+                open.cost_basis,
+            )?),
             (Some(_), None) => None,
         };
         let mut drawdown = self.drawdowns.get(&currency).copied().unwrap_or_default();
@@ -618,126 +649,46 @@ impl Collected {
         let opening = self
             .opening
             .iter()
-            .find(|(opened, _)| *opened == value.currency)
+            .find(|(opened, _)| *opened == held)
             .map_or(Decimal::ZERO, |(_, cash)| *cash);
         Ok(CurrencySummary {
             currency,
             opening_cash: text(opening),
-            ending_cash: text(value.cash),
+            ending_cash: text(cash),
             filled_quantity: sides(traded.quantity),
             filled_notional: sides(traded.notional),
             turnover: text(exact_add(bought, sold)?),
-            fees: text(fees),
-            realized_profit: text(realized),
+            fees: text(self.holdings.fees(held)),
+            realized_profit: text(self.holdings.realized(held)?),
             unrealized_profit: unrealized.map(text),
             ending_equity: equity.map(text),
             valued_at: mark.map(|mark| mark.at.unix_nanos()),
-            valuation_basis: value
-                .open
-                .and_then(|(instrument, ..)| self.basis.get(&instrument))
-                .map(|basis| (*basis).to_owned()),
+            valuation_basis: open
+                .and_then(|open| self.references.basis(&open.instrument))
+                .map(str::to_owned),
             max_drawdown: text(drawdown.worst),
         })
     }
 }
 
-/// What the program that ran a backtest supplies to report on it: its code and how it reads and
-/// writes its journals. Nothing of the run itself, which is read from the journal.
-pub struct RunProgram<'a, S> {
-    /// The run's strategies, made anew.
-    pub strategies: Vec<(StrategyTag, S)>,
-    pub detectors: &'a [Arc<dyn Detector>],
-    /// The journal's limits.
-    pub limits: Limits,
-    /// [`node_runtime::Config::source`].
-    pub source: SourceTag,
-    /// Names the strategy implementations and their version.
-    pub strategy_id: BuildId,
-    pub build_id: BuildId,
-}
-
 /// Reports on a run's journal, from its first turn to its committed end. The journal is only
-/// read. It is replayed on a node of the setup its manifest recorded, with the code `program`
-/// supplies, and every turn must come out as recorded.
+/// read, and nothing is run again: no strategy or engine is composed. `limits` are the journal's.
 ///
 /// # Errors
-/// A journal of other strategies or another build, a turn that comes out differently, or a figure that
-/// cannot be computed exactly.
-pub async fn report<S: Strategy, J: Journal>(
-    journal: &mut J,
-    program: RunProgram<'_, S>,
-) -> Result<Report, ReportError> {
-    let recorded = recorded_manifest(journal, program.limits)
+/// A journal that cannot be read or decoded, a manifest whose settings cannot be read, or a
+/// figure that cannot be computed exactly.
+pub async fn report<J: Journal>(journal: &mut J, limits: Limits) -> Result<Report, ReportError> {
+    let recorded = recorded_manifest(journal, limits)
         .await
         .map_err(|error| match error {
             ManifestError::Store(error) => ReportError::Store(error),
             ManifestError::Decode(error) => ReportError::Manifest(error),
         })?;
-    let setup = NodeSetup::from_manifest(&recorded);
-    let expected = setup.manifest(
-        recorded.stream_id(),
-        recorded.manifest_id(),
-        program.strategy_id,
-        program.build_id,
-    );
-    let (node, chain) = setup.compose(program.strategies, program.detectors)?;
-    let mut replay = Replay::try_new(node, chain, &recorded, &expected, program.source)?;
+    let mut collected = Collected::new(&NodeSetup::from_manifest(&recorded))?;
 
-    let (scope, _) = setup.book()?;
-    let basis = setup
-        .data()?
-        .references
-        .iter()
-        .map(|reference| {
-            let field = match reference.field {
-                FieldSetting::Midpoint => "midpoint",
-                FieldSetting::TradePrice => "trade_price",
-                FieldSetting::BarClose => "bar_close",
-            };
-            (reference.instrument, field)
-        })
-        .collect();
-    let (opening, revision) = replay.node().read(|state| {
-        let views = state.get().views();
-        let portfolio = views.portfolio.get();
-        let book = portfolio.book(&scope).ok_or(ReportError::Missing)?;
-        let opening: Vec<_> = book
-            .cash()
-            .iter()
-            .map(|cash| (cash.currency(), cash.amount()))
-            .collect();
-        Ok::<_, ReportError>((opening, portfolio.revision(&scope)))
-    })?;
-    let mut collected = Collected {
-        scope,
-        basis,
-        drawdowns: opening
-            .iter()
-            .map(|(currency, cash)| {
-                let drawdown = Drawdown {
-                    peak: *cash,
-                    worst: Decimal::ZERO,
-                };
-                (currency.code().to_string(), drawdown)
-            })
-            .collect(),
-        opening,
-        marks: BTreeMap::new(),
-        revision,
-        turns: 0,
-        orders: Vec::new(),
-        order_rows: BTreeMap::new(),
-        fills: Vec::new(),
-        traded: BTreeMap::new(),
-        fill_rows: BTreeMap::new(),
-        fees: BTreeMap::new(),
-        refusals: BTreeMap::new(),
-        book: Vec::new(),
-    };
-
-    let codec = Codec::new(program.limits);
-    let mut bytes = vec![0; program.limits.turn_bytes()];
-    let mut scratch = vec![0; program.limits.turn_bytes()];
+    let codec = Codec::new(limits);
+    let mut bytes = vec![0; limits.turn_bytes()];
+    let mut scratch = vec![0; limits.turn_bytes()];
     let mut frames = [Frame::default(); 32];
     let mut after = RecordSeq::BEFORE_FIRST;
     loop {
@@ -746,16 +697,14 @@ pub async fn report<S: Strategy, J: Journal>(
         for frame in frames.iter().take(page.turns) {
             let (document, tail) = rest.split_at_checked(frame.len).ok_or(StoreError::Corrupt)?;
             rest = tail;
-            let stored = decode_turn(codec, document, &mut scratch)?;
-            replay.turn(&stored)?;
-            collected.turn(&replay, &stored)?;
+            collected.turn(&decode_turn(codec, document, &mut scratch)?)?;
             after = frame.end;
         }
         if page.turns == 0 {
             break;
         }
     }
-    collected.finish(&replay)
+    collected.finish()
 }
 
 fn table<T: Serialize>(path: &Path, header: &[&str], rows: &[T]) -> Result<(), ReportError> {

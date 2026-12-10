@@ -8,9 +8,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - `backtest`: the report. `report` reads a run's journal and writes `orders.csv`, `fills.csv`,
   `book.csv` and `summary.json`, with its schema ([how](rust/crates/backtest/README.md#the-report)).
-  The journal is the only data of the run it reads, the node's setup included. It replays it, so
-  the caller supplies the run's strategies and build (`RunProgram`); it is a library call with no
-  setting. **Migration:** none.
+  It reads the journal alone and runs nothing again: no setup, settings or strategy is passed in.
+  It is a library call with no setting. **Migration:** none.
+- `data-engine`: `reference_price` is the eligibility rule of `DataState::reference`, for a reader
+  of recorded quality. `portfolio-engine`: `CashSettings::balance` reads a configured balance.
+  **Migration:** none.
 - `backtest`: a run's dispatch is guarded as in live, by `Production::dispatch_guard`
   ([how](rust/crates/backtest/README.md#a-run)). A command the guard holds is closed as never
   sent; before, the driver sent it. **Migration:** a run in which nothing is held writes the same

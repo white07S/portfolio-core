@@ -149,29 +149,26 @@ for byte.
 
 ## The report
 
-`report` reads a run's journal, from its first turn to its committed end. It is the only data of
-the run that is read: no recording, setup or settings are passed in. `Report::write` writes four files into the directory you name, replacing files of the
-same names:
+`report` reads a run's journal, from its first turn to its committed end, and needs nothing else
+of the run: no recording, setup, settings or strategy. `Report::write` writes four files into the
+directory you name, replacing files of the same names:
 
 ```rust,ignore
-let made = backtest::report(&mut journal, RunProgram {
-    strategies: vec![(StrategyTag(1), strategy())],
-    detectors: &[],
-    limits,               // the journal's limits
-    source,               // node_runtime::Config::source
-    strategy_id,
-    build_id,
-})
-.await?;
+let made = backtest::report(&mut journal, limits).await?;   // the journal's limits
 made.write(std::path::Path::new("report"))?;
 ```
 
-The journal is replayed turn by turn on a node of the setup its manifest recorded. A journal
-holds the strategies' effects, not their code, so `RunProgram` is what the program that made the
-run supplies: its strategies and detectors, its build identities and how it reads its journals. A
-journal of other strategies or another build, or one that does not replay, is refused.
-Orders, positions, cash and reference prices are the replayed node's own; the report computes no
-engine rule again. The journal is only read, and the report has no setting.
+Nothing is run again. The manifest gives the book's opening cash and the reference settings, and
+each turn's input, facts and commands give the rest:
+
+- an order's terms are those of its place command, or of its approval request while it has none;
+- cash, positions, realized profit and fees are the balances recorded after each booking, and the
+  cost of an open position is the notional bought less the notional sold plus its realized profit;
+- a reference price is the latest admitted observation of the configured stream, eligible by the
+  data engine's own rule over the defects and freshness last recorded for it.
+
+The journal is only read, and the report has no setting. It does not check that the journal
+replays; [the self-check](#the-self-check) does.
 
 Amounts are exact decimal text, trailing zeros dropped. A turn is the journal's turn number and a
 time is nanoseconds since the Unix epoch. An empty CSV cell means there is no such value. Every

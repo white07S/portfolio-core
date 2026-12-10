@@ -17,4 +17,4 @@ pub use settings::{
     BoundsSettings, CapacitySettings, ContinuitySetting, DataConfig, FieldSetting, KindSetting,
     ReferenceSettings, Revision, Settings, SettingsError, StreamSettings,
 };
-pub use state::{DataState, Entry, StateRefused, Stream, Unusable};
+pub use state::{DataState, Entry, StateRefused, Stream, Unusable, reference_price};

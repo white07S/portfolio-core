@@ -274,7 +274,7 @@ impl DataState {
         if self.revision(instrument) != Some(latest.revision) {
             return Err(Unusable::OldRevision);
         }
-        let mut defects = stream.entry.defects.without(Defects::ONE_SIDED);
+        let mut defects = stream.entry.defects;
         // A late timer must not let an overtaken bar's deadline pass unseen.
         if self
             .tables
@@ -284,24 +284,8 @@ impl DataState {
         {
             defects = defects.with(Defects::MISSING_BAR);
         }
-        if !defects.is_empty() {
-            return Err(Unusable::Defective(defects));
-        }
-        let price = match latest.value {
-            Value::Trade(trade) => trade.price,
-            Value::Bar(bar, _) => bar.close,
-            Value::Quote(quote) => {
-                let (Some((bid, _)), Some((ask, _))) = (quote.bid, quote.ask) else {
-                    return Err(Unusable::OneSided);
-                };
-                midpoint(bid, ask)?
-            }
-        };
-        match self.freshness(&stream.key, now) {
-            Some(Freshness::Current) => Ok(price),
-            Some(other) => Err(Unusable::NotFresh(other)),
-            None => Err(Unusable::NotConfigured),
-        }
+        let freshness = self.freshness(&stream.key, now).ok_or(Unusable::NotConfigured)?;
+        reference_price(&latest.value, defects, freshness)
     }
 
     /// Replace the state with saved revisions and entries, in the order of [`Self::revisions`] and
@@ -389,6 +373,33 @@ fn fits(tables: &Tables, rule: &StreamRule, entry: &Entry) -> bool {
             .is_some_and(|definition| represented(definition, rule, &latest.value).is_ok())
         && expected(rule, &tables.calendar, &latest.value)
         && own_expected == Some(own)
+}
+
+/// The reference price `value` gives under the stream's `defects` and `freshness`, if it is
+/// eligible: no defect but a missing quote side, both sides for a midpoint, and current.
+/// [`DataState::reference`] is this over what the stream holds; a reader of recorded quality uses
+/// it over what was recorded.
+pub fn reference_price(value: &Value, defects: Defects, freshness: Freshness) -> Result<Price, Unusable> {
+    let defects = defects.without(Defects::ONE_SIDED);
+    if !defects.is_empty() {
+        return Err(Unusable::Defective(defects));
+    }
+    let price = match *value {
+        Value::Trade(trade) => trade.price,
+        Value::Bar(bar, _) => bar.close,
+        Value::Quote(quote) => {
+            let (Some((bid, _)), Some((ask, _))) = (quote.bid, quote.ask) else {
+                return Err(Unusable::OneSided);
+            };
+            midpoint(bid, ask)?
+        }
+    };
+    match freshness {
+        Freshness::Current => Ok(price),
+        other @ (Freshness::Stale | Freshness::Closed | Freshness::Unknown | Freshness::NoData) => {
+            Err(Unusable::NotFresh(other))
+        }
+    }
 }
 
 /// Half the sum, exactly, or refused.

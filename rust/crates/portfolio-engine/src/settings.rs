@@ -85,6 +85,18 @@ pub struct CashSettings {
     pub amount: String,
 }
 
+impl CashSettings {
+    /// The configured balance.
+    ///
+    /// # Errors
+    /// A currency or an amount that is not exact.
+    pub fn balance(&self) -> Result<Balance, MoneyError> {
+        let currency = Currency::new(&self.currency, self.scale)?;
+        let amount = Decimal::from_str_exact(&self.amount).map_err(|_| MoneyError::Inexact)?;
+        Ok(Balance::new(amount, currency))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -161,9 +173,7 @@ impl Settings {
             .try_reserve_exact(settings.opening_cash.len())
             .map_err(|_| SettingsError::Memory)?;
         for held in &settings.opening_cash {
-            let currency = Currency::new(&held.currency, held.scale).map_err(cash)?;
-            let amount = Decimal::from_str_exact(&held.amount).map_err(|_| cash(MoneyError::Inexact))?;
-            opening.push(Balance::new(amount, currency));
+            opening.push(held.balance().map_err(cash)?);
         }
         let limits = Limits {
             positions: settings.limits.positions,
