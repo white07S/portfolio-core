@@ -5,6 +5,10 @@ tracked-files:
 decision-dependencies:
     uv run --no-project python scripts/check_decision_dependencies.py
 
+# Build the documentation site into docs-site/out and check its links. Needs Node 22.15 or later.
+docs:
+    cd docs-site && npm ci --no-fund && npm run build
+
 config-reference:
     uv run --no-project --with-requirements scripts/requirements.txt python scripts/check_config_reference.py
 

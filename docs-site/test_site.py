@@ -1,0 +1,56 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import check_site
+import generate
+
+
+class Pages(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        (root / "docs").mkdir()
+        (root / "LICENSE").write_text("")
+        (root / "docs/a.md").write_text(
+            "# A\n\n[top](#a) [there](#two-parts) [file](../LICENSE)\n\n## Two parts\n\n"
+            "### Deeper\n\n```rust,no_run\n# use hidden;\n#\n## kept\nshown();\n```\n\n"
+            "| x |\n|---|\n| a <= b |\n")
+        original, generate.ROOT = generate.ROOT, root
+        self.addCleanup(setattr, generate, "ROOT", original)
+        self.site = generate.Site()
+        self.site.split("docs/a.md", "x/index", lambda slug: f"x/{slug}")
+
+    def test_split_page_rewrites_links_and_keeps_the_heading_ids(self):
+        intro, part = (self.site.render(page) for page in self.site.pages)
+        self.assertIn("[top](/x/)", intro)
+        self.assertIn("[there](/x/two-parts/)", intro)
+        self.assertIn(f"[file]({generate.REPOSITORY}/blob/main/LICENSE)", intro)
+        self.assertIn("## Deeper [#deeper]", part)
+        self.assertIn("```rust\n# kept\nshown();\n```", part)
+        self.assertIn("a <= b", part.replace("\\<", "<"))
+
+    def test_a_dead_link_or_anchor_is_refused(self):
+        for href in ("missing.md", "#missing", "../LICENSE/x", "../../outside"):
+            with self.subTest(href), self.assertRaises(ValueError):
+                self.site.link("docs/a.md", href)
+
+
+class BuiltSite(unittest.TestCase):
+    def test_dead_links_anchors_and_other_hosts_are_named(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / "index.html").write_text(
+                '<h2 id="here"></h2><a href="/base/#here">ok</a><a href="/base/#gone">x</a>'
+                '<a href="/base/none/">x</a><a href="/other">x</a>'
+                '<script src="https://example.com/a.js"></script>')
+            found = "\n".join(check_site.problems(out, "/base"))
+        for text in ("dead anchor: /base/#gone", "dead link: /base/none/",
+                     "outside the base path: /other", "another host"):
+            self.assertIn(text, found)
+        self.assertEqual(found.count("\n"), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

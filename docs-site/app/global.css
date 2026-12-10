@@ -1,0 +1,29 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+
+@theme {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+}
+
+/* The one accent colour: change it here. `text` is for text, `mark` for bars and focus rings. */
+:root {
+  --accent-text: hsl(160 75% 26%);
+  --accent-mark: hsl(158 64% 36%);
+}
+.dark {
+  --accent-text: hsl(158 64% 60%);
+  --accent-mark: hsl(158 64% 60%);
+}
+
+:root {
+  --color-fd-primary: var(--accent-text);
+  --color-fd-ring: var(--accent-mark);
+  --color-fd-info: var(--accent-mark);
+}
+
+/* The stock callout draws its bar at half strength, too faint to see against the card. */
+[class~='bg-(--callout-color)/50'] {
+  background-color: var(--callout-color);
+}

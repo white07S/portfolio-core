@@ -1,0 +1,62 @@
+# Documentation site
+
+The repository's documentation as one static site with search, built with
+[Fumadocs](https://fumadocs.dev) on Next.js. No text is written here a second time: the pages are
+generated from the files below on every build. Nothing in this folder publishes the site.
+
+## Build and preview
+
+You need Node 22 (22.15 or later; `.nvmrc` has the version used here),
+[`uv`](https://docs.astral.sh/uv/) and [`just`](https://just.systems). From the repository's root:
+
+```sh
+just docs
+```
+
+It installs the locked packages, runs the generator's tests, generates the pages, builds the site
+into `docs-site/out/` and fails on a dead internal link or anchor, or on anything the pages would
+load from another host. The first run downloads packages; the built site needs no other host.
+
+Look at the result at <http://127.0.0.1:3000/> (`PORT` picks another port):
+
+```sh
+cd docs-site
+npm run preview
+```
+
+`npm run dev` serves the pages with reload while you change the app. Run it again after editing a
+source document.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `DOCS_BASE_PATH` | path the site is served under, for example `/portfolio-core`; set it for both the build and the preview | empty (the root) |
+| `DOCS_REPOSITORY_URL` | where links to files without a page lead | this repository on GitHub |
+
+## What is generated from what
+
+| Source | Pages |
+|---|---|
+| `README.md` | the landing page (the text before the first section); one page per section, under Guides (Quick start, Configuration, Deployment, Contributing) or Documentation (the rest) |
+| `docs/architecture.md` | Concepts: an overview and one page per top-level section |
+| `rust/crates/*/README.md` | Reference: one page per crate |
+| `rust/crates/*/config-schema.json` | Reference: one settings page per schema: key, type, required, bounds and meaning |
+| `CHANGELOG.md` | Changelog |
+
+A setting's meaning comes from the README's configuration reference, which CI compares with the
+schemas. Relative links and anchors become site routes; a link to a file that has no page leads to
+the file in the repository, and a link to a file or heading that does not exist fails the build.
+Pages are plain Markdown, so `<=` and `{` need no escaping, and the lines rustdoc hides are left
+out of Rust examples.
+
+The generated pages (`content/`) and the build output are not tracked.
+
+## Where things are
+
+- `generate.py`: sources to `content/`. A new README section goes under Documentation unless
+  `GUIDES` lists it.
+- `app/global.css`: the accent colour, one pair of tokens for the light and the dark scheme.
+- `components.tsx`: the cards on the landing page.
+- `check_site.py`: the check of the built site.
+
+Python packages are pinned in `requirements.txt`, compiled from `requirements.in` with
+`uv pip compile requirements.in --generate-hashes --universal -o requirements.txt`.
