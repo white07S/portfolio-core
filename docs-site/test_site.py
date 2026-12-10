@@ -51,6 +51,32 @@ class BuiltSite(unittest.TestCase):
             self.assertIn(text, found)
         self.assertEqual(found.count("\n"), 3)
 
+    def test_a_backtick_left_as_text_is_named(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / "index.html").write_text(
+                "<p>The `data` section</p><pre><code>`kept`</code></pre>")
+            self.assertEqual(list(check_site.problems(out, "")),
+                             ["index.html: literal backtick: The `data` section"])
+
+
+class Diagrams(unittest.TestCase):
+    def problems(self, markdown):
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "a.md").write_text(markdown)
+            return list(check_site.diagram_problems(Path(folder)))
+
+    def test_a_diagram_drawn_in_text_is_named(self):
+        for drawing in ("a ──▶ b", "A --Start--> B", "└── money"):
+            with self.subTest(drawing):
+                self.assertIn("drawn in text", self.problems(f"```text\n{drawing}\n```\n")[0])
+        self.assertEqual(self.problems("```\ndata -> strategy\n```\n"), [])
+
+    def test_a_mermaid_block_that_does_not_parse_is_named(self):
+        self.assertEqual(self.problems('```mermaid\nflowchart LR\n  a["x"] -- y --> b\n```\n'), [])
+        found = self.problems("```mermaid\nflowchart LR\n  a -->\n```\n")
+        self.assertIn("a.md", found[0])
+
 
 if __name__ == "__main__":
     unittest.main()

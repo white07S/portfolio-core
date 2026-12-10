@@ -9,12 +9,12 @@
 
 /* The one accent colour: change it here. `text` is for text, `mark` for bars and focus rings. */
 :root {
-  --accent-text: hsl(160 75% 26%);
-  --accent-mark: hsl(158 64% 36%);
+  --accent-text: hsl(152 50% 28%);
+  --accent-mark: hsl(150 45% 41%);
 }
 .dark {
-  --accent-text: hsl(158 64% 60%);
-  --accent-mark: hsl(158 64% 60%);
+  --accent-text: hsl(150 50% 68%);
+  --accent-mark: hsl(150 50% 68%);
 }
 
 :root {

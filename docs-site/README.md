@@ -14,8 +14,9 @@ just docs
 ```
 
 It installs the locked packages, runs the generator's tests, generates the pages, builds the site
-into `docs-site/out/` and fails on a dead internal link or anchor, or on anything the pages would
-load from another host. The first run downloads packages; the built site needs no other host.
+into `docs-site/out/` and fails on a dead internal link or anchor, on anything the pages would
+load from another host, on a backtick left as text, on a diagram drawn in text and on a Mermaid
+block that does not parse. The first run downloads packages; the built site needs no other host.
 
 Look at the result at <http://127.0.0.1:3000/> (`PORT` picks another port):
 
@@ -50,13 +51,22 @@ out of Rust examples.
 
 The generated pages (`content/`) and the build output are not tracked.
 
+## Diagrams
+
+Write a diagram as a ```` ```mermaid ```` block in the source document; GitHub draws it too. The
+site draws it in the browser in the page's colours, at its natural size: on a narrow screen it
+scrolls inside its frame, so prefer top-to-bottom layouts. A code block without a language (or
+`text`) that holds box-drawing characters or long arrows fails the check.
+
 ## Where things are
 
 - `generate.py`: sources to `content/`. A new README section goes under Documentation unless
   `GUIDES` lists it.
-- `app/global.css`: the accent colour, one pair of tokens for the light and the dark scheme.
+- `app/global.css`: the accent colour, one pair of tokens for the light and the dark scheme
+  (`app/icon.svg` repeats the light mark colour, as an icon cannot read the tokens).
 - `components.tsx`: the cards on the landing page.
-- `check_site.py`: the check of the built site.
+- `mermaid.tsx`: draws the Mermaid blocks.
+- `check_site.py`: the check of the site; `parse_mermaid.mjs` parses its Mermaid blocks.
 
 Python packages are pinned in `requirements.txt`, compiled from `requirements.in` with
 `uv pip compile requirements.in --generate-hashes --universal -o requirements.txt`.

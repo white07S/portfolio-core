@@ -1,5 +1,6 @@
 content/
 out/
+pictures/
 .next/
 .cache/
 next-env.d.ts
