@@ -194,8 +194,13 @@ pub struct Comparing {
     pub cutoff: Timestamp,
     /// The book's revision in the frozen view.
     pub revision: u64,
-    /// An input effective by the cutoff has arrived since the view was taken.
+    /// What is being compared is no longer what the view was taken from: an input effective by
+    /// the cutoff has arrived, or the ledger may have dropped a reported execution since.
     pub late: bool,
+    /// The latest execution time of a reported execution that was already past the ledger's
+    /// retention horizon when the view was taken. An unknown one executed after this was not,
+    /// so the ledger may have held it then.
+    pub expired_through: Timestamp,
     pub differs: bool,
     pub differences: u32,
     pub excluded: u32,
@@ -429,7 +434,9 @@ fn conclude<O: Output>(
     let summary = summary(held, &session, result);
     held.reports.session = None;
     held.reports.rows.clear();
-    if matches!(result, ReportResult::Differs | ReportResult::Defective(_))
+    // A mismatch that already asked for a halt counts, however the report ends.
+    if (matches!(result, ReportResult::Differs | ReportResult::Defective(_))
+        || session.comparing.is_some_and(|comparing| comparing.differs))
         && let Some(agreement) = &mut held.reports.agreement
     {
         agreement.voided = true;
@@ -581,10 +588,20 @@ pub fn report_end<O: Output>(
         return conclude(held, session, result, out);
     }
     held.reports.view.copy_from(&held.book);
+    let expired_through = held
+        .reports
+        .rows
+        .executions()
+        .iter()
+        .map(|execution| execution.fill.executed_at)
+        .filter(|&executed_at| ledger.is_too_old(executed_at))
+        .max()
+        .unwrap_or(Timestamp::from_unix_nanos(i64::MIN));
     session.comparing = Some(Comparing {
         cutoff: end.cutoff,
         revision: held.revision,
         late: false,
+        expired_through,
         differs: false,
         differences: 0,
         excluded: 0,
@@ -637,7 +654,7 @@ pub fn report_continue<O: Output>(
     let as_of = comparing.cutoff.min(now);
     let expires = expiry(as_of, max_age);
     // A fee that is waiting leaves the accounting history short of the cutoff.
-    let result = if waiting_by(&held.reports.view, comparing.cutoff, None) {
+    let result = if comparing.late || waiting_by(&held.reports.view, comparing.cutoff) {
         ReportResult::Unaligned
     } else if comparing.differs {
         ReportResult::Differs
@@ -646,12 +663,6 @@ pub fn report_continue<O: Output>(
     } else {
         ReportResult::Agreed
     };
-    if result == ReportResult::Unaligned
-        && comparing.differs
-        && let Some(agreement) = &mut held.reports.agreement
-    {
-        agreement.voided = true;
-    }
     if result == ReportResult::Agreed {
         held.reports.agreement = Some(Agreement {
             cutoff: comparing.cutoff,
@@ -664,12 +675,34 @@ pub fn report_continue<O: Output>(
     conclude(held, session, result, out)
 }
 
-/// Whether a fee effective by `cutoff`, in `currency` if one is given, is still waiting.
-fn waiting_by(book: &Book, cutoff: Timestamp, currency: Option<Currency>) -> bool {
-    book.waiting_fees().any(|waiting| {
-        waiting.fee.effective_at() <= cutoff
-            && currency.is_none_or(|currency| waiting.fee.amount().currency().code() == currency.code())
-    })
+/// Whether a fee effective by `cutoff` is still waiting.
+fn waiting_by(book: &Book, cutoff: Timestamp) -> bool {
+    book.waiting_fees()
+        .any(|waiting| waiting.fee.effective_at() <= cutoff)
+}
+
+/// Whether the fees effective by `cutoff` that wait in `currency` can account for the whole
+/// difference between the book's cash and the venue's: the venue holds less, by no more than their
+/// sum. A fee is never negative.
+fn explained_by_waiting(
+    book: &Book,
+    cutoff: Timestamp,
+    currency: Currency,
+    book_cash: Decimal,
+    venue_cash: Decimal,
+) -> bool {
+    let waiting = book
+        .waiting_fees()
+        .filter(|waiting| {
+            waiting.fee.effective_at() <= cutoff && waiting.fee.amount().currency().code() == currency.code()
+        })
+        .try_fold(Decimal::ZERO, |sum, waiting| {
+            sum.checked_add(waiting.fee.amount().amount())
+        });
+    let (Some(waiting), Some(difference)) = (waiting, book_cash.checked_sub(venue_cash)) else {
+        return false;
+    };
+    !difference.is_sign_negative() && difference <= waiting
 }
 
 fn expiry(from: Timestamp, max_age: Duration) -> Timestamp {
@@ -705,11 +738,30 @@ fn compare<O: Output>(
         if failed.is_some() {
             return;
         }
-        // Cash that a waiting fee may explain is neither agreed nor a mismatch yet.
-        let explained = matches!(finding, Finding::Cash { currency, .. }
-            if waiting_by(&reports.view, cutoff, Some(currency)));
-        if explained {
-            return;
+        match finding {
+            // Neither agreed nor a mismatch: the report ends unaligned while the fee waits.
+            Finding::Cash {
+                currency,
+                book,
+                venue,
+            } if explained_by_waiting(&reports.view, cutoff, currency, book, venue) => return,
+            // Unknown now, but perhaps only because the ledger has dropped it since the view
+            // was taken, so nothing can be said of it.
+            Finding::Foreign(execution) | Finding::Excluded(execution) | Finding::PreAdopted(execution)
+                if ledger.is_too_old(execution.fill.executed_at)
+                    && execution.fill.executed_at > comparing.expired_through =>
+            {
+                comparing.late = true;
+                return;
+            }
+            Finding::Position { .. }
+            | Finding::Cash { .. }
+            | Finding::PositionCurrency { .. }
+            | Finding::CashCurrency { .. }
+            | Finding::ConflictingExecution { .. }
+            | Finding::Foreign(_)
+            | Finding::Excluded(_)
+            | Finding::PreAdopted(_) => {}
         }
         let (difference, fault) = classify(finding);
         match difference {

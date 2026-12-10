@@ -53,15 +53,16 @@ use market::{CONTINUOUS, milliseconds, ns};
 use market_data::SourceTag;
 use money::{Currency, Price, Quantity};
 use node::{
-    AccountingInput, Books, Chain, Code, ControlsEmitter, ControlsViews, Engine, Engines, Event,
-    ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig, OperatorCommand,
-    OperatorInput, Partitions, PortfolioEmitter, PortfolioViews, ReceivedInput, RiskEmitter, RiskViews,
-    Scope, Selection, StateConfig, StrategyEmitter, StrategyViews, Subscriptions, Tag, TurnError, VenueFact,
-    Verdict, confirmation, execution_code, fee_owner, fill_code, overdue_fee_account, overdue_fees_resolved,
-    portfolio_timer_book, submit_code,
+    AccountingInput, BookAccounting, Books, Chain, Code, ControlsEmitter, ControlsViews, Engine, Engines,
+    Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig,
+    OperatorCommand, OperatorInput, Partitions, PortfolioEmitter, PortfolioViews, ReceivedInput,
+    ReconciliationRow, RiskEmitter, RiskViews, Scope, Selection, StateConfig, StrategyEmitter, StrategyViews,
+    Subscriptions, Tag, TurnError, VenueFact, Verdict, account_end, account_row, confirmation,
+    execution_code, fee_owner, fill_code, overdue_fee_account, overdue_fees_resolved, portfolio_timer_book,
+    submit_code,
 };
 use orders::{Execution, Fill, Status};
-use portfolio::{Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind};
+use portfolio::{Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, ReportedPosition};
 use portfolio_engine::PortfolioState;
 use risk_engine::{Check, Denial, Mark, PassedOrder, Policies, RiskScope, RiskState, View};
 use rust_decimal::Decimal;
@@ -159,6 +160,10 @@ fn failed(code: Code) -> TurnError {
     }
 }
 
+fn report_id() -> CommandId {
+    CommandId::new("report-1").unwrap()
+}
+
 /// An order to propose, or only to ask risk about.
 #[derive(Clone, Copy)]
 struct Wish {
@@ -175,29 +180,11 @@ struct Composed {
     next: Wish,
     /// Whether risk admitted the last probe, or the check that refused it.
     probed: Option<Result<(), Check>>,
-    reconciled: Vec<(orders::Scope, Timestamp)>,
+    /// The halts the last turn asked for.
+    halts: usize,
     released: Option<Result<(), ReleaseError>>,
     /// When set, the order a fee's change is made to name before its owner is looked up.
     renamed: Option<Option<ClientOrderId>>,
-}
-
-/// What controls reads before it releases an overdue fee's hold.
-struct Accounting<'a> {
-    books: &'a PortfolioState,
-    /// The cutoff of each account's latest agreeing reconciliation: stands in for its owner.
-    reconciled: &'a [(orders::Scope, Timestamp)],
-}
-
-impl AccountAccounting for Accounting<'_> {
-    fn fees_resolved(&self, account: &orders::Scope) -> bool {
-        overdue_fees_resolved(self.books, account)
-    }
-
-    fn reconciled_since(&self, account: &orders::Scope, since: Timestamp) -> bool {
-        self.reconciled
-            .iter()
-            .any(|(held, cutoff)| held == account && *cutoff > since)
-    }
 }
 
 impl Composed {
@@ -250,11 +237,12 @@ impl Engines<Test> for Composed {
     ) -> Result<(), TurnError> {
         let state = state.get_mut();
         match event {
-            // The operator input stands in for a strategy's intent.
+            // The operator input stands in for a strategy's intent, unless it asks for a report.
             Event::Input(Input::Operator(OperatorInput {
+                command_id,
                 command: OperatorCommand::Reconcile { .. },
                 ..
-            })) => {
+            })) if *command_id != report_id() => {
                 let wish = self.next;
                 let proposal = Proposal {
                     client_order_id: ClientOrderId::new(wish.id).unwrap(),
@@ -348,10 +336,7 @@ impl Engines<Test> for Composed {
                     .find(|hold| hold.key.reason() == HoldReason::FeeOverdue)
                     .map(|hold| hold.id)
                     .unwrap();
-                let accounting = Accounting {
-                    books: views.portfolio.get(),
-                    reconciled: &self.reconciled,
-                };
+                let accounting = BookAccounting(views.portfolio.get());
                 let decision = state.release_overdue_fees(id, input.principal, &accounting, received.now);
                 self.released = Some(decision.result.map(drop));
             }
@@ -396,7 +381,40 @@ impl Engines<Test> for Composed {
             },
             Event::Input(_) | Event::Fact(_) => Ok(()),
         };
-        result.map_err(|_| failed(Code::InvariantViolation))
+        result.map_err(|_| failed(Code::InvariantViolation))?;
+        let (state, now) = (state.get_mut(), received.now);
+        let reported = match event {
+            // The operator input stands in for execution's question for the venue.
+            Event::Input(Input::Operator(OperatorInput {
+                command_id,
+                command: OperatorCommand::Reconcile { scope },
+                ..
+            })) if *command_id == report_id() => {
+                portfolio_engine::report_begin(state, *command_id, *scope, now, &mut out)
+            }
+            Event::Input(Input::Venue(VenueFact::ReconciliationRow {
+                request_id,
+                scope,
+                row,
+            })) => portfolio_engine::report_row(state, *request_id, *scope, account_row(row), &mut out),
+            Event::Input(Input::Venue(VenueFact::ReconciliationEnd {
+                request_id,
+                scope,
+                rows,
+                cutoff,
+                complete,
+            })) => portfolio_engine::report_end(
+                state,
+                *request_id,
+                *scope,
+                account_end(*rows, *cutoff, *complete),
+                now,
+                views.execution.get().ledger(),
+                &mut out,
+            ),
+            Event::Input(_) | Event::Fact(_) => Ok(()),
+        };
+        reported.map_err(|_| failed(Code::InvariantViolation))
     }
 
     fn check(
@@ -582,6 +600,8 @@ fn node() -> Node<Test> {
         (Tag::OperatorInput, Engine::Risk),
         (Tag::OperatorInput, Engine::Controls),
         (Tag::VenueInput, Engine::Risk),
+        (Tag::OperatorInput, Engine::Portfolio),
+        (Tag::VenueInput, Engine::Portfolio),
         (Tag::OrderFact, Engine::Risk),
         (Tag::AccountingInput, Engine::Portfolio),
         (Tag::TimerInput, Engine::Portfolio),
@@ -674,7 +694,7 @@ impl Run {
                     probe: false,
                 },
                 probed: None,
-                reconciled: Vec::new(),
+                halts: 0,
                 released: None,
                 renamed: None,
             },
@@ -712,8 +732,55 @@ impl Run {
             .iter()
             .filter(|envelope| matches!(envelope.output(), node::Output::Command(_)))
             .count();
+        self.composed.halts = candidate
+            .outputs()
+            .iter()
+            .filter(|envelope| matches!(envelope.output(), node::Output::HoldRequest(_)))
+            .count();
         candidate.commit();
         commands
+    }
+
+    /// A complete report of `account`'s cash, and of its position of `ACME` if it has one, asked
+    /// for, observed and ended at `now`. Returns how many halts the turns asked for.
+    fn report(&mut self, scope: orders::Scope, position: i64, cash: i64, now: i64) -> usize {
+        let request_id = report_id();
+        let asked = OperatorInput {
+            command_id: request_id,
+            principal: common::OPERATOR,
+            command: OperatorCommand::Reconcile { scope },
+        };
+        self.step(now, Input::Operator(asked));
+        let held = (position != 0).then(|| {
+            ReconciliationRow::Position(ReportedPosition {
+                instrument: instrument("ACME"),
+                quantity: dec(position),
+                currency: usd(),
+            })
+        });
+        let rows = held
+            .into_iter()
+            .chain([ReconciliationRow::Cash(Balance::new(dec(cash), usd()))]);
+        let (mut count, mut halts) = (0, 0);
+        for row in rows {
+            let fact = VenueFact::ReconciliationRow {
+                request_id,
+                scope,
+                row,
+            };
+            self.step(now, Input::Venue(fact));
+            halts += self.composed.halts;
+            count += 1;
+        }
+        let end = VenueFact::ReconciliationEnd {
+            request_id,
+            scope,
+            rows: count,
+            cutoff: ms(now),
+            complete: true,
+        };
+        self.step(now, Input::Venue(end));
+        halts + self.composed.halts
     }
 
     fn operator(&mut self, command: OperatorCommand, now: i64) -> usize {
@@ -751,13 +818,18 @@ impl Run {
         self.composed.probed.take().unwrap()
     }
 
+    /// A fee effective at 500.
     fn fee(&mut self, id: &str, execution: &str, amount: i64, now: i64) {
+        self.fee_at(id, execution, amount, 500, now);
+    }
+
+    fn fee_at(&mut self, id: &str, execution: &str, amount: i64, effective_at: i64, now: i64) {
         let fee = ExecutionFee::new(
             account(),
             ids::FeeId::new(id).unwrap(),
             ExecutionId::new(execution).unwrap(),
             Balance::new(Decimal::from(amount), usd()),
-            ms(500),
+            ms(effective_at),
             ids::EvidenceId::new("statement-1").unwrap(),
         )
         .unwrap();
@@ -781,6 +853,11 @@ impl Run {
             let controls = state.get().views().controls;
             controls.get().state_at(RiskScope::Account(account()))
         })
+    }
+
+    /// The cash of A1, which a report of it lists.
+    fn booked_cash(&self) -> i64 {
+        i64::try_from(self.cash().0).unwrap()
     }
 
     /// Cash and waiting fees.
@@ -811,6 +888,13 @@ impl Run {
     /// What the owner of the orders was told.
     fn told(&self) -> [u8; 4] {
         self.told_to(common::ME)
+    }
+
+    fn reconciled_since(&self, account: &orders::Scope, since: i64) -> bool {
+        self.node.read(|state| {
+            let books = state.get().views().portfolio;
+            BookAccounting(books.get()).reconciled_since(account, ms(since))
+        })
     }
 
     fn fees_resolved(&self, account: &orders::Scope) -> bool {
@@ -912,9 +996,8 @@ fn an_overdue_fee_holds_its_account_until_every_fee_reconciliation_and_an_operat
         Some(Err(ReleaseError::FeesUnresolved))
     );
 
-    // A late fill books its fee and releases nothing, and one fee of two is not enough.
+    // Late fills book their fees and release nothing, and one fee of two is not enough.
     run.fill(&execution("exec-1", 2, 712), 712);
-    run.composed.reconciled = vec![(account(), ms(713))];
     assert_eq!(run.trading(), TradingState::Halted);
     assert_eq!(
         run.release(Engine::Controls, 714),
@@ -922,18 +1005,56 @@ fn an_overdue_fee_holds_its_account_until_every_fee_reconciliation_and_an_operat
     );
     run.fill(&execution("exec-2", 3, 715), 715);
     assert_eq!(run.trading(), TradingState::Halted);
-
-    // A reconciliation older than the hold's last request does not count, and neither does
-    // another account's.
-    run.composed.reconciled = vec![(account(), ms(600)), (other, ms(716))];
     assert_eq!(
         run.release(Engine::Controls, 716),
         Some(Err(ReleaseError::AccountNotReconciled))
     );
-    run.composed.reconciled = vec![(account(), ms(716))];
-    assert_eq!(run.release(Engine::Controls, 717), Some(Ok(())));
+    assert_eq!(run.report(account(), 5, run.booked_cash(), 717), 0);
+
+    // A third fee asks for the hold again, so the report before it no longer counts.
+    run.fee_at("fee-3", "exec-3", 1, 718, 719);
+    run.expire(719 + GRACE_MS);
+    run.fill(&execution("exec-3", 1, 900), 900);
+    assert_eq!(
+        run.release(Engine::Controls, 901),
+        Some(Err(ReleaseError::AccountNotReconciled))
+    );
+    // Nor does another account's.
+    assert_eq!(run.report(other, 0, 50, 902), 0);
+    assert!(run.reconciled_since(&other, 901));
+    assert_eq!(
+        run.release(Engine::Controls, 903),
+        Some(Err(ReleaseError::AccountNotReconciled))
+    );
+    assert_eq!(run.report(account(), 6, run.booked_cash(), 904), 0);
+    assert_eq!(run.release(Engine::Controls, 905), Some(Ok(())));
     assert_eq!(run.trading(), TradingState::Active);
-    assert_eq!(run.told(), [2, 2, 2, 0]);
+    assert_eq!(run.told(), [3, 3, 3, 0]);
+}
+
+/// The report grace of a waiting fee: while
+/// `fee-2` waits, a report that differs by it alone places no hold and releases none.
+#[test]
+fn a_report_during_a_fee_grace_neither_places_a_hold_nor_releases_one() {
+    let mut run = Run::new();
+    assert_eq!(run.propose("a", 5, 600), 1);
+    run.fee("fee-1", "exec-1", 1, 601);
+    run.expire(601 + GRACE_MS);
+    assert_eq!(run.trading(), TradingState::Halted);
+    run.fill(&execution("exec-1", 4, 702), 702);
+    run.fee("fee-2", "exec-2", 1, 703);
+    assert_eq!(run.report(account(), 4, run.booked_cash() - 1, 704), 0);
+    assert_eq!(
+        run.release(Engine::Controls, 705),
+        Some(Err(ReleaseError::AccountNotReconciled))
+    );
+    assert_eq!(run.trading(), TradingState::Halted);
+
+    // Its execution books it; the report that then agrees allows the release.
+    run.fill(&execution("exec-2", 1, 706), 706);
+    assert_eq!(run.report(account(), 5, run.booked_cash(), 707), 0);
+    assert_eq!(run.release(Engine::Controls, 708), Some(Ok(())));
+    assert_eq!(run.trading(), TradingState::Active);
 }
 
 #[test]

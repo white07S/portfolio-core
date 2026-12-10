@@ -581,9 +581,9 @@ fn a_waiting_fee_by_the_cutoff_leaves_the_report_unaligned_until_it_is_booked() 
     subject.input(&fee("fee-1", "exec-1", 3, 5), 6);
     // The venue has booked both; the cash it reports is 987 and the book's is 1000.
     let rows = [position("ACME", 1), cash(987)];
-    // The position is not the fee's doing, so it is still a difference.
+    // Neither the position nor the unbooked fill's cost is the fee's doing.
     assert_eq!(subject.report(&rows, 10, 11), ReportResult::Unaligned);
-    assert_eq!(subject.seen.findings.len(), 1);
+    assert_eq!(subject.seen.findings.len(), 2);
     subject.seen.alerts.clear();
     subject.seen.findings.clear();
 
@@ -606,6 +606,37 @@ fn a_waiting_fee_by_the_cutoff_leaves_the_report_unaligned_until_it_is_booked() 
     // The fill cost 10 and the fee 3: the book now has the 987 the venue reports.
     assert_eq!(subject.report(&rows, 1_010, 1_011), ReportResult::Agreed);
     assert!(subject.reconciled());
+}
+
+#[test]
+fn a_waiting_fee_excuses_a_cash_difference_up_to_its_amount_and_no_further() {
+    // The fees waiting on a book of 1000, and venue cash within and beyond what they explain.
+    let cases: [(&[i64], &[i64], &[i64]); 2] = [
+        (&[3], &[1_000, 999, 997], &[1_001, 996, 0]),
+        // Two fees explain up to their sum.
+        (&[3, 4], &[997, 993], &[992]),
+    ];
+    for (fees, within, beyond) in cases {
+        for (venue, explained) in within
+            .iter()
+            .map(|&venue| (venue, true))
+            .chain(beyond.iter().map(|&venue| (venue, false)))
+        {
+            let mut subject = Account::new();
+            for (number, &amount) in fees.iter().enumerate() {
+                let (id, execution_id) = (format!("fee-{number}"), format!("exec-{number}"));
+                subject.input(&fee(&id, &execution_id, amount, 5), 6);
+            }
+            assert_eq!(subject.report(&[cash(venue)], 10, 11), ReportResult::Unaligned);
+            let expected: &[(Scope, Alert)] = if explained {
+                &[]
+            } else {
+                &[(account(), Alert::Report(ReportFault::CashMismatch))]
+            };
+            assert_eq!(subject.seen.alerts, expected, "{fees:?} against {venue}");
+            assert_eq!(subject.seen.findings.len(), expected.len());
+        }
+    }
 }
 
 #[test]
@@ -654,6 +685,64 @@ fn a_late_input_during_a_comparison_leaves_it_unaligned() {
     subject.resume(id, 13);
     assert_eq!(subject.result(), ReportResult::Unaligned);
     assert!(subject.seen.alerts.is_empty() && !subject.reconciled());
+}
+
+/// The ledger of [`Account`] keeps executions for this long.
+const RETENTION: i64 = 60_000_000_000;
+
+/// Another account's execution moves the ledger's time on, dropping what is past retention.
+fn age_ledger(subject: &mut Account) {
+    let now = 2 * RETENTION;
+    let _ = subject
+        .ledger
+        .admit(execution("exec-other", other(), now), at(now))
+        .unwrap();
+}
+
+/// A comparison, one step a turn, of a report that lists `exec-1` as filled at 5, with the
+/// ledger aged after its first turn.
+fn compared_while_the_ledger_ages(subject: &mut Account) -> ReportResult {
+    let rows = [
+        position("ACME", 1),
+        cash(990),
+        ReportRow::Execution(execution("exec-1", account(), 5)),
+    ];
+    let id = subject.begin(account(), 10);
+    subject.rows(id, account(), &rows);
+    subject.end(id, account(), marker(rows.len(), 10), 11);
+    assert!(subject.seen.summaries.is_empty());
+    age_ledger(subject);
+    while subject.seen.summaries.is_empty() {
+        subject.resume(id, 13);
+    }
+    subject.result()
+}
+
+#[test]
+fn an_execution_dropped_during_a_comparison_leaves_it_unaligned_not_foreign() {
+    let mut subject = Account::stepping(1);
+    subject.fill("exec-1", 5, 5);
+    assert_eq!(
+        compared_while_the_ledger_ages(&mut subject),
+        ReportResult::Unaligned
+    );
+    assert!(subject.seen.findings.is_empty() && subject.seen.alerts.is_empty());
+    assert!(!subject.reconciled());
+}
+
+#[test]
+fn an_execution_dropped_before_a_comparison_stays_foreign() {
+    let mut subject = Account::stepping(1);
+    subject.fill("exec-1", 5, 5);
+    age_ledger(&mut subject);
+    assert_eq!(
+        compared_while_the_ledger_ages(&mut subject),
+        ReportResult::Differs
+    );
+    assert_eq!(
+        subject.seen.alerts,
+        [(account(), Alert::Report(ReportFault::ForeignExecution))]
+    );
 }
 
 #[test]

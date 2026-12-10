@@ -79,12 +79,14 @@ ends in one `ReportSummary`:
 | `Differs` | a position, cash, currency or conflicting execution differs, or an execution is foreign |
 | `Missing` | a new report was asked for before the end marker arrived |
 | `Incomplete` | not asserted complete, rows missing or more than the capacity, observed before it was asked for, or superseded while being compared |
-| `Unaligned` | the book holds a fact effective after the cutoff, a fee effective by the cutoff is still waiting, or such an input arrived during the comparison; ask again |
+| `Unaligned` | the book holds a fact effective after the cutoff, a fee effective by the cutoff is still waiting, such an input arrived during the comparison, or the ledger may have dropped a reported execution during it; ask again |
 | `Stale` | the cutoff is `report_max_age` old or more |
 | `Defective` | see above |
 
-A waiting fee alone asks for no halt: its own grace governs. Positions are still compared, but
-the cash of the fee's currency is not.
+A waiting fee alone asks for no halt: its own grace governs. A cash difference between zero and
+the sum of the fees waiting in its currency by the cutoff, with the venue holding less than the
+book, is therefore not listed. Any cash difference beyond that, and every position difference, is
+listed and halts whether or not a fee waits.
 
 `PortfolioState::reconciled_since` says whether a report with a cutoff after a given time agreed
 and still holds. A fee, movement or fill effective by that cutoff, admitted afterwards, or a
