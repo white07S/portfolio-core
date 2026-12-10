@@ -21,6 +21,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `orders`: saved state. New `OrderRecord`, `Order::to_record` and `Order::from_record`, and
   `ExecutionLedger::replace`, `entries`, `observed_at` and `capacity`. `money`: new
   `Notional::to_units` and `from_units`.
+- `ibkr-mapping`: new crate, pure mapping from Interactive Brokers records to the `connector-wire`
+  types: decimals, request pacing, trading hours and history windows, tested with made-up
+  fixtures. It does no I/O and is listed as an adapter in the dependency policy. Uses `jiff` with
+  its bundled zone data (`tzdb-bundle-always`), so trading hours do not depend on the host's zone
+  database. **Migration:** none.
 
 - `controls-engine`: detectors and the mandatory checks. A `Detector` reads typed facts and its
   own timer and returns bounded findings; controls validates them, records each and owns the

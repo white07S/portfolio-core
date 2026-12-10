@@ -76,6 +76,8 @@ The node is being built. What you can use today are its first building blocks:
 - `connector-client`: the orders port over HTTP to a broker connector, with the result mapping
   that decides what is unknown, and a fake connector for tests
   ([contract](rust/crates/connector-client/README.md));
+- `ibkr-mapping`: pure mapping from Interactive Brokers records to the connector wire types:
+  decimals, request pacing, trading hours and history windows, with made-up fixtures; no I/O;
 - `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
   rules, partial fills, closing auctions and deadlines ([rules](rust/crates/sim-venue/README.md)).
 
