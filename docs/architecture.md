@@ -2313,9 +2313,14 @@ decision (decision 10); the default is no.
   release it, and no setting reaches it.
 
 The three conditions share this one hold, which stays while any of them does. The monitor
-reports unhealthy too when its task has ended or a step has not returned for 30 seconds. The
-composition must start the monitor whenever `audit.enabled` is set and subscribe controls to
-venue inputs.
+reports unhealthy too when its task has ended or a step has not returned for 30 seconds. It
+judges the log before and after each step, so a lag that one step catches up is still reported,
+and it reports a failure that healed before the node asked, followed by the healthy reading.
+
+**What the composition owes.** Whenever `audit.enabled` is set it starts the monitor, merges it
+into the node's arrivals, subscribes controls to venue inputs, passes each
+`node::audit_log_health` reading to `ControlsState::audit_log`, and releases the startup hold
+only after the monitor's first healthy reading. Without this nothing places the hold.
 
 **Configuration.** `audit.enabled` (`false`), `audit.kinds` (the fixed default list; narrowing
 it is refused), `audit.export_head` (a destination or none; none by default),

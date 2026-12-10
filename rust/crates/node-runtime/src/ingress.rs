@@ -37,6 +37,12 @@ impl External {
         }
     }
 
+    /// The tag it arrives under.
+    #[must_use]
+    pub fn source(&self) -> SourceTag {
+        self.source
+    }
+
     #[must_use]
     pub fn input(&self) -> &Input {
         &self.input

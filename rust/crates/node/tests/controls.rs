@@ -157,6 +157,9 @@ impl Engines<Fakes> for Wiring {
         mut out: ControlsEmitter<'_, Fakes>,
     ) -> Result<(), TurnError> {
         let (state, data) = (state.get_mut(), views.data.get());
+        if let Some(healthy) = node::audit_log_health(received, MONITOR) {
+            state.audit_log(healthy, received.now, &mut out).map_err(fault)?;
+        }
         match &received.input {
             Input::Timer(fired) => {
                 let owner = controls_timer_owner(fired.timer_id).ok_or_else(|| fault(()))?;
@@ -291,6 +294,10 @@ fn node() -> Node<Fakes> {
         Duration::from_nanos(5),
     )
     .unwrap();
+    configured(controls, subscriptions())
+}
+
+fn subscriptions() -> Subscriptions {
     let mut subscriptions = Subscriptions::new();
     for tag in [Tag::MarketInput, Tag::TimerInput, Tag::VenueInput] {
         subscriptions.subscribe(tag, Engine::Controls).unwrap();
@@ -298,6 +305,10 @@ fn node() -> Node<Fakes> {
     subscriptions
         .subscribe(Tag::MarketInput, Engine::Execution)
         .unwrap();
+    subscriptions
+}
+
+fn configured(controls: Config, subscriptions: Subscriptions) -> Node<Fakes> {
     Node::try_new(NodeConfig {
         messages: 16,
         outputs: 16,
@@ -466,4 +477,47 @@ fn only_the_monitors_own_reading_is_the_audit_logs_health() {
     assert_eq!(reading(9, node::AUDIT_LOG_VENUE), Some(false));
     assert_eq!(reading(1, node::AUDIT_LOG_VENUE), None);
     assert_eq!(reading(9, "XTST"), None);
+}
+
+/// The source tag the composition binds to the audit log's monitor.
+const MONITOR: SourceTag = SourceTag::new(9);
+
+#[test]
+fn a_node_with_the_least_controls_enforces_the_audit_logs_hold() {
+    // No detector, no setting of the hold: only the register's mandatory controls.
+    let controls = Config::new(
+        Arc::new(Register::new(common::controls()).unwrap()),
+        Arc::new(common::principals()),
+        NonZeroUsize::new(4).unwrap(),
+        &common::policies(&[1]),
+    )
+    .unwrap();
+    let mut node = configured(controls, subscriptions());
+    let mut audit_held = |seq, source, healthy| {
+        let mut received = received(
+            seq,
+            1,
+            Input::Venue(node::VenueFact::SessionStatus {
+                venue: ids::VenueId::new(node::AUDIT_LOG_VENUE).unwrap(),
+                connected: healthy,
+            }),
+        );
+        received.source = source;
+        let candidate = node.step(&received, &mut Wiring);
+        assert_eq!(candidate.fault(), None);
+        candidate.commit();
+        node.read(|state| {
+            let views = state.get().views();
+            views
+                .controls
+                .get()
+                .holds()
+                .any(|hold| hold.key.reason() == controls_engine::Reason::AuditLog)
+        })
+    };
+    assert!(!audit_held(1, SourceTag::new(1), false));
+    assert!(audit_held(10, MONITOR, false));
+    // Only the monitor's own reading lifts it.
+    assert!(audit_held(20, SourceTag::new(1), true));
+    assert!(!audit_held(30, MONITOR, true));
 }

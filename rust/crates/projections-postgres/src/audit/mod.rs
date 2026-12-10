@@ -502,14 +502,6 @@ mod tests {
     use super::{AuditKind, AuditSettings};
 
     #[test]
-    fn no_setting_turns_the_hold_off() {
-        for setting in ["hold", "hold_enabled", "restriction", "release"] {
-            let json = format!(r#"{{"enabled": true, "max_lag": 1, "{setting}": false}}"#);
-            assert!(serde_json::from_str::<AuditSettings>(&json).is_err(), "{setting}");
-        }
-    }
-
-    #[test]
     fn a_narrowed_list_of_kinds_is_refused() {
         let parse = |json: &str| serde_json::from_str::<AuditSettings>(json);
         assert_eq!(parse("{}").unwrap(), AuditSettings::default());

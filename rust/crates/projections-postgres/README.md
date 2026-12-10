@@ -145,10 +145,16 @@ if let Some(healthy) = node::audit_log_health(received, AUDIT_SOURCE) {
 }
 ```
 
+[`tests/composition`](tests/composition/mod.rs) is a node composed this way.
+
 Controls then holds a node-wide halt, `Reason::AuditLog`, until a healthy reading. No setting,
-operator or emitter lifts it. Give the venue id `audit-log` to no venue and the source tag to
-nothing else. The node starts halted by its startup hold, so release that only once the monitor
-runs.
+operator or emitter lifts it. A failure that healed before the node asked is still reported, so
+the hold is placed and then released. Give the venue id `audit-log` to no venue and the source
+tag to nothing else.
+
+Starting the monitor and passing its readings on are the composition's part: without them nothing
+places the hold. The node starts halted by its startup hold; release that only after the
+monitor's first healthy reading.
 
 ## Tests
 

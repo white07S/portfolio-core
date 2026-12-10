@@ -30,20 +30,21 @@ pub enum MonitorStartError {
 }
 
 /// An [`Arrivals`] source of the audit log's health, as a [`VenueFact::SessionStatus`] of
-/// [`AUDIT_LOG_VENUE`] under its own source tag. It steps the projector and, after each step,
-/// asks [`AuditProjector::finding`]: connected means there is none. It reports the first reading
-/// and then each change; the node maps a reading with [`node::audit_log_health`] to controls,
-/// which holds trading while the log is unhealthy.
+/// [`AUDIT_LOG_VENUE`] under its own source tag: connected means [`AuditProjector::finding`]
+/// reports nothing. It steps the projector, and judges the log before and after each step. The
+/// composition maps a reading with [`node::audit_log_health`] to controls, which holds trading
+/// while the log is unhealthy.
 ///
-/// Only the latest reading is kept, so a failure that healed between two polls is not reported.
-/// If its task ends, it reports unhealthy. Dropping it stops the log.
+/// It reports the first reading and then each change. A failure is never skipped: if the log
+/// was unhealthy and healthy again between two polls, both are reported. If its task ends, it
+/// reports unhealthy. Dropping it stops the log.
 #[derive(Debug)]
 pub struct AuditMonitor {
     venue: VenueId,
     source: SourceTag,
-    healthy: watch::Receiver<Option<bool>>,
+    reading: watch::Receiver<Reading>,
     changed: mpsc::Receiver<()>,
-    told: Option<bool>,
+    told: Told,
     _task: JoinSet<()>,
 }
 
@@ -53,35 +54,86 @@ impl AuditMonitor {
     pub fn start(projector: AuditProjector, source: SourceTag) -> Result<Self, MonitorStartError> {
         let runtime = Handle::try_current().map_err(|_| MonitorStartError::NoRuntime)?;
         let venue = VenueId::new(AUDIT_LOG_VENUE).map_err(|_| MonitorStartError::BadVenue)?;
-        let (reading, healthy) = watch::channel(None);
+        let (observed, reading) = watch::channel(Reading::default());
         // One waiting wake-up is enough: the reading is read whole.
         let (wake, changed) = mpsc::channel(1);
         let mut task = JoinSet::new();
-        task.spawn_on(watch_log(projector, reading, wake), &runtime);
+        task.spawn_on(watch_log(projector, observed, wake), &runtime);
         Ok(Self {
             venue,
             source,
-            healthy,
+            reading,
             changed,
-            told: None,
+            told: Told::default(),
             _task: task,
         })
     }
 }
 
-async fn watch_log(
-    mut projector: AuditProjector,
-    reading: watch::Sender<Option<bool>>,
-    wake: mpsc::Sender<()>,
-) {
+/// The log as the monitor's task last judged it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reading {
+    /// `None` until the first judgment.
+    healthy: Option<bool>,
+    /// How often the log became unhealthy.
+    failures: u64,
+}
+
+impl Reading {
+    /// Takes one judgment; whether it changed anything.
+    fn observe(&mut self, healthy: bool) -> bool {
+        if self.healthy == Some(healthy) {
+            return false;
+        }
+        if !healthy {
+            self.failures = self.failures.saturating_add(1);
+        }
+        self.healthy = Some(healthy);
+        true
+    }
+}
+
+/// What the node has been told of the log.
+#[derive(Debug, Default)]
+struct Told {
+    healthy: Option<bool>,
+    failures: u64,
+}
+
+impl Told {
+    /// The next reading to tell, if the node is behind. A failure it has not heard of comes
+    /// first, though the log may be healthy again.
+    fn next(&mut self, reading: Reading) -> Option<bool> {
+        let latest = reading.healthy?;
+        let failed = self.failures != reading.failures;
+        self.failures = reading.failures;
+        let next = if failed && self.healthy != Some(false) {
+            false
+        } else {
+            latest
+        };
+        if self.healthy == Some(next) {
+            return None;
+        }
+        self.healthy = Some(next);
+        Some(next)
+    }
+}
+
+async fn watch_log(mut projector: AuditProjector, observed: watch::Sender<Reading>, wake: mpsc::Sender<()>) {
     let tell = |healthy: bool| {
-        if reading.send_if_modified(|last| last.replace(healthy) != Some(healthy)) {
+        if observed.send_if_modified(|reading| reading.observe(healthy)) {
             // A full channel already holds a wake-up.
             let _ = wake.try_send(());
         }
     };
     loop {
         let look = async {
+            // Before the step too: one batch can catch up a log that was too far behind. Only
+            // the step can show that the log is healthy.
+            if projector.finding().await.is_some() {
+                tell(false);
+            }
             // A failed step is remembered by the projector and is part of the finding.
             let applied = projector.step().await.unwrap_or(0);
             (applied, projector.finding().await.is_none())
@@ -110,13 +162,11 @@ impl Arrivals for AuditMonitor {
         loop {
             // The task holds the sender for as long as it runs.
             let ended = self.changed.is_closed();
-            let latest = if ended {
-                Some(false)
-            } else {
-                *self.healthy.borrow()
-            };
-            if let Some(connected) = latest.filter(|latest| self.told != Some(*latest)) {
-                self.told = Some(connected);
+            let mut reading = *self.reading.borrow();
+            if ended {
+                reading.observe(false);
+            }
+            if let Some(connected) = self.told.next(reading) {
                 let fact = VenueFact::SessionStatus {
                     venue: self.venue,
                     connected,
@@ -144,7 +194,32 @@ impl Arrivals for AuditMonitor {
 mod tests {
     use std::time::Duration;
 
-    use super::unstalled;
+    use super::{Reading, Told, unstalled};
+
+    fn drain(told: &mut Told, reading: Reading) -> Vec<bool> {
+        std::iter::from_fn(|| told.next(reading)).collect()
+    }
+
+    #[test]
+    fn a_failure_that_healed_unread_is_still_told() {
+        let (mut reading, mut told) = (Reading::default(), Told::default());
+        assert_eq!(drain(&mut told, reading), [] as [bool; 0]);
+        // Behind at the first judgment and caught up before the node asked.
+        reading.observe(false);
+        reading.observe(true);
+        assert_eq!(drain(&mut told, reading), [false, true]);
+        reading.observe(false);
+        reading.observe(true);
+        assert_eq!(drain(&mut told, reading), [false, true]);
+        reading.observe(false);
+        assert_eq!(drain(&mut told, reading), [false]);
+        // Held already: a heal and a new failure change nothing.
+        reading.observe(true);
+        reading.observe(false);
+        assert_eq!(drain(&mut told, reading), [] as [bool; 0]);
+        reading.observe(true);
+        assert_eq!(drain(&mut told, reading), [true]);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn work_that_stalls_is_reported_once_and_still_finished() {

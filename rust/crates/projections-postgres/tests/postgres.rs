@@ -6,6 +6,7 @@
 )]
 //! Real PostgreSQL tests; see the crate README for the disposable database command.
 
+mod composition;
 mod script;
 
 #[path = "../../controls-engine/tests/common/mod.rs"]
@@ -13,16 +14,15 @@ mod controls_fixtures;
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, OrderSide};
-use controls_engine::ControlsState;
 use ids::{CommandId, EvidenceId, FeeId, InstrumentId, PrincipalTag};
 use journal::test_support::{MANIFEST, STREAM, manifest, seq};
-use journal::{Append, Codec, Disposition, Journal, Limits, Record, Turn, TurnId};
+use journal::{Append, Codec, Disposition, Journal, Limits, Record, Turn};
 use journal_postgres::PostgresJournal;
 use money::{Currency, Price, Quantity, Size};
 use node::{
     Approval, Code, Correlation, Engine, Fact, FeeChange, HoldChange, HoldRequest, Input, InputData,
     LifecycleInput, Notice, OperatorCommand, OperatorInput, OrderChange, OutputData, PortfolioChange, Reason,
-    ReceivedInput, Restriction, Scope, Severity, SourceTag, TradingState, VenueFact,
+    Restriction, Scope, Severity, SourceTag, TradingState, VenueFact,
 };
 use node_runtime::Arrivals;
 use orders::{Execution, Fill, Status};
@@ -891,78 +891,36 @@ async fn a_stopped_or_lagging_audit_log_is_a_finding_until_the_cause_is_gone() {
     assert!(matches!(opened, Err(Error::MaxLag)));
 }
 
-/// The audit log's monitor and the controls it reports to.
+/// The audit log's monitor and a node it reports to.
 struct Watched {
     monitor: AuditMonitor,
-    controls: ControlsState,
+    node: composition::Composed,
 }
 
 const MONITOR: SourceTag = SourceTag::new(9);
-
-/// Controls' output, which these tests read back from the holds.
-struct Unpublished;
-
-impl controls_engine::Output for Unpublished {
-    type Error = std::convert::Infallible;
-    fn finding(&mut self, _: controls_engine::FindingRecord) -> Result<(), Self::Error> {
-        Ok(())
-    }
-    fn hold_changed(
-        &mut self,
-        _: controls_engine::HoldChange,
-        _: controls_engine::Evidence,
-    ) -> Result<(), Self::Error> {
-        Ok(())
-    }
-    fn approval(
-        &mut self,
-        _: controls_engine::ApprovalRecord,
-        _: controls_engine::Evidence,
-    ) -> Result<(), Self::Error> {
-        Ok(())
-    }
-    fn refused(&mut self, _: controls_engine::Evidence) -> Result<(), Self::Error> {
-        Ok(())
-    }
-    fn schedule_timer(&mut self, _: controls_engine::ControlId, _: Timestamp) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
 
 impl Watched {
     async fn start(env: &Env, settings: Settings) -> Self {
         let projector = env.audit("projections_test_auditor", settings).await;
         Self {
             monitor: AuditMonitor::start(projector, MONITOR).unwrap(),
-            controls: ControlsState::new(&controls_fixtures::config(2)).unwrap().0,
+            node: composition::Composed::new(MONITOR),
         }
     }
 
-    /// Takes the monitor's next reading into controls, as a node does, and says whether the
-    /// audit log's hold is then in force.
+    /// Takes the monitor's next reading through a turn of the node, and says whether the audit
+    /// log's hold is then in force.
     async fn next(&mut self) -> bool {
         let reading = std::future::poll_fn(|context| self.monitor.poll_input(context));
         let external = tokio::time::timeout(Duration::from_secs(20), reading)
             .await
             .expect("a reading");
-        let received = ReceivedInput {
-            turn: TurnId::new(seq(1)).unwrap(),
-            now: Timestamp::from_unix_nanos(1),
-            source: MONITOR,
-            source_key: None,
-            input: external.input().clone(),
-        };
-        let healthy = node::audit_log_health(&received, MONITOR).expect("a reading of the audit log");
-        self.controls
-            .audit_log(healthy, received.now, &mut Unpublished)
-            .unwrap();
+        self.node.take(external.source(), external.input().clone());
         self.held()
     }
 
     fn held(&self) -> bool {
-        self.controls
-            .holds()
-            .any(|hold| hold.key.reason() == controls_engine::Reason::AuditLog)
+        self.node.audit_held()
     }
 
     /// While the cause stands, nothing says it is gone.
@@ -1049,8 +1007,9 @@ async fn a_lagging_audit_log_holds_trading_until_it_has_caught_up() {
     let mut journal = env.journal().await;
     append(&mut journal, &audited(), 0).await;
     append(&mut journal, &halts(200), 8).await;
-    // One turn a step, so the first readings find it far behind.
-    let mut watched = Watched::start(&env, audit_settings(1, 1)).await;
+    // One batch catches the whole log up, long before the node asks.
+    let mut watched = Watched::start(&env, audit_settings(500, 1)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(watched.next().await);
     assert!(!watched.next().await);
     let written: i64 = sqlx::query_scalar("SELECT applied_end FROM projection_audit_head")

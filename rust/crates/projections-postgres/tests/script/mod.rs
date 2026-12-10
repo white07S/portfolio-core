@@ -20,7 +20,7 @@ use node::{
 use super::{DurableTurn, scope};
 
 /// The scripted engines keep nothing.
-struct Nothing;
+pub(crate) struct Nothing;
 
 impl State for Nothing {
     type Config = ();

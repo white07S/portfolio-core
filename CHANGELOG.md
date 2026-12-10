@@ -10,7 +10,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   halts trading until its cause is gone
   ([how](rust/crates/projections-postgres/README.md#holds)). `AuditMonitor`,
   `node::AUDIT_LOG_VENUE`, `node::audit_log_health`, `ControlsState::audit_log` and
-  `Reason::AuditLog`. No setting turns the hold off. **Migration:** a composition with
+  `Reason::AuditLog`, and `node_runtime::External::source`. No setting turns the hold off.
+  **Migration:** a composition with
   `audit.enabled` runs the monitor and passes its readings to controls; exhaustive matches on
   either `Reason` and on `PlaceError` need the new variants. An earlier version cannot read a
   journal or snapshot that holds them.
