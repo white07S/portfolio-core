@@ -187,8 +187,9 @@ The design of the node (its engines, ports, trading state, journal and base type
 [`docs/architecture.md`](docs/architecture.md). Events pass through a fixed chain, and only what
 clears both checks reaches the venue:
 
-```text
-data -> strategy -> risk -> controls -> execution -> portfolio
+```mermaid
+flowchart LR
+  data --> strategy --> risk --> controls --> execution --> portfolio
 ```
 
 None of that chain is released yet. The building blocks fit into a program of your own like this:

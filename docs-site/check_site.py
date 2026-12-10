@@ -1,8 +1,8 @@
 """Check the site: the built pages in `out/` and the generated sources in `content/`.
 
 No dead internal link or anchor, nothing loaded from elsewhere, no backtick left as text, no
-diagram drawn in text, no Mermaid block that does not parse and, in a browser, no page with a
-diagram that is wider than a phone's screen.
+diagram drawn in text, no Mermaid block that does not parse and, in a browser at a phone's and a
+desktop's width, no page that a diagram makes too wide and no diagram text that is too small.
 """
 
 from functools import partial
@@ -27,8 +27,11 @@ OUT = HERE / "out"
 CONTENT = HERE / "content"
 # Box-drawing characters, arrowheads and ASCII arrows with a shaft of two or more.
 DRAWING = re.compile("[\u2500-\u25ff]|--+>|<--+")
+# A whole block that is only names joined by arrows, such as `a -> b -> c`.
+CHAIN = re.compile(r"[\w /]+(?:(?:->|=>|\u2192)[\w /]+)+")
 VERBATIM = ("code", "pre", "script", "style")  # where a backtick is meant to show
-PHONE = 390  # CSS pixels
+PHONE, DESKTOP = 390, 1912  # CSS pixels
+SMALLEST = 12  # CSS pixels, a diagram's text on the screen
 # Whether the page, its header or a diagram's box reaches past the screen's sides.
 # A phone widens `innerWidth` to hold an overflowing page, so the screen's width is passed in.
 TOO_WIDE = """(width) => document.documentElement.scrollWidth > width
@@ -37,6 +40,12 @@ TOO_WIDE = """(width) => document.documentElement.scrollWidth > width
         return box.left < 0 || box.right > width;
     })"""
 DRAWN = "() => [...document.querySelectorAll('[data-diagram]')].every((d) => d.querySelector('svg'))"
+# The size on the screen of the smallest text in any diagram, after the drawing's own scaling.
+TEXT_SIZE = """() => Math.min(...[...document.querySelectorAll('[data-diagram] svg')].flatMap(
+    (svg) => [...svg.querySelectorAll('*:not(style, title, desc)')]
+        .filter((element) => [...element.childNodes].some(
+            (node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
+        .map((element) => parseFloat(getComputedStyle(element).fontSize) * svg.getScreenCTM().a)))"""
 HINTS = ("preconnect", "dns-prefetch")  # name a host, not a file
 LOADS = {"script": "src", "img": "src", "iframe": "src", "source": "src", "link": "href"}
 
@@ -115,7 +124,9 @@ def diagram_problems(content):
             language = token.info.strip()
             if language == "mermaid":
                 charts.append({"page": name, "chart": token.content})
-            elif language in ("", "text") and DRAWING.search(token.content):
+            elif language in ("", "text") and (
+                    DRAWING.search(token.content)
+                    or CHAIN.fullmatch(" ".join(token.content.split()))):
                 yield f"{name}: a diagram drawn in text; write it as a mermaid block"
     if charts:
         parsed = subprocess.run(["node", HERE / "parse_mermaid.mjs"], input=json.dumps(charts),
@@ -135,8 +146,9 @@ class QuietServer(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
-def width_problems(out, base):
-    """Draw each page that has a diagram on a phone's screen and name the ones too wide for it."""
+def screen_problems(out, base):
+    """Draw each page that has a diagram on a phone's and a desktop's screen and name what is
+    wrong there: a page too wide for the screen, or a diagram's text too small to read."""
     names = [path.relative_to(out).as_posix() for path in sorted(out.rglob("*.html"))
              if "data-diagram" in path.read_text()]
     if not names:
@@ -145,17 +157,24 @@ def width_problems(out, base):
     with QuietServer(("127.0.0.1", 0), handler) as server, sync_playwright() as driver:
         Thread(target=server.serve_forever, daemon=True).start()
         browser = driver.chromium.launch()
-        page = browser.new_page(viewport={"width": PHONE, "height": 844}, is_mobile=True)
-        for name in names:
-            url = f"http://127.0.0.1:{server.server_port}{base}/{name.removesuffix('index.html')}"
-            try:
-                page.goto(url)
-                page.wait_for_function(DRAWN)
-            except BrowserError as error:
-                yield f"{name}: a diagram was not drawn: {error.message.splitlines()[0]}"
-                continue
-            if page.evaluate(TOO_WIDE, PHONE):
-                yield f"{name}: wider than a {PHONE} px screen"
+        for width in (PHONE, DESKTOP):
+            page = browser.new_page(viewport={"width": width, "height": 844},
+                                    is_mobile=width == PHONE)
+            for name in names:
+                route = name.removesuffix("index.html")
+                try:
+                    page.goto(f"http://127.0.0.1:{server.server_port}{base}/{route}")
+                    page.wait_for_function(DRAWN)
+                except BrowserError as error:
+                    yield f"{name}: a diagram was not drawn: {error.message.splitlines()[0]}"
+                    continue
+                if page.evaluate(TOO_WIDE, width):
+                    yield f"{name}: wider than a {width} px screen"
+                size = page.evaluate(TEXT_SIZE)  # None for a diagram without text
+                # The browser rounds a box to 1/64 px, which can cost a hair of the size.
+                if size is not None and size < SMALLEST - 0.01:
+                    yield (f"{name}: diagram text under {SMALLEST} px on a {width} px screen: "
+                           f"{size:.1f} px")
         browser.close()
         server.shutdown()
 
@@ -163,13 +182,13 @@ def width_problems(out, base):
 def main():
     base = os.environ.get("DOCS_BASE_PATH", "")
     found = sorted(set(problems(OUT, base)) | set(diagram_problems(CONTENT))
-                   | set(width_problems(OUT, base)))
+                   | set(screen_problems(OUT, base)))
     for problem in found:
         print(problem, file=sys.stderr)
     if found:
         sys.exit(1)
     print("No dead link or anchor, nothing from another host, no stray backtick, every diagram "
-          "parses and fits a phone.")
+          "parses, fits its screen and can be read.")
 
 
 if __name__ == "__main__":

@@ -67,10 +67,11 @@ class Diagrams(unittest.TestCase):
             return list(check_site.diagram_problems(Path(folder)))
 
     def test_a_diagram_drawn_in_text_is_named(self):
-        for drawing in ("a ──▶ b", "A --Start--> B", "└── money"):
+        for drawing in ("a ──▶ b", "A --Start--> B", "└── money", "data -> strategy -> risk",
+                        "your program\n  → venue port"):
             with self.subTest(drawing):
                 self.assertIn("drawn in text", self.problems(f"```text\n{drawing}\n```\n")[0])
-        self.assertEqual(self.problems("```\ndata -> strategy\n```\n"), [])
+        self.assertEqual(self.problems("```\nfn size(book: &Book) -> u64\n```\n"), [])
 
     def test_a_mermaid_block_that_does_not_parse_is_named(self):
         self.assertEqual(self.problems('```mermaid\nflowchart LR\n  a["x"] -- y --> b\n```\n'), [])
@@ -78,17 +79,24 @@ class Diagrams(unittest.TestCase):
         self.assertIn("a.md", found[0])
 
 
-class Widths(unittest.TestCase):
-    def problems(self, box):
+class Screens(unittest.TestCase):
+    def problems(self, box, drawing='<svg width="900"></svg>'):
         with TemporaryDirectory() as folder:
             (Path(folder) / "index.html").write_text(
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                f'<header>h</header><div data-diagram {box}><svg width="900"></svg></div>')
-            return list(check_site.width_problems(Path(folder), "/base"))
+                f'<header>h</header><div data-diagram {box}>{drawing}</div>')
+            return list(check_site.screen_problems(Path(folder), "/base"))
 
     def test_a_diagram_that_widens_the_page_is_named(self):
         self.assertEqual(self.problems(""), ["index.html: wider than a 390 px screen"])
         self.assertEqual(self.problems('style="overflow-x: auto"'), [])
+
+    def test_diagram_text_scaled_too_small_is_named(self):
+        drawing = ('<svg viewBox="0 0 700 20" style="width: 350px">'
+                   '<text y="15" font-size="14">a</text></svg>')
+        self.assertEqual(self.problems("", drawing), [
+            f"index.html: diagram text under 12 px on a {width} px screen: 7.0 px"
+            for width in (390, 1912)])
 
 
 if __name__ == "__main__":

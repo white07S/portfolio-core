@@ -16,9 +16,9 @@ just docs
 It installs the locked packages, runs the generator's tests, generates the pages, builds the site
 into `docs-site/out/` and fails on a dead internal link or anchor, on anything the pages would
 load from another host, on a backtick left as text, on a diagram drawn in text, on a Mermaid
-block that does not parse and on a page with a diagram that is wider than a 390 px screen. The
-first run downloads packages and the headless Chromium that
-[Playwright](https://playwright.dev/python/) uses for the last check (if the browser does not
+block that does not parse and, on a 390 px and a 1912 px screen, on a page that a diagram makes
+too wide and on diagram text under 12 px. The first run downloads packages and the headless Chromium that
+[Playwright](https://playwright.dev/python/) uses for the last checks (if the browser does not
 start, its system libraries are missing: see Playwright's `install-deps`); the built site needs no
 other host.
 
@@ -58,9 +58,10 @@ The generated pages (`content/`) and the build output are not tracked.
 ## Diagrams
 
 Write a diagram as a ```` ```mermaid ```` block in the source document; GitHub draws it too. The
-site draws it in the browser in the page's colours, at its natural size: on a narrow screen it
-scrolls inside its frame. A code block without a language (or
-`text`) that holds box-drawing characters or long arrows fails the check.
+site draws it in the browser in the page's colours. A wide diagram shrinks to its column until its
+text is 12 px, and then scrolls inside its frame. A code block without a language (or `text`) that
+holds box-drawing characters or long arrows, or is a chain of arrows such as `a -> b -> c`, fails
+the check.
 
 ## Where things are
 
