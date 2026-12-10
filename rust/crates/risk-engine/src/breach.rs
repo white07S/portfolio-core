@@ -7,7 +7,7 @@ use portfolio::Book;
 use rust_decimal::Decimal;
 
 use crate::check::Mark;
-use crate::holdings::{Holdings, add};
+use crate::holdings::{Holdings, Valued, add};
 use crate::policy::{Policies, Policy, PositionRule, RuleId};
 use crate::refusal::Refusal;
 use crate::reservation::RiskScope;
@@ -52,8 +52,10 @@ pub struct Breach {
     /// The instrument of a quantity; none for a total in a currency.
     pub instrument: Option<InstrumentId>,
     pub measure: Measure,
-    /// For a gross value with an instrument that has no reference, the known part only.
     pub measured: Decimal,
+    /// Whether `measured` is only the known part of a gross value: an instrument has no
+    /// reference, so the total cannot be known and is at least this.
+    pub partial: bool,
     pub cap: Decimal,
     pub unit: Unit,
     /// None for a total, and for an instrument without an eligible reference.
@@ -73,7 +75,71 @@ pub enum Excess {
     },
 }
 
+impl Excess {
+    /// Whether this is what a hold of `rule` at `scope` was placed for: a broken cap of the
+    /// rule at its scope, or a value of the rule that cannot be known, at the rule's scope or
+    /// at the instrument without a reference.
+    fn concerns(&self, rule: Option<RuleId>, scope: RiskScope) -> bool {
+        match self {
+            Self::Breach(breach) => breach.rule == rule && breach.scope == scope,
+            Self::Unvalued {
+                rule: unvalued,
+                scope: own,
+                instrument,
+            } => Some(*unvalued) == rule && (*own == scope || RiskScope::Instrument(*instrument) == scope),
+        }
+    }
+}
+
 impl RiskState {
+    /// Whether a limit of `rule` (none for cash) still stands in the way of lifting a
+    /// restriction at `scope`: an excess of [`Self::breaches`], or a gross value of the rule
+    /// that cannot be known, also because its stream is closed. A value that cannot be known is
+    /// not shown to be under its cap.
+    ///
+    /// # Errors
+    /// As [`Self::breaches`], and cash asked of an account that has no book. Keep the
+    /// restriction then.
+    pub fn stands(
+        &self,
+        policies: &Policies,
+        marks: &[Mark],
+        books: &[&Book],
+        rule: Option<RuleId>,
+        scope: RiskScope,
+    ) -> Result<bool, Refusal> {
+        let holdings = Holdings {
+            state: self,
+            marks,
+            books,
+        };
+        if rule.is_none()
+            && let RiskScope::Account(account) = scope
+        {
+            holdings.book(account)?;
+        }
+        let mut stands = false;
+        self.breaches(policies, marks, books, |excess| {
+            stands |= excess.concerns(rule, scope);
+        })?;
+        for policy in policies.rules().filter(|policy| Some(policy.rule) == rule) {
+            let mut unpriced = |instrument: InstrumentId| -> Result<(), Refusal> {
+                let asked = scope == policy.scope || scope == RiskScope::Instrument(instrument);
+                if asked && holdings.involved(policy.scope, &instrument)? {
+                    stands = true;
+                }
+                Ok(())
+            };
+            for instrument in holdings.unmarked(policy.scope) {
+                unpriced(instrument)?;
+            }
+            for mark in holdings.marks.iter().filter(|mark| mark.reference.is_none()) {
+                unpriced(mark.instrument)?;
+            }
+        }
+        Ok(stands)
+    }
+
     /// Every measure that is broken as things stand, given to `found`: the position and
     /// exposure caps of every rule at its scope, in the order the rules apply, then the cash of
     /// every account in `books`. Admission refuses what would cross these; this finds what has
@@ -133,6 +199,7 @@ fn quantities(
                     instrument: Some(*instrument),
                     measure,
                     measured,
+                    partial: false,
                     cap,
                     unit: Unit::Quantity,
                     reference,
@@ -160,9 +227,16 @@ fn gross(holdings: Holdings<'_>, policy: &Policy, found: &mut impl FnMut(Excess)
             instrument,
         });
     };
-    // An instrument that has no mark at all, then those whose mark is defective.
-    if let Some(instrument) = holdings.first_without_mark(policy.scope) {
-        unvalued(instrument);
+    // The instruments that have no mark at all, each once, then those whose mark is defective.
+    for (at, instrument) in holdings.unmarked(policy.scope).enumerate() {
+        if holdings
+            .unmarked(policy.scope)
+            .take(at)
+            .all(|earlier| earlier != instrument)
+            && holdings.involved(policy.scope, &instrument)?
+        {
+            unvalued(instrument);
+        }
     }
     for mark in holdings.marks {
         if mark.reference.is_none() && !mark.closed && holdings.involved(policy.scope, &mark.instrument)? {
@@ -185,7 +259,7 @@ fn gross(holdings: Holdings<'_>, policy: &Policy, found: &mut impl FnMut(Excess)
             .notional
             .get(currency)
             .unwrap_or(Notional::ZERO);
-        let known = holdings.valued(policy.scope, currency, None)?.known;
+        let Valued { known, unknown, .. } = holdings.valued(policy.scope, currency, None)?;
         if known > cap {
             found(Excess::Breach(Breach {
                 rule: Some(policy.rule),
@@ -193,6 +267,7 @@ fn gross(holdings: Holdings<'_>, policy: &Policy, found: &mut impl FnMut(Excess)
                 instrument: None,
                 measure: Measure::ExposureNotional,
                 measured: known.to_decimal()?,
+                partial: unknown,
                 cap: cap.to_decimal()?,
                 unit: Unit::Money(currency),
                 reference: None,
@@ -229,6 +304,7 @@ fn cash(holdings: Holdings<'_>, book: &Book, found: &mut impl FnMut(Excess)) -> 
                 instrument: None,
                 measure: Measure::Cash,
                 measured: committed,
+                partial: false,
                 cap: cash.booked,
                 unit: Unit::Money(currency),
                 reference: None,

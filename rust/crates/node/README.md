@@ -161,23 +161,33 @@ booked fill, a fee fact (waiting, overdue or applied) or a cash movement, the no
 It needs no subscription.
 
 1. There, call `risk_engine::RiskState::breaches` with your rules, marks and the books of every
-   account, and give each result to `RiskEmitter::excess`. It judges the position and exposure
+   account, and give each result to `RiskEmitter::excess` with controls' view. It judges the position and exposure
    caps of every rule at its scope, and each account's cash as admission does: the book's cash
    less the waiting fees, then less the reservations. A value at its cap is not broken.
 2. A broken limit publishes `Fact::Breach` (rule, scope, instrument, measured value, cap, unit,
    reference price and cause) and asks for reduce-only at that scope. A gross value that cannot be
-   known, because an instrument has a defective or missing reference, asks for a halt of that
-   instrument and reduce-only at the rule's scope. A closed stream does neither.
+   known, because an instrument has a defective or missing reference, asks for a halt of every
+   such instrument and reduce-only at the rule's scope. A closed stream does neither. When the
+   instruments that have a reference are already above the cap, the report says `partial`: the
+   measured value is their part, and the total is at least that.
 3. From `Engines::apply_hold`, when `breach_hold` names a request, place it with
    `Reason::Breach` and `ReleaseRule::Operator`, with the emitter of the rule it names
    (`Emitters::take_rule`). Cash is no rule's: use the emitter of a register control that risk
    enforces.
 
-Nothing releases such a hold by itself: an operator does, and a limit that is still broken asks
-again at the next of these facts. Under reduce-only a proven reduction still passes, except that
-cash which is already short refuses every order, as at admission. Each broken measure takes a
-fact and a hold request of the turn, so size `messages` and `outputs` for your rules, instruments
-and accounts; a full queue fails the turn.
+A limit that stays broken is reported once. While the hold of a rule (or of an account's cash) is
+in force at a scope, `excess` repeats neither the report nor the request, so a breach that lasts
+takes no room in later turns. One hold covers every measure of its rule at its scope.
+
+Nothing releases such a hold by itself, and `release_by_operator` refuses it. An operator releases
+it with `ControlsState::release_breach`, giving it `StandingLimits`: your rules, marks and the
+books of every account. It refuses with `ReleaseError::LimitBroken` while a limit of that rule is
+broken at the scope (for cash: that account's), or while the rule's value cannot be known, also
+because a stream is closed. After a release, the next judgment that still finds an excess reports
+and asks again. Under reduce-only a proven reduction still passes, except that cash which is
+already short refuses every order, as at admission. Each newly broken measure takes a fact and a
+hold request of the turn, so size `messages` and `outputs` for your rules, instruments and
+accounts; a full queue fails the turn.
 
 ## Kill switch
 

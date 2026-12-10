@@ -9,9 +9,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `risk-engine`, `node`: a limit that a mark, fill, fee or cash movement breaks is now reported
   and restricts trading ([how](rust/crates/node/README.md#broken-limits)).
   `RiskState::breaches`, `Engines::breaches`, `RiskEmitter::excess`, `Fact::Breach`,
-  `Tag::BreachFact`, `Reason::Breach` and `breach_hold`. **Migration:** implement
-  `Engines::breaches`, which otherwise judges nothing; exhaustive matches on `Fact`, `Tag` and
-  either `Reason` need the new variants. An earlier version cannot read a journal or snapshot
+  `Tag::BreachFact`, `Reason::Breach` and `breach_hold`. A limit that stays broken is reported
+  once. An operator releases its hold with `ControlsState::release_breach` and `StandingLimits`,
+  only once the limit holds again. **Migration:** implement `Engines::breaches`, which otherwise
+  judges nothing; exhaustive matches on `Fact`, `Tag`, either `Reason`, `ReleaseError`,
+  `PlaceError` and `DecisionCode` need the new variants. An earlier version cannot read a journal or snapshot
   that holds them.
 - `risk-engine`: a rule of one instrument's scope now counts that instrument alone; its gross
   exposure included other instruments' booked positions.

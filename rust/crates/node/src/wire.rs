@@ -1736,6 +1736,7 @@ struct BreachData {
     measure: Measure,
     #[serde(with = "decimal")]
     measured: Decimal,
+    partial: bool,
     #[serde(with = "decimal")]
     cap: Decimal,
     unit: UnitData,
@@ -1752,6 +1753,7 @@ through!(
         instrument: breach.instrument,
         measure: breach.measure,
         measured: breach.measured,
+        partial: breach.partial,
         cap: breach.cap,
         unit: match breach.unit {
             Unit::Quantity => UnitData::Quantity,
@@ -1768,6 +1770,7 @@ through!(
         instrument: data.instrument,
         measure: data.measure,
         measured: data.measured,
+        partial: data.partial,
         cap: data.cap,
         unit: match data.unit {
             UnitData::Quantity => Unit::Quantity,

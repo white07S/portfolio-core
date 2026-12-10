@@ -902,6 +902,7 @@ fn a_mark_takes_an_exposure_above_its_cap() {
             instrument: None,
             measure: Measure::ExposureNotional,
             measured: dec("1010"),
+            partial: false,
             cap: dec("1000"),
             unit: Unit::Money(usd()),
             reference: None,
@@ -1023,13 +1024,68 @@ fn an_unknown_value_is_named_and_a_closed_stream_is_not() {
     );
     f.marks[1].closed = true;
     assert_eq!(f.excesses(), []);
-    // The known part alone is already above the cap.
+    // The known part alone is already above the cap, and is reported as a part.
     f.hold("ACME", OrderSide::Buy, "10", "100");
     f.mark("ACME", "101");
     assert_eq!(
         f.broken(),
         [(Some(1), Measure::ExposureNotional, dec("1010"), dec("1000"))]
     );
+    assert!(matches!(f.excesses()[0], Excess::Breach(breach) if breach.partial));
+}
+
+#[test]
+fn every_instrument_without_a_mark_is_named_once() {
+    let mut f = fixture_with(capped());
+    f.hold("OTHER", OrderSide::Buy, "1", "50");
+    f.hold("ACME", OrderSide::Buy, "1", "100");
+    f.pass(1, &proposal("o1", "ACME", OrderSide::Buy, "1", "100"));
+    f.marks.clear();
+    let mut named: Vec<_> = f
+        .excesses()
+        .into_iter()
+        .map(|excess| match excess {
+            Excess::Unvalued { instrument, .. } => instrument,
+            Excess::Breach(breach) => panic!("{breach:?}"),
+        })
+        .collect();
+    named.sort_unstable();
+    assert_eq!(named, [instrument("ACME"), instrument("OTHER")]);
+}
+
+#[test]
+fn a_restriction_stands_while_its_rule_is_broken_or_unknown_at_the_scope() {
+    let mut f = fixture_with(capped());
+    f.hold("ACME", OrderSide::Buy, "10", "100");
+    let stands = |f: &Fixture, rule: Option<u32>, scope| {
+        let books = [&f.book];
+        f.state
+            .stands(&f.policies, &f.marks, &books, rule.map(RuleId), scope)
+    };
+    let node = RiskScope::Node;
+    let own = RiskScope::Account(account());
+    assert_eq!(stands(&f, Some(1), node), Ok(false));
+    f.mark("ACME", "101");
+    assert_eq!(stands(&f, Some(1), node), Ok(true));
+    // Another rule, another scope and the account's cash have nothing broken.
+    assert_eq!(stands(&f, Some(2), node), Ok(false));
+    assert_eq!(stands(&f, Some(1), own), Ok(false));
+    assert_eq!(stands(&f, None, own), Ok(false));
+
+    // Without a reference the value is not shown to be under the cap, closed or not.
+    let acme = RiskScope::Instrument(instrument("ACME"));
+    f.unmark("ACME");
+    assert_eq!(stands(&f, Some(1), node), Ok(true));
+    assert_eq!(stands(&f, Some(1), acme), Ok(true));
+    f.marks[0].closed = true;
+    assert_eq!(stands(&f, Some(1), node), Ok(true));
+    assert_eq!(stands(&f, Some(1), acme), Ok(true));
+    let other = RiskScope::Instrument(instrument("OTHER"));
+    assert_eq!(stands(&f, Some(1), other), Ok(false));
+
+    // Cash of an account without a book cannot be judged.
+    let absent = RiskScope::Account(Scope::new("XNAS", "NONE").unwrap());
+    assert!(stands(&f, None, absent).is_err());
 }
 
 #[test]
@@ -1063,6 +1119,9 @@ fn a_copied_partition_finds_the_same_and_judging_changes_and_allocates_nothing()
 
     let mut copy = RiskState::try_new(&config()).unwrap();
     copy.copy_from(&f.state);
-    f.state = copy;
+    // The state changes, and restoring it from the copy brings the same result back.
+    f.state.release(ClientOrderId::new("o1").unwrap()).unwrap();
+    assert_eq!(f.excesses(), []);
+    f.state.copy_from(&copy);
     assert_eq!(f.excesses(), found);
 }

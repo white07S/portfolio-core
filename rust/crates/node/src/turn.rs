@@ -694,9 +694,7 @@ impl<N: Chain + Partitions> Turn<N> {
                     self.publish(received, tag, Event::Fact(&fact), state, engines)?;
                 }
                 Message::Intent(intent) => {
-                    if self.assess(received, state, engines)? {
-                        self.apply_holds(received, state, engines)?;
-                    }
+                    self.assess(received, state, engines)?;
                     let (own, views) = state.risk();
                     engines.check(received, intent, own, views, self.mailbox.risk())?;
                 }
@@ -723,7 +721,8 @@ impl<N: Chain + Partitions> Turn<N> {
         Ok(())
     }
 
-    /// Have risk judge its limits, if something has changed their inputs; whether it did.
+    /// Have risk judge its limits, if something has changed their inputs; whether it did. The
+    /// holds it asked for are applied at once: a later judgment of the turn sees them.
     fn assess(
         &mut self,
         received: &ReceivedInput,
@@ -736,6 +735,7 @@ impl<N: Chain + Partitions> Turn<N> {
         let (own, views) = state.risk();
         engines.breaches(received, cause, own.read(), views, self.mailbox.risk())?;
         self.refuse_overflow()?;
+        self.apply_holds(received, state, engines)?;
         Ok(true)
     }
 

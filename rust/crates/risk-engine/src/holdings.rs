@@ -73,7 +73,7 @@ impl<'a> Holdings<'a> {
         self.mark(instrument).and_then(|mark| mark.reference)
     }
 
-    fn book(&self, account: AccountScope) -> Result<&'a Book, Refusal> {
+    pub(crate) fn book(&self, account: AccountScope) -> Result<&'a Book, Refusal> {
         self.books
             .iter()
             .copied()
@@ -175,16 +175,22 @@ impl<'a> Holdings<'a> {
 
     /// The first instrument held or working in `scope` that has no mark at all.
     pub(crate) fn first_without_mark(&self, scope: RiskScope) -> Option<InstrumentId> {
+        self.unmarked(scope).next()
+    }
+
+    /// Every instrument held or working in `scope` that has no mark at all. One that is held or
+    /// working in several places comes more than once.
+    pub(crate) fn unmarked(&self, scope: RiskScope) -> impl Iterator<Item = InstrumentId> + '_ {
         let unmarked = |instrument: &InstrumentId| self.mark(instrument).is_none();
         let held = self
             .state
             .reservations()
-            .filter(|held| held.owner().is_in(scope))
+            .filter(move |held| held.owner().is_in(scope))
             .map(|held| held.owner().instrument);
-        let booked = self.state.positions().filter_map(|held| {
+        let booked = self.state.positions().filter_map(move |held| {
             matches!(scope, RiskScope::Strategy(tag) if tag == held.strategy).then_some(held.instrument)
         });
-        let in_books = self.books.iter().flat_map(|book| {
+        let in_books = self.books.iter().flat_map(move |book| {
             let wanted = match scope {
                 RiskScope::Account(account) => *book.scope() == account,
                 RiskScope::Node | RiskScope::Instrument(_) => true,
@@ -196,7 +202,7 @@ impl<'a> Holdings<'a> {
                 })
                 .map(|(instrument, _)| instrument)
         });
-        held.chain(booked).chain(in_books).find(unmarked)
+        held.chain(booked).chain(in_books).filter(unmarked)
     }
 
     /// The value in `currency` of everything held or working in `scope`, but for `except`.

@@ -8,6 +8,7 @@ use portfolio_engine::{
     ReportResult, ReportSummary,
 };
 
+use controls_engine::Restriction as HoldRestriction;
 use execution_engine::Query;
 use ids::{ClientOrderId, CommandId};
 use risk_engine::{Excess, RiskScope};
@@ -283,9 +284,20 @@ impl<C: Chain> RiskEmitter<'_, C> {
     /// One excess of [`risk_engine::RiskState::breaches`]: the report of a broken limit, and the
     /// request for reduce-only at its scope. A value that cannot be known has no report: it asks
     /// for a halt of the instrument without a reference and reduce-only at the rule's scope.
-    pub fn excess(&mut self, cause: BreachCause, excess: Excess) -> Result<(), QueueFull> {
+    ///
+    /// A limit that stays broken is reported once: while `holds` has the breach's hold of the
+    /// rule at the scope, at least as strict, neither the report nor the request is repeated.
+    pub fn excess(
+        &mut self,
+        cause: BreachCause,
+        excess: Excess,
+        holds: &controls_engine::ControlsState,
+    ) -> Result<(), QueueFull> {
         match excess {
             Excess::Breach(breach) => {
+                if holds.holds_breach(breach.rule, breach.scope, HoldRestriction::ReduceOnly) {
+                    return Ok(());
+                }
                 self.queue.push(Message::Fact(Fact::Breach { breach, cause }))?;
                 let reason = Reason::Breach {
                     rule: breach.rule.map(|rule| rule.0),
@@ -298,9 +310,12 @@ impl<C: Chain> RiskEmitter<'_, C> {
                 instrument,
             } => {
                 let reason = Reason::Breach { rule: Some(rule.0) };
-                self.request_hold(Scope::Instrument(instrument), reason, Restriction::Halt)?;
+                let own = RiskScope::Instrument(instrument);
+                if !holds.holds_breach(Some(rule), own, HoldRestriction::Halt) {
+                    self.request_hold(Scope::Instrument(instrument), reason, Restriction::Halt)?;
+                }
                 // A halt of the instrument's own rule is already stricter.
-                if breached == RiskScope::Instrument(instrument) {
+                if breached == own || holds.holds_breach(Some(rule), breached, HoldRestriction::ReduceOnly) {
                     return Ok(());
                 }
                 self.request_hold(scope(breached), reason, Restriction::ReduceOnly)

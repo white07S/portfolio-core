@@ -56,7 +56,7 @@ pub enum Reason {
     /// released only by [`crate::ControlsState::release_overdue_fees`].
     FeeOverdue,
     /// A limit is already broken, or a rule's value cannot be known, with no order to refuse. The
-    /// source says whose limit it is.
+    /// source says whose limit it is. Released only by [`crate::ControlsState::release_breach`].
     Breach,
 }
 
@@ -407,6 +407,11 @@ impl Holds {
                         && hold.release == ReleaseRule::Operator));
             // Only an operator kills.
             let fits = fits && (hold.key.reason != Reason::Kill || hold.key.source == Source::Operator);
+            // A breach's hold is a limit's or a control's, and only an operator releases it.
+            let fits = fits
+                && (hold.key.reason != Reason::Breach
+                    || (matches!(hold.key.source, Source::Control(_) | Source::Limit(_))
+                        && hold.release == ReleaseRule::Operator));
             if !fits {
                 return Err(InvalidSnapshot::ReservedSlot);
             }

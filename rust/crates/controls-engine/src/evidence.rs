@@ -65,11 +65,13 @@ pub enum DecisionCode {
     ReleaseFeesUnresolved,
     /// An overdue fee's hold stays until its account reconciles.
     ReleaseAccountNotReconciled,
+    /// A breach's hold stays while its limit is broken or its value unknown.
+    ReleaseLimitBroken,
 }
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
@@ -107,6 +109,7 @@ impl DecisionCode {
         Self::ReleaseSweepIncomplete,
         Self::ReleaseFeesUnresolved,
         Self::ReleaseAccountNotReconciled,
+        Self::ReleaseLimitBroken,
     ];
 
     /// The name under which the code is persisted. A new meaning gets a new code.
@@ -150,6 +153,7 @@ impl DecisionCode {
             Self::ReleaseSweepIncomplete => "release_sweep_incomplete",
             Self::ReleaseFeesUnresolved => "release_fees_unresolved",
             Self::ReleaseAccountNotReconciled => "release_account_not_reconciled",
+            Self::ReleaseLimitBroken => "release_limit_broken",
         }
     }
 }

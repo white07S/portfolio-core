@@ -17,8 +17,8 @@ use common::{
 };
 use contracts::OrderSide;
 use controls_engine::{
-    AccountAccounting, ApprovalRecord, ChangeKind, ControlId, ControlsState, CountersExhausted, DecisionCode,
-    Emitter, Evidence, EvidenceKind, FaultPrerequisite, FindingRecord, HoldChange, HoldRequest,
+    AccountAccounting, ApprovalRecord, BrokenLimits, ChangeKind, ControlId, ControlsState, CountersExhausted,
+    DecisionCode, Emitter, Evidence, EvidenceKind, FaultPrerequisite, FindingRecord, HoldChange, HoldRequest,
     InvalidSnapshot, LastRun, Output, PlaceError, Reason, ReleaseError, ReleaseRule, Restriction, RunResult,
     Source, StartupPrerequisite, SweptOrders, TradingState,
 };
@@ -1280,6 +1280,100 @@ fn only_a_control_places_an_overdue_fee_hold_on_one_account() {
         assert_eq!(
             state.place(emitter, request, at(10)),
             Err(PlaceError::OverdueFeeHold)
+        );
+    }
+    assert_eq!(state.state_at(account), TradingState::Active);
+}
+
+/// The rules and scopes that something stands for; `None` is cash.
+struct Standing(&'static [Option<u32>], RiskScope);
+
+impl BrokenLimits for Standing {
+    fn stands(&self, rule: Option<risk_engine::RuleId>, scope: RiskScope) -> bool {
+        scope == self.1 && self.0.contains(&rule.map(|rule| rule.0))
+    }
+}
+
+fn breach(emitter: &Emitter, scope: RiskScope, release: ReleaseRule) -> HoldRequest {
+    emitter.request(scope, Reason::Breach, Restriction::ReduceOnly, release)
+}
+
+#[test]
+fn a_breach_hold_is_released_only_when_nothing_of_its_rule_stands() {
+    let mut state = running(4);
+    let mut emitters = emitters(4);
+    let rule = emitters.take_rule(risk_engine::RuleId(1)).unwrap();
+    let cash = emitters.take_control(ControlId(10)).unwrap();
+    let account = RiskScope::Account(account());
+    let limit = state
+        .place(&rule, breach(&rule, account, ReleaseRule::Operator), at(10))
+        .unwrap()
+        .hold
+        .id;
+    let held_cash = state
+        .place(&cash, breach(&cash, account, ReleaseRule::Operator), at(10))
+        .unwrap()
+        .hold
+        .id;
+    let rule_1 = Some(risk_engine::RuleId(1));
+    assert!(state.holds_breach(rule_1, account, Restriction::ReduceOnly));
+    assert!(state.holds_breach(None, account, Restriction::ReduceOnly));
+    assert!(!state.holds_breach(rule_1, account, Restriction::Halt));
+    assert!(!state.holds_breach(rule_1, acme(), Restriction::ReduceOnly));
+    assert!(!state.holds_breach(Some(risk_engine::RuleId(2)), account, Restriction::ReduceOnly));
+
+    let broken = Standing(&[Some(1)], account);
+    for (principal, expected) in [
+        (PrincipalTag(99), ReleaseError::NotAuthorised),
+        (OPERATOR, ReleaseError::LimitBroken),
+    ] {
+        let refused = state.release_breach(limit, principal, &broken, at(11));
+        assert_eq!(refused.result, Err(expected));
+        assert_eq!(refused.evidence.kind, EvidenceKind::Refusal);
+        assert_eq!(refused.evidence.decision, DecisionCode::from(expected));
+    }
+    // No other kind of release takes it, and the hold survives a snapshot as it is.
+    assert_eq!(
+        state.release_by_operator(limit, OPERATOR, at(11)).result,
+        Err(ReleaseError::WrongRule)
+    );
+    assert_eq!(
+        state.release_condition(&rule, limit, at(11)).result,
+        Err(ReleaseError::WrongRule)
+    );
+    let saved = snap(&mut state);
+    let (mut restored, _) = ControlsState::restore(&config(4), &saved).unwrap();
+    assert_eq!(
+        restored.release_breach(limit, OPERATOR, &broken, at(12)).result,
+        Err(ReleaseError::LimitBroken)
+    );
+
+    // The rule's breach does not hold cash's hold.
+    let released = state.release_breach(held_cash, OPERATOR, &broken, at(12));
+    assert_eq!(released.result.unwrap().kind, ChangeKind::Released);
+    let released = state.release_breach(limit, OPERATOR, &Standing(&[None], account), at(13));
+    assert_eq!(released.result.unwrap().kind, ChangeKind::Released);
+    assert_eq!(state.state_at(account), TradingState::Active);
+    assert_eq!(
+        state.release_breach(limit, OPERATOR, &broken, at(14)).result,
+        Err(ReleaseError::UnknownHold)
+    );
+}
+
+#[test]
+fn a_breach_hold_that_something_else_could_lift_is_refused() {
+    let mut state = running(4);
+    let mut emitters = emitters(4);
+    let rule = emitters.take_rule(risk_engine::RuleId(1)).unwrap();
+    let strategy = emitters.take_strategy().unwrap();
+    let account = RiskScope::Account(account());
+    for (emitter, release) in [
+        (&rule, ReleaseRule::Condition),
+        (&strategy, ReleaseRule::Operator),
+    ] {
+        assert_eq!(
+            state.place(emitter, breach(emitter, account, release), at(10)),
+            Err(PlaceError::BreachHold)
         );
     }
     assert_eq!(state.state_at(account), TradingState::Active);

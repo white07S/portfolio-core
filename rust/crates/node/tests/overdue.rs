@@ -58,9 +58,9 @@ use node::{
     DataEmitter, DataFact, DataViews, Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact,
     FillViews, HoldRequest, Input, MarketData, Node, NodeConfig, OperatorCommand, OperatorInput, OutputData,
     Partitions, PortfolioEmitter, PortfolioViews, ReceivedInput, ReconciliationRow, RiskEmitter, RiskViews,
-    Scope, Selection, StateConfig, StrategyEmitter, StrategyViews, Subscriptions, Tag, TurnError, VenueFact,
-    Verdict, account_end, account_row, breach_hold, confirmation, execution_code, fee_owner, fill_code,
-    overdue_fee_account, overdue_fees_resolved, portfolio_timer_book, submit_code,
+    Scope, Selection, StandingLimits, StateConfig, StrategyEmitter, StrategyViews, Subscriptions, Tag,
+    TurnError, VenueFact, Verdict, account_end, account_row, breach_hold, confirmation, execution_code,
+    fee_owner, fill_code, overdue_fee_account, overdue_fees_resolved, portfolio_timer_book, submit_code,
 };
 use orders::{Execution, Fill, Status};
 use portfolio::{Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, ReportedPosition};
@@ -173,6 +173,7 @@ fn report_id() -> CommandId {
 /// An order to propose, or only to ask risk about.
 #[derive(Clone, Copy)]
 struct Wish {
+    account: orders::Scope,
     id: &'static str,
     quantity: i64,
     probe: bool,
@@ -201,6 +202,16 @@ struct Composed {
 }
 
 impl Composed {
+    fn marks(&self) -> [Mark; 1] {
+        [Mark {
+            instrument: instrument("ACME"),
+            currency: usd(),
+            revision: 1,
+            reference: Some(Price::from_decimal(Decimal::from(self.mark)).unwrap()),
+            closed: false,
+        }]
+    }
+
     fn admit(
         &self,
         state: &mut RiskState,
@@ -223,7 +234,7 @@ impl Composed {
             reference: Some(Price::from_decimal(Decimal::from(self.mark)).unwrap()),
             closed: false,
         }];
-        let book = views.portfolio.get().book(&account()).unwrap();
+        let book = views.portfolio.get().book(&proposal.account).unwrap();
         state.admit(
             &self.policies,
             &View {
@@ -262,13 +273,7 @@ impl Engines<Test> for Composed {
         views: RiskViews<'_, Test>,
         mut out: RiskEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
-        let marks = [Mark {
-            instrument: instrument("ACME"),
-            currency: usd(),
-            revision: 1,
-            reference: Some(Price::from_decimal(Decimal::from(self.mark)).unwrap()),
-            closed: false,
-        }];
+        let marks = self.marks();
         let books = views.portfolio.get();
         let books = [
             books.book(&account()).unwrap(),
@@ -279,7 +284,7 @@ impl Engines<Test> for Composed {
             .get()
             .breaches(&self.policies, &marks, &books, |excess| {
                 self.excesses.push((cause, excess));
-                full |= out.excess(cause, excess).is_err();
+                full |= out.excess(cause, excess, views.controls.get()).is_err();
             })
             .map_err(|_| failed(Code::ArithmeticOverflow))?;
         if full {
@@ -307,7 +312,7 @@ impl Engines<Test> for Composed {
                 let wish = self.next;
                 let proposal = Proposal {
                     client_order_id: ClientOrderId::new(wish.id).unwrap(),
-                    account: account(),
+                    account: wish.account,
                     instrument: instrument("ACME"),
                     side: if wish.quantity < 0 {
                         OrderSide::Sell
@@ -403,6 +408,31 @@ impl Engines<Test> for Composed {
                     .unwrap();
                 let accounting = BookAccounting(views.portfolio.get());
                 let decision = state.release_overdue_fees(id, input.principal, &accounting, received.now);
+                self.released = Some(decision.result.map(drop));
+            }
+            OperatorCommand::ReleaseHold {
+                source: Engine::Risk,
+                scope,
+            } => {
+                let scope = node::risk_scope(scope);
+                let id = state
+                    .holds()
+                    .find(|hold| hold.key.reason() == HoldReason::Breach && hold.key.scope() == scope)
+                    .map(|hold| hold.id)
+                    .unwrap();
+                let marks = self.marks();
+                let books = views.portfolio.get();
+                let books = [
+                    books.book(&account()).unwrap(),
+                    books.book(&other_account()).unwrap(),
+                ];
+                let limits = StandingLimits {
+                    state: views.risk.get(),
+                    policies: &self.policies,
+                    marks: &marks,
+                    books: &books,
+                };
+                let decision = state.release_breach(id, input.principal, &limits, received.now);
                 self.released = Some(decision.result.map(drop));
             }
             OperatorCommand::ReleaseHold { .. } => {
@@ -642,7 +672,7 @@ fn node() -> Node<Test> {
     let portfolio: portfolio_engine::Settings = serde_json::from_value(serde_json::json!({
         "books": [{
             "venue": "V1", "account": "A2",
-            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "50"}],
+            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "500"}],
             "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
             "accounting_sources": [{"source": 1, "kinds": ["deposit"]}]
         }, {
@@ -763,6 +793,9 @@ struct Run {
     node: Node<Test>,
     composed: Composed,
     turns: u64,
+    /// The breach reports the last turn published, and all its outputs.
+    reports: usize,
+    outputs: usize,
 }
 
 impl Run {
@@ -777,6 +810,7 @@ impl Run {
                 policies: policies(&[1]),
                 fees: emitters.take_control(FEE_CONTROL).unwrap(),
                 next: Wish {
+                    account: account(),
                     id: "a",
                     quantity: 1,
                     probe: false,
@@ -791,6 +825,8 @@ impl Run {
                 cash: emitters.take_control(CASH_CONTROL).unwrap(),
             },
             turns: 0,
+            reports: 0,
+            outputs: 0,
         };
         run.release(Engine::Kernel, 500);
         run
@@ -830,6 +866,12 @@ impl Run {
             .iter()
             .filter(|envelope| matches!(envelope.output(), node::Output::HoldRequest(_)))
             .count();
+        self.reports = candidate
+            .outputs()
+            .iter()
+            .filter(|envelope| matches!(envelope.output(), node::Output::Fact(Fact::Breach { .. })))
+            .count();
+        self.outputs = candidate.outputs().len();
         candidate.commit();
         commands
     }
@@ -892,7 +934,12 @@ impl Run {
     }
 
     fn propose(&mut self, id: &'static str, quantity: i64, now: i64) -> usize {
+        self.propose_for(account(), id, quantity, now)
+    }
+
+    fn propose_for(&mut self, scope: orders::Scope, id: &'static str, quantity: i64, now: i64) -> usize {
         self.composed.next = Wish {
+            account: scope,
             id,
             quantity,
             probe: false,
@@ -903,12 +950,33 @@ impl Run {
     /// What risk says to a purchase of `quantity` at 100, which reserves nothing.
     fn probe(&mut self, quantity: i64, now: i64) -> Result<(), Check> {
         self.composed.next = Wish {
+            account: account(),
             id: "probe",
             quantity,
             probe: true,
         };
         self.operator(OperatorCommand::Reconcile { scope: account() }, now);
         self.composed.probed.take().unwrap()
+    }
+
+    /// An operator asks to lift the breach's hold at `scope`.
+    fn lift(&mut self, scope: Scope, now: i64) -> Result<(), ReleaseError> {
+        let source = Engine::Risk;
+        self.operator(OperatorCommand::ReleaseHold { source, scope }, now);
+        self.composed.released.take().unwrap()
+    }
+
+    /// The scope, restriction and request count of each breach's hold in force.
+    fn breach_holds(&self) -> Vec<(RiskScope, Restriction, u64)> {
+        self.node.read(|state| {
+            let controls = state.get().views().controls;
+            controls
+                .get()
+                .holds()
+                .filter(|hold| hold.key.reason() == HoldReason::Breach)
+                .map(|hold| (hold.key.scope(), hold.restriction, hold.occurrences))
+                .collect()
+        })
     }
 
     /// A fee effective at 500.
@@ -1113,7 +1181,7 @@ fn an_overdue_fee_holds_its_account_until_every_fee_reconciliation_and_an_operat
         Some(Err(ReleaseError::AccountNotReconciled))
     );
     // Nor does another account's.
-    assert_eq!(run.report(other, 0, 50, 902), 0);
+    assert_eq!(run.report(other, 0, 500, 902), 0);
     assert!(run.reconciled_since(&other, 901));
     assert_eq!(
         run.release(Engine::Controls, 903),
@@ -1266,6 +1334,8 @@ fn a_withdrawal_is_booked_and_its_account_alone_reduces_only() {
         run.state_of(RiskScope::Account(other_account())),
         TradingState::Active
     );
+    // The other account's order is admitted, cleared and sent.
+    assert_eq!(run.propose_for(other_account(), "other", 1, 602), 1);
 }
 
 #[test]
@@ -1313,14 +1383,24 @@ fn a_mark_above_an_exposure_cap_restricts_and_a_proven_reduction_still_passes() 
 }
 
 #[test]
-fn a_fill_beyond_its_order_takes_a_position_above_its_cap() {
+fn a_fill_beyond_its_order_takes_position_and_exposure_above_their_caps() {
     let mut run = Run::new();
-    run.cap(5, 10_000);
+    // The order's 500 is at the value cap, as its 5 are at the quantity cap.
+    run.cap(5, 500);
     assert_eq!(run.propose("a", 5, 600), 1);
     run.fill(&execution("exec-1", 6, 601), 601);
     assert_eq!(
         run.broken(),
-        [(BreachCause::Fill, Some(1), Measure::Position, dec(6), dec(5))]
+        [
+            (BreachCause::Fill, Some(1), Measure::Position, dec(6), dec(5)),
+            (
+                BreachCause::Fill,
+                Some(1),
+                Measure::ExposureNotional,
+                dec(600),
+                dec(500)
+            ),
+        ]
     );
     assert_eq!(run.state_of(RiskScope::Node), TradingState::ReduceOnly);
 }
@@ -1374,6 +1454,63 @@ fn a_breach_report_is_recorded_with_its_cause_and_reads_back() {
     }
 }
 
+#[test]
+fn a_limit_that_stays_broken_is_reported_and_held_once() {
+    let mut run = Run::new();
+    run.cap(100, 600);
+    assert_eq!(run.propose("a", 5, 600), 1);
+    run.fill(&execution("exec-1", 5, 601), 601);
+    run.quote(121, 602);
+    assert_eq!((run.reports, run.composed.halts), (1, 1));
+    let node = (RiskScope::Node, Restriction::ReduceOnly, 1);
+    assert_eq!(run.breach_holds(), [node]);
+
+    run.quote(121, 603);
+    let quiet = run.outputs;
+    for now in 604..640 {
+        run.quote(121, now);
+        assert_eq!((run.reports, run.composed.halts, run.outputs), (0, 0, quiet));
+    }
+    assert_eq!(run.breach_holds(), [node]);
+
+    // Another limit breaking meanwhile is reported, also once.
+    run.withdraw(501, 640);
+    assert_eq!((run.reports, run.composed.halts), (1, 1));
+    assert_eq!(run.breach_holds().len(), 2);
+    run.quote(121, 641);
+    assert_eq!((run.reports, run.composed.halts), (0, 0));
+}
+
+#[test]
+fn a_breach_hold_is_lifted_only_once_its_limit_holds_again() {
+    let mut run = Run::new();
+    run.cap(100, 600);
+    assert_eq!(run.propose("a", 5, 600), 1);
+    run.fill(&execution("exec-1", 5, 601), 601);
+    // The cash left after the fill is withdrawn but for nothing reserved: only the value breaks.
+    run.quote(121, 602);
+    assert_eq!(run.lift(Scope::Node, 603), Err(ReleaseError::LimitBroken));
+    assert_eq!(run.trading(), TradingState::ReduceOnly);
+
+    // At the cap the hold may go, and the next breach is reported again.
+    run.quote(120, 604);
+    assert_eq!(run.lift(Scope::Node, 605), Ok(()));
+    assert_eq!(run.trading(), TradingState::Active);
+    run.quote(121, 606);
+    assert_eq!((run.reports, run.composed.halts), (1, 1));
+    assert_eq!(run.trading(), TradingState::ReduceOnly);
+
+    // Cash breaking too: it holds its own hold, not the rule's.
+    run.fee("fee-1", "exec-0", 500, 607);
+    run.fee("fee-2", "exec-9", 1, 608);
+    assert_eq!(run.reports, 1);
+    run.quote(120, 609);
+    let account = Scope::Account(account());
+    assert_eq!(run.lift(account, 610), Err(ReleaseError::LimitBroken));
+    assert_eq!(run.lift(Scope::Node, 611), Ok(()));
+    assert_eq!(run.trading(), TradingState::ReduceOnly);
+}
+
 /// The instrument without a reference is halted and the aggregate's scope reduces only. A halt of
 /// the instrument's own rule needs no second request.
 #[test]
@@ -1396,7 +1533,8 @@ fn a_value_that_cannot_be_known_asks_for_a_halt_of_the_instrument() {
             scope,
             instrument: acme,
         };
-        mailbox.risk().excess(BreachCause::Mark, excess).unwrap();
+        let (holds, _) = ControlsState::new(&controls_config()).unwrap();
+        mailbox.risk().excess(BreachCause::Mark, excess, &holds).unwrap();
         let mut asked = Vec::new();
         while let Some(delivery) = mailbox.deliver() {
             let node::Message::HoldRequest(request) = delivery.message else {

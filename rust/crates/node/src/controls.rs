@@ -4,11 +4,12 @@
 use bus::QueueFull;
 use clock::Timestamp;
 use controls_engine::{
-    ApprovalDecision, ApprovalRecord, ControlId, ControlsState as Partition, Evidence, FindingRecord, Output,
-    Reason as HoldReason, Restriction as HoldRestriction, Severity as FindingSeverity, Source, SubmitError,
-    TradingState as HoldState,
+    ApprovalDecision, ApprovalRecord, BrokenLimits, ControlId, ControlsState as Partition, Evidence,
+    FindingRecord, Output, Reason as HoldReason, Restriction as HoldRestriction, Severity as FindingSeverity,
+    Source, SubmitError, TradingState as HoldState,
 };
-use risk_engine::{RiskScope, RuleId};
+use portfolio::Book;
+use risk_engine::{Mark, Policies, RiskScope, RiskState, RuleId};
 use timers::TimerId;
 
 use crate::{
@@ -84,6 +85,26 @@ pub fn breach_hold(request: &HoldRequest) -> Option<BreachHold> {
             Restriction::Halt => HoldRestriction::Halt,
         },
     })
+}
+
+/// What controls asks of risk before it releases a breach's hold: give it to
+/// [`controls_engine::ControlsState::release_breach`] with the same rules, marks and books as
+/// [`risk_engine::RiskState::breaches`].
+#[derive(Debug, Clone, Copy)]
+pub struct StandingLimits<'a> {
+    pub state: &'a RiskState,
+    pub policies: &'a Policies,
+    pub marks: &'a [Mark],
+    pub books: &'a [&'a Book],
+}
+
+impl BrokenLimits for StandingLimits<'_> {
+    /// Yes when it cannot be judged.
+    fn stands(&self, rule: Option<RuleId>, scope: RiskScope) -> bool {
+        self.state
+            .stands(self.policies, self.marks, self.books, rule, scope)
+            .unwrap_or(true)
+    }
 }
 
 /// The code a turn fails with when [`controls_engine::ControlsState::submit`] cannot take an

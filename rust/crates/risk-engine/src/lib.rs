@@ -34,7 +34,8 @@
 //! Marks, fills, fees and cash movements can put what was admitted past a cap with no new order.
 //! [`RiskState::breaches`] judges the position, exposure and cash measures that admission checks,
 //! at every rule's scope, and names each that is broken. It decides nothing else: the caller
-//! reports them and restricts trading.
+//! reports them and restricts trading. [`RiskState::stands`] says whether such a restriction may
+//! be lifted again.
 //!
 //! Not part of this step: modifications, which build on the reservation operations below, and
 //! the coverage check that every enabled account and instrument has a rule, which needs the
