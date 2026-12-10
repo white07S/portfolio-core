@@ -229,6 +229,11 @@ fn a_sweep_resumes_from_saved_state_and_allocates_nothing() {
             std::iter::empty(),
         )
         .unwrap();
+    // The cursor is part of what is saved, and one past an order still due is refused.
+    assert_eq!(state.sweep_cursor(), Some(id_of("a")));
+    assert_eq!(copy.sweep_cursor(), Some(id_of("a")));
+    assert!(restored.restore_sweep(Some(id_of("b"))).is_err());
+    restored.restore_sweep(state.sweep_cursor()).unwrap();
     assert_eq!(restored.sweep_progress(), progress(1, 2));
     let counted = allocation_counter::measure(|| restored.sweep(ms(2), &mut out).unwrap());
     assert_eq!(counted.count_total, 0);
@@ -237,5 +242,49 @@ fn a_sweep_resumes_from_saved_state_and_allocates_nothing() {
         restored.order(&id_of("b")).unwrap().cancel().unwrap().send,
         SendState::Staged
     );
+    assert_eq!(restored.sweep_cursor(), None);
     assert_eq!(size_of::<SweepProgress>(), 8);
+}
+
+#[test]
+fn a_second_kill_during_a_sweep_starts_again_and_cancels_no_order_twice() {
+    let (mut state, mut chain, mut out) = (one_a_turn(4), Chain::new(), Seen::default());
+    working(&mut state, &mut chain, &["a", "b", "c"], &mut out);
+    state.kill(RiskScope::Node, &mut out).unwrap();
+    state.sweep(ms(1), &mut out).unwrap();
+    assert_eq!(state.sweep_cursor(), Some(id_of("a")));
+
+    state.kill(RiskScope::Node, &mut out).unwrap();
+    assert_eq!(state.sweep_cursor(), None);
+    assert_eq!(out.sweeps.last(), Some(&progress(3, 3)));
+    for _ in 0..3 {
+        state.sweep(ms(1), &mut out).unwrap();
+    }
+    let cancelled: Vec<_> = out.commands.iter().map(Command::client_order_id).collect();
+    assert_eq!(cancelled, [id_of("a"), id_of("b"), id_of("c")]);
+    assert_eq!(out.sweeps.last(), Some(&progress(0, 3)));
+}
+
+#[test]
+fn orders_added_and_closed_between_turns_move_no_marked_order_past_the_sweep() {
+    let (mut state, mut chain, mut out) = (one_a_turn(8), Chain::new(), Seen::default());
+    working(&mut state, &mut chain, &["b", "d", "f"], &mut out);
+    state.kill(RiskScope::Node, &mut out).unwrap();
+    state.sweep(ms(1), &mut out).unwrap();
+
+    // One order before the cursor and one after it, and a marked one closes.
+    working(&mut state, &mut chain, &["a", "c"], &mut out);
+    state
+        .venue_event(account(), id_of("d"), &OrderEvent::Cancelled, &mut out)
+        .unwrap();
+    state.sweep(ms(1), &mut out).unwrap();
+    let cancelled: Vec<_> = out.commands.iter().map(Command::client_order_id).collect();
+    assert_eq!(cancelled, [id_of("f")]);
+    // The end of the table is reached, so nothing is due.
+    assert_eq!(out.sweeps.last(), Some(&progress(0, 2)));
+    assert_eq!(state.sweep_cursor(), None);
+    assert_eq!(
+        (mark(&state, "a"), mark(&state, "c")),
+        (KillMark::None, KillMark::None)
+    );
 }

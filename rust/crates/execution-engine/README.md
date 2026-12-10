@@ -137,7 +137,9 @@ unresolved orders again, which replaces a refused cancel but never an unknown on
 passes its deadline with no result at all is reported by nothing; `unresolved` still counts its
 order.
 
-The marks are saved with the orders. After a restart or a failed sweep turn, call `sweep` again
+A turn goes on after the last client order id the one before visited, and a new kill starts again
+from the first order. The marks and that cursor (`sweep_cursor`, given back with `restore_sweep`
+after `restore`) are saved with the orders. After a restart or a failed sweep turn, call `sweep` again
 while `sweep_progress().due` is not zero. `ExecutionState` is controls' `SweptOrders`, so a
 kill's hold can be released only once every order of its scope is resolved. One turn emits at
 most `sweep_step` times three values, and the progress: size the node's `messages` and `outputs`

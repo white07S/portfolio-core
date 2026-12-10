@@ -841,6 +841,7 @@ fn a_kill_commits_its_halt_before_any_cancel_and_sweeps_over_turns() {
         .read(|state| state.get().views().execution.get().save(&mut saved));
     let text = serde_json::to_string(&saved).unwrap();
     Persist::restore(&mut restored, &serde_json::from_str(&text).unwrap()).unwrap();
+    assert_eq!(restored.sweep_cursor(), Some(ClientOrderId::new("a").unwrap()));
     assert_eq!(
         restored.sweep_progress(),
         SweepProgress {

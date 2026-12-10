@@ -501,6 +501,9 @@ pub struct ExecutionSnapshot {
     orders: Vec<Held>,
     observed_at: ObservedAt,
     executions: Vec<Remembered>,
+    /// Left out unless a kill's sweep has orders left after this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sweep_after: Option<ClientOrderId>,
     /// The order report being staged, with its rows.
     #[serde(default)]
     report: Option<SavedReport>,
@@ -519,6 +522,7 @@ impl Persist for ExecutionState {
             orders: Vec::with_capacity(self.order_capacity()),
             observed_at: ObservedAt(Timestamp::from_unix_nanos(i64::MIN)),
             executions: Vec::with_capacity(self.ledger().capacity()),
+            sweep_after: None,
             report: None,
             report_orders: Vec::with_capacity(self.report_capacity()),
             report_executions: Vec::with_capacity(self.report_capacity()),
@@ -544,6 +548,7 @@ impl Persist for ExecutionState {
                 execution.fill.execution_id,
             )
         });
+        data.sweep_after = self.sweep_cursor();
         data.report = self.report().map(|report| SavedReport {
             request_id: report.request_id,
             scope: report.scope,
@@ -584,6 +589,7 @@ impl Persist for ExecutionState {
                 .map(|Remembered(execution)| execution.clone()),
         )
         .map_err(|_| StateRefused)?;
+        self.restore_sweep(data.sweep_after).map_err(|_| StateRefused)?;
         let report = data.report.as_ref().map(|report| PendingReport {
             request_id: report.request_id,
             scope: report.scope,

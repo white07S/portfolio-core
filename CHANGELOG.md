@@ -13,7 +13,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   `PlaceError::KillOnly`. `release_by_operator` refuses a kill's hold.
 - `execution-engine`: the kill's cancellation sweep. `ExecutionState::kill` marks the open orders
   of a scope and `sweep` requests their cancels, a bounded number a turn, resumable from a
-  snapshot. A cancel that may not have succeeded is reported as `CancelIncomplete`. New required
+  snapshot. It goes on from `sweep_cursor`, saved and given back with `restore_sweep`. A cancel that may not have succeeded is reported as `CancelIncomplete`. New required
   setting `execution.capacity.sweep_step`. **Migration:** add the setting; `Output` gains
   `sweep`, `SavedOrder` gains `kill` and `Reason` gains `CancelIncomplete`. Snapshots without a
   killed order are unchanged; an earlier version cannot read one with a killed order.

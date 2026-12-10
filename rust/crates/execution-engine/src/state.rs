@@ -244,6 +244,8 @@ pub struct ExecutionState {
     report_rows: usize,
     report_step: usize,
     sweep_step: usize,
+    /// The last order the sweep visited, while marked ones are still due after it.
+    sweep_after: Option<ClientOrderId>,
     report: Option<PendingReport>,
     report_orders: Vec<ReportOrder>,
     report_executions: Vec<Execution>,
@@ -304,6 +306,7 @@ impl State for ExecutionState {
             report_rows,
             report_step,
             sweep_step,
+            sweep_after: None,
             report: None,
             report_orders,
             report_executions,
@@ -316,6 +319,7 @@ impl State for ExecutionState {
         self.orders.clone_from(&source.orders);
         self.ledger.copy_from(&source.ledger);
         self.issued = source.issued;
+        self.sweep_after = source.sweep_after;
         self.report = source.report;
         self.report_orders.clone_from(&source.report_orders);
         self.report_executions.clone_from(&source.report_executions);
@@ -845,6 +849,7 @@ impl ExecutionState {
         executions: impl IntoIterator<Item = Execution>,
     ) -> Result<(), InvalidSaved> {
         self.orders.clear();
+        self.sweep_after = None;
         self.clear_report();
         for saved in orders {
             let order = Order::from_record(saved.order).map_err(|_| InvalidSaved)?;
