@@ -28,6 +28,10 @@ name = "example-backtest"
 required-features = ["tool"]
 
 [[test]]
+name = "quick_start"
+required-features = ["tool"]
+
+[[test]]
 name = "run"
 required-features = ["tool"]
 
@@ -59,6 +63,7 @@ allocation-counter.workspace = true
 cache.workspace = true
 instruments.workspace = true
 portfolio = { path = "../portfolio" }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 schemars = "1"
 serde_json.workspace = true
 tempfile.workspace = true
