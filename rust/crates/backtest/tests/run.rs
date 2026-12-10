@@ -19,13 +19,13 @@ use std::task::{Context, Poll, Waker};
 
 use backtest::{
     Backtest, CalendarSettings, DriverError, Finished, NodeCapacities, NodeSettings, NodeSetup,
-    ReplayRefused, RevisionSettings, RunManifest, RunSettings, read_recording, run,
+    ReplayRefused, RevisionSettings, RunManifest, RunSettings, Verify, VerifyError, read_recording, run,
 };
 use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag};
 use journal::{
-    BuildId, Capacity, Codec, Frame, Journal, Limits, ManifestId, MemoryStore, RecordSeq, StreamId,
+    BuildId, Capacity, Codec, Frame, Journal, Limits, ManifestId, MemoryStore, RecordSeq, Snapshots, StreamId,
 };
 use market_data::SourceTag;
 use money::{Price, Quantity};
@@ -467,5 +467,77 @@ fn at_one_time_timers_go_first_then_the_venue_then_data_in_recorded_order() {
             "quote 10.10",
             "quote 10.11",
         ]
+    );
+}
+
+/// The self-check of a run, with the strategy the run had.
+fn verified(setup: &NodeSetup, finished: &mut Finished<MemoryStore>) -> Result<(), VerifyError> {
+    block_on(finished.verify(Verify {
+        node: setup,
+        strategies: || vec![(StrategyTag(1), Scripted)],
+        detectors: &[],
+        runtime: &runtime(),
+        strategy_id: id(),
+        build_id: id(),
+    }))
+}
+
+/// The encoded manifest and every encoded turn of a journal.
+fn bytes_of(journal: &mut MemoryStore) -> (Vec<u8>, Vec<u8>) {
+    let mut manifest = vec![0; runtime().limits.manifest_bytes()];
+    let len = block_on(journal.manifest(&mut manifest)).unwrap();
+    manifest.truncate(len);
+    let mut turns = Vec::new();
+    let mut bytes = vec![0; 1024 * 1024];
+    let mut frames = [Frame::default(); 256];
+    let mut after = RecordSeq::BEFORE_FIRST;
+    loop {
+        let page = block_on(journal.read(after, &mut bytes, &mut frames)).unwrap();
+        let read = &frames[..page.turns];
+        turns.extend_from_slice(&bytes[..read.iter().map(|frame| frame.len).sum()]);
+        after = read.last().map_or(after, |frame| frame.end);
+        if after == page.committed_end {
+            return (manifest, turns);
+        }
+    }
+}
+
+#[test]
+fn a_written_journal_verifies_from_genesis_and_from_a_snapshot() {
+    let setup = setup();
+    let mut finished = written(&setup, store(&setup)).unwrap();
+    let before = bytes_of(&mut finished.journal);
+    verified(&setup, &mut finished).unwrap();
+    assert_eq!(bytes_of(&mut finished.journal), before);
+    let mut snapshot = vec![0; runtime().limits.snapshot_bytes()];
+    let stored = block_on(finished.journal.latest_snapshot(&mut snapshot)).unwrap();
+    assert_eq!(stored, None);
+}
+
+#[test]
+fn a_repeat_of_a_run_writes_the_same_bytes() {
+    let setup = setup();
+    let mut first = written(&setup, store(&setup)).unwrap();
+    let mut second = written(&setup, store(&setup)).unwrap();
+    assert_eq!(bytes_of(&mut first.journal), bytes_of(&mut second.journal));
+    assert_eq!(first.state, second.state);
+}
+
+#[test]
+fn a_journal_that_ends_elsewhere_than_the_run_does_not_verify() {
+    let setup = setup();
+    let mut finished = written(&setup, store(&setup)).unwrap();
+    // The same setup, so the same manifest, over another recording.
+    let other = written_from("tie", &run_settings(), &setup, store(&setup)).unwrap();
+    finished.journal = other.journal;
+    let refused = verified(&setup, &mut finished).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            VerifyError::State {
+                from: RestoreFrom::Genesis
+            }
+        ),
+        "{refused}"
     );
 }

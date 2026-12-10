@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `backtest`: the self-check. `Finished::verify` replays the journal a run wrote from genesis
+  and from a snapshot and requires the recorded outputs and the run's final state, which
+  `Finished::state` now holds ([how](rust/crates/backtest/README.md#the-self-check)).
+  **Migration:** code that builds `Finished` or matches `DriverError` exhaustively handles the
+  new field and variant, and the runner's `limits` must hold a snapshot of the node.
 - `backtest`: the driver. `run` feeds a recording through a node of the production chain and the
   simulated venue over a simulated clock and writes the node's journal, whose manifest records
   what the node was built from, so a replay under other settings is refused
