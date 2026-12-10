@@ -6,7 +6,8 @@ use std::convert::Infallible;
 use std::future::poll_fn;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use connector_client::{LivenessClient, LivenessStartError, SessionSettings};
@@ -17,7 +18,8 @@ use session::{CompId, Config, HeartbeatRange, PeerSet, Role, Timeouts};
 use session_uds::{AppCodec, AppDecodeError, AppMsgType, Endpoint, TransportConfig, TransportError, accept};
 use tempfile::TempDir;
 use tokio::net::UnixListener;
-use tokio::sync::watch;
+use tokio::runtime::Builder;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
 struct NoMessages;
@@ -43,22 +45,30 @@ struct Connector {
     task: JoinSet<Result<(), TransportError>>,
 }
 
+/// A real `session-uds` acceptor: the connector's end, until `stopped` says so.
+fn acceptor(
+    socket: &Path,
+    stopped: watch::Receiver<bool>,
+) -> impl Future<Output = Result<(), TransportError>> + Send + 'static {
+    let role = Role::Acceptor {
+        peers: PeerSet::new([CompId::new("node").unwrap()]).unwrap(),
+        heartbeats: HeartbeatRange::default(),
+    };
+    let endpoint = Endpoint {
+        socket: socket.to_owned(),
+        session: Config::new(CompId::new("connector").unwrap(), role, Timeouts::default()).unwrap(),
+        transport: TransportConfig::default(),
+        codec: NoMessages,
+    };
+    let (_, outgoing) = watch::channel(None);
+    accept(endpoint, outgoing, Arc::new(|_| {}), stopped)
+}
+
 impl Connector {
     fn start(socket: &Path) -> Self {
-        let role = Role::Acceptor {
-            peers: PeerSet::new([CompId::new("node").unwrap()]).unwrap(),
-            heartbeats: HeartbeatRange::default(),
-        };
-        let endpoint = Endpoint {
-            socket: socket.to_owned(),
-            session: Config::new(CompId::new("connector").unwrap(), role, Timeouts::default()).unwrap(),
-            transport: TransportConfig::default(),
-            codec: NoMessages,
-        };
         let (stop, stopped) = watch::channel(false);
-        let (_, outgoing) = watch::channel(None);
         let mut task = JoinSet::new();
-        task.spawn(accept(endpoint, outgoing, Arc::new(|_| {}), stopped));
+        task.spawn(acceptor(socket, stopped));
         Self { stop, task }
     }
 
@@ -69,8 +79,56 @@ impl Connector {
     }
 }
 
+/// A connector on its own runtime and thread, so that it can be lost without a Logout.
+struct LosableConnector {
+    silence: oneshot::Sender<()>,
+    close: mpsc::Sender<()>,
+    thread: JoinHandle<()>,
+}
+
+impl LosableConnector {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the thread waits so that nothing drives the runtime"
+    )]
+    fn start(socket: &Path) -> Self {
+        let (silence, silenced) = oneshot::channel::<()>();
+        let (close, closed) = mpsc::channel::<()>();
+        let socket = socket.to_owned();
+        let thread = std::thread::spawn(move || {
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            let (_stop, stopped) = watch::channel(false);
+            let _task = runtime.spawn(acceptor(&socket, stopped));
+            // The connector runs only while this blocks.
+            let _ = runtime.block_on(silenced);
+            // Now nothing drives it: its sockets stay open and nothing is sent. Dropping the
+            // runtime, once `close` is dropped, closes them.
+            let _ = closed.recv();
+        });
+        Self {
+            silence,
+            close,
+            thread,
+        }
+    }
+
+    /// Stops reading and writing, with the connection left open. The returned sender holds it
+    /// open until dropped.
+    fn fall_silent(self) -> mpsc::Sender<()> {
+        self.silence.send(()).unwrap();
+        self.close
+    }
+
+    /// Closes the connector's side of the socket without a Logout.
+    fn close_socket(self) {
+        drop((self.silence, self.close));
+        self.thread.join().unwrap();
+    }
+}
+
 fn directory() -> (TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+    // TMPDIR may be longer than a Unix socket address can hold.
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = dir.path().join("session.sock");
     (dir, socket)
@@ -118,6 +176,30 @@ async fn a_lost_and_restored_session_gives_one_fact_each() {
     let connector = Connector::start(&socket);
     assert!(next(&mut client).await);
     connector.stop().await;
+    assert!(!next(&mut client).await);
+}
+
+#[tokio::test]
+async fn a_broken_stream_is_told_as_down() {
+    let (_dir, socket) = directory();
+    let connector = LosableConnector::start(&socket);
+    let mut client = LivenessClient::start(&settings(&socket)).unwrap();
+    // The first attempt may come before the connector listens.
+    while !next(&mut client).await {}
+
+    connector.close_socket();
+    assert!(!next(&mut client).await);
+}
+
+#[tokio::test]
+async fn a_peer_that_falls_silent_is_told_as_down() {
+    let (_dir, socket) = directory();
+    let connector = LosableConnector::start(&socket);
+    let mut client = LivenessClient::start(&settings(&socket)).unwrap();
+    while !next(&mut client).await {}
+
+    let _open = connector.fall_silent();
+    // Only the heartbeat can tell: the socket stays open.
     assert!(!next(&mut client).await);
 }
 
