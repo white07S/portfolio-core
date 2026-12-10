@@ -12,7 +12,7 @@ flowchart LR
   cancel["cancel request"] --> staged["a staged cancel Command (the order waits for the venue)"]
   fact["venue order fact"] --> lifecycle["the orders lifecycle"]
   execution -- fill --> admit["ExecutionLedger::admit"] --> apply["NewExecution::apply"] --> books["order and books"]
-  refused["refused command"] --> never
+  refused["refused command"] --> unsent["NeverSent"]
   delivery["delivery result"] --> outcome["delivered, refused, or unknown (halt and a read-only query)"]
   unseen["venue #quot;not seen#quot;"] --> retry["a retry decision"]
   report["order report"] --> differences["differences, and Agreed, Differs or Incomplete"]

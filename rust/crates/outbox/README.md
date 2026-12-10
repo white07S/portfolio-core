@@ -30,7 +30,7 @@ relay.run(shutdown_signal).await?;
 ## How it works
 
 ```mermaid
-flowchart TB
+flowchart LR
   service["service tx: state + outbox row"] -- commit --> relay["relay: read unsent (in order)<br/>publish, Nats-Msg-Id = event id<br/>wait for JetStream ack<br/>mark sent, commit"]
 ```
 

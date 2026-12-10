@@ -34,16 +34,17 @@ The engines run in a fixed order:
 flowchart TB
   feed["data port (live feed, stored data, replay)"]
   subgraph node["node: one process, one event loop"]
-    direction TB
+    direction LR
     validators --> data --> strategy --> risk
     risk -- passed --> controls
     controls -- cleared --> execution
     execution -- fills --> portfolio
     execution -- every input and output --> journal
-    clock ~~~ bus ~~~ cache ~~~ validators
+    clock ~~~ bus ~~~ cache
   end
   feed -- "bar, quote, trade, instrument" --> node
-  node -- "storage, notices, approvals (ports)<br/>after the journal commit" --> orders["orders port<br/>(fills and order state come back through it as inputs)"]
+  node ~~~ ports["storage, notices, approvals (ports)"]
+  node -- "after the journal commit" --> orders["orders port<br/>(fills and order state come back through it as inputs)"]
   orders --> venue
 ```
 
@@ -2500,7 +2501,7 @@ differently. **None of these changes is in the code yet.** v0.1.0 contains `mone
 Where the new and changed crates sit (an arrow points at a dependency):
 
 ```mermaid
-flowchart TB
+flowchart LR
   market-data --> ids & money & clock
   instruments --> ids & money
   orders --> contracts & ids & money & clock
