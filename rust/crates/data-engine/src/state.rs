@@ -284,8 +284,7 @@ impl DataState {
         {
             defects = defects.with(Defects::MISSING_BAR);
         }
-        let freshness = self.freshness(&stream.key, now).ok_or(Unusable::NotConfigured)?;
-        reference_price(&latest.value, defects, freshness)
+        reference_price(&latest.value, defects, self.freshness(&stream.key, now))
     }
 
     /// Replace the state with saved revisions and entries, in the order of [`Self::revisions`] and
@@ -378,8 +377,17 @@ fn fits(tables: &Tables, rule: &StreamRule, entry: &Entry) -> bool {
 /// The reference price `value` gives under the stream's `defects` and `freshness`, if it is
 /// eligible: no defect but a missing quote side, both sides for a midpoint, and current.
 /// [`DataState::reference`] is this over what the stream holds; a reader of recorded quality uses
-/// it over what was recorded.
-pub fn reference_price(value: &Value, defects: Defects, freshness: Freshness) -> Result<Price, Unusable> {
+/// it over what was recorded. `freshness` is `None` for a stream with no freshness rule, which is
+/// the last thing refused.
+///
+/// # Errors
+/// The first of: a defect, a missing quote side, a midpoint a [`Price`] cannot hold, no freshness
+/// rule, or an observation not known to be current.
+pub fn reference_price(
+    value: &Value,
+    defects: Defects,
+    freshness: Option<Freshness>,
+) -> Result<Price, Unusable> {
     let defects = defects.without(Defects::ONE_SIDED);
     if !defects.is_empty() {
         return Err(Unusable::Defective(defects));
@@ -394,7 +402,7 @@ pub fn reference_price(value: &Value, defects: Defects, freshness: Freshness) ->
             midpoint(bid, ask)?
         }
     };
-    match freshness {
+    match freshness.ok_or(Unusable::NotConfigured)? {
         Freshness::Current => Ok(price),
         other @ (Freshness::Stale | Freshness::Closed | Freshness::Unknown | Freshness::NoData) => {
             Err(Unusable::NotFresh(other))

@@ -123,7 +123,7 @@ impl References {
         {
             return None;
         }
-        reference_price(&latest.value, stream.defects, stream.freshness).ok()
+        reference_price(&latest.value, stream.defects, Some(stream.freshness)).ok()
     }
 
     pub(crate) fn basis(&self, instrument: &InstrumentId) -> Option<&'static str> {

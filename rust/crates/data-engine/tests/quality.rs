@@ -16,9 +16,9 @@ use clock::Timestamp;
 use common::*;
 use data_engine::{
     Cause, DataState, Defects, Freshness, Observation, QualityChange, Refusal, SettingsError, StreamKey,
-    StreamKind, Unusable, admit, check, recover,
+    StreamKind, Unusable, Value, admit, check, recover, reference_price,
 };
-use market_data::SourceTag;
+use market_data::{Quote, SourceTag};
 
 fn state() -> DataState {
     DataState::try_new(&config()).unwrap()
@@ -601,4 +601,19 @@ fn checking_recovering_and_copying_do_not_allocate() {
     });
     assert_eq!(info.count_total, 0);
     assert!(!sink.0.is_empty());
+}
+
+/// A stream with no freshness rule is refused for that only after its defects and quote sides.
+#[test]
+fn a_missing_freshness_rule_is_the_last_refusal() {
+    let side = level("100");
+    let quote = |ask| Value::Quote(Quote::new(header(1, 1, 1), side, ask));
+    let judge = |ask, defects| reference_price(&quote(ask), defects, None);
+
+    assert_eq!(
+        judge(side, Defects::CONFLICT),
+        Err(Unusable::Defective(Defects::CONFLICT))
+    );
+    assert_eq!(judge(None, Defects::ONE_SIDED), Err(Unusable::OneSided));
+    assert_eq!(judge(side, Defects::NONE), Err(Unusable::NotConfigured));
 }
