@@ -24,10 +24,10 @@ use crate::subscriptions::Frozen;
 use crate::{
     Books, BreachCause, Chain, Code, CommandResult, ControlsEmitter, ControlsState, ControlsViews,
     Correlation, DataEmitter, DataFact, DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, FillViews,
-    HoldRequest, Input, LifecycleInput, Mailbox, Message, NodeState, Notice, Output, OutputEnvelope,
-    Partitions, PortfolioEmitter, PortfolioViews, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews,
-    Scope, Selection, Severity, StateConfig, StateError, StrategyEmitter, StrategyViews, Subscriptions, Tag,
-    TimerRequest, TurnError, ValidatorsEmitter, VenueFact, Views,
+    HoldRequest, Input, LifecycleInput, Mailbox, Message, NodeState, Notice, OrderChange, Output,
+    OutputEnvelope, Partitions, PortfolioEmitter, PortfolioViews, Reason, ReceivedInput, Restriction,
+    RiskEmitter, RiskViews, Scope, Selection, Severity, StateConfig, StateError, StrategyEmitter,
+    StrategyViews, Subscriptions, Tag, TimerRequest, TurnError, ValidatorsEmitter, VenueFact, Views,
 };
 
 /// The outputs reserved for a failed turn: the fault, the hold request and the hold change.
@@ -167,6 +167,28 @@ pub trait Engines<N: Chain + Partitions> {
         _out: RiskEmitter<'_, N>,
     ) -> Result<(), TurnError> {
         Ok(())
+    }
+
+    /// Records an order fact for the strategy that owns the order, to be delivered by its
+    /// notification timer in a later turn. The node calls it for every [`Fact::Order`], whatever
+    /// is subscribed. It must not call a strategy: this is the only path from a turn's later
+    /// phases back to one.
+    fn disposition(
+        &mut self,
+        _received: &ReceivedInput,
+        _change: &OrderChange,
+        _state: Write<'_, N::Strategy>,
+        _views: StrategyViews<'_, N>,
+        _out: StrategyEmitter<'_, N>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    /// The lifecycle input the committed state has work waiting for, such as the next cancels
+    /// of a kill's sweep. A runner admits it with no operator's action: see
+    /// [`Node::continuation`].
+    fn continuation(&self, _views: Views<'_, N>) -> Option<LifecycleInput> {
+        None
     }
 
     /// Risk's check of one intent.
@@ -410,6 +432,13 @@ impl<N: Chain + Partitions> Node<N> {
         self.read(|state| select(state.get().views().kernel.get(), now, external_queued, limit))
     }
 
+    /// What `engines` has work waiting for in the committed state. Ask after every committed
+    /// turn, a failed one included, and after a restore.
+    #[must_use]
+    pub fn continuation(&self, engines: &impl Engines<N>) -> Option<LifecycleInput> {
+        self.read(|state| engines.continuation(state.get().views()))
+    }
+
     /// Run one admitted input to completion against a copy of the committed state.
     ///
     /// A [`LifecycleInput::Start`] or [`LifecycleInput::Stop`] asks controls for a node-wide
@@ -479,6 +508,7 @@ fn breach_cause(fact: &Fact) -> Option<BreachCause> {
         | Fact::Evidence(_)
         | Fact::Approval(_)
         | Fact::ApprovalRecheckFailed { .. }
+        | Fact::Unplaced { .. }
         | Fact::VenueQuery(_)
         | Fact::ReportPending { .. }
         | Fact::Sweep { .. } => None,
@@ -690,6 +720,11 @@ impl<N: Chain + Partitions> Turn<N> {
                 Message::Fact(fact) => {
                     self.unassessed = self.unassessed.or(breach_cause(&fact));
                     self.output(received, Output::Fact(fact))?;
+                    if let Fact::Order(change) = &fact {
+                        let (own, views) = state.strategy();
+                        engines.disposition(received, change, own, views, self.mailbox.strategy())?;
+                        self.refuse_overflow()?;
+                    }
                     let tag = Tag::of_fact(&fact);
                     self.publish(received, tag, Event::Fact(&fact), state, engines)?;
                 }

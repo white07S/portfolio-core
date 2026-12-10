@@ -38,9 +38,10 @@ pub enum Tag {
     BookReportFact,
     BookDifferenceFact,
     BreachFact,
+    UnplacedFact,
 }
 
-const TAGS: usize = Tag::BreachFact as usize + 1;
+const TAGS: usize = Tag::UnplacedFact as usize + 1;
 
 /// Delivery order: a subscriber's place is its position here.
 const ORDER: [Engine; 7] = [
@@ -85,6 +86,7 @@ impl Tag {
             Fact::Evidence(_) => Self::EvidenceFact,
             Fact::Approval(_) => Self::ApprovalFact,
             Fact::ApprovalRecheckFailed { .. } => Self::RecheckFact,
+            Fact::Unplaced { .. } => Self::UnplacedFact,
             Fact::VenueQuery(_) => Self::QueryFact,
             Fact::ReportPending { .. } => Self::ReportPendingFact,
             Fact::Sweep { .. } => Self::SweepFact,

@@ -219,6 +219,11 @@ where
    wait together become one. Then what a `Release` reports, such as the result of a send.
 2. Otherwise a due timer or the oldest external input, as `Node::select` picks.
 
+Work the engines have waiting in the committed state (`Engines::continuation`), such as the next
+cancels of a kill's sweep or the next part of a report's comparison, is admitted by itself, with
+no operator's action: after each turn, after a restore and after a turn that failed. It takes
+turns with timers and external inputs, so that work that keeps failing does not starve them.
+
 While a live runner's append is in flight it keeps taking arrivals, until its queue is full. What it
 does not ask for waits in your adapter: do not acknowledge it. A source that cannot pause reports
 a gap through `Arrivals::poll_gap`.

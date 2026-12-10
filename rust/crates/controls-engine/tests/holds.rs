@@ -840,7 +840,8 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
     passes(&mut state, 10, 6);
 
     let snapshot = snap(&mut state);
-    let (mut restored, _) = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let (mut restored, mut emitters) = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let restored_ten = emitters.take_control(ControlId(10)).unwrap();
     assert_eq!(snap(&mut restored), snapshot);
     assert_eq!(restored.epoch(), state.epoch());
     assert_eq!(
@@ -854,7 +855,7 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
     // The restored node goes on: the next hold gets a fresh id.
     let next = restored
         .place(
-            &ten(),
+            &restored_ten,
             request(acme(), 9, Restriction::Halt, ReleaseRule::Operator),
             at(7),
         )
@@ -936,11 +937,12 @@ fn a_counter_that_cannot_advance_refuses_instead_of_repeating_an_id_or_epoch() {
     // The id counter is at its end: a new hold would need an id that cannot be followed.
     let mut snapshot = snap(&mut state);
     snapshot.holds.next_id = u64::MAX;
-    let (mut spent, _) = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let (mut spent, mut emitters) = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let restored_ten = emitters.take_control(ControlId(10)).unwrap();
     let before = snap(&mut spent);
     assert_eq!(
         spent.place(
-            &ten(),
+            &restored_ten,
             request(acme(), 2, Restriction::Halt, ReleaseRule::Operator),
             at(3)
         ),
@@ -951,7 +953,7 @@ fn a_counter_that_cannot_advance_refuses_instead_of_repeating_an_id_or_epoch() {
     // A hold that is already there is still updated: it keeps its id.
     let again = spent
         .place(
-            &ten(),
+            &restored_ten,
             request(acme(), 1, Restriction::ReduceOnly, ReleaseRule::Operator),
             at(4),
         )
@@ -961,11 +963,12 @@ fn a_counter_that_cannot_advance_refuses_instead_of_repeating_an_id_or_epoch() {
     // The epoch is at its end: no new restriction can be told from the last.
     let mut snapshot = snap(&mut state);
     snapshot.holds.epoch = u64::MAX;
-    let (mut spent, _) = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let (mut spent, mut emitters) = ControlsState::restore(&config(3), &snapshot).unwrap();
+    let restored_ten = emitters.take_control(ControlId(10)).unwrap();
     let before = snap(&mut spent);
     assert_eq!(
         spent.place(
-            &ten(),
+            &restored_ten,
             request(acme(), 1, Restriction::Halt, ReleaseRule::Operator),
             at(3)
         ),
@@ -1431,4 +1434,46 @@ fn the_audit_logs_hold_is_lifted_by_nothing_but_a_healthy_log() {
     assert_eq!(released.hold.id, id);
     assert_eq!(evidence.decision, DecisionCode::ConditionCleared);
     assert!(restored.holds().all(|hold| hold.key.reason() != Reason::AuditLog));
+}
+
+#[test]
+fn an_emitter_of_another_bundle_of_the_same_register_is_refused() {
+    let configuration = common::config(2);
+    let (own, mut mine) = configuration.clone().issue_emitters();
+    let (_, mut theirs) = configuration.issue_emitters();
+    let foreign = theirs.take_control(ControlId(10)).unwrap();
+    let mine = mine.take_control(ControlId(10)).unwrap();
+    // Both banks of a node are built from the one issued configuration.
+    for mut bank in [
+        ControlsState::try_new(&own).unwrap(),
+        ControlsState::try_new(&own).unwrap(),
+    ] {
+        let ask = |emitter: &controls_engine::Emitter| {
+            emitter.request(
+                RiskScope::Node,
+                Reason::Finding(1),
+                Restriction::Halt,
+                ReleaseRule::Condition,
+            )
+        };
+        let refused = bank.place(&foreign, ask(&foreign), common::at(1));
+        assert_eq!(refused, Err(PlaceError::ForeignEmitter));
+        assert!(!bank.record_run(&foreign, LastRun::default()));
+        let held = bank.place(&mine, ask(&mine), common::at(1)).unwrap();
+        assert_eq!(
+            bank.release_condition(&foreign, held.hold.id, common::at(2))
+                .result,
+            Err(ReleaseError::NotOwner)
+        );
+    }
+}
+
+#[test]
+fn a_start_places_the_startup_hold_again_and_forgets_its_prerequisites() {
+    let mut state = common::running(2);
+    assert_eq!(state.state_at(RiskScope::Node), TradingState::Active);
+    let change = state.apply_startup_hold(common::at(5)).unwrap();
+    assert_eq!(change.hold.key.reason(), Reason::Startup);
+    let refused = state.release_by_operator(change.hold.id, common::OPERATOR, common::at(6));
+    assert!(matches!(refused.result, Err(ReleaseError::StartupNotReady(_))));
 }

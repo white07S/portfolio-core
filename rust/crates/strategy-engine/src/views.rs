@@ -14,17 +14,15 @@ pub struct PlacedOrder {
     pub order: Order,
 }
 
-/// The net position of one strategy in one instrument of one account, as risk attributes it.
+/// The net position of one strategy in one instrument, over its accounts, as risk attributes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttributedPosition {
     pub strategy: StrategyTag,
-    pub account: Scope,
     pub instrument: InstrumentId,
     pub quantity: Decimal,
 }
 
-/// What the turn gives every callback to read. It is empty until the node fills it; the
-/// attribution stays empty until risk's attributed positions are composed in.
+/// What the turn gives every callback to read. It is empty until the node fills it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Views<'a> {
     pub orders: &'a [PlacedOrder],

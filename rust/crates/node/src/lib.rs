@@ -11,6 +11,7 @@ mod durable;
 mod emit;
 mod execution;
 mod message;
+mod production;
 mod schedule;
 mod state;
 mod strategy;
@@ -58,6 +59,7 @@ pub use portfolio_engine::{
     AccountingId, AccountingInput, AccountingRefusal, Confirmation, FeeChange, MovementChange,
     PortfolioChange, Refused,
 };
+pub use production::{Cleared, MAX_PRODUCTION_BOOKS, Passed, Production, ProductionChain, ProductionError};
 pub use schedule::{
     DEFAULT_TIMER_BURST_LIMIT, Selection, controls_timer, coverage_timer, data_timer, portfolio_timer,
     portfolio_timer_book, report_timer_book, report_timer_id, strategy_timer,

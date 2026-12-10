@@ -112,6 +112,12 @@
 //! completes meanwhile is judged on arrival, so an older missing bar can be reported after a later
 //! pass; its hold then stays until the next pass.
 //!
+//! An emitter also carries the partition identity of the bundle it came from. A node issues the
+//! bundle with [`Config::issue_emitters`] and builds both its banks from the returned
+//! configuration; those states refuse an emitter of any other bundle, even one made from the same
+//! register. [`ControlsState::new`] and [`ControlsState::restore`] issue one likewise. A state
+//! built straight from a configuration that issued none has no identity to compare.
+//!
 //! A hold's source cannot be claimed: [`HoldKey`] and [`HoldRequest`] have no public fields, and
 //! the only way to build a request is an [`Emitter`]. Building the state ([`ControlsState::new`],
 //! [`ControlsState::restore`]) returns beside it one [`Emitters`] bundle, with an emitter for every

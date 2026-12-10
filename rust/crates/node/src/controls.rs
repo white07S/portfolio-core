@@ -144,7 +144,7 @@ pub fn submit_code(error: &SubmitError<QueueFull>) -> Option<Code> {
 }
 
 /// The number under which a fault is recorded in the controls partition.
-fn fault_number(code: Code) -> u16 {
+pub(crate) fn fault_number(code: Code) -> u16 {
     Code::ALL
         .iter()
         .zip(0..)
@@ -206,7 +206,7 @@ fn reason(source: Source, reason: HoldReason) -> Reason {
     }
 }
 
-fn change(change: controls_engine::HoldChange) -> HoldChange {
+pub(crate) fn change(change: controls_engine::HoldChange) -> HoldChange {
     let key = change.hold.key;
     HoldChange {
         hold: HoldRequest {
@@ -248,7 +248,7 @@ impl ControlsState for Partition {
 }
 
 /// The fact of one decision's record; `cause` is the node's reason of the hold concerned.
-fn evidence_fact(record: Evidence, cause: Option<Reason>) -> crate::Evidence {
+pub(crate) fn evidence_fact(record: Evidence, cause: Option<Reason>) -> crate::Evidence {
     crate::Evidence {
         kind: record.kind,
         control: record.control.0,

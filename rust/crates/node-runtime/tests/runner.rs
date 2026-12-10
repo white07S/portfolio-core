@@ -112,8 +112,15 @@ impl Durable for Test {
 
 /// Data counts each input and says so. A venue input also arms a timer ten nanoseconds on.
 struct Counting;
+thread_local! {
+    /// Whether the engines have a sweep to continue.
+    static SWEEPING: Cell<bool> = const { Cell::new(false) };
+}
 #[rustfmt::skip]
 impl Engines<Test> for Counting {
+    fn continuation(&self, _: Views<'_, Test>) -> Option<LifecycleInput> {
+        SWEEPING.get().then_some(LifecycleInput::SweepContinue)
+    }
     fn data(&mut self, _: &ReceivedInput, _: Event<'_>, mut state: Write<'_, Count>, _: DataViews<'_, Test>,
         mut out: DataEmitter<'_, Test>) -> Result<(), TurnError> {
         state.get_mut().0 += 1;
@@ -456,6 +463,21 @@ fn history_turns(store: &mut impl Journal) -> Vec<DurableTurn<u32>> {
             decode_turn(codec, document, &mut scratch).unwrap()
         })
         .collect()
+}
+
+#[test]
+fn waiting_work_is_admitted_by_itself_and_takes_turns_with_arrivals() {
+    let mut runner = runner();
+    SWEEPING.set(true);
+    let mut feed = feed(&["a"]);
+    let keys: Vec<_> = (0..3)
+        .map(|_| committed(turn(&mut runner, &mut feed)).2)
+        .collect();
+    // The sweep, the arrival, then the sweep again with nothing else queued.
+    assert_eq!(keys, [None, Some(SourceKey::new("a").unwrap()), None]);
+    assert_eq!(committed(turn(&mut runner, &mut feed)).2, None);
+    SWEEPING.set(false);
+    assert_eq!(turn(&mut runner, &mut feed).unwrap(), Turned::Idle);
 }
 
 #[test]

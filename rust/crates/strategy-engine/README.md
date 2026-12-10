@@ -64,8 +64,8 @@ registered ones with the same `state_schema_version`, and changes nothing if one
 Besides market data, the context gives three read-only views, filled from `Inputs::views`:
 `orders` (the orders the strategy placed), `accounts` (the book of each account the strategy is
 registered for; another account's book is `None`) and `attribution` (the positions risk
-attributes to the strategy). The attribution is empty until the node composes the risk engine's
-attributed positions. A strategy raises its own coded notice with `Emitter::notice`.
+attributes to the strategy, per instrument over its accounts). The production chain fills all
+three; a composition of your own fills what it passes in `Inputs::views`. A strategy raises its own coded notice with `Emitter::notice`.
 
 Not built yet: data/account-fact subscriptions in the settings (the node's `Subscriptions`
 choose what is delivered).

@@ -356,7 +356,19 @@ impl<C: Chain> ControlsEmitter<'_, C> {
     }
 }
 
+impl<C: Chain> ControlsEmitter<'_, C> {
+    /// The order was refused clearance and will not be placed.
+    pub fn unplaced(&mut self, client_order_id: ClientOrderId) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Unplaced { client_order_id }))
+    }
+}
+
 impl<C: Chain> ExecutionEmitter<'_, C> {
+    /// Execution refused the order and recorded nothing for it.
+    pub fn unplaced(&mut self, client_order_id: ClientOrderId) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Unplaced { client_order_id }))
+    }
+
     /// A question for the venue, as a fact: it is asked only after the turn commits.
     pub fn query(&mut self, query: Query) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::VenueQuery(query)))

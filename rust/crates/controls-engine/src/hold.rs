@@ -131,11 +131,17 @@ impl HoldRequest {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Emitter {
     source: Source,
+    /// The partition identity of the configuration whose bundle this came from.
+    partition: u64,
 }
 
 impl Emitter {
-    fn new(source: Source) -> Self {
-        Self { source }
+    fn new(source: Source, partition: u64) -> Self {
+        Self { source, partition }
+    }
+
+    pub(crate) fn partition(&self) -> u64 {
+        self.partition
     }
 
     #[must_use]
@@ -175,20 +181,23 @@ pub struct Emitters {
 }
 
 impl Emitters {
-    pub(crate) fn of(register: &Register) -> Self {
+    pub(crate) fn of(register: &Register, partition: u64) -> Self {
         Self {
             controls: register
                 .controls()
                 .iter()
-                .map(|control| (control.id, Some(Emitter::new(Source::Control(control.id)))))
+                .map(|control| {
+                    let emitter = Emitter::new(Source::Control(control.id), partition);
+                    (control.id, Some(emitter))
+                })
                 .collect(),
             rules: register
                 .controls()
                 .iter()
                 .filter_map(|control| control.risk_rule)
-                .map(|rule| (rule, Some(Emitter::new(Source::Limit(rule)))))
+                .map(|rule| (rule, Some(Emitter::new(Source::Limit(rule), partition))))
                 .collect(),
-            strategy: Some(Emitter::new(Source::Strategy)),
+            strategy: Some(Emitter::new(Source::Strategy, partition)),
         }
     }
 

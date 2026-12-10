@@ -6,6 +6,21 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node`: the production chain: `ProductionChain` and `Production` compose the six engines into
+  one node ([how](rust/crates/node/README.md#the-production-chain)), with `Engines::disposition`
+  for deferred order facts, `Engines::continuation` and `Node::continuation` for waiting work,
+  `Fact::Unplaced` and `Tag::UnplacedFact` to release the reservation of an order that was not
+  recorded, and `Code::RiskRefused`. **Migration:** exhaustive matches on `Fact`, `Tag` and `Code`
+  need the new variants. An earlier version cannot read a journal that holds them.
+- `node-runtime`: the runner admits `SweepContinue` and `ReportContinue` by itself while the
+  engines report such work.
+- `controls-engine`: each bundle of emitters carries its partition's identity
+  (`Config::issue_emitters`), and a state of an issued configuration refuses another bundle's
+  (`PlaceError::ForeignEmitter`); `ControlsState::apply_startup_hold` places the start-up hold
+  again. **Migration:** after `ControlsState::restore`, use the emitters it returns: older ones are
+  refused. Exhaustive matches on `PlaceError` need the new variant.
+- `strategy-engine`: `AttributedPosition` has no `account`: risk attributes positions per strategy
+  and instrument. **Migration:** drop the field where you build one.
 - `projections-postgres`, `controls-engine`, `node`: a stopped, broken or lagging audit log now
   halts trading until its cause is gone
   ([how](rust/crates/projections-postgres/README.md#holds)). `AuditMonitor`,

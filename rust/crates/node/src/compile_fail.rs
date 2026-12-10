@@ -1,3 +1,29 @@
+//! The production chain's messages carry the engines' proofs, which nothing else makes. A passed
+//! order is used once:
+//!
+//! ```compile_fail,E0599
+//! fn twice(order: &risk_engine::PassedOrder) -> node::Passed {
+//!     node::Passed::Order(order.clone())
+//! }
+//! ```
+//!
+//! and a cleared one cannot be written:
+//!
+//! ```compile_fail,E0451
+//! fn forge(proposal: strategy_engine::Proposal) -> node::Cleared {
+//!     node::Cleared::Order(controls_engine::Submitted::Cleared(controls_engine::ClearedOrder {
+//!         proposal,
+//!         strategy: ids::StrategyTag(1),
+//!         generation: 0,
+//!         rule_version: 0,
+//!         reference_revision: 0,
+//!         reduces_exposure: true,
+//!         command_deadline: clock::Timestamp::from_unix_nanos(0),
+//!         epoch: 0,
+//!     }))
+//! }
+//! ```
+//!
 //! What must not compile, each beside the valid path it differs from.
 //!
 //! A proof comes from its engine:

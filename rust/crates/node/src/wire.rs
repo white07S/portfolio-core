@@ -1821,6 +1821,9 @@ pub(crate) enum FactDef {
     ApprovalRecheckFailed {
         client_order_id: ClientOrderId,
     },
+    Unplaced {
+        client_order_id: ClientOrderId,
+    },
     VenueQuery(#[serde(with = "QueryDef")] Query),
     ReportPending {
         request_id: CommandId,

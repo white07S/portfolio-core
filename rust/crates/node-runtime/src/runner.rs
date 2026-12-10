@@ -218,6 +218,8 @@ pub struct Runner<N: Durable, E, J, C, R> {
     encoded: Vec<u8>,
     stopped: Option<Stop>,
     phase: Phase,
+    /// Whether the last selection was a continuation, so that other work goes next.
+    continued: bool,
     stream: StreamId,
     manifest: ManifestId,
     /// Room for a snapshot of the node.
@@ -272,6 +274,7 @@ where
         Ok(Self {
             state,
             phase: Phase::Starting,
+            continued: false,
             stream: config.stream,
             manifest: config.manifest,
             node,
@@ -371,7 +374,8 @@ where
         }
         admit(&mut self.ingress, self.phase, arrivals, context);
         let report = self.phase == Phase::Live && self.release.poll_report(context).is_ready();
-        if !report && self.ingress.is_empty() && self.phase == Phase::Live {
+        let idle = !report && self.ingress.is_empty();
+        if idle && self.phase == Phase::Live && self.node.continuation(&self.engines).is_none() {
             Poll::Pending
         } else {
             Poll::Ready(())
@@ -381,7 +385,8 @@ where
     /// Run at most one turn.
     ///
     /// `Start` goes before everything. After it a waiting gap goes first, then a lifecycle input, then what [`Node::select`] picks at one
-    /// reading of the clock. While the append is in flight, arrivals join the queue; no other
+    /// reading of the clock. Work the engines have waiting ([`Node::continuation`]), such as the
+    /// next cancels of a kill's sweep, is admitted by itself, taking turns with the rest. While the append is in flight, arrivals join the queue; no other
     /// turn runs and nothing is released.
     ///
     /// After a lost reply the journal is read: the same turn there is installed once; if there
@@ -651,13 +656,28 @@ where
         if let Some(input) = self.release.take_report() {
             return Ok(received(own, None, input));
         }
-        Ok(match self.node.select(now, self.ingress.has_external()) {
+        // Work the committed state has waiting, such as a kill's sweep. It takes turns with
+        // timers and external inputs, so that one that keeps failing does not starve them.
+        let continuation = self.node.continuation(&self.engines);
+        if !self.continued
+            && let Some(input) = continuation
+        {
+            self.continued = true;
+            return Ok(received(own, None, Input::Lifecycle(input)));
+        }
+        self.continued = false;
+        let selected = match self.node.select(now, self.ingress.has_external()) {
             Selection::Timer(fired) => received(own, None, Input::Timer(fired)),
             Selection::External => self
                 .ingress
                 .take_external()
                 .and_then(|next| received(next.source, next.source_key, next.input)),
             Selection::Idle => None,
-        })
+        };
+        Ok(selected.or_else(|| {
+            let input = Input::Lifecycle(continuation?);
+            self.continued = true;
+            received(own, None, input)
+        }))
     }
 }

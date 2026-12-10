@@ -74,11 +74,13 @@ pub enum Code {
     ReportForeignScope,
     /// A report gives one currency code two definitions.
     ReportCurrency,
+    /// An order failed one of risk's checks.
+    RiskRefused,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -119,6 +121,7 @@ impl Code {
         Self::ReportDuplicateRow,
         Self::ReportForeignScope,
         Self::ReportCurrency,
+        Self::RiskRefused,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -165,6 +168,7 @@ impl Code {
             Self::ReportDuplicateRow => "report_duplicate_row",
             Self::ReportForeignScope => "report_foreign_scope",
             Self::ReportCurrency => "report_currency",
+            Self::RiskRefused => "risk_refused",
         }
     }
 }

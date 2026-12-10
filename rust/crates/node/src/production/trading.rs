@@ -1,0 +1,488 @@
+//! Data, risk, execution and portfolio in the production chain.
+
+use bus::QueueFull;
+use cache::Write;
+use data_engine::DataState;
+use execution_engine::{ExecutionState, ReportEnd, Tracked};
+use orders::Status;
+use portfolio_engine::PortfolioState;
+use risk_engine::{Denial, Owner, Refusal, RiskState, View};
+use strategy_engine::{Intent, Proposal};
+
+use super::{Cleared, Passed, Production, ProductionChain, definition, failed, with_books};
+use crate::{
+    ApprovalFact, Code, Correlation, DataEmitter, DataFact, Event, ExecutionEmitter, Fact, Input,
+    LifecycleInput, MarketData, OperatorCommand, OperatorInput, PortfolioEmitter, Reason, ReceivedInput,
+    Restriction, RiskEmitter, RiskViews, Scope, TurnError, VenueFact, account_end, account_row, data_timer,
+    execution_code, killed_scope, portfolio_timer_book, report_row, report_timer_book, requested_report,
+};
+
+pub(super) fn full(_: QueueFull) -> TurnError {
+    failed(Code::CapacityReached)
+}
+
+pub(super) fn data(
+    received: &ReceivedInput,
+    event: Event<'_>,
+    state: Write<'_, DataState>,
+    mut out: DataEmitter<'_, ProductionChain>,
+) -> Result<(), TurnError> {
+    let (source, now) = (received.source, received.now);
+    let Event::Input(input) = event else {
+        return Ok(());
+    };
+    match input {
+        Input::Market(MarketData::Observation(observation)) => {
+            data_engine::admit(state, source, now, observation, &mut out)
+        }
+        Input::Market(MarketData::Recovery(baseline)) => {
+            data_engine::recover(state, source, now, baseline, &mut out)
+        }
+        Input::Market(MarketData::InstrumentRevision { instrument, revision }) => {
+            data_engine::select_revision(state, source, *instrument, *revision, &mut out)
+        }
+        // A bare value has no stream: the data engine admits only observations.
+        Input::Market(MarketData::Bar(_) | MarketData::Quote(_) | MarketData::Trade(_)) => {
+            out.data(DataFact::Rejected(failed(Code::InvalidInput)))
+        }
+        Input::Timer(fired) if fired.timer_id == data_timer(0) => data_engine::check(state, now, &mut out),
+        Input::Lifecycle(LifecycleInput::Start) => data_engine::check(state, now, &mut out),
+        Input::Venue(_)
+        | Input::Timer(_)
+        | Input::Operator(_)
+        | Input::Approval(_)
+        | Input::Lifecycle(_)
+        | Input::Accounting(_) => Ok(()),
+    }
+    .map_err(full)
+}
+
+impl<S> Production<S> {
+    /// Risk's side of what became of an order: its fills, its end and its approval.
+    pub(super) fn follow_orders(
+        &mut self,
+        received: &ReceivedInput,
+        event: Event<'_>,
+        mut state: Write<'_, RiskState>,
+        views: &RiskViews<'_, ProductionChain>,
+        mut out: RiskEmitter<'_, ProductionChain>,
+    ) -> Result<(), TurnError>
+    where
+        S: strategy_engine::Strategy,
+    {
+        let state = state.get_mut();
+        let Event::Fact(fact) = event else {
+            return Ok(());
+        };
+        let refused = |_: Refusal| failed(Code::CapacityReached);
+        match fact {
+            Fact::Portfolio(change) => {
+                let outcome = state
+                    .apply_fill(change.client_order_id, change.filled)
+                    .map_err(refused)?;
+                // A late fill, of an order whose reservation was released.
+                if outcome == risk_engine::FillOutcome::Unreserved
+                    && let Some(tracked) = views.execution.get().order(&change.client_order_id)
+                {
+                    let owner = Owner {
+                        account: change.scope,
+                        strategy: tracked.clearance().strategy,
+                        instrument: change.instrument,
+                    };
+                    state
+                        .book_unreserved_fill(&owner, change.side, change.filled)
+                        .map_err(refused)?;
+                }
+            }
+            Fact::Order(change) => {
+                let terminal = matches!(
+                    change.status,
+                    Status::Filled | Status::Cancelled | Status::Rejected | Status::NeverSent
+                );
+                // A command of unknown outcome may still reach the venue.
+                let resolved = views
+                    .execution
+                    .get()
+                    .order(&change.client_order_id)
+                    .is_none_or(Tracked::is_resolved);
+                if terminal && resolved {
+                    state.release(change.client_order_id).map_err(refused)?;
+                }
+            }
+            Fact::Unplaced { client_order_id } => {
+                state.release(*client_order_id).map_err(refused)?;
+            }
+            Fact::Approval(ApprovalFact {
+                status: controls_engine::ApprovalStatus::Approved,
+                order: Some(terms),
+                ..
+            }) => {
+                let waiting = views
+                    .controls
+                    .get()
+                    .approval_of(terms.client_order_id)
+                    .map(|entry| entry.subject);
+                if let Some(controls_engine::ApprovalSubject::Order {
+                    proposal,
+                    strategy,
+                    generation,
+                }) = waiting
+                {
+                    match self.judge(received, state, views, strategy, &proposal, Some(generation))? {
+                        Ok(passed) => out.passed(Passed::Order(passed)),
+                        Err(_) => out.recheck_failed(proposal.client_order_id),
+                    }
+                    .map_err(full)?;
+                }
+            }
+            Fact::Data(_)
+            | Fact::Rejected(_)
+            | Fact::Breach { .. }
+            | Fact::Fee(_)
+            | Fact::Movement(_)
+            | Fact::AccountingRefused(_)
+            | Fact::BookReport(_)
+            | Fact::BookDifference(_)
+            | Fact::TimerScheduled(_)
+            | Fact::TimerCancelled(_)
+            | Fact::Hold(_)
+            | Fact::Command { .. }
+            | Fact::Reconciliation { .. }
+            | Fact::Finding(_)
+            | Fact::Evidence(_)
+            | Fact::Approval(_)
+            | Fact::ApprovalRecheckFailed { .. }
+            | Fact::VenueQuery(_)
+            | Fact::ReportPending { .. }
+            | Fact::Sweep { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// Risk's check of `proposal` on the state as it stands: a new admission, or with
+    /// `reserved` the recheck of the reservation of that generation.
+    fn judge(
+        &mut self,
+        received: &ReceivedInput,
+        state: &mut RiskState,
+        views: &RiskViews<'_, ProductionChain>,
+        strategy: ids::StrategyTag,
+        proposal: &Proposal,
+        reserved: Option<u64>,
+    ) -> Result<Result<risk_engine::PassedOrder, Denial>, TurnError>
+    where
+        S: strategy_engine::Strategy,
+    {
+        let data = views.data.get();
+        self.mark(data, received.now);
+        let definition = data.revision(&proposal.instrument).and_then(|revision| {
+            let spec = definition(&self.revisions, revision, &proposal.instrument)?;
+            Some((spec, revision))
+        });
+        let Some((spec, spec_revision)) = definition else {
+            return Err(failed(Code::UnknownInstrument));
+        };
+        Ok(with_books(views.portfolio.get(), |books| {
+            let view = View {
+                now: received.now,
+                spec,
+                spec_revision,
+                marks: &self.marks,
+                books,
+            };
+            match reserved {
+                Some(generation) => state.recheck(&self.policies, &view, strategy, proposal, generation),
+                None => state.admit(&self.policies, &view, strategy, proposal),
+            }
+        }))
+    }
+
+    pub(super) fn admit(
+        &mut self,
+        received: &ReceivedInput,
+        intent: Intent,
+        mut state: Write<'_, RiskState>,
+        views: &RiskViews<'_, ProductionChain>,
+        mut out: RiskEmitter<'_, ProductionChain>,
+    ) -> Result<(), TurnError>
+    where
+        S: strategy_engine::Strategy,
+    {
+        let refusal = |code, strategy, client_order_id| TurnError {
+            code,
+            scope: Scope::Strategy(strategy),
+            correlation: Correlation {
+                client_order_id: Some(client_order_id),
+                ..Correlation::default()
+            },
+        };
+        match intent {
+            Intent::Place { strategy, proposal } => {
+                let id = proposal.client_order_id;
+                if views.data.get().revision(&proposal.instrument).is_none() {
+                    return out
+                        .rejected(refusal(Code::UnknownInstrument, strategy, id))
+                        .map_err(full);
+                }
+                match self.judge(received, state.get_mut(), views, strategy, &proposal, None)? {
+                    Ok(passed) => {
+                        if let Some(instrument) = passed.unmarked() {
+                            halt_unmarked(&mut out, instrument)?;
+                        }
+                        out.passed(Passed::Order(passed))
+                    }
+                    Err(Denial::Rule(rule)) => {
+                        if let Some(instrument) = rule.unmarked {
+                            halt_unmarked(&mut out, instrument)?;
+                        }
+                        out.rejected(refusal(Code::RiskRefused, strategy, id))
+                    }
+                    // The id is of an order that is still open.
+                    Err(Denial::State(Refusal::DuplicateReservation)) => {
+                        out.rejected(refusal(Code::OrderContradiction, strategy, id))
+                    }
+                    Err(Denial::State(_)) => return Err(failed(Code::CapacityReached)),
+                }
+            }
+            // Execution replaces no order yet.
+            Intent::Modify {
+                strategy,
+                client_order_id,
+                ..
+            } => out.rejected(refusal(Code::UnsupportedIntent, strategy, client_order_id)),
+            Intent::Cancel {
+                strategy,
+                client_order_id,
+            } => out.passed(Passed::Cancel {
+                strategy,
+                client_order_id,
+            }),
+        }
+        .map_err(full)
+    }
+}
+
+fn halt_unmarked(
+    out: &mut RiskEmitter<'_, ProductionChain>,
+    instrument: ids::InstrumentId,
+) -> Result<(), TurnError> {
+    out.request_hold(
+        Scope::Instrument(instrument),
+        Reason::Fault(Code::StaleData),
+        Restriction::Halt,
+    )
+    .map_err(full)
+}
+
+pub(super) fn place(
+    received: &ReceivedInput,
+    order: Cleared,
+    mut state: Write<'_, ExecutionState>,
+    mut out: ExecutionEmitter<'_, ProductionChain>,
+) -> Result<(), TurnError> {
+    let state = state.get_mut();
+    let now = received.now;
+    match order {
+        Cleared::Order(submitted) => {
+            let id = match &submitted {
+                controls_engine::Submitted::Cleared(cleared) => cleared.proposal().client_order_id,
+                controls_engine::Submitted::Awaiting(awaiting) => awaiting.proposal().client_order_id,
+            };
+            let held = state.order(&id).map(|tracked| tracked.order().status());
+            match submitted {
+                controls_engine::Submitted::Cleared(cleared) => {
+                    // A waiting order is the one this clearance approves.
+                    let refused = held.is_some_and(|status| status != Status::WaitingForApproval);
+                    state.place(cleared, now, &mut out).map(|()| refused)
+                }
+                controls_engine::Submitted::Awaiting(awaiting) => {
+                    state.await_approval(awaiting, &mut out).map(|()| held.is_some())
+                }
+            }
+            .map_err(|error| failed(execution_code(&error)))
+            .and_then(|refused| {
+                if refused {
+                    out.unplaced(id).map_err(full)
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        Cleared::Cancel {
+            strategy,
+            client_order_id,
+        } => state
+            .cancel(client_order_id, Some(strategy), now, &mut out)
+            .map_err(|error| failed(execution_code(&error))),
+    }
+}
+
+pub(super) fn execution(
+    received: &ReceivedInput,
+    event: Event<'_>,
+    mut state: Write<'_, ExecutionState>,
+    mut out: ExecutionEmitter<'_, ProductionChain>,
+) -> Result<(), TurnError> {
+    let (state, now) = (state.get_mut(), received.now);
+    match event {
+        Event::Input(Input::Operator(OperatorInput {
+            command_id, command, ..
+        })) => match command {
+            OperatorCommand::Cancel { client_order_id } => {
+                state.cancel(*client_order_id, None, now, &mut out)
+            }
+            OperatorCommand::Reconcile { scope } => state.reconcile(*command_id, *scope, now, &mut out),
+            OperatorCommand::Halt { .. }
+            | OperatorCommand::Kill { .. }
+            | OperatorCommand::ReleaseHold { .. } => Ok(()),
+        },
+        Event::Input(Input::Venue(fact)) => match fact {
+            VenueFact::Order {
+                scope,
+                client_order_id,
+                event,
+            } => state.venue_event(*scope, *client_order_id, event, &mut out),
+            VenueFact::CommandDelivery {
+                command_id,
+                client_order_id,
+                outcome,
+            } => state.delivery(*command_id, *client_order_id, outcome, now, &mut out),
+            VenueFact::CommandNotFound {
+                scope,
+                command_id,
+                client_order_id,
+                observed_at,
+            } => state
+                .not_found(*scope, *command_id, *client_order_id, *observed_at, now, &mut out)
+                .map(drop),
+            VenueFact::ReconciliationRow {
+                request_id,
+                scope,
+                row,
+            } => {
+                state.report_row(*request_id, *scope, report_row(row));
+                Ok(())
+            }
+            VenueFact::ReconciliationEnd {
+                request_id,
+                scope,
+                rows,
+                cutoff,
+                complete,
+            } => {
+                let end = ReportEnd {
+                    rows: *rows,
+                    complete: *complete,
+                    cutoff: *cutoff,
+                };
+                state.report_end(*request_id, *scope, end, &mut out)
+            }
+            // Fills are booked by the fill call; the session is controls'.
+            VenueFact::Execution(_) | VenueFact::SessionStatus { .. } => Ok(()),
+        },
+        Event::Input(Input::Lifecycle(LifecycleInput::SweepContinue)) => state.sweep(now, &mut out),
+        Event::Input(Input::Lifecycle(LifecycleInput::ReportContinue { request_id, scope })) => {
+            state.report_continue(*request_id, *scope, &mut out)
+        }
+        Event::Fact(Fact::Approval(ApprovalFact {
+            status:
+                controls_engine::ApprovalStatus::Denied
+                | controls_engine::ApprovalStatus::Expired
+                | controls_engine::ApprovalStatus::Withdrawn,
+            order: Some(terms),
+            ..
+        })) => state.approval_ended(terms.client_order_id, &mut out),
+        Event::Fact(Fact::Hold(change)) => match killed_scope(change) {
+            Some(scope) => state.kill(scope, &mut out),
+            None => Ok(()),
+        },
+        Event::Fact(Fact::Command {
+            command_id,
+            result: crate::CommandResult::Refused(_),
+        }) => state.command_refused(*command_id, &mut out),
+        Event::Input(_) | Event::Fact(_) => Ok(()),
+    }
+    .map_err(|error| failed(execution_code(&error)))
+}
+
+pub(super) fn portfolio(
+    received: &ReceivedInput,
+    event: Event<'_>,
+    mut state: Write<'_, PortfolioState>,
+    execution: &ExecutionState,
+    mut out: PortfolioEmitter<'_, ProductionChain>,
+) -> Result<(), TurnError> {
+    let (state, now) = (state.get_mut(), received.now);
+    match event {
+        Event::Input(Input::Accounting(input)) => {
+            portfolio_engine::accounting(state, input, received.source, now, execution.ledger(), &mut out)
+                .map_err(|_| failed(Code::InvariantViolation))
+        }
+        Event::Input(Input::Timer(fired)) => {
+            let fired = fired.timer_id;
+            if let Some(book) = portfolio_timer_book(fired) {
+                portfolio_engine::fee_timer(state, book, now, &mut out)
+                    .map_err(|_| failed(Code::InvariantViolation))
+            } else if let Some(book) = report_timer_book(fired) {
+                portfolio_engine::report_timer(state, book, now, &mut out).map_err(full)
+            } else {
+                Ok(())
+            }
+        }
+        Event::Input(Input::Venue(VenueFact::ReconciliationRow {
+            request_id,
+            scope,
+            row,
+        })) => {
+            portfolio_engine::report_row(state, *request_id, *scope, account_row(row), &mut out).map_err(full)
+        }
+        Event::Input(Input::Venue(VenueFact::ReconciliationEnd {
+            request_id,
+            scope,
+            rows,
+            cutoff,
+            complete,
+        })) => portfolio_engine::report_end(
+            state,
+            *request_id,
+            *scope,
+            account_end(*rows, *cutoff, *complete),
+            now,
+            execution.ledger(),
+            &mut out,
+        )
+        .map_err(full),
+        Event::Input(Input::Lifecycle(LifecycleInput::ReportContinue { request_id, scope })) => {
+            portfolio_engine::report_continue(state, *request_id, *scope, now, execution.ledger(), &mut out)
+                .map_err(full)
+        }
+        Event::Fact(Fact::VenueQuery(query)) => match requested_report(query) {
+            Some((request_id, scope)) => {
+                portfolio_engine::report_begin(state, request_id, scope, now, &mut out).map_err(full)
+            }
+            None => Ok(()),
+        },
+        Event::Input(_) | Event::Fact(_) => Ok(()),
+    }
+}
+
+/// A kill's sweep with cancels due, then a report whose comparison has more to do.
+pub(super) fn continuation(execution: &ExecutionState, portfolio: &PortfolioState) -> Option<LifecycleInput> {
+    if execution.sweep_progress().due > 0 {
+        return Some(LifecycleInput::SweepContinue);
+    }
+    let orders = execution
+        .report()
+        .filter(|report| report.comparison.is_some())
+        .map(|report| (report.request_id, report.scope));
+    let books = || {
+        portfolio.books().find_map(|book| {
+            let report = portfolio.report(book.scope())?;
+            report.view?;
+            Some((report.session?.request_id, *book.scope()))
+        })
+    };
+    orders
+        .or_else(books)
+        .map(|(request_id, scope)| LifecycleInput::ReportContinue { request_id, scope })
+}

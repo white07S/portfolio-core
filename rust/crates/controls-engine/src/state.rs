@@ -1,5 +1,6 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use cache::State;
@@ -22,6 +23,10 @@ use crate::principals::{Principals, Role};
 use crate::register::{ControlId, Mandatory, Register};
 use crate::watch::DetectorSlot;
 
+/// The next partition identity. It only tells emitter bundles apart within a process; nothing
+/// saved or published holds it.
+static NEXT_PARTITION: AtomicU64 = AtomicU64::new(1);
+
 /// What the partition is built from. The register and principals are validated when they are made,
 /// and [`Self::new`] checks the register against risk's rules, so this cannot hold an inactive
 /// register, a risk rule without a control entry or a node nobody can recover.
@@ -32,6 +37,8 @@ pub struct Config {
     holds: NonZeroUsize,
     detectors: Arc<Detectors>,
     approvals: Arc<Approvals>,
+    /// Which bundle of emitters the states built from this accept; zero is none.
+    partition: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -72,6 +79,7 @@ impl Config {
             holds,
             detectors: Arc::default(),
             approvals: Arc::default(),
+            partition: 0,
         })
     }
 
@@ -102,6 +110,22 @@ impl Config {
     pub fn with_approvals(mut self, approvals: Approvals) -> Self {
         self.approvals = Arc::new(approvals);
         self
+    }
+
+    /// This configuration with a new partition identity, and the one bundle of emitters of it.
+    /// Every state built from the returned configuration, such as the two banks of a node,
+    /// accepts these emitters and no others.
+    #[must_use]
+    pub fn issue_emitters(mut self) -> (Self, Emitters) {
+        self.partition = NEXT_PARTITION.fetch_add(1, Ordering::Relaxed);
+        let emitters = Emitters::of(&self.register, self.partition);
+        (self, emitters)
+    }
+
+    /// Whether [`Self::issue_emitters`] gave this configuration its partition identity.
+    #[must_use]
+    pub fn is_issued(&self) -> bool {
+        self.partition != 0
     }
 
     #[must_use]
@@ -246,6 +270,9 @@ pub enum PlaceError {
     /// The request was built by another emitter than the one placing it.
     #[error("the request was not built by this emitter")]
     ForeignRequest,
+    /// The emitter is of another partition's bundle.
+    #[error("the emitter belongs to another controls state")]
+    ForeignEmitter,
     /// A hold id or the permission epoch cannot advance.
     #[error(transparent)]
     Exhausted(#[from] CountersExhausted),
@@ -327,6 +354,8 @@ pub struct ControlsSnapshot {
 /// operator releases and only once every [`StartupPrerequisite`] is recorded as met.
 #[derive(Debug)]
 pub struct ControlsState {
+    /// From the configuration; the same in both banks and not copied.
+    partition: u64,
     pub(crate) register: Arc<Register>,
     principals: Arc<Principals>,
     pub(crate) policies: Arc<Approvals>,
@@ -433,6 +462,7 @@ impl State for ControlsState {
             fault: FaultGate::default(),
         };
         Ok(Self {
+            partition: config.partition,
             register: Arc::clone(&config.register),
             principals: Arc::clone(&config.principals),
             policies: Arc::clone(&config.approvals),
@@ -468,13 +498,18 @@ impl ControlsState {
     /// # Errors
     /// See [`InvalidConfig`].
     pub fn new(config: &Config) -> Result<(Self, Emitters), InvalidConfig> {
-        let state = Self::try_new(config)?;
-        let emitters = Emitters::of(&state.register);
-        Ok((state, emitters))
+        let (config, emitters) = config.clone().issue_emitters();
+        Ok((Self::try_new(&config)?, emitters))
     }
 
     pub(crate) fn principals(&self) -> &Principals {
         &self.principals
+    }
+
+    /// Whether `emitter` is of another bundle than the one this state's configuration issued. A
+    /// state of a configuration that issued none has no identity to compare.
+    fn foreign(&self, emitter: &Emitter) -> bool {
+        self.partition != 0 && emitter.partition() != self.partition
     }
 
     /// The holds in force: the startup and fault holds first, then ordinary ones in slot order.
@@ -517,6 +552,9 @@ impl ControlsState {
         request: HoldRequest,
         now: Timestamp,
     ) -> Result<HoldChange, PlaceError> {
+        if self.foreign(emitter) {
+            return Err(PlaceError::ForeignEmitter);
+        }
         if request.key.source != emitter.source() {
             return Err(PlaceError::ForeignRequest);
         }
@@ -754,6 +792,17 @@ impl ControlsState {
         })
     }
 
+    /// The kernel starts or stops: place the node-wide start-up halt again, in its reserved
+    /// slot, and require every start-up prerequisite anew.
+    ///
+    /// # Errors
+    /// [`CountersExhausted`] when a hold id or the epoch cannot advance. Nothing changes.
+    pub fn apply_startup_hold(&mut self, now: Timestamp) -> Result<HoldChange, CountersExhausted> {
+        let change = self.holds.place_reserved(STARTUP, startup_request(), now)?;
+        self.startup = StartupGate::default();
+        Ok(change)
+    }
+
     /// A turn failed with `code`: place the node-wide fault halt in its reserved slot, or update
     /// it, and require every fault prerequisite again before it can be released.
     ///
@@ -828,7 +877,9 @@ impl ControlsState {
     pub fn release_condition(&mut self, emitter: &Emitter, id: HoldId, now: Timestamp) -> ReleaseDecision {
         let result = match self.holds.find(id) {
             None => Err(ReleaseError::UnknownHold),
-            Some(hold) if hold.key.source != emitter.source() => Err(ReleaseError::NotOwner),
+            Some(hold) if self.foreign(emitter) || hold.key.source != emitter.source() => {
+                Err(ReleaseError::NotOwner)
+            }
             // Only the audit log's own state releases its hold, not a recorded run.
             Some(hold) if hold.release != ReleaseRule::Condition || hold.key.reason == Reason::AuditLog => {
                 Err(ReleaseError::WrongRule)
@@ -940,7 +991,8 @@ impl ControlsState {
         config: &Config,
         snapshot: &ControlsSnapshot,
     ) -> Result<(Self, Emitters), InvalidSnapshot> {
-        let mut state = Self::try_new(config).map_err(|_| InvalidSnapshot::Shape)?;
+        let (config, emitters) = config.clone().issue_emitters();
+        let mut state = Self::try_new(&config).map_err(|_| InvalidSnapshot::Shape)?;
         if snapshot.last_runs.len() != state.last_runs.len() {
             return Err(InvalidSnapshot::Shape);
         }
@@ -969,7 +1021,6 @@ impl ControlsState {
         state.approvals.next = snapshot.next_approval;
         state.approvals.armed = snapshot.approval_timer;
         state.next_finding = snapshot.next_finding;
-        let emitters = Emitters::of(&state.register);
         Ok((state, emitters))
     }
 
@@ -1036,6 +1087,9 @@ impl ControlsState {
     /// enforces its rule. Returns false for a strategy's emitter or one this register does not
     /// know. No source can record another's pass.
     pub fn record_run(&mut self, emitter: &Emitter, run: LastRun) -> bool {
+        if self.foreign(emitter) {
+            return false;
+        }
         let control = match emitter.source() {
             Source::Control(control) => Some(control),
             Source::Limit(rule) => self.register.for_rule(rule).map(|entry| entry.id),

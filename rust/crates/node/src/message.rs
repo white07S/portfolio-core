@@ -466,6 +466,11 @@ pub enum Fact {
     ApprovalRecheckFailed {
         client_order_id: ClientOrderId,
     },
+    /// A cleared or passed order that was not recorded: controls refused to clear it, or
+    /// execution refused to place it. Risk releases the reservation behind it.
+    Unplaced {
+        client_order_id: ClientOrderId,
+    },
     /// A read-only question for the venue, for the port that asks it once the turn commits.
     VenueQuery(Query),
     /// A report's comparison has more to do in a later turn.

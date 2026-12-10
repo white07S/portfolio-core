@@ -119,6 +119,54 @@ banks.commit();
 # }
 ```
 
+## The production chain
+
+`ProductionChain` and `Production` compose the six engines of this workspace, so you need not
+write `Engines` yourself. You supply the strategy implementations, the configuration of each
+partition and the policies:
+
+```rust,ignore
+let (controls, emitters) = controls.issue_emitters(); // the one bundle of this node
+let state = StateConfig { timers, calendars, data, strategy, risk, controls, execution, portfolio };
+let engines = Production::try_new(
+    &state,
+    emitters,
+    policies,                       // the ones the controls configuration was checked against
+    vec![(StrategyTag(1), strategy)], // ascending tags
+    Some(audit_monitor_tag),        // `None` while the audit log is off
+)?;
+let node = Node::try_new(NodeConfig {
+    subscriptions: Production::<MyStrategy>::subscriptions()?,
+    state,
+    messages, outputs, timer_burst_limit, timer_late_after,
+})?;
+```
+
+What it does in a turn:
+
+- **Order of the chain.** Data and accounting update first; risk's reservations, controls'
+  detectors and the holds follow; then intents are checked, cleared and staged, and every staged
+  command is checked again before it leaves. A reservation is released when its order is refused
+  clearance, is not recorded by execution, is never sent, or ends at the venue.
+- **Strategies** read their own orders, their accounts' books and the positions risk attributes to
+  them. Order facts reach them from their notification timer in a later turn.
+- **Approvals.** A granted approval runs risk's recheck in the same turn; a denial, expiry,
+  withdrawal or failed recheck closes the waiting order.
+- **Holds.** `Start` and `Stop` place the start-up hold again. An operator's
+  `ReleaseHold { source, scope }` asks to release every hold of that source and scope;
+  `Engine::Controls` names operators' holds, kills and the faults, cash and overdue-fee holds that
+  controls places for the engines. Controls decides each with its own evidence.
+- **Activation** (releasing the start-up hold) requires every account's books to agree with a
+  report, a usable or closed reference for every instrument, a connected session as last reported
+  by `VenueFact::SessionStatus`, and, with the audit log enabled, a healthy reading of its monitor
+  since `Start` (`release_startup_not_approved` otherwise).
+
+Limits of this composition: at most `MAX_PRODUCTION_BOOKS` (16) books; a strategy's modify
+intent is refused as `unsupported_intent`; a risk refusal is published as `risk_refused` without
+the rule's number; one session flag covers all venues. The risk and controls partitions are not
+yet `Persist`, so this chain has no journal records or snapshots: it is rebuilt by replaying its
+inputs.
+
 ## The turn
 
 Implement `Engines` over your engines and give `Node::try_new` the capacities and the

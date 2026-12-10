@@ -831,7 +831,6 @@ fn fixture() -> Fixture {
     let other = portfolio::Book::new(Scope::new("XNAS", "other").unwrap(), limits, Vec::new()).unwrap();
     let position = |strategy| AttributedPosition {
         strategy: StrategyTag(strategy),
-        account: Scope::new("XNAS", "main").unwrap(),
         instrument: acme(),
         quantity: decimal("3"),
     };

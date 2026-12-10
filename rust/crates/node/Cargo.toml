@@ -16,6 +16,7 @@ controls-engine = { path = "../controls-engine" }
 data-engine = { path = "../data-engine" }
 execution-engine = { path = "../execution-engine" }
 ids.workspace = true
+instruments.workspace = true
 journal.workspace = true
 market-data = { path = "../market-data" }
 money.workspace = true
@@ -31,7 +32,6 @@ timers.workspace = true
 
 [dev-dependencies]
 allocation-counter.workspace = true
-instruments.workspace = true
 serde_json.workspace = true
 
 [lints]

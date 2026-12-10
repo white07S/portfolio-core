@@ -195,6 +195,7 @@ pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<
                 | Fact::Evidence(_)
                 | Fact::VenueQuery(_)
                 | Fact::ReportPending { .. }
+                | Fact::Unplaced { .. }
                 | Fact::Sweep { .. },
             )
             | OutputData::Command(_)
