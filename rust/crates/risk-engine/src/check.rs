@@ -3,18 +3,17 @@
 use clock::Timestamp;
 use ids::{InstrumentId, StrategyTag};
 use instruments::InstrumentSpec;
-use money::arithmetic::exact_mul;
 use money::{Currency, Notional, Price, Size};
-use orders::Scope as AccountScope;
 use portfolio::Book;
 use rust_decimal::Decimal;
 use strategy_engine::Proposal;
 
+use crate::holdings::{Holdings, Order, Reach, add, sub};
 use crate::passed::{Decision, PassedOrder};
 use crate::policy::{OrderKind, Policies, Policy, PositionRule, RuleId};
 use crate::refusal::Refusal;
 use crate::reservation::{NewReservation, Owner, RiskScope};
-use crate::state::{Outstanding, RiskState};
+use crate::state::RiskState;
 
 /// A reference price for one instrument, as data judged it. Give one for every instrument that
 /// is held or working in an account, and no more than one for each.
@@ -122,30 +121,10 @@ fn refuse<T>(check: Check, policy: Option<&Policy>) -> Result<T, Denial> {
     }))
 }
 
-fn add(a: Decimal, b: Decimal) -> Result<Decimal, Refusal> {
-    a.checked_add(b).ok_or(Refusal::Arithmetic)
-}
-fn sub(a: Decimal, b: Decimal) -> Result<Decimal, Refusal> {
-    a.checked_sub(b).ok_or(Refusal::Arithmetic)
-}
-
 /// Whether a measure is within its cap. A measure already above the cap may still pass when the
 /// order is a proven reduction that does not make it worse.
 fn within<T: PartialOrd>(after: T, before: T, cap: T, reduces: bool) -> bool {
     after <= cap || (reduces && before > cap && after <= before)
-}
-
-/// The positions an instrument can end up in: `[position - sells, position + buys]`.
-#[derive(Debug, Clone, Copy)]
-struct Reach {
-    low: Decimal,
-    high: Decimal,
-}
-
-impl Reach {
-    fn worst(self) -> Decimal {
-        self.low.abs().max(self.high.abs())
-    }
 }
 
 /// What a gross exposure came to.
@@ -165,7 +144,7 @@ enum Gross {
 }
 
 struct Scene<'a> {
-    state: &'a RiskState,
+    holdings: Holdings<'a>,
     view: &'a View<'a>,
     owner: Owner,
     proposal: &'a Proposal,
@@ -173,164 +152,48 @@ struct Scene<'a> {
 }
 
 impl Scene<'_> {
-    fn mark(&self, instrument: &InstrumentId) -> Option<&Mark> {
-        self.view.marks.iter().find(|mark| mark.instrument == *instrument)
+    /// The order being decided, when its quantity is to be counted.
+    fn order(&self, counted: bool) -> Option<Order<'_>> {
+        counted.then_some((&self.owner, self.proposal))
     }
 
-    fn own_reference(&self) -> Option<Price> {
-        self.mark(&self.owner.instrument).and_then(|mark| mark.reference)
+    fn reach(&self, scope: RiskScope, with_order: bool) -> Result<Reach, Refusal> {
+        self.holdings
+            .reach(scope, &self.owner.instrument, self.order(with_order))
     }
 
-    fn book(&self, account: AccountScope) -> Result<&Book, Refusal> {
-        self.view
-            .books
-            .iter()
-            .copied()
-            .find(|book| *book.scope() == account)
-            .ok_or(Refusal::UnknownBook)
-    }
-
-    /// The booked position of `instrument` as `scope` sees it. A strategy sees only what its own
-    /// accepted fills added up to; holdings nobody claimed are not its headroom.
-    fn position(&self, scope: RiskScope, instrument: &InstrumentId) -> Result<Decimal, Refusal> {
-        match scope {
-            RiskScope::Account(account) => Ok(self
-                .book(account)?
-                .position(instrument)
-                .map_or(Decimal::ZERO, portfolio::Position::quantity)),
-            RiskScope::Node | RiskScope::Instrument(_) => {
-                let mut total = Decimal::ZERO;
-                for book in self.view.books {
-                    if let Some(position) = book.position(instrument) {
-                        total = add(total, position.quantity())?;
-                    }
-                }
-                Ok(total)
-            }
-            RiskScope::Strategy(tag) => Ok(match self.state.position(tag, instrument) {
-                Some(held) => sub(held.bought.to_decimal(), held.sold.to_decimal())?,
-                None => Decimal::ZERO,
-            }),
-        }
-    }
-
-    /// The order's side and quantity added to `outstanding`, when `with_order` is set.
-    fn outstanding(
-        &self,
-        scope: RiskScope,
-        instrument: &InstrumentId,
-        with_order: bool,
-    ) -> Result<Outstanding, Refusal> {
-        let mut out = self.state.outstanding(scope, instrument)?;
-        if with_order && *instrument == self.owner.instrument && self.owner.is_in(scope) {
-            let own = Size::from_decimal(self.proposal.quantity.to_decimal())?;
-            match self.proposal.side {
-                contracts::OrderSide::Buy => out.buy = out.buy.checked_add(own)?,
-                contracts::OrderSide::Sell => out.sell = out.sell.checked_add(own)?,
-            }
-        }
-        Ok(out)
-    }
-
-    fn reach(&self, scope: RiskScope, instrument: &InstrumentId, with_order: bool) -> Result<Reach, Refusal> {
-        let position = self.position(scope, instrument)?;
-        let out = self.outstanding(scope, instrument, with_order)?;
-        Ok(Reach {
-            low: sub(position, out.sell.to_decimal())?,
-            high: add(position, out.buy.to_decimal())?,
-        })
-    }
-
-    /// The value the worst case of one instrument counts at: its larger absolute position
-    /// endpoint times the largest absolute of its reference and every limit price outstanding.
+    /// The value of the order's own instrument within `scope`.
     fn contribution(
         &self,
         scope: RiskScope,
-        instrument: &InstrumentId,
         reference: Price,
         with_order: bool,
     ) -> Result<Notional, Refusal> {
-        let mut price = reference.to_decimal().abs();
-        for held in self.state.reservations() {
-            if held.owner().instrument == *instrument && held.owner().is_in(scope) {
-                price = price.max(held.worst_limit());
-            }
-        }
-        if with_order && *instrument == self.owner.instrument && self.owner.is_in(scope) {
-            price = price.max(self.proposal.limit.to_decimal().abs());
-        }
-        let quantity = self.reach(scope, instrument, with_order)?.worst();
-        Ok(Notional::from_decimal(exact_mul(quantity, price)?)?)
+        self.holdings
+            .contribution(scope, &self.owner.instrument, reference, self.order(with_order))
     }
 
-    /// Whether anything is held or working in `instrument` within `scope`.
-    fn involved(&self, scope: RiskScope, instrument: &InstrumentId) -> Result<bool, Refusal> {
-        let out = self.outstanding(scope, instrument, false)?;
-        Ok(!self.position(scope, instrument)?.is_zero() || out.buy > Size::ZERO || out.sell > Size::ZERO)
-    }
-
-    /// The first instrument held or working in `scope` that has no mark at all.
-    fn first_without_mark(&self, scope: RiskScope) -> Option<InstrumentId> {
-        let unmarked = |instrument: &InstrumentId| self.mark(instrument).is_none();
-        let held = self
-            .state
-            .reservations()
-            .filter(|held| held.owner().is_in(scope))
-            .map(|held| held.owner().instrument);
-        let booked = self.state.positions().filter_map(|held| {
-            matches!(scope, RiskScope::Strategy(tag) if tag == held.strategy).then_some(held.instrument)
-        });
-        let in_books = self.view.books.iter().flat_map(|book| {
-            let wanted = match scope {
-                RiskScope::Account(account) => *book.scope() == account,
-                RiskScope::Node | RiskScope::Instrument(_) => true,
-                RiskScope::Strategy(_) => false,
-            };
-            book.positions()
-                .filter(move |_| wanted)
-                .map(|(instrument, _)| instrument)
-        });
-        held.chain(booked).chain(in_books).find(unmarked)
+    fn own_reference(&self) -> Option<Price> {
+        self.holdings.reference(&self.owner.instrument)
     }
 
     /// The gross value in the order's currency within `scope`, before and after the order.
     fn gross(&self, scope: RiskScope, reference: Price) -> Result<Gross, Refusal> {
-        let own = self.owner.instrument;
-        let own_before = self.contribution(scope, &own, reference, false)?;
-        let own_after = self.contribution(scope, &own, reference, true)?;
-        let mut others = Notional::ZERO;
-        let mut defect = self.first_without_mark(scope);
-        let mut unknown = defect.is_some();
-        for mark in self.view.marks {
-            if mark.currency != self.currency
-                || mark.instrument == own
-                || !self.involved(scope, &mark.instrument)?
-            {
-                continue;
-            }
-            match mark.reference {
-                Some(price) => {
-                    others =
-                        others.checked_add(self.contribution(scope, &mark.instrument, price, false)?)?;
-                }
-                None => {
-                    unknown = true;
-                    if !mark.closed && defect.is_none() {
-                        defect = Some(mark.instrument);
-                    }
-                }
-            }
-        }
-        Ok(if unknown {
+        let own_before = self.contribution(scope, reference, false)?;
+        let own_after = self.contribution(scope, reference, true)?;
+        let others = self
+            .holdings
+            .valued(scope, self.currency, Some(self.owner.instrument))?;
+        Ok(if others.unknown {
             Gross::Unknown {
-                unmarked: defect,
+                unmarked: others.defect,
                 own_before,
                 own_after,
             }
         } else {
             Gross::Known {
-                before: others.checked_add(own_before)?,
-                after: others.checked_add(own_after)?,
+                before: others.known.checked_add(own_before)?,
+                after: others.known.checked_add(own_after)?,
             }
         })
     }
@@ -346,8 +209,8 @@ impl Scene<'_> {
             RiskScope::Account(self.owner.account),
             RiskScope::Strategy(self.owner.strategy),
         ] {
-            let position = self.position(scope, &instrument)?;
-            let others = self.outstanding(scope, &instrument, false)?;
+            let position = self.holdings.position(scope, &instrument)?;
+            let others = self.holdings.outstanding(scope, &instrument, None)?;
             let quantity = self.proposal.quantity.to_decimal();
             let proven = match self.proposal.side {
                 contracts::OrderSide::Sell => {
@@ -364,10 +227,10 @@ impl Scene<'_> {
             }
         }
         for policy in policies.covering(&self.owner) {
-            let before = self.reach(policy.scope, &instrument, false)?.worst();
-            let after = self.reach(policy.scope, &instrument, true)?.worst();
-            let value_before = self.contribution(policy.scope, &instrument, reference, false)?;
-            let value_after = self.contribution(policy.scope, &instrument, reference, true)?;
+            let before = self.reach(policy.scope, false)?.worst();
+            let after = self.reach(policy.scope, true)?.worst();
+            let value_before = self.contribution(policy.scope, reference, false)?;
+            let value_after = self.contribution(policy.scope, reference, true)?;
             if after > before || value_after > value_before {
                 return Ok(false);
             }
@@ -390,6 +253,7 @@ impl Scene<'_> {
             return refuse(Check::PhaseNotAllowed, Some(policy));
         }
         let revision_matches = self
+            .holdings
             .mark(&self.owner.instrument)
             .is_none_or(|mark| mark.revision == self.view.spec_revision);
         if !revision_matches
@@ -418,10 +282,9 @@ impl Scene<'_> {
     }
 
     fn positions(&self, policies: &Policies, reduces: bool) -> Result<(), Denial> {
-        let instrument = self.owner.instrument;
         for policy in policies.covering(&self.owner) {
-            let before = self.reach(policy.scope, &instrument, false)?;
-            let after = self.reach(policy.scope, &instrument, true)?;
+            let before = self.reach(policy.scope, false)?;
+            let after = self.reach(policy.scope, true)?;
             let long_only_broken =
                 policy.position_rule == PositionRule::LongOnly && after.low < Decimal::ZERO;
             if long_only_broken
@@ -456,21 +319,8 @@ impl Scene<'_> {
                 }
             }
         };
-        let book = self.book(self.owner.account)?;
-        let booked = book
-            .cash()
-            .iter()
-            .find(|balance| balance.currency() == self.currency)
-            .map_or(Decimal::ZERO, |balance| balance.amount());
-        let waiting = book
-            .waiting_amount(self.currency)
-            .map_err(|_| Refusal::Arithmetic)?
-            .amount();
-        let reserved = self
-            .state
-            .reserved_cash(RiskScope::Account(self.owner.account), self.currency)?
-            .to_decimal()?;
-        let available = sub(sub(booked, waiting)?, reserved)?;
+        let cash = self.holdings.cash(self.owner.account, self.currency)?;
+        let available = sub(sub(cash.booked, cash.waiting)?, cash.reserved)?;
         if debit > available {
             return refuse(Check::CashLimit, None);
         }
@@ -505,7 +355,7 @@ impl Scene<'_> {
     fn periods(&self, policies: &Policies) -> Result<(), Denial> {
         let value = self.order_value()?;
         for policy in policies.covering(&self.owner) {
-            let used = self.state.usage(
+            let used = self.holdings.state.usage(
                 policy.scope,
                 self.view.now,
                 policy.period.window,
@@ -544,7 +394,7 @@ impl Scene<'_> {
 
     fn rates(&self, policies: &Policies) -> Result<(), Denial> {
         for policy in policies.covering(&self.owner) {
-            let used = self.state.usage(
+            let used = self.holdings.state.usage(
                 policy.scope,
                 self.view.now,
                 policy.rate.window,
@@ -561,13 +411,12 @@ impl Scene<'_> {
     /// Returns the instrument a passed reduction left unmarked, for the caller to halt.
     fn exposure(&self, policies: &Policies, reduces: bool) -> Result<Option<InstrumentId>, Denial> {
         let mut passed_unmarked = None;
-        let instrument = self.owner.instrument;
         let Some(reference) = self.own_reference() else {
             return refuse(Check::ReferenceUnavailable, None);
         };
         for policy in policies.covering(&self.owner) {
-            let before = self.reach(policy.scope, &instrument, false)?.worst();
-            let after = self.reach(policy.scope, &instrument, true)?.worst();
+            let before = self.reach(policy.scope, false)?.worst();
+            let after = self.reach(policy.scope, true)?.worst();
             if !within(after, before, policy.max_exposure.quantity.to_decimal(), reduces) {
                 return refuse(Check::ExposureLimit, Some(policy));
             }
@@ -698,7 +547,11 @@ impl RiskState {
         charged: bool,
     ) -> Result<Decision, Denial> {
         let scene = Scene {
-            state: self,
+            holdings: Holdings {
+                state: self,
+                marks: view.marks,
+                books: view.books,
+            },
             view,
             owner: Owner {
                 account: proposal.account,
@@ -710,6 +563,7 @@ impl RiskState {
         };
         let (reduces, unmarked) = scene.run(policies, charged)?;
         let reference_revision = scene
+            .holdings
             .mark(&proposal.instrument)
             .map_or(view.spec_revision, |mark| mark.revision);
         Ok(Decision {

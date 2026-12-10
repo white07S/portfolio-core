@@ -29,6 +29,13 @@
 //! approval, on the current state: without its own reservation and without charging or judging
 //! its admission again, giving a new proof of the same reservation.
 //!
+//! # Breaches
+//!
+//! Marks, fills, fees and cash movements can put what was admitted past a cap with no new order.
+//! [`RiskState::breaches`] judges the position, exposure and cash measures that admission checks,
+//! at every rule's scope, and names each that is broken. It decides nothing else: the caller
+//! reports them and restricts trading.
+//!
 //! Not part of this step: modifications, which build on the reservation operations below, and
 //! the coverage check that every enabled account and instrument has a rule, which needs the
 //! node's composition.
@@ -74,8 +81,10 @@
 //! }
 //! ```
 
+mod breach;
 mod check;
 mod config;
+mod holdings;
 mod passed;
 mod policy;
 mod refusal;
@@ -83,6 +92,7 @@ mod reservation;
 mod state;
 mod usage;
 
+pub use breach::{Breach, Excess, Measure, Reference, Unit};
 pub use check::{Check, Denial, Mark, RuleRefusal, View};
 pub use config::{
     CapacitySettings, Config, InvalidConfig, InvalidPolicy, PolicyError, PolicySettings, ScopeKind, Settings,

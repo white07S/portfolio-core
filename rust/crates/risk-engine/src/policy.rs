@@ -165,6 +165,10 @@ impl Policies {
         self.rules.iter().map(|policy| policy.rule)
     }
 
+    pub(crate) fn rules(&self) -> impl Iterator<Item = &Policy> {
+        self.rules.iter()
+    }
+
     pub(crate) fn covering<'a>(&'a self, owner: &'a Owner) -> impl Iterator<Item = &'a Policy> {
         self.rules.iter().filter(|policy| policy.covers(owner))
     }

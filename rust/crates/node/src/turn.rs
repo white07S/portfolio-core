@@ -22,11 +22,11 @@ use crate::booking::Booked;
 use crate::schedule::{count_turn, is_coverage_end, is_strategy_timer, select};
 use crate::subscriptions::Frozen;
 use crate::{
-    Books, Chain, Code, CommandResult, ControlsEmitter, ControlsState, ControlsViews, Correlation,
-    DataEmitter, DataFact, DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest,
-    Input, LifecycleInput, Mailbox, Message, NodeState, Notice, Output, OutputEnvelope, Partitions,
-    PortfolioEmitter, PortfolioViews, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope,
-    Selection, Severity, StateConfig, StateError, StrategyEmitter, StrategyViews, Subscriptions, Tag,
+    Books, BreachCause, Chain, Code, CommandResult, ControlsEmitter, ControlsState, ControlsViews,
+    Correlation, DataEmitter, DataFact, DataViews, Engine, ExecutionEmitter, ExecutionViews, Fact, FillViews,
+    HoldRequest, Input, LifecycleInput, Mailbox, Message, NodeState, Notice, Output, OutputEnvelope,
+    Partitions, PortfolioEmitter, PortfolioViews, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews,
+    Scope, Selection, Severity, StateConfig, StateError, StrategyEmitter, StrategyViews, Subscriptions, Tag,
     TimerRequest, TurnError, ValidatorsEmitter, VenueFact, Views,
 };
 
@@ -152,6 +152,23 @@ pub trait Engines<N: Chain + Partitions> {
         Ok(())
     }
 
+    /// Risk's judgment of the limits that are already broken. The node calls it in a turn that
+    /// carried an accepted mark, a booked fill, a fee or a cash movement, whatever is
+    /// subscribed: before the next intent is checked, or else once nothing is left to deliver.
+    /// Every engine has heard of what came before by then. Give each excess of
+    /// [`risk_engine::RiskState::breaches`] to [`RiskEmitter::excess`]; the holds it asks for are
+    /// applied before the intent goes on. A node that implements nothing here judges nothing.
+    fn breaches(
+        &mut self,
+        _received: &ReceivedInput,
+        _cause: BreachCause,
+        _state: Read<'_, N::Risk>,
+        _views: RiskViews<'_, N>,
+        _out: RiskEmitter<'_, N>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
     /// Risk's check of one intent.
     fn check(
         &mut self,
@@ -268,6 +285,8 @@ struct Turn<N: Chain> {
     checked: bool,
     /// Whether the staged commands have to be judged again.
     unjudged: bool,
+    /// What has changed the limits' inputs since risk last judged them.
+    unassessed: Option<BreachCause>,
 }
 
 /// A turn that is not installed yet, applied or faulted. Drop it to discard it.
@@ -353,6 +372,7 @@ impl<N: Chain + Partitions> Node<N> {
                 timer_late_after: config.timer_late_after,
                 checked: false,
                 unjudged: false,
+                unassessed: None,
             },
             timer_burst_limit: config
                 .timer_burst_limit
@@ -434,6 +454,37 @@ impl<N: Chain + Partitions> Node<N> {
     }
 }
 
+/// Whether `fact` can have put a position, an exposure or cash past its cap.
+fn breach_cause(fact: &Fact) -> Option<BreachCause> {
+    match fact {
+        Fact::Data(DataFact::Accepted(_) | DataFact::Admitted(_)) => Some(BreachCause::Mark),
+        Fact::Portfolio(_) => Some(BreachCause::Fill),
+        Fact::Fee(_) => Some(BreachCause::Fee),
+        Fact::Movement(_) => Some(BreachCause::Movement),
+        Fact::Data(
+            DataFact::Rejected(_) | DataFact::Refused(_) | DataFact::Quality(_) | DataFact::Recovered(_),
+        )
+        | Fact::Rejected(_)
+        | Fact::Breach { .. }
+        | Fact::Order(_)
+        | Fact::AccountingRefused(_)
+        | Fact::BookReport(_)
+        | Fact::BookDifference(_)
+        | Fact::TimerScheduled(_)
+        | Fact::TimerCancelled(_)
+        | Fact::Hold(_)
+        | Fact::Command { .. }
+        | Fact::Reconciliation { .. }
+        | Fact::Finding(_)
+        | Fact::Evidence(_)
+        | Fact::Approval(_)
+        | Fact::ApprovalRecheckFailed { .. }
+        | Fact::VenueQuery(_)
+        | Fact::ReportPending { .. }
+        | Fact::Sweep { .. } => None,
+    }
+}
+
 fn failure(code: Code) -> TurnError {
     TurnError {
         code,
@@ -457,6 +508,7 @@ impl<N: Chain + Partitions> Turn<N> {
         self.outputs.clear();
         self.checked = false;
         self.unjudged = false;
+        self.unassessed = None;
         self.mailbox
             .begin(received.turn, received.input.clone())
             .map_err(full)?;
@@ -469,6 +521,9 @@ impl<N: Chain + Partitions> Turn<N> {
         }
         loop {
             self.drain(received, state, engines)?;
+            if self.assess(received, state, engines)? {
+                continue;
+            }
             if self.apply_holds(received, state, engines)? {
                 continue;
             }
@@ -633,11 +688,15 @@ impl<N: Chain + Partitions> Turn<N> {
                     self.publish(received, tag, Event::Input(&input), state, engines)?;
                 }
                 Message::Fact(fact) => {
+                    self.unassessed = self.unassessed.or(breach_cause(&fact));
                     self.output(received, Output::Fact(fact))?;
                     let tag = Tag::of_fact(&fact);
                     self.publish(received, tag, Event::Fact(&fact), state, engines)?;
                 }
                 Message::Intent(intent) => {
+                    if self.assess(received, state, engines)? {
+                        self.apply_holds(received, state, engines)?;
+                    }
                     let (own, views) = state.risk();
                     engines.check(received, intent, own, views, self.mailbox.risk())?;
                 }
@@ -662,6 +721,22 @@ impl<N: Chain + Partitions> Turn<N> {
             self.refuse_overflow()?;
         }
         Ok(())
+    }
+
+    /// Have risk judge its limits, if something has changed their inputs; whether it did.
+    fn assess(
+        &mut self,
+        received: &ReceivedInput,
+        state: &mut NodeState<N>,
+        engines: &mut impl Engines<N>,
+    ) -> Result<bool, TurnError> {
+        let Some(cause) = self.unassessed.take() else {
+            return Ok(false);
+        };
+        let (own, views) = state.risk();
+        engines.breaches(received, cause, own.read(), views, self.mailbox.risk())?;
+        self.refuse_overflow()?;
+        Ok(true)
     }
 
     /// Execution's booking of one fill, then the accounting fact of what was booked.

@@ -30,15 +30,16 @@ use portfolio_engine::{
     FeeChange, ForeignClass, MovementChange, PortfolioChange, Refused, ReportFinding, ReportResult,
     ReportSummary,
 };
+use risk_engine::{Breach, Measure, Reference, RuleId, Unit};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use timers::{Generation, TimerFired, TimerId};
 
 use crate::{
-    Approval, ApprovalFact, Code, CommandResult, Correlation, DataFact, Engine, Evidence, Fact, Finding,
-    HoldChange, HoldRequest, Input, LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput,
-    OrderChange, PrincipalTag, Reason, ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity,
-    StrategyTag, TradingState, TurnError, VenueFact,
+    Approval, ApprovalFact, BreachCause, Code, CommandResult, Correlation, DataFact, Engine, Evidence, Fact,
+    Finding, HoldChange, HoldRequest, Input, LifecycleInput, MarketData, Notice, OperatorCommand,
+    OperatorInput, OrderChange, PrincipalTag, Reason, ReconciliationResult, ReconciliationRow, Restriction,
+    Scope, Severity, StrategyTag, TradingState, TurnError, VenueFact,
 };
 
 /// A [`Code`] as its [`Code::wire_name`].
@@ -869,6 +870,7 @@ enum ReasonDef {
     Shutdown,
     Kill,
     Finding { control: u32, number: Option<u16> },
+    Breach { rule: Option<u32> },
 }
 
 /// The version-1 form of a [`HoldRequest`].
@@ -1690,10 +1692,105 @@ struct EvidenceDef {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "BreachCause", rename_all = "snake_case")]
+enum BreachCauseDef {
+    Mark,
+    Fill,
+    Fee,
+    Movement,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Measure", rename_all = "snake_case")]
+enum MeasureDef {
+    ShortPosition,
+    Position,
+    ExposureQuantity,
+    ExposureNotional,
+    Cash,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum UnitData {
+    Quantity,
+    Money(#[serde(with = "currency")] Currency),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReferenceData {
+    #[serde(with = "price")]
+    price: Price,
+    revision: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BreachData {
+    rule: Option<u32>,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    instrument: Option<InstrumentId>,
+    #[serde(with = "MeasureDef")]
+    measure: Measure,
+    #[serde(with = "decimal")]
+    measured: Decimal,
+    #[serde(with = "decimal")]
+    cap: Decimal,
+    unit: UnitData,
+    reference: Option<ReferenceData>,
+}
+
+through!(
+    breach,
+    Breach,
+    BreachData,
+    |breach| BreachData {
+        rule: breach.rule.map(|rule| rule.0),
+        scope: crate::controls::scope(breach.scope),
+        instrument: breach.instrument,
+        measure: breach.measure,
+        measured: breach.measured,
+        cap: breach.cap,
+        unit: match breach.unit {
+            Unit::Quantity => UnitData::Quantity,
+            Unit::Money(currency) => UnitData::Money(currency),
+        },
+        reference: breach.reference.map(|reference| ReferenceData {
+            price: reference.price,
+            revision: reference.revision,
+        }),
+    },
+    |data| Ok(Breach {
+        rule: data.rule.map(RuleId),
+        scope: crate::risk_scope(data.scope),
+        instrument: data.instrument,
+        measure: data.measure,
+        measured: data.measured,
+        cap: data.cap,
+        unit: match data.unit {
+            UnitData::Quantity => Unit::Quantity,
+            UnitData::Money(currency) => Unit::Money(currency),
+        },
+        reference: data.reference.map(|reference| Reference {
+            price: reference.price,
+            revision: reference.revision,
+        }),
+    })
+);
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "Fact", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum FactDef {
     Data(#[serde(with = "DataFactDef")] DataFact),
     Rejected(#[serde(with = "TurnErrorDef")] TurnError),
+    Breach {
+        #[serde(with = "breach")]
+        breach: Breach,
+        #[serde(with = "BreachCauseDef")]
+        cause: BreachCause,
+    },
     Order(#[serde(with = "OrderChangeDef")] OrderChange),
     Portfolio(#[serde(with = "PortfolioChangeDef")] PortfolioChange),
     Fee(#[serde(with = "FeeChangeDef")] FeeChange),

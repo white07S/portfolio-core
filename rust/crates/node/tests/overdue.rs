@@ -1,7 +1,8 @@
 //! Accounting seen by the other engines in whole turns, with the real risk, controls, execution,
 //! portfolio and strategy partitions: risk's available cash before and after a fee is booked, the
 //! strategy's fee and movement facts, the account hold of an overdue fee and its release, and
-//! execution's confirmation of an execution its ledger has dropped.
+//! execution's confirmation of an execution its ledger has dropped. Risk's report of a broken
+//! limit and the reduce-only restriction it asks for are here too.
 
 #![allow(
     unreachable_pub,
@@ -51,20 +52,23 @@ use instruments::{InstrumentSpec, PriceSign};
 use journal::{Disposition, RecordSeq, TurnId};
 use market::{CONTINUOUS, milliseconds, ns};
 use market_data::SourceTag;
-use money::{Currency, Price, Quantity};
+use money::{Currency, Notional, Price, Quantity, Size};
 use node::{
-    AccountingInput, BookAccounting, Books, Chain, Code, ControlsEmitter, ControlsViews, Engine, Engines,
-    Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig,
-    OperatorCommand, OperatorInput, Partitions, PortfolioEmitter, PortfolioViews, ReceivedInput,
-    ReconciliationRow, RiskEmitter, RiskViews, Scope, Selection, StateConfig, StrategyEmitter, StrategyViews,
-    Subscriptions, Tag, TurnError, VenueFact, Verdict, account_end, account_row, confirmation,
-    execution_code, fee_owner, fill_code, overdue_fee_account, overdue_fees_resolved, portfolio_timer_book,
-    submit_code,
+    AccountingInput, BookAccounting, Books, BreachCause, Chain, Code, ControlsEmitter, ControlsViews,
+    DataEmitter, DataFact, DataViews, Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact,
+    FillViews, HoldRequest, Input, MarketData, Node, NodeConfig, OperatorCommand, OperatorInput, OutputData,
+    Partitions, PortfolioEmitter, PortfolioViews, ReceivedInput, ReconciliationRow, RiskEmitter, RiskViews,
+    Scope, Selection, StateConfig, StrategyEmitter, StrategyViews, Subscriptions, Tag, TurnError, VenueFact,
+    Verdict, account_end, account_row, breach_hold, confirmation, execution_code, fee_owner, fill_code,
+    overdue_fee_account, overdue_fees_resolved, portfolio_timer_book, submit_code,
 };
 use orders::{Execution, Fill, Status};
 use portfolio::{Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, ReportedPosition};
 use portfolio_engine::PortfolioState;
-use risk_engine::{Check, Denial, Mark, PassedOrder, Policies, RiskScope, RiskState, View};
+use risk_engine::{
+    Check, CurrencyCaps, Denial, Excess, Mark, Measure, PassedOrder, Policies, RiskScope, RiskState, RuleId,
+    View,
+};
 use rust_decimal::Decimal;
 use strategy_engine::{
     Context, Emitter as StrategyOut, Inputs, Proposal, Strategy, StrategyFault, StrategyState, Trading, Views,
@@ -72,6 +76,8 @@ use strategy_engine::{
 
 /// The control that halts an account for an overdue fee.
 const FEE_CONTROL: ControlId = ControlId(20);
+/// The control in whose name an account is held for its cash.
+const CASH_CONTROL: ControlId = ControlId(21);
 /// The fee grace.
 const GRACE_MS: i64 = 100;
 /// A second strategy of the same account, which owns no order.
@@ -183,6 +189,13 @@ struct Composed {
     /// The halts the last turn asked for.
     halts: usize,
     released: Option<Result<(), ReleaseError>>,
+    /// The reference price of `ACME`.
+    mark: i64,
+    /// What the last turn's judgment of the limits found.
+    excesses: Vec<(BreachCause, Excess)>,
+    /// The emitter of risk rule 1, and that of the control that holds for cash.
+    limit: Emitter,
+    cash: Emitter,
     /// When set, the order a fee's change is made to name before its owner is looked up.
     renamed: Option<Option<ClientOrderId>>,
 }
@@ -207,7 +220,7 @@ impl Composed {
             instrument: instrument("ACME"),
             currency: usd(),
             revision: 1,
-            reference: Some(Price::from_decimal(Decimal::from(100)).unwrap()),
+            reference: Some(Price::from_decimal(Decimal::from(self.mark)).unwrap()),
             closed: false,
         }];
         let book = views.portfolio.get().book(&account()).unwrap();
@@ -227,6 +240,54 @@ impl Composed {
 }
 
 impl Engines<Test> for Composed {
+    fn data(
+        &mut self,
+        _: &ReceivedInput,
+        event: Event<'_>,
+        _: Write<'_, Counter>,
+        _: DataViews<'_, Test>,
+        mut out: DataEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        if let Event::Input(Input::Market(record)) = event {
+            out.data(DataFact::Accepted(*record)).unwrap();
+        }
+        Ok(())
+    }
+
+    fn breaches(
+        &mut self,
+        _: &ReceivedInput,
+        cause: BreachCause,
+        state: Read<'_, RiskState>,
+        views: RiskViews<'_, Test>,
+        mut out: RiskEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        let marks = [Mark {
+            instrument: instrument("ACME"),
+            currency: usd(),
+            revision: 1,
+            reference: Some(Price::from_decimal(Decimal::from(self.mark)).unwrap()),
+            closed: false,
+        }];
+        let books = views.portfolio.get();
+        let books = [
+            books.book(&account()).unwrap(),
+            books.book(&other_account()).unwrap(),
+        ];
+        let mut full = false;
+        state
+            .get()
+            .breaches(&self.policies, &marks, &books, |excess| {
+                self.excesses.push((cause, excess));
+                full |= out.excess(cause, excess).is_err();
+            })
+            .map_err(|_| failed(Code::ArithmeticOverflow))?;
+        if full {
+            return Err(failed(Code::CapacityReached));
+        }
+        Ok(())
+    }
+
     fn risk(
         &mut self,
         received: &ReceivedInput,
@@ -248,8 +309,12 @@ impl Engines<Test> for Composed {
                     client_order_id: ClientOrderId::new(wish.id).unwrap(),
                     account: account(),
                     instrument: instrument("ACME"),
-                    side: OrderSide::Buy,
-                    quantity: Quantity::from_decimal(Decimal::from(wish.quantity)).unwrap(),
+                    side: if wish.quantity < 0 {
+                        OrderSide::Sell
+                    } else {
+                        OrderSide::Buy
+                    },
+                    quantity: Quantity::from_decimal(Decimal::from(wish.quantity.abs())).unwrap(),
                     limit: Price::from_decimal(Decimal::from(100)).unwrap(),
                     phase: CONTINUOUS,
                     deadline: ns(9_000_000_000),
@@ -489,6 +554,23 @@ impl Engines<Test> for Composed {
         _: ControlsViews<'_, Test>,
         _: ControlsEmitter<'_, Test>,
     ) -> Result<(), TurnError> {
+        if let Some(breach) = breach_hold(&request) {
+            // The register of these tests has rule 1; cash is no rule's.
+            let emitter = match breach.rule {
+                Some(_) => &self.limit,
+                None => &self.cash,
+            };
+            let hold = emitter.request(
+                breach.scope,
+                HoldReason::Breach,
+                breach.restriction,
+                ReleaseRule::Operator,
+            );
+            state
+                .get_mut()
+                .place(emitter, hold, received.now)
+                .map_err(|_| failed(Code::CapacityReached))?;
+        }
         if let Some(account) = overdue_fee_account(&request) {
             let hold = self.fees.request(
                 RiskScope::Account(account),
@@ -529,6 +611,11 @@ impl Engines<Test> for Composed {
 fn controls_config() -> controls_engine::Config {
     let mut list = common::controls();
     list.push(Control {
+        enforcer: Enforcer::Risk,
+        trigger: Trigger::OnFact,
+        ..common::control(CASH_CONTROL.0)
+    });
+    list.push(Control {
         enforcer: Enforcer::Portfolio,
         trigger: Trigger::OnFact,
         ..common::control(FEE_CONTROL.0)
@@ -563,7 +650,7 @@ fn node() -> Node<Test> {
             "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
             "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
             "accounting_sources": [
-                {"source": 1, "kinds": ["fee", "deposit"]},
+                {"source": 1, "kinds": ["fee", "deposit", "withdrawal"]},
                 {"source": 2, "kinds": ["confirmation"]}
             ]
         }],
@@ -605,6 +692,7 @@ fn node() -> Node<Test> {
         (Tag::OrderFact, Engine::Risk),
         (Tag::AccountingInput, Engine::Portfolio),
         (Tag::TimerInput, Engine::Portfolio),
+        (Tag::MarketInput, Engine::Data),
         (Tag::FeeFact, Engine::Strategy),
         (Tag::MovementFact, Engine::Strategy),
     ] {
@@ -697,6 +785,10 @@ impl Run {
                 halts: 0,
                 released: None,
                 renamed: None,
+                mark: 100,
+                excesses: Vec::new(),
+                limit: emitters.take_rule(RuleId(1)).unwrap(),
+                cash: emitters.take_control(CASH_CONTROL).unwrap(),
             },
             turns: 0,
         };
@@ -707,6 +799,7 @@ impl Run {
     /// Run one turn and return how many commands it sent.
     fn step(&mut self, now: i64, input: Input) -> usize {
         self.turns += 1;
+        self.composed.excesses.clear();
         // A source that confirms reports nothing else.
         let source = if matches!(input, Input::Accounting(AccountingInput::Confirmation(_))) {
             2
@@ -1079,4 +1172,239 @@ fn execution_confirms_an_execution_its_ledger_dropped_without_booking_it_again()
     // The ledger no longer names the order, and the fee still reaches its owner alone.
     assert_eq!(run.told(), [1, 0, 1, 0]);
     assert_eq!(run.told_to(OTHER), [1, 0, 0, 0]);
+}
+
+fn other_account() -> orders::Scope {
+    orders::Scope::new("V1", "A2").unwrap()
+}
+
+/// What a broken limit comes to: (cause, rule, measure, measured, cap).
+type Broken = (BreachCause, Option<u32>, Measure, Decimal, Decimal);
+
+impl Run {
+    /// Rule 1 with at most `quantity` of `ACME` and a gross value of `value`.
+    fn cap(&mut self, quantity: i64, value: i64) {
+        let mut policy = common::policy(1);
+        policy.max_position = Size::from_decimal(dec(quantity)).unwrap();
+        policy.max_exposure.notional =
+            CurrencyCaps(vec![(usd(), Notional::from_decimal(dec(value)).unwrap())]);
+        let config = risk_engine::Config {
+            reservations: NonZeroUsize::new(8).unwrap(),
+            positions: NonZeroUsize::new(8).unwrap(),
+            windows: vec![risk_engine::WindowConfig {
+                scope: RiskScope::Node,
+                retention: Duration::from_secs(100),
+                entries: NonZeroUsize::new(32).unwrap(),
+            }],
+        };
+        self.composed.policies = Policies::new(7, vec![policy], &config).unwrap();
+    }
+
+    /// A new reference price of `ACME`, accepted by data.
+    fn quote(&mut self, price: i64, now: i64) {
+        self.composed.mark = price;
+        let record = MarketData::InstrumentRevision {
+            instrument: instrument("ACME"),
+            revision: 1,
+        };
+        self.step(now, Input::Market(record));
+    }
+
+    fn withdraw(&mut self, amount: i64, now: i64) {
+        let withdrawal = CashMovement::new(
+            account(),
+            ids::MovementId::new("move-1").unwrap(),
+            MovementKind::Withdrawal,
+            Balance::new(dec(-amount), usd()),
+            ms(500),
+            ids::EvidenceId::new("statement-1").unwrap(),
+        )
+        .unwrap();
+        self.step(now, Input::Accounting(AccountingInput::Movement(withdrawal)));
+    }
+
+    fn broken(&self) -> Vec<Broken> {
+        self.composed
+            .excesses
+            .iter()
+            .map(|(cause, excess)| match excess {
+                Excess::Breach(b) => (*cause, b.rule.map(|rule| rule.0), b.measure, b.measured, b.cap),
+                Excess::Unvalued { .. } => panic!("{excess:?}"),
+            })
+            .collect()
+    }
+
+    fn state_of(&self, scope: RiskScope) -> TradingState {
+        self.node.read(|state| {
+            let controls = state.get().views().controls;
+            controls.get().state_at(scope)
+        })
+    }
+}
+
+fn cash_broken(cause: BreachCause, measured: i64, cap: i64) -> Broken {
+    (cause, None, Measure::Cash, dec(measured), dec(cap))
+}
+
+#[test]
+fn a_withdrawal_is_booked_and_its_account_alone_reduces_only() {
+    let mut run = Run::new();
+    assert_eq!(run.propose("a", 5, 600), 1);
+    // 1000 of cash with 500 reserved: at the cap, nothing is broken.
+    run.withdraw(500, 601);
+    assert_eq!(run.broken(), []);
+    assert_eq!(run.trading(), TradingState::Active);
+
+    let mut run = Run::new();
+    assert_eq!(run.propose("a", 5, 600), 1);
+    run.withdraw(501, 601);
+    assert_eq!(run.cash(), (dec(499), dec(0)));
+    assert_eq!(run.broken(), [cash_broken(BreachCause::Movement, 500, 499)]);
+    assert_eq!(run.composed.halts, 1);
+    assert_eq!(run.trading(), TradingState::ReduceOnly);
+    assert_eq!(
+        run.state_of(RiskScope::Account(other_account())),
+        TradingState::Active
+    );
+}
+
+#[test]
+fn a_waiting_fee_breaks_cash_and_its_booking_does_not_charge_it_again() {
+    let mut run = Run::new();
+    assert_eq!(run.propose("a", 5, 600), 1);
+    // Waiting alone holds nothing.
+    run.fee("fee-1", "exec-0", 500, 601);
+    assert_eq!(run.broken(), []);
+    assert_eq!(run.trading(), TradingState::Active);
+
+    run.fee("fee-2", "exec-1", 1, 602);
+    assert_eq!(run.broken(), [cash_broken(BreachCause::Fee, 1001, 1000)]);
+    assert_eq!(run.trading(), TradingState::ReduceOnly);
+
+    // The fill books 500 and fee-2: cash is short by the same 1, with fee-1 still waiting.
+    run.fill(&execution("exec-1", 5, 603), 603);
+    assert_eq!(run.cash(), (dec(499), dec(500)));
+    // Judged on the fill and on nothing twice in one turn.
+    assert_eq!(run.broken(), [cash_broken(BreachCause::Fill, 500, 499)]);
+}
+
+#[test]
+fn a_mark_above_an_exposure_cap_restricts_and_a_proven_reduction_still_passes() {
+    let mut run = Run::new();
+    run.cap(100, 600);
+    assert_eq!(run.propose("a", 5, 600), 1);
+    run.fill(&execution("exec-1", 5, 601), 601);
+    run.quote(120, 602);
+    assert_eq!(run.broken(), []);
+    run.quote(121, 603);
+    assert_eq!(
+        run.broken(),
+        [(
+            BreachCause::Mark,
+            Some(1),
+            Measure::ExposureNotional,
+            dec(605),
+            dec(600)
+        )]
+    );
+    assert_eq!(run.state_of(RiskScope::Node), TradingState::ReduceOnly);
+    assert_eq!(run.probe(1, 604), Err(Check::ExposureLimit));
+    assert_eq!(run.propose("b", -2, 605), 1);
+}
+
+#[test]
+fn a_fill_beyond_its_order_takes_a_position_above_its_cap() {
+    let mut run = Run::new();
+    run.cap(5, 10_000);
+    assert_eq!(run.propose("a", 5, 600), 1);
+    run.fill(&execution("exec-1", 6, 601), 601);
+    assert_eq!(
+        run.broken(),
+        [(BreachCause::Fill, Some(1), Measure::Position, dec(6), dec(5))]
+    );
+    assert_eq!(run.state_of(RiskScope::Node), TradingState::ReduceOnly);
+}
+
+#[test]
+fn a_breach_report_is_recorded_with_its_cause_and_reads_back() {
+    let mut run = Run::new();
+    assert_eq!(run.propose("a", 5, 600), 1);
+    let fee = ExecutionFee::new(
+        account(),
+        ids::FeeId::new("fee-1").unwrap(),
+        ExecutionId::new("exec-1").unwrap(),
+        Balance::new(dec(501), usd()),
+        ms(500),
+        ids::EvidenceId::new("statement-1").unwrap(),
+    )
+    .unwrap();
+    let received = ReceivedInput {
+        turn: TurnId::new(RecordSeq::BEFORE_FIRST.checked_add(10_000).unwrap()).unwrap(),
+        now: ms(601),
+        source: SourceTag::new(1),
+        source_key: None,
+        input: Input::Accounting(AccountingInput::Fee(fee)),
+    };
+    let candidate = run.node.step(&received, &mut run.composed);
+    let facts: Vec<Fact> = candidate
+        .outputs()
+        .iter()
+        .filter_map(|envelope| match envelope.output() {
+            node::Output::Fact(fact @ (Fact::Breach { .. } | Fact::Hold(_))) => Some(*fact),
+            node::Output::Command(_)
+            | node::Output::Fact(_)
+            | node::Output::Notice(_)
+            | node::Output::HoldRequest(_) => None,
+        })
+        .collect();
+    assert!(matches!(
+        facts.first(),
+        Some(Fact::Breach {
+            cause: BreachCause::Fee,
+            ..
+        })
+    ));
+    for fact in facts {
+        let written = serde_json::to_string(&OutputData::<()>::Fact(fact)).unwrap();
+        let read: OutputData<()> = serde_json::from_str(&written).unwrap();
+        assert!(
+            matches!(read, OutputData::Fact(read) if read == fact),
+            "{written}"
+        );
+    }
+}
+
+/// The instrument without a reference is halted and the aggregate's scope reduces only. A halt of
+/// the instrument's own rule needs no second request.
+#[test]
+fn a_value_that_cannot_be_known_asks_for_a_halt_of_the_instrument() {
+    let acme = instrument("ACME");
+    let halt = (Scope::Instrument(acme), node::Restriction::Halt);
+    let reduce = (Scope::Account(account()), node::Restriction::ReduceOnly);
+    for (scope, expected) in [
+        (RiskScope::Account(account()), vec![halt, reduce]),
+        (RiskScope::Instrument(acme), vec![halt]),
+    ] {
+        let mut mailbox = node::Mailbox::<Test>::new(8).unwrap();
+        let turn = TurnId::new(RecordSeq::FIRST).unwrap();
+        mailbox
+            .begin(turn, Input::Lifecycle(node::LifecycleInput::Start))
+            .unwrap();
+        mailbox.deliver().unwrap();
+        let excess = Excess::Unvalued {
+            rule: RuleId(1),
+            scope,
+            instrument: acme,
+        };
+        mailbox.risk().excess(BreachCause::Mark, excess).unwrap();
+        let mut asked = Vec::new();
+        while let Some(delivery) = mailbox.deliver() {
+            let node::Message::HoldRequest(request) = delivery.message else {
+                panic!("only holds are asked for")
+            };
+            assert_eq!(breach_hold(&request).unwrap().rule, Some(RuleId(1)));
+            asked.push((request.scope, request.restriction));
+        }
+        assert_eq!(asked, expected);
+    }
 }

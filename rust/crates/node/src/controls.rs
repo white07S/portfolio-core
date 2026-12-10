@@ -8,7 +8,7 @@ use controls_engine::{
     Reason as HoldReason, Restriction as HoldRestriction, Severity as FindingSeverity, Source, SubmitError,
     TradingState as HoldState,
 };
-use risk_engine::RiskScope;
+use risk_engine::{RiskScope, RuleId};
 use timers::TimerId;
 
 use crate::{
@@ -59,6 +59,33 @@ pub fn killed_scope(change: &HoldChange) -> Option<RiskScope> {
     kill.then(|| risk_scope(change.hold.scope))
 }
 
+/// The hold risk asks for on a broken limit, as controls places it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BreachHold {
+    /// The rule whose [`controls_engine::Emitter`] asks; none for cash, which no rule sets and
+    /// so needs the emitter of a control.
+    pub rule: Option<RuleId>,
+    pub scope: RiskScope,
+    pub restriction: HoldRestriction,
+}
+
+/// The hold to place, if `request` is risk's for a broken limit. Ask for it with
+/// [`controls_engine::Reason::Breach`] and [`controls_engine::ReleaseRule::Operator`].
+#[must_use]
+pub fn breach_hold(request: &HoldRequest) -> Option<BreachHold> {
+    let Reason::Breach { rule } = request.reason else {
+        return None;
+    };
+    (request.source == Engine::Risk).then(|| BreachHold {
+        rule: rule.map(RuleId),
+        scope: risk_scope(request.scope),
+        restriction: match request.restriction {
+            Restriction::ReduceOnly => HoldRestriction::ReduceOnly,
+            Restriction::Halt => HoldRestriction::Halt,
+        },
+    })
+}
+
 /// The code a turn fails with when [`controls_engine::ControlsState::submit`] cannot take an
 /// order for any reason but a refusal, whose evidence you publish instead.
 #[must_use]
@@ -85,7 +112,7 @@ fn fault_code(number: u16) -> Code {
         .unwrap_or(Code::InvariantViolation)
 }
 
-fn scope(scope: RiskScope) -> Scope {
+pub(crate) fn scope(scope: RiskScope) -> Scope {
     match scope {
         RiskScope::Node => Scope::Node,
         RiskScope::Account(account) => Scope::Account(account),
@@ -122,6 +149,12 @@ fn reason(source: Source, reason: HoldReason) -> Reason {
         HoldReason::TimerLate => finding(None),
         HoldReason::Kill => Reason::Kill,
         HoldReason::FeeOverdue => Reason::Fault(Code::FeeExecutionOverdue),
+        HoldReason::Breach => Reason::Breach {
+            rule: match source {
+                Source::Limit(rule) => Some(rule.0),
+                Source::Control(_) | Source::Operator | Source::Strategy | Source::Kernel => None,
+            },
+        },
     }
 }
 
@@ -208,7 +241,8 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
                 | HoldReason::Fault(_)
                 | HoldReason::TimerLate
                 | HoldReason::Kill
-                | HoldReason::FeeOverdue => None,
+                | HoldReason::FeeOverdue
+                | HoldReason::Breach => None,
             },
             restriction: restriction(record.restriction),
             observed: record.observed,

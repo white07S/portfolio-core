@@ -152,6 +152,33 @@ composition can publish evidence of its own with `ControlsEmitter::evidence`. Si
 made on a delivery after a command was staged has the command judged again. Subscribe controls
 only to what your detectors read.
 
+## Broken limits
+
+Admission judges an order. A mark, a fill, a fee or a cash movement can put what was already
+admitted past a limit with no order to refuse. In a turn that carried an accepted market record, a
+booked fill, a fee fact (waiting, overdue or applied) or a cash movement, the node calls
+`Engines::breaches`: before the next intent is checked, or else once nothing is left to deliver.
+It needs no subscription.
+
+1. There, call `risk_engine::RiskState::breaches` with your rules, marks and the books of every
+   account, and give each result to `RiskEmitter::excess`. It judges the position and exposure
+   caps of every rule at its scope, and each account's cash as admission does: the book's cash
+   less the waiting fees, then less the reservations. A value at its cap is not broken.
+2. A broken limit publishes `Fact::Breach` (rule, scope, instrument, measured value, cap, unit,
+   reference price and cause) and asks for reduce-only at that scope. A gross value that cannot be
+   known, because an instrument has a defective or missing reference, asks for a halt of that
+   instrument and reduce-only at the rule's scope. A closed stream does neither.
+3. From `Engines::apply_hold`, when `breach_hold` names a request, place it with
+   `Reason::Breach` and `ReleaseRule::Operator`, with the emitter of the rule it names
+   (`Emitters::take_rule`). Cash is no rule's: use the emitter of a register control that risk
+   enforces.
+
+Nothing releases such a hold by itself: an operator does, and a limit that is still broken asks
+again at the next of these facts. Under reduce-only a proven reduction still passes, except that
+cash which is already short refuses every order, as at admission. Each broken measure takes a
+fact and a hold request of the turn, so size `messages` and `outputs` for your rules, instruments
+and accounts; a full queue fails the turn.
+
 ## Kill switch
 
 `OperatorCommand::Kill` is the input; `OperatorCommand::Halt` cancels nothing.
@@ -333,6 +360,8 @@ the code. The rules are in
 [`portfolio-engine`](../portfolio-engine/README.md#fees-and-cash-movements).
 
 Risk needs no subscription for these: it reads the book, and deducts the waiting fees from cash.
+A fee or withdrawal is booked even when it breaks a limit; [the restriction](#broken-limits)
+follows.
 
 **Strategies.** Subscribe `Engine::Strategy` to `Tag::FeeFact` and `Tag::MovementFact` and
 deliver them as `strategy_engine::Event::Fee`, with `fee_owner` as the owner, and

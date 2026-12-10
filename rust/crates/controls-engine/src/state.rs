@@ -719,7 +719,8 @@ impl ControlsState {
             | Reason::Finding(_)
             | Reason::TimerLate
             | Reason::Kill
-            | Reason::FeeOverdue => None,
+            | Reason::FeeOverdue
+            | Reason::Breach => None,
         }
     }
 
@@ -799,7 +800,8 @@ impl ControlsState {
                 | Reason::Strategy
                 | Reason::Shutdown
                 | Reason::Finding(_)
-                | Reason::TimerLate => Ok(()),
+                | Reason::TimerLate
+                | Reason::Breach => Ok(()),
                 Reason::Kill => Err(ReleaseError::SweepIncomplete),
                 Reason::FeeOverdue => Err(ReleaseError::WrongRule),
             },

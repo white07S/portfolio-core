@@ -10,12 +10,15 @@ use portfolio_engine::{
 
 use execution_engine::Query;
 use ids::{ClientOrderId, CommandId};
+use risk_engine::{Excess, RiskScope};
+
+use crate::controls::scope;
 
 use crate::{
-    ApprovalFact, Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange,
-    HoldRequest, Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, Reason,
-    ReconciliationResult, Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, data_timer,
-    portfolio_timer, report_timer_id, strategy_timer,
+    ApprovalFact, BreachCause, Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding,
+    HoldChange, HoldRequest, Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange,
+    Reason, ReconciliationResult, Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer,
+    data_timer, portfolio_timer, report_timer_id, strategy_timer,
 };
 
 /// Where emitters write.
@@ -275,6 +278,34 @@ impl<C: Chain> RiskEmitter<'_, C> {
 
     pub fn rejected(&mut self, error: TurnError) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::Rejected(error)))
+    }
+
+    /// One excess of [`risk_engine::RiskState::breaches`]: the report of a broken limit, and the
+    /// request for reduce-only at its scope. A value that cannot be known has no report: it asks
+    /// for a halt of the instrument without a reference and reduce-only at the rule's scope.
+    pub fn excess(&mut self, cause: BreachCause, excess: Excess) -> Result<(), QueueFull> {
+        match excess {
+            Excess::Breach(breach) => {
+                self.queue.push(Message::Fact(Fact::Breach { breach, cause }))?;
+                let reason = Reason::Breach {
+                    rule: breach.rule.map(|rule| rule.0),
+                };
+                self.request_hold(scope(breach.scope), reason, Restriction::ReduceOnly)
+            }
+            Excess::Unvalued {
+                rule,
+                scope: breached,
+                instrument,
+            } => {
+                let reason = Reason::Breach { rule: Some(rule.0) };
+                self.request_hold(Scope::Instrument(instrument), reason, Restriction::Halt)?;
+                // A halt of the instrument's own rule is already stricter.
+                if breached == RiskScope::Instrument(instrument) {
+                    return Ok(());
+                }
+                self.request_hold(scope(breached), reason, Restriction::ReduceOnly)
+            }
+        }
     }
 
     /// The recheck of an approved order refused it: controls withdraws its request.

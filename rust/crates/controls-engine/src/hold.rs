@@ -55,6 +55,9 @@ pub enum Reason {
     /// A fee's execution was not booked within its grace: a control's halt of one account,
     /// released only by [`crate::ControlsState::release_overdue_fees`].
     FeeOverdue,
+    /// A limit is already broken, or a rule's value cannot be known, with no order to refuse. The
+    /// source says whose limit it is.
+    Breach,
 }
 
 /// How a hold ends: its condition clears, or an authorised operator releases it. Ordered from

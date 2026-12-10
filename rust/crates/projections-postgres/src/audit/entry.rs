@@ -184,6 +184,7 @@ pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<
                 | Fact::Portfolio(_)
                 | Fact::Fee(_)
                 | Fact::Movement(_)
+                | Fact::Breach { .. }
                 | Fact::AccountingRefused(_)
                 | Fact::TimerScheduled(_)
                 | Fact::TimerCancelled(_)

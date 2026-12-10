@@ -22,11 +22,11 @@ use engines::{controls, execution, risk, strategy};
 use journal::{Disposition, RecordSeq, TurnId};
 use market_data::SourceTag;
 use node::{
-    Code, CommandResult, ControlsEmitter, ControlsViews, DataEmitter, DataFact, DataViews, Engine, Engines,
-    Event, ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, LifecycleInput, Node, NodeConfig,
-    Output, PortfolioEmitter, PortfolioViews, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews,
-    Scope, StateConfig, StrategyEmitter, StrategyViews, SubscriptionError, Subscriptions, Tag, TurnError,
-    ValidatorsEmitter, Verdict, Views,
+    BreachCause, Code, CommandResult, ControlsEmitter, ControlsViews, DataEmitter, DataFact, DataViews,
+    Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, HoldRequest, Input, LifecycleInput, Node,
+    NodeConfig, Output, PortfolioEmitter, PortfolioViews, Reason, ReceivedInput, Restriction, RiskEmitter,
+    RiskViews, Scope, StateConfig, StrategyEmitter, StrategyViews, SubscriptionError, Subscriptions, Tag,
+    TurnError, ValidatorsEmitter, Verdict, Views,
 };
 use wiring::Test;
 
@@ -190,6 +190,18 @@ impl Engines<Test> for Scripted {
         if self.script.portfolio_requests_hold {
             Self::hold(|a, b, c| out.request_hold(a, b, c))?;
         }
+        Ok(())
+    }
+
+    fn breaches(
+        &mut self,
+        _: &ReceivedInput,
+        _: BreachCause,
+        _: Read<'_, engines::Counter>,
+        _: RiskViews<'_, Test>,
+        _: RiskEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        self.trace.push("breaches");
         Ok(())
     }
 
@@ -366,6 +378,7 @@ fn the_chain_runs_breadth_first_in_a_fixed_order() {
             "preventative",
             "strategy",
             "portfolio",
+            "breaches",
             "check",
             "check",
             "clear",
