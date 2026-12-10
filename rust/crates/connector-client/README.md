@@ -2,9 +2,9 @@
 
 The node's clients of a broker connector. A connector is a separate process that holds the
 broker session; the node speaks to it over the interfaces of
-[`connector-wire`](../connector-wire/src/lib.rs). This crate holds two clients:
-`OrdersClient` is the node runtime's `OrdersPort` over HTTP, and `DataClient` is an `Arrivals`
-source of daily bars.
+[`connector-wire`](../connector-wire/src/lib.rs). This crate holds three clients:
+`OrdersClient` is the node runtime's `OrdersPort` over HTTP, `QueryClient` its `VenueQueries`
+port, and `DataClient` an `Arrivals` source of daily bars.
 
 ## Starting the orders client
 
@@ -32,6 +32,35 @@ A place carries the venue, account and instrument of the command the node dispat
 has no setting for any of them. A modify or cancel names only the client order id of its order.
 
 A client configured `read_only` sends nothing: a command given to it is `NotSent(invalid_input)`.
+
+## Queries
+
+`QueryClient::start` takes the `orders_client` settings, the preloaded instrument set and a
+clock. It reads the connector's execution interface at `query_endpoint`, or at `endpoint` if
+that is absent, with the same token. It only reads, so it also runs with `access: read_only`.
+The node's questions come out of committed turns; ask each and give every answer's fact to the
+node as an input.
+
+| Question | Reads | Facts |
+|---|---|---|
+| one command | `/v1/orders/by-client-id/{id}` | the order's acknowledgement, fills and cancellation, or `CommandNotFound` |
+| a report | `/v1/open-orders`, `/v1/executions?since=` | a row for each open order and execution of the account, then the end |
+
+- **Absence.** A "no such order" answer is `CommandNotFound` only if
+  `behaviour.absence_is_final` is set. Otherwise it gives no fact, only the fault `NotSeen`,
+  and the command stays unknown. Set it only for a connector whose lookup sees every order it
+  ever accepted.
+- An order is acknowledged for the broker statuses `PreSubmitted`, `Submitted`,
+  `PendingCancel` and `Filled`, and cancelled for `Cancelled` and `ApiCancelled`. Any other
+  status concludes nothing. A lookup does not say what became of a modify or cancel command, so
+  no command is reported confirmed or refused.
+- The cutoff of an answer is the time it was asked.
+- An order or execution that lacks what a fact needs (`phase`, `instrument`, `executed_at`, a
+  filled amount, a client order id) is left out with the fault `LeftOut`, and a report that
+  leaves one out ends incomplete.
+- A failed read is tried again as `query_retry` says, a `busy` answer is waited out, and
+  `query_timeout` bounds all of it. A question that fails gives no answer, only a fault: keep
+  your own time limit.
 
 ## Bars
 
@@ -79,6 +108,10 @@ own calendar.
 - A command is answered only after it is durably recorded, or answered `unknown`.
 - `refused` means the command never reaches the broker.
 - Started read-only, it has no write route: `/v1/commands` answers 404.
+- On the execution interface, an open order the connector placed carries the `phase` of its
+  place command, and an execution its `instrument` and its time as `executed_at`. Report the
+  same instant in the facts you publish: the node takes a different one as a conflict.
+- `/v1/executions?since=` lists every execution since that time, or is `refused`.
 
 A data connector answers the data interface's requests and says `busy`, with the wait, while
 it cannot ask the broker.
@@ -87,6 +120,7 @@ it cannot ask the broker.
 
 With the `test-support` feature, `fake::FakeConnector` is a connector on a loopback port that
 keeps commands in memory and can be told to refuse, stay silent, hang up or answer anything.
+Its execution interface answers from the orders and executions it is given.
 `fake::FakeDataConnector` does the same for the data interface.
 
 Settings are in the root README's configuration reference (`orders_client.*`,

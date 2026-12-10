@@ -157,7 +157,7 @@ impl DataClient {
         if settings.request_timeout == 0 || settings.deadline == 0 {
             return Err(StartError::ZeroTimeout);
         }
-        if retry.max_attempts == 0 || retry.min_backoff == 0 || retry.min_backoff > retry.max_backoff {
+        if !retry.is_valid() {
             return Err(StartError::BadRetry);
         }
         if settings.streams.is_empty() {

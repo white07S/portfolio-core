@@ -582,6 +582,15 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `orders_client.auth.token_file` | string | file holding the bearer token, not readable by group or others; read once at start | required | `/srv/example/connector.token` |
 | `orders_client.send_timeout` | integer | milliseconds bounding one place, modify or cancel call, and the access check at start; above zero | required | `5000` |
 | `orders_client.access` | one of `read_only`, `read_write` | access the connector is expected to report; a mismatch stops startup | required | `read_write` |
+| `orders_client.query_timeout` | integer | milliseconds bounding everything done for one query, retries and `busy` waits included; above zero | required | `10000` |
+| `orders_client.query_endpoint` | string | the connector's execution interface, which queries read (`endpoint` if absent); `https`, or `http` to a loopback address | null | `http://127.0.0.1:9002` |
+| `orders_client.query_retry` | object | how a failed read of a query is tried again; a send never is | {"max_attempts": 3, "max_backoff": 30000, "min_backoff": 1000} | `{}` |
+| `orders_client.query_retry.max_attempts` | integer | calls of one read, the first included; `busy` answers are not counted; above zero | 3 | `3` |
+| `orders_client.query_retry.min_backoff` | integer | milliseconds no backoff or `busy` wait is shorter than; above zero | 1000 | `1000` |
+| `orders_client.query_retry.max_backoff` | integer | milliseconds no backoff exceeds; at least `min_backoff` | 30000 | `30000` |
+| `orders_client.behaviour` | object | what the venue behind the connector guarantees | required | `{"duplicate_send": "idempotent"}` |
+| `orders_client.behaviour.duplicate_send` | one of `idempotent`, `refused` | how a command sent again under the same command id is answered | required | `idempotent` |
+| `orders_client.behaviour.absence_is_final` | boolean | the connector's lookup sees every order it ever accepted, so one it does not find can never take effect | false | `false` |
 | `data_client` | object | the client of the connector's data interface | null | see below |
 | `data_client.endpoint` | string | the connector's data interface; `https`, or `http` to a loopback address | required | `http://127.0.0.1:9001` |
 | `data_client.auth` | object | how the client authenticates | required | `{"token_file": "/srv/example/connector.token"}` |

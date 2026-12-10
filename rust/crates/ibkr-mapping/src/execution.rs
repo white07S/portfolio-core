@@ -80,6 +80,8 @@ pub fn order(o: &OrderRecord, status: Option<&OrderStatusRecord>) -> Result<Orde
             .map(|s| optional(s.average_fill_price))
             .transpose()?
             .flatten(),
+        // The broker's record does not hold it: the connector knows it from the place command.
+        phase: None,
     })
 }
 
@@ -105,5 +107,9 @@ pub fn execution(e: &ExecutionRecord, commission: Option<&CommissionRecord>) -> 
             .map(|c| settled(decimal_of(c.commission)?, &c.currency, "commission"))
             .transpose()?,
         commission_currency: commission.map(|c| c.currency.clone()),
+        // The connector knows both: the instrument from the place command, and how to read the
+        // broker's time text.
+        instrument: None,
+        executed_at: None,
     })
 }
