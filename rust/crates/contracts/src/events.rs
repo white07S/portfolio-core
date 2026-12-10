@@ -14,6 +14,32 @@ pub struct SequenceNumbers {
     pub last_received: u64,
 }
 
+/// What an approval decision covers: the scope the approval request named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ApprovalScope {
+    Node {},
+    Account { venue: VenueId, account: AccountId },
+    Strategy { strategy: u16 },
+    Instrument { instrument: InstrumentId },
+}
+
+/// `approval.decided`: an operator, authenticated by the publisher, decided an approval request.
+///
+/// Whoever may publish on that publisher's subject can approve, so a reader takes this event
+/// only from the publisher it trusts with approvals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalDecided {
+    /// The request that was decided.
+    pub request_id: CommandId,
+    pub approved: bool,
+    pub scope: ApprovalScope,
+    /// The principal's tag, as the node's settings know it.
+    pub principal: u16,
+    /// The decision is void from this time, nanoseconds since the Unix epoch.
+    pub expires_at_ns: i64,
+}
+
 /// Whether a broker gateway is logged in to its broker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -204,8 +230,10 @@ pub enum Event {
     OrderFilled(OrderFilled),
     OrderCancelled(OrderCancelled),
     OrderModified(OrderModified),
+    ApprovalDecided(ApprovalDecided),
 }
 
+pub(crate) const APPROVAL_DECIDED: &str = "approval.decided";
 pub(crate) const GATEWAY_LOGIN_CHANGED: &str = "gateway.login_state_changed";
 pub(crate) const SESSION_LOGON: &str = "session.logon";
 pub(crate) const SESSION_LOGOUT: &str = "session.logout";
@@ -238,6 +266,7 @@ impl Event {
             Self::OrderFilled(_) => ORDER_FILLED,
             Self::OrderCancelled(_) => ORDER_CANCELLED,
             Self::OrderModified(_) => ORDER_MODIFIED,
+            Self::ApprovalDecided(_) => APPROVAL_DECIDED,
         }
     }
 
@@ -256,7 +285,8 @@ impl Event {
             | Self::OrderRejected(_)
             | Self::OrderFilled(_)
             | Self::OrderCancelled(_)
-            | Self::OrderModified(_) => 1,
+            | Self::OrderModified(_)
+            | Self::ApprovalDecided(_) => 1,
         }
     }
 }
@@ -278,6 +308,7 @@ impl Serialize for Event {
             Self::OrderFilled(e) => e.serialize(serializer),
             Self::OrderCancelled(e) => e.serialize(serializer),
             Self::OrderModified(e) => e.serialize(serializer),
+            Self::ApprovalDecided(e) => e.serialize(serializer),
         }
     }
 }

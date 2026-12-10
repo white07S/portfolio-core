@@ -104,10 +104,42 @@ pub(crate) fn within(subject: &str, prefix: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
+/// Checks broker addresses and says whether the connection must use TLS: only a loopback
+/// address may be `nats://`, and no address may carry credentials. The errors name `facts.urls`.
+pub fn requires_tls(urls: &[String]) -> Result<bool, ConfigError> {
+    if urls.is_empty() {
+        return Err(ConfigError::BadUrl);
+    }
+    let mut tls = false;
+    for text in urls {
+        let url = url::Url::parse(text).map_err(|_| ConfigError::BadUrl)?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(ConfigError::BadUrl);
+        }
+        // For these schemes the `url` crate leaves an IPv4 address as a domain.
+        let loopback = match url.host() {
+            Some(url::Host::Domain(name)) => {
+                name.eq_ignore_ascii_case("localhost")
+                    || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+            }
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => return Err(ConfigError::BadUrl),
+        };
+        match url.scheme() {
+            "tls" => tls = true,
+            "nats" if loopback => {}
+            "nats" => return Err(ConfigError::PlaintextNotLoopback),
+            _ => return Err(ConfigError::BadUrl),
+        }
+    }
+    Ok(tls)
+}
+
 impl Settings {
     /// Checks every setting; the secret file is read when [`crate::NatsBroker`] connects.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.requires_tls()?;
+        requires_tls(&self.urls)?;
         if self.stream.is_empty() || self.consumer.is_empty() {
             return Err(ConfigError::EmptyName);
         }
@@ -129,37 +161,6 @@ impl Settings {
 
     pub(crate) fn ack_wait(&self) -> Duration {
         Duration::from_millis(self.ack_wait)
-    }
-
-    /// Checks the addresses and says whether the connection must use TLS.
-    pub(crate) fn requires_tls(&self) -> Result<bool, ConfigError> {
-        if self.urls.is_empty() {
-            return Err(ConfigError::BadUrl);
-        }
-        let mut tls = false;
-        for text in &self.urls {
-            let url = url::Url::parse(text).map_err(|_| ConfigError::BadUrl)?;
-            if !url.username().is_empty() || url.password().is_some() {
-                return Err(ConfigError::BadUrl);
-            }
-            // For these schemes the `url` crate leaves an IPv4 address as a domain.
-            let loopback = match url.host() {
-                Some(url::Host::Domain(name)) => {
-                    name.eq_ignore_ascii_case("localhost")
-                        || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-                }
-                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-                None => return Err(ConfigError::BadUrl),
-            };
-            match url.scheme() {
-                "tls" => tls = true,
-                "nats" if loopback => {}
-                "nats" => return Err(ConfigError::PlaintextNotLoopback),
-                _ => return Err(ConfigError::BadUrl),
-            }
-        }
-        Ok(tls)
     }
 
     pub(crate) fn bindings(&self) -> Result<Vec<Binding>, ConfigError> {
@@ -195,7 +196,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigError, FactsSettings, Publisher, Settings};
+    use super::{ConfigError, FactsSettings, Publisher, Settings, requires_tls};
 
     fn settings() -> Settings {
         Settings {
@@ -221,13 +222,7 @@ mod tests {
 
     #[test]
     fn plaintext_is_for_loopback_only() {
-        let check = |url: &str| {
-            Settings {
-                urls: vec![url.to_owned()],
-                ..settings()
-            }
-            .requires_tls()
-        };
+        let check = |url: &str| requires_tls(&[url.to_owned()]);
         for url in ["nats://127.0.0.1:4222", "nats://localhost", "nats://[::1]:4222"] {
             assert_eq!(check(url), Ok(false), "{url}");
         }

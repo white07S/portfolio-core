@@ -63,6 +63,8 @@ The node is being built. What you can use today are its first building blocks:
   delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));
 - `facts-nats`: a connector's facts from NATS JetStream into the node's inbox bridge, each bound
   to its publisher, with what cannot be applied parked ([rules and setup](rust/crates/facts-nats/README.md));
+- `approval-http`: the approvals port over HTTP: signed, expiring operator requests become
+  approval envelopes on the message broker ([request and security](rust/crates/approval-http/README.md));
 - `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
   sequencing and poison parking hooks ([API and examples](rust/crates/inbox/README.md));
 - `outbox`: events written with your state and relayed to a broker afterwards
@@ -377,6 +379,9 @@ the settings' schema in CI.
 **facts-nats** takes the `facts.*` settings below, read with serde as `FactsSettings` (unknown keys
 are refused) ([details](rust/crates/facts-nats/README.md)).
 
+**approval-http** takes the `approval.*` settings below, read with serde as `ApprovalSettings`
+(unknown keys are refused) ([details](rust/crates/approval-http/README.md)).
+
 **strategy-engine** takes the `strategy` settings below, read with serde (unknown keys are
 refused) ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
 implementations; the settings only register them.
@@ -603,6 +608,26 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
 | `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |
 | `notify.token_file` | string | path of a file holding the bearer token the receiver expects, read once at start | none | `/run/secrets/notify-token` |
+| `approval.listen` | string | address and port the endpoint listens on; loopback only (put a TLS proxy in front for others) | required | `127.0.0.1:8471` |
+| `approval.principals` | array | the signing credentials; the node's `controls.principals` still decides rights | required | see below |
+| `approval.principals[].name` | string | what a request names in `approval-credential`; distinct | required | `operator-a` |
+| `approval.principals[].key_file` | string | file holding the base64 of the 32-byte Ed25519 public key, writable by its owner only, read once at start | required | `/srv/example/operator-a.pub` |
+| `approval.principals[].principal_tag` | integer | the node's tag for the principal | required | `1` |
+| `approval.principals[].scopes` | array | the scopes a request of this credential may name; `node` lets it name any | required | `[{"scope": "node"}]` |
+| `approval.principals[].scopes[].scope` | one of `node`, `account`, `strategy`, `instrument` | as in `controls.principals` | required | `account` |
+| `approval.principals[].scopes[].venue` | string | venue id; for `account` | none | `V1` |
+| `approval.principals[].scopes[].account` | string | account id; for `account` | none | `A1` |
+| `approval.principals[].scopes[].strategy` | integer | strategy registration number; for `strategy` | none | `1` |
+| `approval.principals[].scopes[].instrument` | string | instrument id; for `instrument` | none | `ACME` |
+| `approval.max_age` | integer | longest accepted age of a signed request, milliseconds (positive, at most 365 days); it does not bound how long the decision is valid | `60000` | `60000` |
+| `approval.validity` | integer | milliseconds after its signing for which a decision that states no `valid_until_ms` is valid (positive, at most 365 days) | `300000` | `300000` |
+| `approval.publisher` | string | the `source` of the envelopes; the `name` of the endpoint's entry in `facts.publishers` | required | `approvals` |
+| `approval.subject` | string | subject the envelopes are published on; the broker must permit it to the endpoint alone | required | `facts.approvals` |
+| `approval.broker` | object | the message broker | required | `{"urls": ["nats://127.0.0.1:4222"]}` |
+| `approval.broker.urls` | array | message broker addresses, as `facts.urls` | required | `["nats://127.0.0.1:4222"]` |
+| `approval.broker.user` | string | broker user name; without it the secret is used as a token | none | `approvals` |
+| `approval.broker.secret_file` | string | file holding the password or token, readable by its owner only | none | `/run/secrets/approvals` |
+| `approval.publish_timeout` | integer | milliseconds to wait for the broker to confirm a publish (positive) | `5000` | `5000` |
 | `facts.urls` | array | message broker addresses, `tls://`; `nats://` only to loopback, and no credentials in an address | required | `["nats://127.0.0.1:4222"]` |
 | `facts.stream` | string | JetStream stream the publishers write to; it must exist | required | `FACTS` |
 | `facts.consumer` | string | durable consumer name; created or updated on connect | required | `node` |
@@ -717,6 +742,21 @@ lists all six mandatory controls):
      "required": false}
   ],
   "principals": [{"tag": 1, "roles": ["release_hold", "approve_order", "activate"], "scopes": [{"scope": "node"}]}]
+}
+```
+
+An example of the `approval` section ([`approval-http`](rust/crates/approval-http/README.md)):
+
+```json
+{
+  "listen": "127.0.0.1:8471",
+  "principals": [
+    {"name": "operator-a", "key_file": "/srv/example/operator-a.pub", "principal_tag": 1,
+     "scopes": [{"scope": "node"}]}
+  ],
+  "publisher": "approvals",
+  "subject": "facts.approvals",
+  "broker": {"urls": ["nats://127.0.0.1:4222"]}
 }
 ```
 

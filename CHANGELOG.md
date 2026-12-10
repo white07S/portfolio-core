@@ -25,6 +25,16 @@ no stable API: a minor version may change any public item, and the entry says ho
   an earlier version cannot read the new records. Earlier snapshots restore with every command
   `Staged` and no report.
 - `node-runtime`: `LifecycleInput::ReportContinue` can be requested.
+- `approval-http`: new crate, the approvals port over HTTP. `Endpoint` takes `POST /approvals`
+  with an Ed25519-signed request (expiry, nonce, age limit, scope), and publishes an
+  `approval.decided` envelope; `approval_input` turns it into the node's approval input behind
+  `facts-nats`. Adds the `approval.*` settings (README configuration reference). **Migration:**
+  none.
+- `contracts`: new event `approval.decided` (`ApprovalDecided`, `ApprovalScope`).
+  **Migration:** exhaustive matches on `Event` need the new arm; an earlier reader refuses the
+  type as unknown.
+- `facts-nats`: `NatsPublisher` publishes to JetStream and waits for the stream's confirmation,
+  and `requires_tls` checks broker addresses. **Migration:** none.
 - `controls-engine`: approvals. `Approvals` gives each scope `EachOrder` (the default),
   `EachActivation` or `None`. `ControlsState::submit` clears a passed order or records a durable
   request and returns an `AwaitingOrder`; `decide_approval` checks principal, identity, epoch and
