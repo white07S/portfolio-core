@@ -23,7 +23,6 @@
     "venues": {
       "description": "What each venue is declared to guarantee, each venue once. A venue that is not listed\nguarantees nothing, so no command to it is ever found safe to send again.",
       "type": "array",
-      "default": [],
       "items": {
         "$ref": "#/$defs/VenueSettings"
       }
