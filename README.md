@@ -77,7 +77,8 @@ The node is being built. What you can use today are its first building blocks:
   read-only execution and market data), with exact decimals, `deny_unknown_fields` and a version
   path;
 - `connector-client`: the orders port over HTTP to a broker connector, with the result mapping
-  that decides what is unknown, and a fake connector for tests
+  that decides what is unknown, a liveness link that reports a lost connector session as a
+  fact, and a fake connector for tests
   ([contract](rust/crates/connector-client/README.md));
 - `closes-file`: daily closes read from a CSV file as a second, reference-only bar source for the
   price comparison; it never supplies a valuation, risk or order price
@@ -355,10 +356,10 @@ schema in CI.
 refused); `Settings::config` builds the partition's capacities and `Settings::policies` the rules; both reject what cannot work. A
 script compares this table with the settings' schema in CI.
 
-**connector-client** takes the `orders_client` and `data_client` settings below as
+**connector-client** takes the `orders_client`, `data_client` and `session` settings below as
 `ConnectorClientSettings` (read with serde, unknown keys are refused); `OrdersClient::connect`
-takes its `orders_client` section, `DataClient::start` its `data_client` section, and each
-refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
+takes its `orders_client` section, `DataClient::start` its `data_client` section,
+`LivenessClient::start` its `session` section, and each refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
 compares this table with the settings' schema in CI.
 
 **closes-file** takes the `closes` settings below as `ClosesSettings` (read with serde,
@@ -613,6 +614,14 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `data_client.streams[].exchange` | string | exchange asked | "SMART" | `SMART` |
 | `data_client.streams[].bars_of` | one of `adjusted_last`, `trades`, `midpoint` | what the bars report | "adjusted_last" | `trades` |
 | `data_client.streams[].date_offset_minutes` | integer | minutes added to a bar's close before its UTC date is taken as the connector's date | 0 | `-300` |
+| `session` | object | the liveness link to the connector | null | see below |
+| `session.endpoint` | string | the Unix socket the connector accepts the session on | required | `/srv/example/run/connector.sock` |
+| `session.heartbeat` | integer | milliseconds between heartbeats, in whole seconds from 1000 to 3600000 | required | `5000` |
+| `session.timeout` | integer | milliseconds bounding the logon of each connection, from 1000 to 300000 | required | `10000` |
+| `session.venue` | string | the venue whose status the facts report | required | `V1` |
+| `session.source` | integer | source tag the facts carry | required | `4` |
+| `session.node_id` | string | the node's session id | "node" | `node` |
+| `session.connector_id` | string | the connector's session id; not `node_id` | "connector" | `connector` |
 | `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
 | `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
 | `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |

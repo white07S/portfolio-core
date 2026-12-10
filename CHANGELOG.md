@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `connector-client`: `LivenessClient`, an `Arrivals` source that tells the node
+  `SessionStatus` facts from a `session` with the connector over a Unix socket. New optional
+  settings section `session`. **Migration:** code that builds `ConnectorClientSettings` adds
+  `session`; a manifest needs no change.
 - `connector-client`: `QueryClient`, the `VenueQueries` port over a connector's execution
   interface. "Not found" is reported as a fact only if the venue is declared to prove absence
   with it. New settings `orders_client.query_timeout`, `query_endpoint`, `query_retry` and

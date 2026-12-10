@@ -1,6 +1,6 @@
 [package]
 name = "connector-client"
-description = "The node's clients of a broker connector: the orders and query ports and the bar source over HTTP."
+description = "The node's clients of a broker connector: the orders and query ports, the bar source and the liveness link."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -25,6 +25,8 @@ journal.workspace = true
 node = { path = "../node" }
 node-runtime = { path = "../node-runtime" }
 orders.workspace = true
+session.workspace = true
+session-uds = { path = "../session-uds" }
 rust_decimal.workspace = true
 timers.workspace = true
 venue-access = { path = "../venue-access" }

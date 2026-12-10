@@ -19,6 +19,18 @@
     "orders_client": {
       "description": "The client of the connector's order interface.",
       "$ref": "#/$defs/OrdersClientSettings"
+    },
+    "session": {
+      "description": "The liveness link to the connector; absent if the node watches none.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionSettings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "additionalProperties": false,
@@ -299,6 +311,57 @@
         }
       },
       "additionalProperties": false
+    },
+    "SessionSettings": {
+      "description": "The `session` settings: the liveness link to the connector. Unknown keys are refused.\nDurations are in milliseconds.",
+      "type": "object",
+      "properties": {
+        "connector_id": {
+          "description": "The connector's session id.",
+          "type": "string",
+          "default": "connector"
+        },
+        "endpoint": {
+          "description": "The Unix socket the connector accepts the session on.",
+          "type": "string"
+        },
+        "heartbeat": {
+          "description": "The heartbeat interval: whole seconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "node_id": {
+          "description": "The node's session id.",
+          "type": "string",
+          "default": "node"
+        },
+        "source": {
+          "description": "The source tag the facts carry.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "timeout": {
+          "description": "Bounds the logon of each connection.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "venue": {
+          "description": "The venue whose status the facts report.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "heartbeat",
+        "timeout",
+        "venue",
+        "source"
+      ]
     }
   }
 }

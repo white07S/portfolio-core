@@ -2,9 +2,11 @@
 
 The node's clients of a broker connector. A connector is a separate process that holds the
 broker session; the node speaks to it over the interfaces of
-[`connector-wire`](../connector-wire/src/lib.rs). This crate holds three clients:
+[`connector-wire`](../connector-wire/src/lib.rs) and, for liveness, a
+[`session`](../session/README.md). This crate holds four clients:
 `OrdersClient` is the node runtime's `OrdersPort` over HTTP, `QueryClient` its `VenueQueries`
-port, and `DataClient` an `Arrivals` source of daily bars.
+port, `DataClient` an `Arrivals` source of daily bars, and `LivenessClient` an `Arrivals` source
+of the connector's session status.
 
 ## Starting the orders client
 
@@ -100,6 +102,22 @@ engine refuses a bar received after the turn's time. Only daily bars exist on th
 interface, so a schedule with two bars on one date is refused. The node judges sessions by its
 own calendar.
 
+## Liveness
+
+`LivenessClient::start` takes the `session` settings. It connects to the connector's Unix socket
+as the initiator of a [`session-uds`](../session-uds/README.md) session and reconnects until it
+is dropped. It gives the node `SessionStatus` facts for the configured venue:
+
+| What happened | Fact |
+|---|---|
+| the session became active | `connected: true` |
+| an active session ended: a heartbeat timeout, a Logout, a broken stream | `connected: false` |
+| the first attempt did not connect or log on | `connected: false` |
+
+A further failed attempt tells nothing new. A loss is never skipped: a session lost and restored
+between two polls gives both facts. The client only reports; it resends and cancels nothing, and
+what a lost link means is for the node to decide.
+
 ## What a connector must do
 
 - A place is carried out for the venue, account and instrument it names, never for ones taken
@@ -114,6 +132,11 @@ own calendar.
   same instant in the facts you publish: the node takes a different one as a conflict.
 - `/v1/executions?since=` lists every execution since that time, or is `refused`.
 
+For liveness, a connector accepts a session on the Unix socket, as the same user as the node
+(see the `session-uds` security boundary), with `connector_id` as its own id, `node_id` as its
+peer and a heartbeat range that holds the node's. The session carries no application messages:
+one ends it.
+
 A data connector answers the data interface's requests and says `busy`, with the wait, while
 it cannot ask the broker.
 
@@ -125,5 +148,5 @@ Its execution interface answers from the orders and executions it is given.
 `fake::FakeDataConnector` does the same for the data interface.
 
 Settings are in the root README's configuration reference (`orders_client.*`,
-`data_client.*`). The crate is an
+`data_client.*`, `session.*`). The crate is an
 adapter: no node crate depends on it.

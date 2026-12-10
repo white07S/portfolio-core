@@ -343,6 +343,8 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "session",
+ "session-uds",
  "tempfile",
  "thiserror",
  "timers",
