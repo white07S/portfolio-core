@@ -11,35 +11,28 @@
     reason = "tests fail by panicking and use small invented numbers"
 )]
 
-use std::future::Future;
-use std::num::NonZeroUsize;
 use std::path::Path;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
 
 use backtest::{
-    Backtest, CalendarSettings, DriverError, Finished, NodeCapacities, NodeSettings, NodeSetup,
-    ReplayRefused, RevisionSettings, RunManifest, RunSettings, Verify, VerifyError, read_recording, run,
+    Backtest, DriverError, Finished, NodeSetup, ReplayRefused, RunManifest, RunSettings, Verify, VerifyError,
+    read_recording, run,
 };
 use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag};
-use journal::{
-    BuildId, Capacity, Codec, Frame, Journal, Limits, ManifestId, MemoryStore, RecordSeq, Snapshots, StreamId,
-};
-use market_data::SourceTag;
-use money::{Price, Quantity};
-use node::{CommandData, DurableTurn, Input, MarketData, OperatorCommand, VenueFact, decode_turn};
-use node_runtime::{Config, RestoreFailure, RestoreFrom};
+use journal::{Codec, Journal, MemoryStore, Snapshots};
+use money::Quantity;
+use node::{Code, Input, LifecycleInput, MarketData, OperatorCommand, VenueFact};
+use node_runtime::{RestoreFailure, RestoreFrom};
 use orders::Status as OrderStatus;
 use rust_decimal::Decimal;
 use serde_json::json;
-use sim_venue::Script;
+use sim_venue::{Action, Match, Script};
 use strategy_engine::{Context as Called, Emitter, Event, Proposal, Strategy, StrategyFault};
 
-const STREAM: StreamId = StreamId::new([1; 16]);
-const MANIFEST: ManifestId = ManifestId::new([2; 16]);
-const SECOND: i64 = 1_000_000_000;
+mod common;
+
+use common::*;
 
 /// Buys one at the ask when the bid is 10.00, and arms a timer for 4 s; leaves an order far below the market when it is
 /// 9.99 and sells one at the bid when it is 10.50.
@@ -86,187 +79,6 @@ impl Strategy for Scripted {
         })?;
         Ok(())
     }
-}
-
-fn price(text: &str) -> Price {
-    Price::from_decimal(Decimal::from_str_exact(text).unwrap()).unwrap()
-}
-
-fn settings() -> NodeSettings {
-    let usd = |amount: &str| json!([{"currency": "USD", "scale": 2, "amount": amount}]);
-    let control = |id: u32, mandatory: &str| {
-        json!({
-            "id": id, "risk": 1, "kind": "preventative", "owner": 7, "enforcer": "controls",
-            "mandatory": mandatory, "trigger": "both_barriers", "evidence_schema": 1,
-            "evidence_version": 1, "version": 1, "required": true,
-            "last_test": {"test": 1, "version": 1, "passed": true, "at": 1}
-        })
-    };
-    let mut register: Vec<_> = [
-        "startup_reconciliation",
-        "session",
-        "reference_data",
-        "holds",
-        "approval",
-        "command_deadline",
-    ]
-    .iter()
-    .zip(1..)
-    .map(|(mandatory, id)| control(id, mandatory))
-    .collect();
-    register.push(json!({
-        "id": 10, "risk": 2, "kind": "preventative", "owner": 7, "enforcer": "risk", "risk_rule": 1,
-        "trigger": "per_order", "evidence_schema": 2, "evidence_version": 1, "version": 1,
-        "required": false, "last_test": null
-    }));
-    NodeSettings {
-        node: NodeCapacities {
-            messages: 64,
-            outputs: 64,
-            timers: 16,
-            timer_burst_limit: None,
-            timer_late_after: 100 * SECOND as u64,
-        },
-        audit_monitor: None,
-        data: json!({
-            "capacity": {"instruments": 1, "revisions": 1, "streams": 1},
-            "streams": [{
-                "source": 1, "instrument": "ACME", "revision": 1, "kind": "quote",
-                "continuity": "ingress_counter", "generation": 1, "baseline_sequence": 0,
-                "venue": "V1", "max_age": 20 * SECOND,
-                "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "1000"}
-            }],
-            "references": [{"instrument": "ACME", "source": 1, "field": "midpoint"}]
-        }),
-        strategy: json!({"registrations": [{
-            "tag": 1, "implementation": "scripted", "version": 1, "state_schema_version": 1,
-            "accounts": [{"venue": "V1", "account": "A1"}], "instruments": ["ACME"],
-            "capacity": {"state_bytes": 1, "pending": 8, "timers": 1, "emissions": 2}
-        }]}),
-        risk: json!({
-            "policy_version": 1,
-            "capacity": {"reservations": 8, "positions": 8, "windows": [
-                {"scope": "node", "retention": 100 * SECOND, "entries": 32}
-            ]},
-            "policies": [{
-                "rule": 1, "scope": "node", "instruments": ["ACME"],
-                "allowed_order_types": ["limit"], "allowed_phases": ["continuous"],
-                "position_rule": "long_only", "max_position": "10", "max_order_quantity": "10",
-                "max_order_notional": usd("500"),
-                "period": {"window": 10 * SECOND, "quantity": "100", "notional": usd("5000")},
-                "collar_distance": "5", "rate": {"window": 10 * SECOND, "max": 10},
-                "max_exposure": {"quantity": "10", "notional": usd("5000")}
-            }]
-        }),
-        controls: json!({
-            "register": register,
-            "principals": [{"tag": 1, "roles": ["release_hold"], "scopes": [{"scope": "node"}]}],
-            "capacity": {"holds": 8, "approvals": 4},
-            "timer_lateness": SECOND,
-            "approval_policy": [{"scope": {"scope": "node"}, "policy": "none"}]
-        }),
-        execution: json!({
-            "id_namespace": "backtest",
-            "command_ttl": 5 * SECOND,
-            "capacity": {"orders": 8, "report_rows": 8, "report_step": 8, "sweep_step": 1},
-            "ledger": {"capacity": 8, "retention": 100 * SECOND},
-            "venues": [{"venue": "V1", "behaviour": {"duplicate_send": "refused"}}]
-        }),
-        portfolio: json!({
-            "books": [{
-                "venue": "V1", "account": "A1",
-                "opening_cash": usd("1000"),
-                "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
-                "accounting_sources": [{"source": 8, "kinds": ["fee"]}]
-            }],
-            "accounting_capacity": 8,
-            "waiting_fee_capacity": 2,
-            "fee_execution_grace": SECOND,
-            "report_max_age": 100 * SECOND,
-            "capacity": {"report_rows": 8, "comparison_step": 8, "foreign_evidence": 4}
-        }),
-    }
-}
-
-fn setup() -> NodeSetup {
-    let definitions: Vec<RevisionSettings> = serde_json::from_value(json!([{
-        "revision": 1,
-        "instruments": [{
-            "id": "ACME", "tick": "0.01", "lot": "1", "min_notional": "0", "currency": "USD",
-            "scale": 2, "any_price_sign": false, "ticks": "0:0.01"
-        }]
-    }]))
-    .unwrap();
-    let all = json!({"start": 0, "end": 100 * SECOND});
-    let calendar: CalendarSettings = serde_json::from_value(json!({
-        "version": 1,
-        "coverage": all,
-        "sessions": [{"id": 1, "intervals": [all]}],
-        "listings": [{"venue": "V1", "instrument": "ACME", "session": 1}],
-        "bar_schedules": [],
-        "phases": [{
-            "session": 1, "occurrence": 1, "phase": "continuous",
-            "execution": all, "entry": all, "cut_off": 90 * SECOND
-        }]
-    }))
-    .unwrap();
-    NodeSetup {
-        settings: settings(),
-        definitions,
-        calendar,
-    }
-}
-
-fn run_settings() -> RunSettings {
-    serde_json::from_value(json!({
-        "start": SECOND,
-        "instrument": "ACME",
-        "participation": "1",
-        "fees": {"per_unit": "0.01", "rate": "0", "minimum": "0", "timing": "with_fill"},
-        "latency": 1_000_000,
-        "operator": 1,
-        "operator_source": 6,
-        "venue_source": 7,
-        "fee_source": 8
-    }))
-    .unwrap()
-}
-
-fn runtime() -> Config {
-    Config {
-        stream: STREAM,
-        manifest: MANIFEST,
-        source: SourceTag::new(0),
-        limits: Limits::new(64, 64 * 1024, 256 * 1024).unwrap(),
-        ingress: NonZeroUsize::new(4).unwrap(),
-    }
-}
-
-fn id() -> BuildId {
-    BuildId::new("example").unwrap()
-}
-
-fn manifest(setup: &NodeSetup) -> RunManifest {
-    setup.manifest(STREAM, MANIFEST, id(), id())
-}
-
-fn block_on<T>(future: impl Future<Output = T>) -> T {
-    let mut future = pin!(future);
-    let mut context = Context::from_waker(Waker::noop());
-    loop {
-        if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
-            return value;
-        }
-    }
-}
-
-fn store(setup: &NodeSetup) -> MemoryStore {
-    let capacity = Capacity {
-        turns: 256,
-        bytes: 1024 * 1024,
-        obligations: 16,
-    };
-    MemoryStore::new(Codec::new(runtime().limits), &manifest(setup), capacity).unwrap()
 }
 
 fn written(setup: &NodeSetup, journal: MemoryStore) -> Result<Finished<MemoryStore>, DriverError> {
@@ -399,17 +211,8 @@ fn a_journal_of_another_setup_is_not_written() {
 
 /// What each turn at `time` took in, in the journal's order.
 fn inputs_at(journal: &mut MemoryStore, time: i64) -> Vec<String> {
-    let codec = Codec::new(runtime().limits);
-    let mut bytes = vec![0; 1024 * 1024];
-    let mut frames = [Frame::default(); 256];
-    let page = block_on(journal.read(RecordSeq::BEFORE_FIRST, &mut bytes, &mut frames)).unwrap();
-    let mut scratch = vec![0; codec.limits().turn_bytes()];
-    let mut used = 0;
     let mut inputs = Vec::new();
-    for frame in &frames[..page.turns] {
-        let document = &bytes[used..used + frame.len];
-        used += frame.len;
-        let turn: DurableTurn<CommandData> = decode_turn(codec, document, &mut scratch).unwrap();
+    for turn in turns_of(journal) {
         if turn.input().now().unix_nanos() != time {
             continue;
         }
@@ -470,6 +273,20 @@ fn at_one_time_timers_go_first_then_the_venue_then_data_in_recorded_order() {
     );
 }
 
+/// A journal's turns, one document on each line, as the files in `tests/golden` hold them.
+fn lines_of(journal: &mut MemoryStore) -> String {
+    let (_, turns, lengths) = bytes_of(journal);
+    let mut rest = turns.as_slice();
+    let mut lines = String::new();
+    for len in lengths {
+        let (document, tail) = rest.split_at(len);
+        rest = tail;
+        lines.push_str(std::str::from_utf8(document).unwrap());
+        lines.push('\n');
+    }
+    lines
+}
+
 /// The self-check of a run, with the strategy the run had.
 fn verified(setup: &NodeSetup, finished: &mut Finished<MemoryStore>) -> Result<(), VerifyError> {
     block_on(finished.verify(Verify {
@@ -480,26 +297,6 @@ fn verified(setup: &NodeSetup, finished: &mut Finished<MemoryStore>) -> Result<(
         strategy_id: id(),
         build_id: id(),
     }))
-}
-
-/// The encoded manifest and every encoded turn of a journal.
-fn bytes_of(journal: &mut MemoryStore) -> (Vec<u8>, Vec<u8>) {
-    let mut manifest = vec![0; runtime().limits.manifest_bytes()];
-    let len = block_on(journal.manifest(&mut manifest)).unwrap();
-    manifest.truncate(len);
-    let mut turns = Vec::new();
-    let mut bytes = vec![0; 1024 * 1024];
-    let mut frames = [Frame::default(); 256];
-    let mut after = RecordSeq::BEFORE_FIRST;
-    loop {
-        let page = block_on(journal.read(after, &mut bytes, &mut frames)).unwrap();
-        let read = &frames[..page.turns];
-        turns.extend_from_slice(&bytes[..read.iter().map(|frame| frame.len).sum()]);
-        after = read.last().map_or(after, |frame| frame.end);
-        if after == page.committed_end {
-            return (manifest, turns);
-        }
-    }
 }
 
 #[test]
@@ -540,4 +337,129 @@ fn a_journal_that_ends_elsewhere_than_the_run_does_not_verify() {
         ),
         "{refused}"
     );
+}
+
+/// The files in `tests/golden` were written by the driver as it was before its dispatch was
+/// guarded. Nothing is held in these runs, so the guard must leave their journals as they were.
+/// A change meant to alter what a run records writes the files again.
+#[test]
+fn a_run_with_nothing_held_writes_the_journal_it_wrote_before_the_guard() {
+    let setup = setup();
+    let mut tied = run_settings();
+    tied.latency = SECOND as u64;
+    for (fixture, settings, golden) in [
+        ("run", run_settings(), include_str!("golden/run.jsonl")),
+        ("tie", tied, include_str!("golden/tie.jsonl")),
+    ] {
+        let mut journal = written_from(fixture, &settings, &setup, store(&setup))
+            .unwrap()
+            .journal;
+        let written = lines_of(&mut journal);
+        for (turn, (now, before)) in written.lines().zip(golden.lines()).enumerate() {
+            assert_eq!(now, before, "{fixture}, turn {}", turn + 1);
+        }
+        assert_eq!(written.lines().count(), golden.lines().count(), "{fixture}");
+    }
+}
+
+/// Places two resting orders in one turn on the bid of 10.00, so that the second is sent only
+/// after the outcome of the first has had its turn.
+struct Pair;
+
+impl Strategy for Pair {
+    fn on_event<O: strategy_engine::Output>(
+        &self,
+        context: &Called<'_>,
+        _: &mut [u8],
+        out: &mut Emitter<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        let Event::Observation(admitted) = context.event else {
+            return Ok(());
+        };
+        let Value::Quote(quote) = admitted.observation.value else {
+            return Ok(());
+        };
+        if quote.bid.is_none_or(|(bid, _)| bid != price("10")) {
+            return Ok(());
+        }
+        for id in ["first", "second"] {
+            out.place(Proposal {
+                client_order_id: ClientOrderId::new(id).unwrap(),
+                account: orders::Scope::new("V1", "A1").unwrap(),
+                instrument: InstrumentId::new("ACME").unwrap(),
+                side: OrderSide::Buy,
+                quantity: Quantity::from_decimal(Decimal::ONE).unwrap(),
+                limit: price("9"),
+                phase: PhaseId {
+                    session: SessionId::new(1),
+                    occurrence: 1,
+                    phase: ExecutionPhase::Continuous,
+                },
+                deadline: clock::Timestamp::from_unix_nanos(8 * SECOND),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_command_held_in_a_run_is_closed_as_never_sent_and_the_journal_verifies() {
+    let setup = setup();
+    let recording =
+        read_recording(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run")).unwrap();
+    // The first send's unknown outcome halts the account before the second is sent.
+    let script = Script::new().on(Match::Place(1), Action::Unknown { applied: false });
+    let mut finished = block_on(run(Backtest {
+        recording: &recording,
+        node: &setup,
+        settings: &run_settings(),
+        script,
+        strategies: vec![(StrategyTag(1), Pair)],
+        detectors: &[],
+        journal: store(&setup),
+        runtime: runtime(),
+        strategy_id: id(),
+        build_id: id(),
+    }))
+    .unwrap();
+    assert_eq!(finished.not_applied, 0);
+
+    let held: Vec<_> = turns_of(&mut finished.journal)
+        .iter()
+        .filter_map(|turn| match &turn.input().payload().0 {
+            Input::Lifecycle(LifecycleInput::DeliveryCheck {
+                client_order_id,
+                code,
+                ..
+            }) => Some((client_order_id.as_str().to_owned(), *code)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, [("second".to_owned(), Code::TradingHalted)]);
+
+    block_on(finished.verify(Verify {
+        node: &setup,
+        strategies: || vec![(StrategyTag(1), Pair)],
+        detectors: &[],
+        runtime: &runtime(),
+        strategy_id: id(),
+        build_id: id(),
+    }))
+    .unwrap();
+    let (node, _) = block_on(setup.replay(
+        &mut finished.journal,
+        vec![(StrategyTag(1), Pair)],
+        &[],
+        &runtime(),
+        id(),
+        id(),
+        RestoreFrom::Genesis,
+    ))
+    .unwrap();
+    let second = node.read(|state| {
+        let id = ClientOrderId::new("second").unwrap();
+        let views = state.get().views();
+        views.execution.get().order(&id).unwrap().order().status()
+    });
+    assert_eq!(second, OrderStatus::NeverSent);
 }

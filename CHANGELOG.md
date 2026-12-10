@@ -18,6 +18,11 @@ no stable API: a minor version may change any public item, and the entry says ho
   `out`. Code that builds `Settings` adds `closed_order_retention`, and code that builds
   `SavedOrder` adds `touched_at`. Handle `SettingsError::ClosedOrderRetention`. An execution
   snapshot made before reads as before, and the orders in it are never reclaimed.
+- `backtest`: a run's dispatch is guarded as in live, by `Production::dispatch_guard`
+  ([how](rust/crates/backtest/README.md#a-run)). A command the guard holds is closed as never
+  sent; before, the driver sent it. **Migration:** a run in which nothing is held writes the same
+  journal; the outputs of one in which a command is held may change, so renew what you expect of
+  it.
 - `node-runtime`: engine replay acceptance tests. Traces of the production chain with data gaps,
   a weekend, a closing auction, diverging sources, waiting fees, an unmarked instrument,
   approvals and a send of unknown outcome are restarted from a snapshot and from genesis and

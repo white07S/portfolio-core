@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::iter::Peekable;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,13 +19,15 @@ use contracts::CommandId;
 use controls_engine::{Detector, Reason as HoldReason};
 use data_engine::{Freshness, Observation, Unusable, Value};
 use ids::{InstrumentId, PrincipalTag, StrategyTag};
-use journal::{BuildId, Codec, CodecError, Deliveries, Destination, Disposition, Journal, StoreError};
+use journal::{
+    BuildId, Codec, CodecError, Deliveries, Destination, Disposition, Journal, Limits, ManifestId,
+    StoreError, StreamId,
+};
 use market_data::SourceTag;
 use money::{Currency, MoneyError};
 use node::{
-    Code, CommandData, DispatchGuard, DurableTurn, Eligibility, Engine, Fact, Input, MarketData,
-    OperatorCommand, OperatorInput, OutputData, Production, ProductionChain, Reason, ReconciliationRow,
-    Scope, VenueFact, Views,
+    CommandData, DurableTurn, Engine, Fact, Input, MarketData, OperatorCommand, OperatorInput, OutputData,
+    Production, ProductionChain, ProductionGuard, Reason, ReconciliationRow, Scope, VenueFact,
 };
 use node_runtime::{
     Arrivals, Dispatched, Dispatcher, External, Query, Release, RunError, Runner, SetupError as RunnerError,
@@ -104,6 +107,9 @@ pub enum DriverError {
     Snapshot(#[from] SnapshotError),
 }
 
+/// The recorded events not delivered yet.
+type Events = Peekable<std::vec::IntoIter<Observation>>;
+
 /// The runner owns its clock, so the driver keeps a second handle to move it.
 #[derive(Clone)]
 struct Time(Rc<RefCell<SimulatedClock>>);
@@ -163,28 +169,7 @@ impl Release<CommandData> for Committed {
     }
 }
 
-/// Between turns nothing changes in a run but what a gap would stop, so only that is checked.
-struct Latch;
-
-impl DispatchGuard<ProductionChain> for Latch {
-    fn check(
-        &self,
-        command: &CommandData,
-        _: Views<'_, ProductionChain>,
-        _: Timestamp,
-        stop_latch: bool,
-    ) -> Eligibility {
-        match command {
-            CommandData::Place { command_id, .. } if stop_latch => Eligibility::NeedsDisposition {
-                code: Code::IngressGap,
-                command_id: *command_id,
-            },
-            CommandData::Place { .. } | CommandData::Cancel { .. } => Eligibility::Eligible,
-        }
-    }
-}
-
-type Sending = Dispatcher<CommandData, Committed, SimOrders, Latch>;
+type Sending = Dispatcher<CommandData, Committed, SimOrders, ProductionGuard>;
 type Live<S, J> = Runner<ProductionChain, Production<S>, J, Time, Sending>;
 
 /// The start-up reconciliation the driver asked for and has not seen the end of.
@@ -431,7 +416,8 @@ where
         self.operate().await
     }
 
-    async fn run(&mut self, events: Vec<Observation>) -> Result<(), DriverError> {
+    /// Starts the node and reports the venue session connected.
+    async fn connect(&mut self) -> Result<(), DriverError> {
         // The first turn is the node's start.
         self.drain().await?;
         let session = VenueFact::SessionStatus {
@@ -439,35 +425,36 @@ where
             connected: true,
         };
         let source = SourceTag::new(self.settings.venue_source);
-        self.deliver(source, Input::Venue(session)).await?;
+        self.deliver(source, Input::Venue(session)).await
+    }
 
-        let mut events = events.into_iter().peekable();
-        loop {
-            let data_at = events.peek().map(|next| next.value.header().event_time);
-            let venue_at = self.venue_next();
-            // Timers alone do not keep a run going: some are periodic.
-            let Some(next) = [data_at, venue_at].into_iter().flatten().min() else {
-                return Ok(());
-            };
-            let now = self.clock.now();
-            let timer_at = self
-                .runner
-                .node()
-                .read(|state| state.get().views().kernel.get().timers.next_deadline())
-                .filter(|at| *at > now);
-            self.move_to(timer_at.map_or(next, |timer| timer.min(next)));
-            // Due timers first.
-            self.drain().await?;
+    /// Moves to the next thing that happens and takes it; `false` when nothing is left.
+    async fn step(&mut self, events: &mut Events) -> Result<bool, DriverError> {
+        let data_at = events.peek().map(|next| next.value.header().event_time);
+        let venue_at = self.venue_next();
+        // Timers alone do not keep a run going: some are periodic.
+        let Some(next) = [data_at, venue_at].into_iter().flatten().min() else {
+            return Ok(false);
+        };
+        let now = self.clock.now();
+        let timer_at = self
+            .runner
+            .node()
+            .read(|state| state.get().views().kernel.get().timers.next_deadline())
+            .filter(|at| *at > now);
+        self.move_to(timer_at.map_or(next, |timer| timer.min(next)));
+        // Due timers first.
+        self.drain().await?;
 
-            if let Some((source, input)) = self.venue_input()? {
-                self.deliver(source, input).await?;
-                self.operate().await?;
-            } else if data_at.is_some_and(|at| at <= self.clock.now())
-                && let Some(observation) = events.next()
-            {
-                self.market(observation).await?;
-            }
+        if let Some((source, input)) = self.venue_input()? {
+            self.deliver(source, input).await?;
+            self.operate().await?;
+        } else if data_at.is_some_and(|at| at <= self.clock.now())
+            && let Some(observation) = events.next()
+        {
+            self.market(observation).await?;
         }
+        Ok(true)
     }
 }
 
@@ -555,6 +542,46 @@ where
     S: Strategy,
     J: Journal + Deliveries,
 {
+    let (stream, manifest_id, limits) = (
+        backtest.runtime.stream,
+        backtest.runtime.manifest,
+        backtest.runtime.limits,
+    );
+    let (mut driver, events) = compose(backtest).await?;
+    driver.connect().await?;
+    finish(driver, events, stream, manifest_id, limits).await
+}
+
+/// Takes a connected driver to the end of its events.
+async fn finish<S, J>(
+    mut driver: Driver<'_, S, J>,
+    mut events: Events,
+    stream: StreamId,
+    manifest_id: ManifestId,
+    limits: Limits,
+) -> Result<Finished<J>, DriverError>
+where
+    S: Strategy,
+    J: Journal + Deliveries,
+{
+    while driver.step(&mut events).await? {}
+    let committed = driver.runner.release_mut().inner_mut();
+    let (turns, not_applied) = (committed.turns, committed.not_applied);
+    let state = state_of(driver.runner.node(), stream, manifest_id, limits)?;
+    Ok(Finished {
+        journal: driver.runner.into_journal(),
+        turns,
+        not_applied,
+        state,
+    })
+}
+
+/// The driver of a run before its first turn, and the events it has to deliver.
+async fn compose<'a, S, J>(backtest: Backtest<'a, S, J>) -> Result<(Driver<'a, S, J>, Events), DriverError>
+where
+    S: Strategy,
+    J: Journal + Deliveries,
+{
     let Backtest {
         recording,
         node,
@@ -579,10 +606,10 @@ where
     let mut orders = SimOrders::new(venue, start);
     orders.script(script);
     let capacity = NonZeroUsize::new(composed.output_room()).unwrap_or(NonZeroUsize::MIN);
-    let sending = Dispatcher::try_new(Committed::default(), orders, Latch, ORDERS, capacity)?;
-    let (stream, manifest_id, limits) = (runtime.stream, runtime.manifest, runtime.limits);
+    let guard = chain.dispatch_guard();
+    let sending = Dispatcher::try_new(Committed::default(), orders, guard, ORDERS, capacity)?;
     let runner = Runner::try_new(composed, chain, journal, clock.clone(), sending, runtime)?;
-    let mut driver = Driver {
+    let driver = Driver {
         runner,
         clock,
         next: Next(None),
@@ -594,14 +621,8 @@ where
         reconciling: None,
         commands: 0,
     };
-    driver.run(events).await?;
-    let committed = driver.runner.release_mut().inner_mut();
-    let (turns, not_applied) = (committed.turns, committed.not_applied);
-    let state = state_of(driver.runner.node(), stream, manifest_id, limits)?;
-    Ok(Finished {
-        journal: driver.runner.into_journal(),
-        turns,
-        not_applied,
-        state,
-    })
+    Ok((driver, events.into_iter().peekable()))
 }
+
+#[cfg(test)]
+mod tests;

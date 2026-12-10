@@ -100,6 +100,11 @@ let finished = backtest::run(Backtest {
 - **End.** After the last event the run goes on until the venue has nothing left to report and
   no order of it is working, which is at the latest the last order deadline. Timers alone do
   not keep it going.
+- **Dispatch.** Guarded as in live, by the production chain's
+  [dispatch guard](../node/README.md#dispatch-guard). A held command goes back to the node, a
+  place closes as `NeverSent`, and the run goes on. A run sends a command at the simulated time
+  it was committed, so a hold comes from what changed in between, such as the outcome of an
+  earlier send halting the account.
 - **Limits.** One book, and one instrument traded at the venue. A strategy that asks for an
   approval is never answered, and with the audit log enabled the start-up hold stays, as a run
   has neither an approver nor a monitor. Report agreements age: set
