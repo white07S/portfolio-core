@@ -28,21 +28,30 @@ use std::time::Duration;
 use cache::{Read, State, Write};
 use clock::{Clock, Timestamp};
 use common::*;
+use contracts::{ClientOrderId, OrderSide};
 use controls_engine::{
     BarField, CROSS_SOURCE, Config as ControlsConfig, Control, ControlId, ControlType, ControlsState,
-    Fact as Seen, FactKind, PriceComparison, Register, Registration, ReleaseRule, Restriction,
-    SOURCE_DIVERGENCE, SOURCE_MISSING, Trigger,
+    DecisionCode, Fact as Seen, FactKind, Market, PriceComparison, Register, Registration, ReleaseRule,
+    Restriction, SOURCE_DIVERGENCE, SOURCE_MISSING, Trigger,
 };
 use data_engine::{BarInterval, DataState, Observation, Unusable, Value};
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, VenueId};
+use instruments::{InstrumentSpec, PriceSign};
 use journal::{
     BuildId, Capacity, Codec, Frame, Journal, Limits, MAX_MESSAGE_BYTES, Manifest, ManifestData, ManifestId,
     MemoryStore, RecordSeq, StreamId,
 };
 use market_data::{Bar, Header, SourceTag};
-use money::Size;
+use money::{Currency, Notional, Quantity, Size};
 use node::*;
 use node_runtime::*;
-use risk_engine::RiskScope;
+use portfolio::{Balance, Book, Limits as BookLimits, RestoredPosition};
+use risk_engine::{
+    Check, Config as RiskConfig, CurrencyCaps, Denial, Mark, Policies, RiskScope, RiskState, RuleRefusal,
+    View, WindowConfig,
+};
+use strategy_engine::Proposal;
+use timers::{Calendar, Listing, PhaseIntervals, SessionIntervals};
 
 const STREAM: StreamId = StreamId::new([1; 16]);
 const MANIFEST: ManifestId = ManifestId::new([2; 16]);
@@ -460,8 +469,194 @@ async fn a_divergence_and_a_missing_close_are_found_again_by_replay() {
     }
 }
 
+/// The calendar the barrier asks for a phase: the test account's venue takes orders for ACME
+/// through the first day.
+fn trading() -> Calendar {
+    let day = data::span(at(0, 0), at(1, 0));
+    let listing = Listing {
+        venue: VenueId::new(controls::account().venue().as_str()).unwrap(),
+        instrument: acme(),
+        session: PHASE.session,
+    };
+    let sessions = vec![SessionIntervals {
+        id: PHASE.session,
+        intervals: vec![day],
+    }];
+    Calendar::new(1, day, sessions, vec![listing])
+        .unwrap()
+        .with_phases(vec![PhaseIntervals {
+            id: PHASE,
+            execution: day,
+            entry: day,
+            cut_off: day.end,
+        }])
+        .unwrap()
+}
+
+const PHASE: PhaseId = PhaseId {
+    session: SessionId::new(1),
+    occurrence: 1,
+    phase: ExecutionPhase::Continuous,
+};
+
+/// What each consumer of a reference price makes of the node's data state: the controls barrier,
+/// risk pricing a sale of ACME at `limit`, and risk valuing a holding of 100 ACME to admit a
+/// purchase of OTHER.
+fn consumers(runner: &Subject, limit: &str) -> (Result<(), DecisionCode>, [Result<(), Denial>; 2]) {
+    let now = runner
+        .node()
+        .read(|state| state.get().views().kernel.get().last_now);
+    runner.node().read(|state| {
+        let views = state.get().views();
+        let data = views.data.get();
+        let calendar = trading();
+        let market = Market {
+            calendar: &calendar,
+            data,
+        };
+        let barrier = controls::running(2)
+            .permission(&controls::owner("ACME"), PHASE, market, now)
+            .map(drop)
+            .map_err(|refused| refused.evidence.decision);
+
+        let usd = Currency::new("USD", 2).unwrap();
+        let other = InstrumentId::new("OTHER").unwrap();
+        let mark = |instrument, reference| Mark {
+            instrument,
+            currency: usd,
+            revision: 1,
+            reference,
+            closed: false,
+        };
+        // As a node builds its marks: from the data state's reference and nothing else.
+        let marks = [
+            mark(acme(), data.reference(&acme(), now).ok()),
+            mark(other, Some(self::data::price("50"))),
+        ];
+        let mut book = Book::new(
+            controls::account(),
+            BookLimits {
+                positions: 2,
+                lots_per_position: 1,
+                currencies: 1,
+                accounting_identities: 1,
+                waiting_fees: 1,
+            },
+            vec![Balance::new(self::data::decimal("1000000"), usd)],
+        )
+        .unwrap();
+        book.restore(
+            [Balance::new(self::data::decimal("1000000"), usd)],
+            [RestoredPosition {
+                instrument: acme(),
+                quantity: self::data::decimal("100"),
+                realized: Balance::new(self::data::decimal("0"), usd),
+                lots: [(self::data::decimal("100"), self::data::price("90"))],
+            }],
+        )
+        .unwrap();
+        // The collar and the exposure cap are met at the broker's 100, not at the file's 101.
+        let mut policy = controls::policy(1);
+        policy.collar_distance = self::data::price("0.5");
+        policy.max_exposure.notional = CurrencyCaps(vec![(
+            usd,
+            Notional::from_decimal(self::data::decimal("10500")).unwrap(),
+        )]);
+        let config = RiskConfig {
+            reservations: NonZeroUsize::new(2).unwrap(),
+            positions: NonZeroUsize::new(2).unwrap(),
+            windows: vec![WindowConfig {
+                scope: RiskScope::Node,
+                retention: Duration::from_secs(100),
+                entries: NonZeroUsize::new(4).unwrap(),
+            }],
+        };
+        let policies = Policies::new(1, vec![policy], &config).unwrap();
+        let spec = InstrumentSpec::new(
+            self::data::decimal("0.01"),
+            self::data::decimal("1"),
+            self::data::decimal("0"),
+            usd,
+            PriceSign::Positive,
+        )
+        .unwrap();
+        let risk = [(acme(), OrderSide::Sell, limit), (other, OrderSide::Buy, "50")].map(
+            |(instrument, side, limit)| {
+                let view = View {
+                    now,
+                    spec,
+                    spec_revision: 1,
+                    marks: &marks,
+                    books: &[&book],
+                };
+                let proposal = Proposal {
+                    client_order_id: ClientOrderId::new("order-1").unwrap(),
+                    account: controls::account(),
+                    instrument,
+                    side,
+                    quantity: Quantity::from_decimal(self::data::decimal("10")).unwrap(),
+                    limit: self::data::price(limit),
+                    phase: PHASE,
+                    deadline: Timestamp::from_unix_nanos(at(1, 0)),
+                };
+                RiskState::try_new(&config)
+                    .unwrap()
+                    .admit(&policies, &view, controls::ME, &proposal)
+                    .map(drop)
+            },
+        );
+        (barrier, risk)
+    })
+}
+
 #[tokio::test]
 async fn a_close_alone_is_never_a_reference_price() {
+    let mut closes = Run::new(
+        "instrument,date,close\nACME,2026-01-05,101\n",
+        at(0, CLOSE + HOUR / 2),
+    );
+    let clock = closes.clock.clone();
+    let mut live = runner(clock.clone());
+    settle(&mut live, []).await;
+    let close = closes.next().await;
+    settle(&mut live, [close]).await;
+
+    // Only the file has a bar. There is no reference, so each consumer refuses it, at the
+    // file's own price too.
+    assert_eq!(reference(&live), Err(Unusable::NoObservation));
+    let unavailable = |unmarked| {
+        Err(Denial::Rule(RuleRefusal {
+            check: Check::ReferenceUnavailable,
+            rule: None,
+            unmarked,
+        }))
+    };
+    let (barrier, [pricing, valuation]) = consumers(&live, "101");
+    assert_eq!(barrier, Err(DecisionCode::DataUnusable));
+    assert_eq!(pricing, unavailable(None));
+    assert!(
+        matches!(
+            valuation,
+            Err(Denial::Rule(RuleRefusal {
+                check: Check::ReferenceUnavailable,
+                unmarked: Some(instrument),
+                ..
+            })) if instrument == acme()
+        ),
+        "{valuation:?}"
+    );
+
+    // With the broker's bar the same consumers accept, at its price and not the file's.
+    settle(&mut live, [broker(0, 1, "100", clock.now().unix_nanos())]).await;
+    assert_eq!(consumers(&live, "100"), (Ok(()), [Ok(()), Ok(())]));
+
+    clock.set(at(1, HOUR / 2));
+    settle(&mut live, []).await;
+    assert_eq!(reference(&live), Ok(data::price("100")));
+}
+
+#[tokio::test]
+async fn a_missing_broker_bar_is_found_and_the_file_does_not_replace_it() {
     let mut closes = Run::new(
         "instrument,date,close\nACME,2026-01-05,101\n",
         at(0, CLOSE + HOUR / 2),
@@ -474,7 +669,6 @@ async fn a_close_alone_is_never_a_reference_price() {
     clock.set(at(1, HOUR / 2));
     settle(&mut live, []).await;
 
-    // Valuation, risk and order pricing ask for the reference, and there is none.
     assert_eq!(reference(&live), Err(Unusable::NoObservation));
     assert_eq!(
         findings(&turns(&mut live).await),

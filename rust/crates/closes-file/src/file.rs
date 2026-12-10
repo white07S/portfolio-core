@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{ErrorKind, Read as _};
+use std::io::{ErrorKind, Read as _, Take};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -53,6 +53,16 @@ pub(crate) struct Table {
 
 /// The file's bytes, or `None` if it was written while it was read.
 pub(crate) fn read(path: &Path, max_rows: u32) -> Result<Option<Vec<u8>>, Refused> {
+    read_with(path, max_rows, |file, bytes| file.read_to_end(bytes).map(drop))
+}
+
+/// [`read`] with the copy of the open file's bytes supplied, so that a test can change the file
+/// part of the way through it.
+fn read_with(
+    path: &Path,
+    max_rows: u32,
+    copy: impl FnOnce(&mut Take<&File>, &mut Vec<u8>) -> std::io::Result<()>,
+) -> Result<Option<Vec<u8>>, Refused> {
     let failed = |error: std::io::Error| {
         whole(if error.kind() == ErrorKind::NotFound {
             ClosesFaultKind::Missing
@@ -73,10 +83,7 @@ pub(crate) fn read(path: &Path, max_rows: u32) -> Result<Option<Vec<u8>>, Refuse
     // The header is one more row.
     let limit = (u64::from(max_rows).saturating_add(1)).saturating_mul(ROW_BYTES);
     let mut bytes = Vec::new();
-    (&file)
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(failed)?;
+    copy(&mut (&file).take(limit.saturating_add(1)), &mut bytes).map_err(failed)?;
     if stamp(&file).map_err(failed)? != before {
         return Ok(None);
     }
@@ -185,4 +192,43 @@ fn close(
     };
     let volume = Size::from_decimal(volume).map_err(|_| ClosesFaultKind::BadVolume)?;
     Ok(((instrument, date), Close { price, volume, row }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::path::Path;
+
+    use super::read_with;
+
+    const OLD: &[u8] = b"instrument,date,close\nACME,2026-01-05,101\n";
+    const NEW: &[u8] = b"instrument,date,close\nACME,2026-01-05,2025\nACME,2026-01-06,2026\n";
+
+    /// A read of the file during which `replace` runs, after the header and part of the row.
+    fn read_while(path: &Path, replace: impl FnOnce()) -> Option<Vec<u8>> {
+        read_with(path, 8, |file, bytes| {
+            file.by_ref().take(30).read_to_end(bytes)?;
+            replace();
+            file.read_to_end(bytes).map(drop)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_file_replaced_during_a_read_is_not_half_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("closes.csv");
+
+        // Written over in place: the bytes read are part old and part new, so none is used.
+        std::fs::write(&path, OLD).unwrap();
+        assert_eq!(read_while(&path, || std::fs::write(&path, NEW).unwrap()), None);
+
+        // Renamed over: the open file is still the old one, and all of it is read.
+        std::fs::write(&path, OLD).unwrap();
+        let beside = directory.path().join("closes.new");
+        std::fs::write(&beside, NEW).unwrap();
+        let replace = || std::fs::rename(&beside, &path).unwrap();
+        assert_eq!(read_while(&path, replace).as_deref(), Some(OLD));
+        assert_eq!(read_while(&path, || ()).as_deref(), Some(NEW));
+    }
 }
