@@ -115,14 +115,23 @@ struct Counting;
 thread_local! {
     /// Whether the engines have a sweep to continue.
     static SWEEPING: Cell<bool> = const { Cell::new(false) };
+    /// Whether every turn of that sweep fails.
+    static SWEEP_FAILS: Cell<bool> = const { Cell::new(false) };
 }
 #[rustfmt::skip]
 impl Engines<Test> for Counting {
     fn continuation(&self, _: Views<'_, Test>) -> Option<LifecycleInput> {
         SWEEPING.get().then_some(LifecycleInput::SweepContinue)
     }
-    fn data(&mut self, _: &ReceivedInput, _: Event<'_>, mut state: Write<'_, Count>, _: DataViews<'_, Test>,
+    fn data(&mut self, received: &ReceivedInput, _: Event<'_>, mut state: Write<'_, Count>, _: DataViews<'_, Test>,
         mut out: DataEmitter<'_, Test>) -> Result<(), TurnError> {
+        if SWEEP_FAILS.get() && received.input == Input::Lifecycle(LifecycleInput::SweepContinue) {
+            return Err(TurnError {
+                code: Code::CapacityReached,
+                scope: Scope::Node,
+                correlation: Correlation::default(),
+            });
+        }
         state.get_mut().0 += 1;
         out.notice(Severity::Info, Code::StaleData, Scope::Node, Correlation::default()).unwrap();
         Ok(())
@@ -477,6 +486,41 @@ fn waiting_work_is_admitted_by_itself_and_takes_turns_with_arrivals() {
     assert_eq!(keys, [None, Some(SourceKey::new("a").unwrap()), None]);
     assert_eq!(committed(turn(&mut runner, &mut feed)).2, None);
     SWEEPING.set(false);
+    assert_eq!(turn(&mut runner, &mut feed).unwrap(), Turned::Idle);
+}
+
+#[test]
+fn waiting_work_that_fails_waits_for_an_applied_turn() {
+    let mut runner = runner();
+    SWEEPING.set(true);
+    SWEEP_FAILS.set(true);
+    let failed = |result: Result<Turned, RunError>| {
+        assert!(
+            matches!(
+                result,
+                Ok(Turned::Committed {
+                    disposition: Disposition::NotApplied,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    };
+    let mut quiet = Feed::default();
+    failed(turn(&mut runner, &mut quiet));
+    assert_eq!(turn(&mut runner, &mut quiet).unwrap(), Turned::Idle);
+    {
+        let mut waiting = pin!(runner.wait(&mut quiet));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+    }
+    // An applied turn, and the sweep is tried again.
+    let mut feed = feed(&["a"]);
+    assert_eq!(
+        committed(turn(&mut runner, &mut feed)).2,
+        Some(SourceKey::new("a").unwrap())
+    );
+    failed(turn(&mut runner, &mut feed));
     assert_eq!(turn(&mut runner, &mut feed).unwrap(), Turned::Idle);
 }
 

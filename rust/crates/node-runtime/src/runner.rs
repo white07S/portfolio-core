@@ -220,6 +220,9 @@ pub struct Runner<N: Durable, E, J, C, R> {
     phase: Phase,
     /// Whether the last selection was a continuation, so that other work goes next.
     continued: bool,
+    /// Whether the last continuation's turn was not applied and no turn has been applied since.
+    /// The same turn on the same state would fail the same way, so none is admitted until then.
+    held_back: bool,
     stream: StreamId,
     manifest: ManifestId,
     /// Room for a snapshot of the node.
@@ -275,6 +278,7 @@ where
             state,
             phase: Phase::Starting,
             continued: false,
+            held_back: false,
             stream: config.stream,
             manifest: config.manifest,
             node,
@@ -375,19 +379,29 @@ where
         admit(&mut self.ingress, self.phase, arrivals, context);
         let report = self.phase == Phase::Live && self.release.poll_report(context).is_ready();
         let idle = !report && self.ingress.is_empty();
-        if idle && self.phase == Phase::Live && self.node.continuation(&self.engines).is_none() {
+        if idle && self.phase == Phase::Live && self.waiting_work().is_none() {
             Poll::Pending
         } else {
             Poll::Ready(())
         }
     }
 
+    /// The engines' waiting work, unless it is held back after a failed turn.
+    fn waiting_work(&self) -> Option<LifecycleInput> {
+        if self.held_back {
+            return None;
+        }
+        self.node.continuation(&self.engines)
+    }
+
     /// Run at most one turn.
     ///
-    /// `Start` goes before everything. After it a waiting gap goes first, then a lifecycle input, then what [`Node::select`] picks at one
-    /// reading of the clock. Work the engines have waiting ([`Node::continuation`]), such as the
-    /// next cancels of a kill's sweep, is admitted by itself, taking turns with the rest. While the append is in flight, arrivals join the queue; no other
-    /// turn runs and nothing is released.
+    /// `Start` goes before everything. After it a waiting gap goes first, then a lifecycle input,
+    /// then what [`Node::select`] picks at one reading of the clock. Work the engines have waiting
+    /// ([`Node::continuation`]), such as the next cancels of a kill's sweep, is admitted by itself,
+    /// taking turns with the rest. After such a turn that was not applied, none is admitted until
+    /// another turn has been applied. While the append is in flight, arrivals join the queue; no
+    /// other turn runs and nothing is released.
     ///
     /// After a lost reply the journal is read: the same turn there is installed once; if there
     /// is none, the call fails with [`RunError::NotCommitted`]; anything else stops the runner.
@@ -588,6 +602,14 @@ where
             source_key,
         };
         let applied = candidate.disposition() == Disposition::Applied;
+        if applied {
+            self.held_back = false;
+        } else if matches!(
+            candidate.received().input,
+            Input::Lifecycle(LifecycleInput::SweepContinue | LifecycleInput::ReportContinue { .. })
+        ) {
+            self.held_back = true;
+        }
         match candidate.received().input {
             // Its own hold was rolled back, so the runner is neither started nor shut down.
             Input::Lifecycle(LifecycleInput::Start | LifecycleInput::Stop) if !applied => {
@@ -658,7 +680,7 @@ where
         }
         // Work the committed state has waiting, such as a kill's sweep. It takes turns with
         // timers and external inputs, so that one that keeps failing does not starve them.
-        let continuation = self.node.continuation(&self.engines);
+        let continuation = self.waiting_work();
         if !self.continued
             && let Some(input) = continuation
         {
