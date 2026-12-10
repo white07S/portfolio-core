@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use async_nats::jetstream::{self, stream};
 use common::{envelope, settings};
-use facts_nats::{Broker, ConnectError, NatsBroker, Received, Settings};
+use facts_nats::{Broker, ConnectError, NatsBroker, NatsPublisher, Received, Settings};
 
 /// A fresh stream named after the test, and the settings that read it.
 async fn setup(name: &str) -> (jetstream::Context, Settings) {
@@ -96,4 +96,22 @@ async fn a_missing_stream_is_refused() {
         NatsBroker::connect(&settings).await,
         Err(ConnectError::Stream(_))
     ));
+}
+
+#[tokio::test]
+#[ignore = "needs a NATS server"]
+async fn a_publish_is_confirmed_by_the_stream_and_a_repeat_is_dropped() {
+    let (js, settings) = setup("facts_publish").await;
+    let publisher = NatsPublisher::connect(&settings.urls, None, None).await.unwrap();
+    for id in ["event-1", "event-1", "event-2"] {
+        let payload = envelope("ord-1", "connector-a");
+        within(publisher.publish("facts_publish.a".to_owned(), id, payload))
+            .await
+            .unwrap();
+    }
+    let mut stream = js.get_stream("facts_publish").await.unwrap();
+    assert_eq!(stream.info().await.unwrap().state.messages, 2);
+    // A subject that no stream holds is not stored, so not confirmed.
+    let lost = publisher.publish("elsewhere.a".to_owned(), "event-3", Vec::new());
+    assert!(within(lost).await.is_err());
 }

@@ -5,5 +5,5 @@ mod nats;
 mod settings;
 
 pub use inbound::{Broker, Fact, FactsInbound, Received, UNKNOWN_PUBLISHER};
-pub use nats::{ConnectError, NatsBroker};
-pub use settings::{ConfigError, FactsSettings, Publisher, Settings};
+pub use nats::{ConnectError, NatsBroker, NatsPublisher};
+pub use settings::{ConfigError, FactsSettings, Publisher, Settings, requires_tls};

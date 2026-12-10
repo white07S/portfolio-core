@@ -20,10 +20,10 @@ use std::task::{Context, Poll};
 use common::{
     A, B, Held, Live, envelope, filled, placed, runner, runner_holding, settings, translate, turns,
 };
-use contracts::Envelope;
-use facts_nats::{Broker, FactsInbound, Received, UNKNOWN_PUBLISHER};
+use contracts::{ApprovalDecided, ApprovalScope, CommandId, Envelope, Event, EventId, Source, Subject};
+use facts_nats::{Broker, FactsInbound, Publisher, Received, UNKNOWN_PUBLISHER};
 use inbox::PoisonReason;
-use node::{Code, Input, LifecycleInput, SourceTag, VenueFact};
+use node::{Code, Input, LifecycleInput, PrincipalTag, SourceTag, VenueFact};
 use node_runtime::{Bridge, BridgeError, Inbound, RunError, Stop, Turned};
 use orders::{Applied, Status};
 
@@ -327,4 +327,61 @@ fn a_lost_link_is_a_gap_of_every_publisher() {
     assert_eq!(inbound.poll_gap(&mut context), Poll::Ready(A));
     assert_eq!(inbound.poll_gap(&mut context), Poll::Ready(B));
     assert_eq!(inbound.poll_gap(&mut context), Poll::Pending);
+}
+
+const APPROVALS: SourceTag = SourceTag::new(9);
+
+fn with_approvals(from: SourceTag, envelope: &Envelope) -> Result<Input, PoisonReason> {
+    if from == APPROVALS {
+        return approval_http::approval_input(APPROVALS, from, envelope);
+    }
+    translate(from, envelope)
+}
+
+/// An approval envelope goes the way of every fact, and one published twice is admitted once.
+#[test]
+fn an_approval_published_twice_is_admitted_once() {
+    let decided = Envelope {
+        id: EventId::new("approval-0001").unwrap(),
+        occurred_at_ms: 1_700_000_000_000,
+        source: Source::new("approvals").unwrap(),
+        subject: Subject::new("facts.approvals").unwrap(),
+        event: Event::ApprovalDecided(ApprovalDecided {
+            request_id: CommandId::new("approval-1").unwrap(),
+            approved: true,
+            scope: ApprovalScope::Node {},
+            principal: 1,
+            expires_at_ns: 1_700_000_300_000_000_000,
+        }),
+    }
+    .encode()
+    .unwrap()
+    .into_bytes();
+    run(async {
+        let mut runner = live().await;
+        let mut settings = settings();
+        settings.publishers.push(Publisher {
+            name: "approvals".to_owned(),
+            subject: "facts.approvals".to_owned(),
+            source_tag: 9,
+        });
+        let mut broker_with = TestBroker::default();
+        broker_with.publish("facts.approvals", decided.clone());
+        broker_with.publish("facts.approvals", decided);
+        // The same bytes from a connector are not an approval.
+        broker_with.publish("facts.a", envelope("ord-1", "connector-a"));
+        let inbound = FactsInbound::new(&settings, broker_with, with_approvals as Translate).unwrap();
+        let mut bridge = Bridge::new(inbound, settings.max_deliveries().unwrap());
+        drain(&mut bridge, &mut runner).await;
+        assert_eq!(broker(&mut bridge).pending(), 0);
+        let admitted: Vec<_> = inputs(&mut runner)
+            .await
+            .into_iter()
+            .filter_map(|(source, input)| match input {
+                Input::Approval(approval) => Some((source, approval.principal)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(admitted, [(APPROVALS, PrincipalTag(1))]);
+    });
 }

@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use async_nats::jetstream::consumer::{AckPolicy, DeliverPolicy, PullConsumer, pull};
 use async_nats::jetstream::{self, Message};
-use async_nats::{ConnectOptions, Event};
+use async_nats::{Client, ConnectOptions, Event, HeaderMap};
 use futures_util::StreamExt;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio::task::JoinSet;
 
 use crate::inbound::{Broker, Received};
-use crate::settings::{ConfigError, Settings};
+use crate::settings::{ConfigError, Settings, requires_tls};
 
 /// The wait before the consumer is read again after an error.
 const REOPEN_AFTER: Duration = Duration::from_secs(1);
@@ -30,6 +30,72 @@ pub enum ConnectError {
     Stream(#[source] Cause),
     #[error("the consumer could not be created or updated")]
     Consumer(#[source] Cause),
+}
+
+/// A client under this crate's connection rules, for the consumer and the publisher.
+async fn connect(
+    urls: &[String],
+    user: Option<&str>,
+    secret_file: Option<&str>,
+    on_event: impl Fn(Event) + Send + Sync + 'static,
+) -> Result<Client, ConnectError> {
+    let tls = requires_tls(urls)?;
+    let secret = secret_file.map(read_secret).transpose()?;
+    let options = match (user, secret) {
+        (Some(user), Some(password)) => ConnectOptions::with_user_and_password(user.to_owned(), password),
+        (None, Some(token)) => ConnectOptions::with_token(token),
+        (Some(_), None) => return Err(ConfigError::UserWithoutSecret.into()),
+        (None, None) => ConnectOptions::new(),
+    };
+    options
+        .require_tls(tls)
+        // A server must not send this client, and its secret, to an unchecked address.
+        .ignore_discovered_servers()
+        .event_callback(move |event| {
+            on_event(event);
+            std::future::ready(())
+        })
+        .connect(urls.to_vec())
+        .await
+        .map_err(|error| ConnectError::Connect(error.into()))
+}
+
+/// Publishes to JetStream and waits for the stream to confirm that it stored the message.
+#[derive(Debug, Clone)]
+pub struct NatsPublisher {
+    context: jetstream::Context,
+}
+
+impl NatsPublisher {
+    /// Connect under the same rules as [`NatsBroker::connect`]: TLS unless loopback, and the
+    /// password or token read from a file only its owner can read.
+    pub async fn connect(
+        urls: &[String],
+        user: Option<&str>,
+        secret_file: Option<&str>,
+    ) -> Result<Self, ConnectError> {
+        let client = connect(urls, user, secret_file, |_| {}).await?;
+        Ok(Self {
+            context: jetstream::new(client),
+        })
+    }
+
+    /// Publish `payload` on `subject` with `id` as the message id, by which the stream drops a
+    /// repeat. `Ok` means a stream stored it; after an error it may or may not be stored.
+    pub async fn publish(
+        &self,
+        subject: String,
+        id: &str,
+        payload: Vec<u8>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let mut headers = HeaderMap::new();
+        headers.insert("Nats-Msg-Id", id);
+        self.context
+            .publish_with_headers(subject, headers, payload.into())
+            .await?
+            .await?;
+        Ok(())
+    }
 }
 
 /// [`Broker`] over NATS JetStream. It needs a Tokio runtime, on which one task reads the
@@ -66,28 +132,20 @@ impl NatsBroker {
     /// exist.
     pub async fn connect(settings: &Settings) -> Result<Self, ConnectError> {
         settings.validate()?;
-        let secret = settings.secret_file.as_deref().map(read_secret).transpose()?;
-        let options = match (&settings.user, secret) {
-            (Some(user), Some(password)) => ConnectOptions::with_user_and_password(user.clone(), password),
-            (None, Some(token)) => ConnectOptions::with_token(token),
-            (_, None) => ConnectOptions::new(),
-        };
         let (lost_to, lost) = channel(1);
         let disconnected = lost_to.clone();
-        let client = options
-            .require_tls(settings.requires_tls()?)
-            // A server must not send this client, and its secret, to an unchecked address.
-            .ignore_discovered_servers()
-            .event_callback(move |event| {
+        let client = connect(
+            &settings.urls,
+            settings.user.as_deref(),
+            settings.secret_file.as_deref(),
+            move |event| {
                 if matches!(event, Event::Disconnected) {
                     // A full channel already holds a loss that has not been read.
                     let _ = disconnected.try_send(());
                 }
-                std::future::ready(())
-            })
-            .connect(settings.urls.clone())
-            .await
-            .map_err(|error| ConnectError::Connect(error.into()))?;
+            },
+        )
+        .await?;
 
         let stream = jetstream::new(client)
             .get_stream(&settings.stream)

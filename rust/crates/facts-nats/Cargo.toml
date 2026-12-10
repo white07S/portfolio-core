@@ -20,6 +20,7 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 url = "2"
 
 [dev-dependencies]
+approval-http = { path = "../approval-http" }
 orders.workspace = true
 async-nats = "0.53"
 cache.workspace = true

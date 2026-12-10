@@ -8,11 +8,11 @@
 //! Every event: its golden JSON (the wire format, fixed), its round trip, and the version rule.
 
 use contracts::{
-    AccountId, ClientOrderId, CommandId, DecodeError, Envelope, Event, EventId, ExecutionId, ExecutionPhase,
-    GatewayLoginChanged, InstrumentId, LoginState, LogoutReason, OrderAcknowledged, OrderCancel,
-    OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide,
-    RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged,
-    Source, Subject, VenueId,
+    AccountId, ApprovalDecided, ApprovalScope, ClientOrderId, CommandId, DecodeError, Envelope, Event,
+    EventId, ExecutionId, ExecutionPhase, GatewayLoginChanged, InstrumentId, LoginState, LogoutReason,
+    OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace,
+    OrderRejected, OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
+    SessionPeerStatusChanged, Source, Subject, VenueId,
 };
 
 fn cmd(raw: &str) -> CommandId {
@@ -47,6 +47,35 @@ fn golden(event_type: &str, data: &str) -> String {
 
 fn cases() -> Vec<(Event, String)> {
     vec![
+        (
+            Event::ApprovalDecided(ApprovalDecided {
+                request_id: cmd("approval-1"),
+                approved: true,
+                scope: ApprovalScope::Node {},
+                principal: 1,
+                expires_at_ns: 1_700_000_300_000_000_000,
+            }),
+            golden(
+                "approval.decided",
+                r#"{"request_id":"approval-1","approved":true,"scope":{"scope":"node"},"principal":1,"expires_at_ns":1700000300000000000}"#,
+            ),
+        ),
+        (
+            Event::ApprovalDecided(ApprovalDecided {
+                request_id: cmd("approval-2"),
+                approved: false,
+                scope: ApprovalScope::Account {
+                    venue: VenueId::new("example-venue").unwrap(),
+                    account: AccountId::new("ACC-0001").unwrap(),
+                },
+                principal: 2,
+                expires_at_ns: 1,
+            }),
+            golden(
+                "approval.decided",
+                r#"{"request_id":"approval-2","approved":false,"scope":{"scope":"account","venue":"example-venue","account":"ACC-0001"},"principal":2,"expires_at_ns":1}"#,
+            ),
+        ),
         (
             Event::GatewayLoginChanged(GatewayLoginChanged {
                 state: LoginState::LoggedIn,

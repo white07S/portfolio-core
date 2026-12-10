@@ -24,6 +24,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "approval-http"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "clock",
+ "contracts",
+ "facts-nats",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ids",
+ "inbox",
+ "node",
+ "orders",
+ "ring",
+ "risk-engine",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -740,6 +765,7 @@ dependencies = [
 name = "facts-nats"
 version = "0.1.0"
 dependencies = [
+ "approval-http",
  "async-nats",
  "cache",
  "clock",
