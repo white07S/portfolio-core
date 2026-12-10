@@ -19,7 +19,10 @@ use contracts::CommandId;
 use controls_engine::{Detector, Reason as HoldReason};
 use data_engine::{Freshness, Observation, Unusable, Value};
 use ids::{InstrumentId, PrincipalTag, StrategyTag};
-use journal::{BuildId, Codec, CodecError, Deliveries, Destination, Disposition, Journal, StoreError};
+use journal::{
+    BuildId, Codec, CodecError, Deliveries, Destination, Disposition, Journal, Limits, ManifestId,
+    StoreError, StreamId,
+};
 use market_data::SourceTag;
 use money::{Currency, MoneyError};
 use node::{
@@ -544,8 +547,23 @@ where
         backtest.runtime.manifest,
         backtest.runtime.limits,
     );
-    let (mut driver, mut events) = compose(backtest).await?;
+    let (mut driver, events) = compose(backtest).await?;
     driver.connect().await?;
+    finish(driver, events, stream, manifest_id, limits).await
+}
+
+/// Takes a connected driver to the end of its events.
+async fn finish<S, J>(
+    mut driver: Driver<'_, S, J>,
+    mut events: Events,
+    stream: StreamId,
+    manifest_id: ManifestId,
+    limits: Limits,
+) -> Result<Finished<J>, DriverError>
+where
+    S: Strategy,
+    J: Journal + Deliveries,
+{
     while driver.step(&mut events).await? {}
     let committed = driver.runner.release_mut().inner_mut();
     let (turns, not_applied) = (committed.turns, committed.not_applied);

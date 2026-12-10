@@ -19,12 +19,12 @@ use contracts::{ClientOrderId, OrderSide, RejectCode};
 use ids::{ExecutionPhase, PhaseId, SessionId};
 use journal::MemoryStore;
 use money::Quantity;
-use node::Code;
+use node::{Code, LifecycleInput};
 use orders::{OrderEvent, Status};
 use strategy_engine::{Context as Called, Emitter, Event, Proposal, StrategyFault};
 
 use super::*;
-use crate::{Recording, read_recording};
+use crate::{Recording, Verify, read_recording};
 
 /// Leaves one order to buy far below the market on the bid of 10.00.
 struct Resting;
@@ -78,8 +78,12 @@ fn recording() -> Recording {
 }
 
 /// A driver that has delivered everything before the quote of 10.00 at 3 s, and the place it
-/// then committed and has not sent.
-fn placed<'a>(recording: &'a Recording, setup: &'a NodeSetup, settings: &'a RunSettings) -> Resting1<'a> {
+/// then committed and has not sent; with the events still to deliver.
+fn placed<'a>(
+    recording: &'a Recording,
+    setup: &'a NodeSetup,
+    settings: &'a RunSettings,
+) -> (Resting1<'a>, Events) {
     block_on(async {
         let (mut driver, mut events) = compose(Backtest {
             recording,
@@ -112,7 +116,7 @@ fn placed<'a>(recording: &'a Recording, setup: &'a NodeSetup, settings: &'a RunS
             Input::Market(MarketData::Observation(observation)),
         )
         .await;
-        driver
+        (driver, events)
     })
 }
 
@@ -135,15 +139,45 @@ fn status(driver: &Resting1<'_>) -> Status {
     })
 }
 
-/// The command is held for `code`, and the turn that follows closes the order as never sent.
-fn held_and_closed(driver: &mut Resting1<'_>, expected: Code) {
-    let dispatched = dispatch(driver);
-    assert!(
-        matches!(dispatched, Dispatched::Held { code, .. } if code == expected),
-        "{dispatched:?}"
-    );
+/// The run's own dispatch holds the command for `expected` and closes the order as never sent;
+/// the run then goes to its end, and its journal verifies.
+fn held_and_closed(mut driver: Resting1<'_>, events: Events, setup: &NodeSetup, expected: Code) {
     block_on(driver.drain()).unwrap();
-    assert_eq!(status(driver), Status::NeverSent);
+    assert_eq!(status(&driver), Status::NeverSent);
+    let config = runtime();
+    let ending = finish(driver, events, config.stream, config.manifest, config.limits);
+    let mut finished = block_on(ending).unwrap();
+    assert_eq!(finished.not_applied, 0);
+
+    let turns = turns_of(&mut finished.journal);
+    let checks: Vec<_> = turns
+        .iter()
+        .enumerate()
+        .filter_map(|(turn, record)| match &record.input().payload().0 {
+            Input::Lifecycle(LifecycleInput::DeliveryCheck { code, .. }) => Some((turn, *code)),
+            _ => None,
+        })
+        .collect();
+    let [(held_at, code)] = checks.as_slice() else {
+        panic!("{checks:?}");
+    };
+    assert_eq!(*code, expected);
+    // The recording's later quotes were still delivered.
+    assert!(
+        turns
+            .iter()
+            .skip(held_at + 1)
+            .any(|turn| { matches!(turn.input().payload().0, Input::Market(_)) })
+    );
+    block_on(finished.verify(Verify {
+        node: setup,
+        strategies: || vec![(StrategyTag(1), Resting)],
+        detectors: &[],
+        runtime: &config,
+        strategy_id: id(),
+        build_id: id(),
+    }))
+    .unwrap();
 }
 
 /// Sends the place and commits an operator's cancel of it, not sent yet.
@@ -161,7 +195,7 @@ fn cancelling(driver: &mut Resting1<'_>) {
 fn a_place_sent_when_it_was_committed_is_not_held() {
     let (setup, settings) = (setup(), run_settings());
     let recording = recording();
-    let mut driver = placed(&recording, &setup, &settings);
+    let (mut driver, _) = placed(&recording, &setup, &settings);
     assert!(matches!(dispatch(&mut driver), Dispatched::Sent { .. }));
 }
 
@@ -170,20 +204,20 @@ fn a_place_whose_reference_aged_out_is_held() {
     let (mut setup, settings) = (setup(), run_settings());
     let recording = recording();
     setup.settings.data["streams"][0]["max_age"] = serde_json::json!(SECOND + SECOND / 4);
-    let mut driver = placed(&recording, &setup, &settings);
+    let (mut driver, events) = placed(&recording, &setup, &settings);
     // Well before the command's own deadline.
     driver.move_to(at(4 * SECOND + SECOND / 2));
-    held_and_closed(&mut driver, Code::StaleData);
+    held_and_closed(driver, events, &setup, Code::StaleData);
 }
 
 #[test]
 fn a_place_past_its_deadline_is_held() {
     let (setup, settings) = (setup(), run_settings());
     let recording = recording();
-    let mut driver = placed(&recording, &setup, &settings);
+    let (mut driver, events) = placed(&recording, &setup, &settings);
     // The command's time to live is 5 s.
     driver.move_to(at(8 * SECOND));
-    held_and_closed(&mut driver, Code::CommandExpired);
+    held_and_closed(driver, events, &setup, Code::CommandExpired);
 }
 
 /// An operator's command, over one turn with nothing sent after it.
@@ -201,7 +235,7 @@ async fn operator(driver: &mut Resting1<'_>, id: &str, command: OperatorCommand)
 fn a_place_whose_clearance_went_stale_is_held() {
     let (setup, settings) = (setup(), run_settings());
     let recording = recording();
-    let mut driver = placed(&recording, &setup, &settings);
+    let (mut driver, events) = placed(&recording, &setup, &settings);
     // A halt and its release: the order was cleared before the restriction.
     let release = OperatorCommand::ReleaseHold {
         source: Engine::Controls,
@@ -212,7 +246,7 @@ fn a_place_whose_clearance_went_stale_is_held() {
         operator(&mut driver, "halt", OperatorCommand::Halt { scope: Scope::Node }).await;
         operator(&mut driver, "release", release).await;
     });
-    held_and_closed(&mut driver, Code::StaleClearance);
+    held_and_closed(driver, events, &setup, Code::StaleClearance);
 }
 
 #[test]
@@ -220,7 +254,7 @@ fn a_cancel_goes_under_a_halt_and_with_a_stale_reference() {
     let (mut setup, settings) = (setup(), run_settings());
     let recording = recording();
     setup.settings.data["streams"][0]["max_age"] = serde_json::json!(SECOND + SECOND / 4);
-    let mut driver = placed(&recording, &setup, &settings);
+    let (mut driver, _) = placed(&recording, &setup, &settings);
     cancelling(&mut driver);
     let halt = OperatorCommand::Halt { scope: Scope::Node };
     block_on(operator(&mut driver, "halt", halt));
@@ -232,7 +266,7 @@ fn a_cancel_goes_under_a_halt_and_with_a_stale_reference() {
 fn a_cancel_past_its_deadline_is_held() {
     let (setup, settings) = (setup(), run_settings());
     let recording = recording();
-    let mut driver = placed(&recording, &setup, &settings);
+    let (mut driver, _) = placed(&recording, &setup, &settings);
     cancelling(&mut driver);
     driver.move_to(at(8 * SECOND));
     let dispatched = dispatch(&mut driver);
@@ -252,7 +286,7 @@ fn a_cancel_past_its_deadline_is_held() {
 fn a_cancel_the_order_no_longer_holds_is_held() {
     let (setup, settings) = (setup(), run_settings());
     let recording = recording();
-    let mut driver = placed(&recording, &setup, &settings);
+    let (mut driver, _) = placed(&recording, &setup, &settings);
     cancelling(&mut driver);
     // The venue answers for the cancel before it is sent.
     let command_id = driver.runner.node().read(|state| {

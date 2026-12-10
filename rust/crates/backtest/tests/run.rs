@@ -20,12 +20,9 @@ use backtest::{
 use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag};
-use journal::{Codec, Frame, Journal, MemoryStore, RecordSeq, Snapshots};
+use journal::{Codec, Journal, MemoryStore, Snapshots};
 use money::Quantity;
-use node::{
-    Code, CommandData, DurableTurn, Input, LifecycleInput, MarketData, OperatorCommand, VenueFact,
-    decode_turn,
-};
+use node::{Code, Input, LifecycleInput, MarketData, OperatorCommand, VenueFact};
 use node_runtime::{RestoreFailure, RestoreFrom};
 use orders::Status as OrderStatus;
 use rust_decimal::Decimal;
@@ -212,22 +209,6 @@ fn a_journal_of_another_setup_is_not_written() {
     assert!(matches!(refused, DriverError::Manifest), "{refused}");
 }
 
-/// Every turn of a journal, decoded.
-fn turns_of(journal: &mut MemoryStore) -> Vec<DurableTurn<CommandData>> {
-    let codec = Codec::new(runtime().limits);
-    let mut scratch = vec![0; codec.limits().turn_bytes()];
-    let (_, bytes, lengths) = bytes_of(journal);
-    let mut rest = bytes.as_slice();
-    lengths
-        .iter()
-        .map(|len| {
-            let (document, tail) = rest.split_at(*len);
-            rest = tail;
-            decode_turn(codec, document, &mut scratch).unwrap()
-        })
-        .collect()
-}
-
 /// What each turn at `time` took in, in the journal's order.
 fn inputs_at(journal: &mut MemoryStore, time: i64) -> Vec<String> {
     let mut inputs = Vec::new();
@@ -292,6 +273,20 @@ fn at_one_time_timers_go_first_then_the_venue_then_data_in_recorded_order() {
     );
 }
 
+/// A journal's turns, one document on each line, as the files in `tests/golden` hold them.
+fn lines_of(journal: &mut MemoryStore) -> String {
+    let (_, turns, lengths) = bytes_of(journal);
+    let mut rest = turns.as_slice();
+    let mut lines = String::new();
+    for len in lengths {
+        let (document, tail) = rest.split_at(len);
+        rest = tail;
+        lines.push_str(std::str::from_utf8(document).unwrap());
+        lines.push('\n');
+    }
+    lines
+}
+
 /// The self-check of a run, with the strategy the run had.
 fn verified(setup: &NodeSetup, finished: &mut Finished<MemoryStore>) -> Result<(), VerifyError> {
     block_on(finished.verify(Verify {
@@ -302,28 +297,6 @@ fn verified(setup: &NodeSetup, finished: &mut Finished<MemoryStore>) -> Result<(
         strategy_id: id(),
         build_id: id(),
     }))
-}
-
-/// The encoded manifest and every encoded turn of a journal.
-fn bytes_of(journal: &mut MemoryStore) -> (Vec<u8>, Vec<u8>, Vec<usize>) {
-    let mut manifest = vec![0; runtime().limits.manifest_bytes()];
-    let len = block_on(journal.manifest(&mut manifest)).unwrap();
-    manifest.truncate(len);
-    let mut turns = Vec::new();
-    let mut lengths = Vec::new();
-    let mut bytes = vec![0; 1024 * 1024];
-    let mut frames = [Frame::default(); 256];
-    let mut after = RecordSeq::BEFORE_FIRST;
-    loop {
-        let page = block_on(journal.read(after, &mut bytes, &mut frames)).unwrap();
-        let read = &frames[..page.turns];
-        turns.extend_from_slice(&bytes[..read.iter().map(|frame| frame.len).sum()]);
-        lengths.extend(read.iter().map(|frame| frame.len));
-        after = read.last().map_or(after, |frame| frame.end);
-        if after == page.committed_end {
-            return (manifest, turns, lengths);
-        }
-    }
 }
 
 #[test]
@@ -364,6 +337,29 @@ fn a_journal_that_ends_elsewhere_than_the_run_does_not_verify() {
         ),
         "{refused}"
     );
+}
+
+/// The files in `tests/golden` were written by the driver as it was before its dispatch was
+/// guarded. Nothing is held in these runs, so the guard must leave their journals as they were.
+/// A change meant to alter what a run records writes the files again.
+#[test]
+fn a_run_with_nothing_held_writes_the_journal_it_wrote_before_the_guard() {
+    let setup = setup();
+    let mut tied = run_settings();
+    tied.latency = SECOND as u64;
+    for (fixture, settings, golden) in [
+        ("run", run_settings(), include_str!("golden/run.jsonl")),
+        ("tie", tied, include_str!("golden/tie.jsonl")),
+    ] {
+        let mut journal = written_from(fixture, &settings, &setup, store(&setup))
+            .unwrap()
+            .journal;
+        let written = lines_of(&mut journal);
+        for (turn, (now, before)) in written.lines().zip(golden.lines()).enumerate() {
+            assert_eq!(now, before, "{fixture}, turn {}", turn + 1);
+        }
+        assert_eq!(written.lines().count(), golden.lines().count(), "{fixture}");
+    }
 }
 
 /// Places two resting orders in one turn on the bid of 10.00, so that the second is sent only

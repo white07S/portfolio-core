@@ -8,9 +8,12 @@ use std::task::{Context, Poll, Waker};
 use backtest::{
     CalendarSettings, NodeCapacities, NodeSettings, NodeSetup, RevisionSettings, RunManifest, RunSettings,
 };
-use journal::{BuildId, Capacity, Codec, Limits, ManifestId, MemoryStore, StreamId};
+use journal::{
+    BuildId, Capacity, Codec, Frame, Journal, Limits, ManifestId, MemoryStore, RecordSeq, StreamId,
+};
 use market_data::SourceTag;
 use money::Price;
+use node::{CommandData, DurableTurn, decode_turn};
 use node_runtime::Config;
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -198,4 +201,42 @@ pub(crate) fn store(setup: &NodeSetup) -> MemoryStore {
         obligations: 16,
     };
     MemoryStore::new(Codec::new(runtime().limits), &manifest(setup), capacity).unwrap()
+}
+
+/// Every turn of a journal, decoded.
+pub(crate) fn turns_of(journal: &mut MemoryStore) -> Vec<DurableTurn<CommandData>> {
+    let codec = Codec::new(runtime().limits);
+    let mut scratch = vec![0; codec.limits().turn_bytes()];
+    let (_, bytes, lengths) = bytes_of(journal);
+    let mut rest = bytes.as_slice();
+    lengths
+        .iter()
+        .map(|len| {
+            let (document, tail) = rest.split_at(*len);
+            rest = tail;
+            decode_turn(codec, document, &mut scratch).unwrap()
+        })
+        .collect()
+}
+
+/// The encoded manifest and every encoded turn of a journal.
+pub(crate) fn bytes_of(journal: &mut MemoryStore) -> (Vec<u8>, Vec<u8>, Vec<usize>) {
+    let mut manifest = vec![0; runtime().limits.manifest_bytes()];
+    let len = block_on(journal.manifest(&mut manifest)).unwrap();
+    manifest.truncate(len);
+    let mut turns = Vec::new();
+    let mut lengths = Vec::new();
+    let mut bytes = vec![0; 1024 * 1024];
+    let mut frames = [Frame::default(); 256];
+    let mut after = RecordSeq::BEFORE_FIRST;
+    loop {
+        let page = block_on(journal.read(after, &mut bytes, &mut frames)).unwrap();
+        let read = &frames[..page.turns];
+        turns.extend_from_slice(&bytes[..read.iter().map(|frame| frame.len).sum()]);
+        lengths.extend(read.iter().map(|frame| frame.len));
+        after = read.last().map_or(after, |frame| frame.end);
+        if after == page.committed_end {
+            return (manifest, turns, lengths);
+        }
+    }
 }
