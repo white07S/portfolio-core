@@ -845,9 +845,17 @@ impl ControlsState {
         self.arm_approvals(now, out).map_err(SubmitError::Output)
     }
 
+    /// Whether some scope asks for an activation. Where one does, this partition records
+    /// [`crate::StartupPrerequisite::ActivationApproved`] from its own approvals; where none
+    /// does, whoever composes the node records it as met.
+    #[must_use]
+    pub fn asks_for_activation(&self) -> bool {
+        self.policies.activations().next().is_some()
+    }
+
     /// The startup hold's activation prerequisite, where some scope asks for an activation.
     fn record_activation(&mut self, now: Timestamp) {
-        if self.policies.activations().next().is_none() {
+        if !self.asks_for_activation() {
             return;
         }
         let met = self

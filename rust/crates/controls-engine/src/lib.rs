@@ -25,7 +25,7 @@
 //!
 //! Release prerequisites: the startup hold needs an authorised principal and every
 //! [`StartupPrerequisite`] (reconciliation, usable data, a usable session, activation approval)
-//! recorded as met; the fault hold needs an authorised principal and every [`FaultPrerequisite`]
+//! recorded as met, and stays while the audit log's own hold is in force; the fault hold needs an authorised principal and every [`FaultPrerequisite`]
 //! (reconciliation, resolved inputs, resumed timers), all cleared again by each new fault. A hold
 //! is released by its [`HoldId`], never by its key, so a late release of a hold that is gone
 //! cannot remove its successor. A condition releases only a `Condition` hold, and only after the

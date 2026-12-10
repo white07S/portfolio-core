@@ -12,8 +12,16 @@ no stable API: a minor version may change any public item, and the entry says ho
   `Fact::Unplaced` and `Tag::UnplacedFact` to release the reservation of an order that was not
   recorded, and `Code::RiskRefused`. **Migration:** exhaustive matches on `Fact`, `Tag` and `Code`
   need the new variants. An earlier version cannot read a journal that holds them.
+- `node`: `OperatorCommand::ReleaseHold` has a `reason`, and the production chain releases the
+  one hold that source, scope and reason name. **Migration:** give the `reason` of the hold's
+  `Fact::Hold`. A journal holding a release without it cannot be read.
 - `node-runtime`: the runner admits `SweepContinue` and `ReportContinue` by itself while the
-  engines report such work.
+  engines report such work. After such a turn that was not applied, it admits none until another
+  turn has been applied.
+- `controls-engine`: the start-up hold is not released while the audit log's hold is in force
+  (`ReleaseError::AuditLogUnhealthy`, `release_startup_audit_log`), and
+  `ControlsState::asks_for_activation` says whether any scope needs an activation.
+  **Migration:** exhaustive matches on `ReleaseError` and `DecisionCode` need the new variants.
 - `controls-engine`: each bundle of emitters carries its partition's identity
   (`Config::issue_emitters`), and a state of an issued configuration refuses another bundle's
   (`PlaceError::ForeignEmitter`); `ControlsState::apply_startup_hold` places the start-up hold

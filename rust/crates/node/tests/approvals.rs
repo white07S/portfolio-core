@@ -543,6 +543,7 @@ impl Run {
             OperatorCommand::ReleaseHold {
                 source: Engine::Kernel,
                 scope: Scope::Node,
+                reason: Reason::Startup,
             },
             500,
         );
@@ -832,6 +833,7 @@ fn a_kill_commits_its_halt_before_any_cancel_and_sweeps_over_turns() {
     let release = OperatorCommand::ReleaseHold {
         source: Engine::Controls,
         scope: Scope::Node,
+        reason: Reason::Startup,
     };
     let go = Input::Lifecycle(LifecycleInput::SweepContinue);
     let outputs = run.step(1_000, go.clone());

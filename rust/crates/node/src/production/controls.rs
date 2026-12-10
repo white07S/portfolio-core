@@ -5,11 +5,12 @@ use cache::{Read, Write};
 use clock::Timestamp;
 use contracts::ClientOrderId;
 use controls_engine::{
-    ControlsState, Emitter, Fact as Seen, HoldId, Market, OrderFact, PlaceError, Reason as HoldReason,
-    ReleaseDecision, ReleaseRule, Restriction as HoldRestriction, Source, StartupPrerequisite, SubmitError,
+    ControlsState, Emitter, Fact as Seen, Hold, HoldId, Market, OrderFact, PlaceError, Reason as HoldReason,
+    ReleaseDecision, ReleaseRule, Restriction as HoldRestriction, StartupPrerequisite, SubmitError,
     WatchError,
 };
-use execution_engine::Command;
+use execution_engine::{Command, ExecutionState, Issued, SendState, Tracked};
+use orders::Status;
 use portfolio_engine::PortfolioState;
 use risk_engine::{Owner, RiskScope, RiskState};
 use strategy_engine::Strategy;
@@ -43,14 +44,14 @@ fn submitting<E: std::error::Error>(error: SubmitError<E>) -> TurnError {
     })
 }
 
-/// Which engine's request made a hold of `source`.
-fn engine_of(source: Source) -> Engine {
-    match source {
-        Source::Control(_) | Source::Operator => Engine::Controls,
-        Source::Limit(_) => Engine::Risk,
-        Source::Strategy => Engine::Strategy,
-        Source::Kernel => Engine::Kernel,
-    }
+/// `hold` as the node's [`Fact::Hold`] names it.
+fn published(hold: &Hold) -> HoldRequest {
+    change(controls_engine::HoldChange {
+        kind: controls_engine::ChangeKind::Placed,
+        hold: *hold,
+        state: controls_engine::TradingState::Halted,
+    })
+    .hold
 }
 
 fn released(decision: ReleaseDecision, out: &mut Out<'_>) -> Result<(), TurnError> {
@@ -68,11 +69,26 @@ fn released(decision: ReleaseDecision, out: &mut Out<'_>) -> Result<(), TurnErro
         .map_err(full)
 }
 
-/// Whether the books of every account agree with a report that is still good.
-fn reconciled(portfolio: &PortfolioState) -> bool {
+/// Whether the venue may still be doing something about `tracked` that is not known here: a
+/// place not yet answered, or a command of unknown outcome. A working order is not unknown.
+fn outcome_unknown(tracked: &Tracked) -> bool {
+    let unknown = |issued: Issued| matches!(issued.send, SendState::Unknown { .. });
+    !tracked.is_resolved()
+        && (tracked.order().status() == Status::PendingNew
+            || tracked.order().unresolved().next().is_some()
+            || [tracked.place(), tracked.cancel(), tracked.former_cancel()]
+                .into_iter()
+                .flatten()
+                .any(unknown))
+}
+
+/// Whether the node has reconciled since `since`: the books of every account agree with a
+/// report with a later cutoff, still good, and no order's outcome is unknown.
+fn reconciled(portfolio: &PortfolioState, execution: &ExecutionState, since: Timestamp) -> bool {
     portfolio
         .books()
-        .all(|book| portfolio.reconciled_since(book.scope(), Timestamp::from_unix_nanos(i64::MIN)))
+        .all(|book| portfolio.reconciled_since(book.scope(), since))
+        && !execution.orders().any(outcome_unknown)
 }
 
 impl<S: Strategy> Production<S> {
@@ -93,7 +109,10 @@ impl<S: Strategy> Production<S> {
                 .map_err(watch_failure),
             Event::Input(Input::Venue(VenueFact::SessionStatus { venue, connected })) => {
                 if venue.as_str() != AUDIT_LOG_VENUE {
-                    state.record_startup(StartupPrerequisite::SessionUsable, *connected);
+                    // Another venue's session says nothing about this node's.
+                    if self.venue == Some(*venue) {
+                        state.record_startup(StartupPrerequisite::SessionUsable, *connected);
+                    }
                     return Ok(());
                 }
                 match self
@@ -175,14 +194,7 @@ impl<S: Strategy> Production<S> {
                 state.sweep_approvals(now, out).map_err(submitting)?;
                 let hold = state
                     .holds()
-                    .find(|hold| {
-                        let kept = change(controls_engine::HoldChange {
-                            kind: controls_engine::ChangeKind::Placed,
-                            hold: **hold,
-                            state: controls_engine::TradingState::Halted,
-                        });
-                        kept.hold == changed.hold
-                    })
+                    .find(|hold| published(hold) == changed.hold)
                     .copied();
                 match hold {
                     Some(hold) => see(state, Seen::Control(&hold), out),
@@ -240,22 +252,32 @@ impl<S: Strategy> Production<S> {
                 .kill(risk_scope(scope), input.principal, now, out)
                 .map(drop)
                 .map_err(|_| failed(Code::CapacityReached)),
-            OperatorCommand::ReleaseHold { source, scope } => {
-                let scope = risk_scope(scope);
-                self.held.clear();
-                // One slot for every hold the state can have.
-                self.held.extend(
-                    state
-                        .holds()
-                        .filter(|hold| engine_of(hold.key.source()) == source && hold.key.scope() == scope)
-                        .map(|hold| hold.id),
-                );
-                for at in 0..self.held.len() {
-                    if let Some(id) = self.held.get(at).copied() {
-                        self.release(id, input, now, state, views, out)?;
-                    }
+            OperatorCommand::ReleaseHold {
+                source,
+                scope,
+                reason,
+            } => {
+                // Source, scope and reason are one hold: its restriction is not part of its name.
+                let named = state
+                    .holds()
+                    .find(|hold| {
+                        let kept = published(hold);
+                        (kept.source, kept.scope, kept.reason) == (source, scope, reason)
+                    })
+                    .map(|hold| hold.id);
+                match named {
+                    Some(id) => self.release(id, input, now, state, views, out),
+                    None => out
+                        .rejected(TurnError {
+                            code: Code::InvalidInput,
+                            scope,
+                            correlation: Correlation {
+                                command_id: Some(input.command_id),
+                                ..Correlation::default()
+                            },
+                        })
+                        .map_err(full),
                 }
-                Ok(())
             }
             OperatorCommand::Cancel { .. } | OperatorCommand::Reconcile { .. } => Ok(()),
         }
@@ -271,10 +293,10 @@ impl<S: Strategy> Production<S> {
         views: &ControlsViews<'_, ProductionChain>,
         out: &mut Out<'_>,
     ) -> Result<(), TurnError> {
-        let Some(reason) = state
+        let Some((reason, placed_last)) = state
             .holds()
             .find(|hold| hold.id == id)
-            .map(|hold| hold.key.reason())
+            .map(|hold| (hold.key.reason(), hold.updated_at))
         else {
             return Ok(());
         };
@@ -306,21 +328,22 @@ impl<S: Strategy> Production<S> {
                     .marks
                     .iter()
                     .all(|mark| mark.reference.is_some() || mark.closed);
-                // An enabled audit log that is not watched, or is unhealthy, refuses activation.
-                let watched = !state
-                    .holds()
-                    .any(|hold| hold.key.reason() == HoldReason::AuditLog);
-                state.record_startup(StartupPrerequisite::Reconciliation, reconciled(portfolio));
+                let reconciled = reconciled(portfolio, views.execution.get(), placed_last);
+                state.record_startup(StartupPrerequisite::Reconciliation, reconciled);
                 state.record_startup(StartupPrerequisite::DataUsable, usable);
-                state.record_startup(StartupPrerequisite::ActivationApproved, watched);
+                // Where a scope asks for one, controls records it from its own approvals.
+                if !state.asks_for_activation() {
+                    state.record_startup(StartupPrerequisite::ActivationApproved, true);
+                }
                 state.release_by_operator(id, principal, now)
             }
             HoldReason::Fault(_) => {
                 use controls_engine::FaultPrerequisite as Needed;
                 let resumed = !views.kernel.get().timers.iter().any(|entry| entry.suspended);
-                state.record_fault(Needed::Reconciliation, reconciled(portfolio));
-                // The operator who releases attests that the failed inputs were dealt with.
-                state.record_fault(Needed::InputsResolved, true);
+                // What the failed turn lost is made good only by what the venue says after it.
+                let reconciled = reconciled(portfolio, views.execution.get(), placed_last);
+                state.record_fault(Needed::Reconciliation, reconciled);
+                state.record_fault(Needed::InputsResolved, reconciled);
                 state.record_fault(Needed::TimersResumed, resumed);
                 state.release_by_operator(id, principal, now)
             }

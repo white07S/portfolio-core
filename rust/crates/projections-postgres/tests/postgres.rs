@@ -605,6 +605,7 @@ fn audited() -> Vec<DurableTurn> {
             operator(OperatorCommand::ReleaseHold {
                 source: Engine::Controls,
                 scope: Scope::Node,
+                reason: Reason::Startup,
             }),
             vec![hold(false, TradingState::Active)],
         ),

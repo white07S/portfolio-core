@@ -753,6 +753,8 @@ enum OperatorCommandDef {
         source: Engine,
         #[serde(with = "ScopeDef")]
         scope: Scope,
+        #[serde(with = "ReasonDef")]
+        reason: Reason,
     },
 }
 

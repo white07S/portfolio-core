@@ -413,6 +413,7 @@ impl Engines<Test> for Composed {
             OperatorCommand::ReleaseHold {
                 source: Engine::Risk,
                 scope,
+                ..
             } => {
                 let scope = node::risk_scope(scope);
                 let id = state
@@ -929,7 +930,15 @@ impl Run {
 
     fn release(&mut self, source: Engine, now: i64) -> Option<Result<(), ReleaseError>> {
         let scope = Scope::Account(account());
-        self.operator(OperatorCommand::ReleaseHold { source, scope }, now);
+        self.operator(
+            OperatorCommand::ReleaseHold {
+                source,
+                scope,
+                // The test engine picks its hold by the source.
+                reason: node::Reason::Operator,
+            },
+            now,
+        );
         self.composed.released.take()
     }
 
@@ -962,7 +971,15 @@ impl Run {
     /// An operator asks to lift the breach's hold at `scope`.
     fn lift(&mut self, scope: Scope, now: i64) -> Result<(), ReleaseError> {
         let source = Engine::Risk;
-        self.operator(OperatorCommand::ReleaseHold { source, scope }, now);
+        self.operator(
+            OperatorCommand::ReleaseHold {
+                source,
+                scope,
+                // The test engine picks its hold by the source.
+                reason: node::Reason::Operator,
+            },
+            now,
+        );
         self.composed.released.take().unwrap()
     }
 

@@ -23,7 +23,7 @@ use contracts::{ClientOrderId, CommandId};
 use controls_engine::{Emitter, Emitters, Mandatory, Submitted};
 use data_engine::{DataState, Freshness, Unusable};
 use execution_engine::{Command, ExecutionState};
-use ids::StrategyTag;
+use ids::{StrategyTag, VenueId};
 use market_data::SourceTag;
 use orders::Execution;
 use portfolio::Book;
@@ -100,6 +100,9 @@ impl Partitions for ProductionChain {
 pub enum ProductionError {
     #[error("a production node holds at most {MAX_PRODUCTION_BOOKS} books")]
     TooManyBooks,
+    /// One session flag is kept, so a second venue's session could cover for a lost one.
+    #[error("a production node trades at one venue")]
+    TooManyVenues,
     #[error("the controls configuration has issued no emitters")]
     UnissuedControls,
     #[error("the emitter bundle has no emitter for the holds control, a risk rule or the strategy")]
@@ -120,6 +123,23 @@ fn reserved<T>(capacity: usize) -> Result<Vec<T>, ProductionError> {
     Ok(list)
 }
 
+/// The one venue `state` names, if it names one. A venue id that is not one is left to the node,
+/// which refuses it.
+fn only_venue(state: &StateConfig<ProductionChain>) -> Result<Option<VenueId>, ProductionError> {
+    let listed = state.execution.venues.iter();
+    let mut venues = state
+        .portfolio
+        .books
+        .iter()
+        .map(|book| book.venue)
+        .chain(listed.filter_map(|entry| VenueId::new(&entry.venue).ok()));
+    let first = venues.next();
+    if venues.any(|venue| Some(venue) != first) {
+        return Err(ProductionError::TooManyVenues);
+    }
+    Ok(first)
+}
+
 /// The six engines as a node calls them. `S` is your strategy implementation; one type serves
 /// every registration, so make it an enum to run more than one kind.
 ///
@@ -138,10 +158,11 @@ pub struct Production<S> {
     strategy_holds: Emitter,
     approval_control: controls_engine::ControlId,
     audit_monitor: Option<SourceTag>,
+    /// The venue of the books and of `execution.venues`, whose session is the node's.
+    venue: Option<VenueId>,
     marks: Vec<Mark>,
     orders: Vec<PlacedOrder>,
     attribution: Vec<AttributedPosition>,
-    held: Vec<controls_engine::HoldId>,
 }
 
 impl<S: Strategy> Production<S> {
@@ -193,20 +214,19 @@ impl<S: Strategy> Production<S> {
             .iter()
             .map(|loaded| loaded.instruments.len())
             .sum();
-        // The ordinary holds and the two reserved ones.
-        let held = state.controls.holds().get().saturating_add(2);
+        let venue = only_venue(state)?;
         Ok(Self {
             holds,
             rules,
             strategy_holds: emitters.take_strategy().ok_or(ProductionError::MissingEmitter)?,
             approval_control: control(Mandatory::Approval)?,
             audit_monitor,
+            venue,
             revisions: std::sync::Arc::clone(&state.data.revisions),
             calendar: std::sync::Arc::clone(&state.data.calendar),
             marks: reserved(instruments)?,
             orders: reserved(state.execution.capacity.orders)?,
             attribution: reserved(state.risk.positions.get())?,
-            held: reserved(held)?,
             policies,
             strategies,
         })

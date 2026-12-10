@@ -64,8 +64,8 @@ use inbox::PoisonReason;
 use instruments::{Instrument, InstrumentSet, TickTable};
 use journal_postgres::PostgresJournal;
 use node::{
-    ApprovalFact, ApprovalStatus, Engine, Fact, Input, OperatorCommand, OperatorInput, OutputData, Scope,
-    SourceTag, VenueFact,
+    ApprovalFact, ApprovalStatus, Engine, Fact, Input, OperatorCommand, OperatorInput, OutputData, Reason,
+    Scope, SourceTag, VenueFact,
 };
 use node_runtime::{Bridge, Config, Dispatcher, External, Runner};
 use notify_http::Notifier;
@@ -374,6 +374,7 @@ async fn an_approved_order_with_a_lost_answer_is_found_filled_noticed_and_audite
         OperatorCommand::ReleaseHold {
             source: Engine::Kernel,
             scope: Scope::Node,
+            reason: Reason::Startup,
         },
     ));
     program.sources.operator.push_back(operator(

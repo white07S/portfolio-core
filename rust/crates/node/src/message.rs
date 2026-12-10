@@ -157,9 +157,12 @@ pub enum OperatorCommand {
     Reconcile {
         scope: orders::Scope,
     },
+    /// Release the one hold of `source` at `scope` for `reason`, as its [`HoldChange`] names
+    /// it. Other holds of the same source and scope stay.
     ReleaseHold {
         source: Engine,
         scope: Scope,
+        reason: Reason,
     },
 }
 

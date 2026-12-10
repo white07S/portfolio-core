@@ -30,8 +30,9 @@ use clock::Timestamp;
 use common::{APPROVER, OPERATOR, account, instrument};
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{
-    ApprovalStatus, Approvals, ControlsState, DecisionCode, Emitters, Reason as HoldReason, Register,
-    TradingState,
+    ApprovalPolicy, ApprovalRule, ApprovalStatus, Approvals, Control, ControlId, ControlType, ControlsState,
+    DecisionCode, Detector, DetectorFault, Emitters, FactKind, Finding, Findings, Outcome,
+    Reason as HoldReason, Register, Registration, ReleaseRule, Restriction, Severity, TradingState, Trigger,
 };
 use data_engine::{DataConfig, DataState};
 use execution_engine::{Command, ExecutionState};
@@ -43,11 +44,12 @@ use node::{
     AUDIT_LOG_VENUE, AccountingInput, Approval, ApprovalFact, Books, BreachCause, Cleared, Code, CommandData,
     ControlsEmitter, ControlsViews, DataEmitter, DataViews, Engine, Engines, Event, ExecutionEmitter,
     ExecutionViews, Fact, FillViews, HoldRequest, Input, LifecycleInput, MarketData, Node, NodeConfig,
-    OperatorCommand, OperatorInput, OrderChange, OutputData, Passed, PortfolioEmitter, PortfolioViews,
-    Production, ProductionChain, ReceivedInput, ReconciliationRow, RiskEmitter, RiskViews, Scope, Selection,
-    StateConfig, StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict, Views,
+    OperatorCommand, OperatorInput, OrderChange, OutputData, Passed, Persist, PortfolioEmitter,
+    PortfolioViews, Production, ProductionChain, ProductionError, Reason, ReceivedInput, ReconciliationRow,
+    RiskEmitter, RiskViews, Scope, Selection, StateConfig, StrategyEmitter, StrategyViews, TurnError,
+    VenueFact, Verdict, Views,
 };
-use orders::{Execution, Fill, Status};
+use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{Balance, ExecutionFee, ReportedPosition};
 use portfolio_engine::PortfolioState;
 use risk_engine::{Policies, RiskScope, RiskState};
@@ -137,16 +139,44 @@ impl Strategy for Scripted {
     }
 }
 
-/// The production chain, able to fail one sweep turn.
+/// Where one turn is made to fail, before the real engine is called or after it has done its work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fail {
+    Sweep,
+    Data,
+    Controls,
+    Fill,
+    /// After the other engines have done their work.
+    Execution,
+    Breaches,
+    Permit,
+}
+
+/// The production chain, able to fail one turn.
 struct Chain {
     chain: Production<Scripted>,
-    fail_sweep: bool,
+    fail: Option<Fail>,
+}
+
+impl Chain {
+    fn fails(&mut self, at: Fail) -> Result<(), TurnError> {
+        if self.fail != Some(at) {
+            return Ok(());
+        }
+        self.fail = None;
+        Err(TurnError {
+            code: Code::CapacityReached,
+            scope: Scope::Node,
+            correlation: node::Correlation::default(),
+        })
+    }
 }
 
 #[rustfmt::skip]
 impl Engines<ProductionChain> for Chain {
     fn data(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, DataState>,
         d: DataViews<'_, ProductionChain>, e: DataEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.fails(Fail::Data)?;
         self.chain.data(a, b, c, d, e)
     }
     fn strategy(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, StrategyState>,
@@ -162,7 +192,8 @@ impl Engines<ProductionChain> for Chain {
     }
     fn breaches(&mut self, a: &ReceivedInput, b: BreachCause, c: Read<'_, RiskState>,
         d: RiskViews<'_, ProductionChain>, e: RiskEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
-        self.chain.breaches(a, b, c, d, e)
+        self.chain.breaches(a, b, c, d, e)?;
+        self.fails(Fail::Breaches)
     }
     fn risk(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, RiskState>,
         d: RiskViews<'_, ProductionChain>, e: RiskEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
@@ -174,6 +205,7 @@ impl Engines<ProductionChain> for Chain {
     }
     fn controls(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, ControlsState>,
         d: ControlsViews<'_, ProductionChain>, e: ControlsEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.fails(Fail::Controls)?;
         self.chain.controls(a, b, c, d, e)
     }
     fn clear(&mut self, a: &ReceivedInput, b: Passed, c: Write<'_, ControlsState>,
@@ -190,7 +222,9 @@ impl Engines<ProductionChain> for Chain {
     }
     fn permit(&mut self, a: &ReceivedInput, b: &Command, c: Read<'_, ControlsState>,
         d: ControlsViews<'_, ProductionChain>, e: ControlsEmitter<'_, ProductionChain>) -> Result<Verdict, TurnError> {
-        self.chain.permit(a, b, c, d, e)
+        let verdict = self.chain.permit(a, b, c, d, e)?;
+        self.fails(Fail::Permit)?;
+        Ok(verdict)
     }
     fn place(&mut self, a: &ReceivedInput, b: Cleared, c: Write<'_, ExecutionState>,
         d: ExecutionViews<'_, ProductionChain>, e: ExecutionEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
@@ -198,20 +232,16 @@ impl Engines<ProductionChain> for Chain {
     }
     fn execution(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, ExecutionState>,
         d: ExecutionViews<'_, ProductionChain>, e: ExecutionEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
-        if matches!(b, Event::Input(Input::Lifecycle(LifecycleInput::SweepContinue)))
-            && std::mem::take(&mut self.fail_sweep)
-        {
-            return Err(TurnError {
-                code: Code::CapacityReached,
-                scope: Scope::Node,
-                correlation: node::Correlation::default(),
-            });
+        if matches!(b, Event::Input(Input::Lifecycle(LifecycleInput::SweepContinue))) {
+            self.fails(Fail::Sweep)?;
         }
-        self.chain.execution(a, b, c, d, e)
+        self.chain.execution(a, b, c, d, e)?;
+        self.fails(Fail::Execution)
     }
     fn fill(&mut self, a: &ReceivedInput, b: &Execution, c: Write<'_, ExecutionState>,
         d: Books<'_, PortfolioState>, e: FillViews<'_, ProductionChain>,
         f: ExecutionEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.fails(Fail::Fill)?;
         self.chain.fill(a, b, c, d, e, f)
     }
     fn portfolio(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, PortfolioState>,
@@ -224,6 +254,43 @@ impl Engines<ProductionChain> for Chain {
 struct Setup {
     each_order: bool,
     audit: bool,
+    each_activation: bool,
+    /// A detector that finds once, at the instrument's scope.
+    detector: bool,
+}
+
+/// Raises one finding on the first hold it hears of.
+struct Probe;
+
+impl Detector for Probe {
+    fn name(&self) -> &str {
+        "probe"
+    }
+
+    fn version(&self) -> u32 {
+        3
+    }
+
+    fn evaluate(
+        &self,
+        _: &controls_engine::Context<'_>,
+        _: controls_engine::Fact<'_>,
+        state: &mut [u8],
+        out: &mut Findings<'_>,
+    ) -> Result<(), DetectorFault> {
+        if std::mem::replace(&mut state[0], 1) != 0 {
+            return Ok(());
+        }
+        out.push(Outcome::Found(Finding {
+            scope: RiskScope::Instrument(instrument("ACME")),
+            severity: Severity::Critical,
+            reason: 3,
+            restriction: Restriction::Halt,
+            observed: [None, None],
+            limit: None,
+            comparison: None,
+        }))
+    }
 }
 
 fn policies() -> Policies {
@@ -249,19 +316,53 @@ fn risk_config() -> risk_engine::Config {
 }
 
 fn controls_config(setup: Setup) -> controls_engine::Config {
+    let activation = ApprovalRule {
+        scope: RiskScope::Node,
+        policy: ApprovalPolicy::EachActivation,
+    };
+    let asked = |rules| Approvals::new(rules, Duration::from_millis(1_000), 4).unwrap();
     let approvals = if setup.each_order {
-        Approvals::new(Vec::new(), Duration::from_millis(1_000), 4).unwrap()
+        asked(Vec::new())
+    } else if setup.each_activation {
+        asked(vec![activation])
     } else {
         Approvals::none()
     };
-    controls_engine::Config::new(
-        Arc::new(Register::new(common::controls()).unwrap()),
+    let mut register = common::controls();
+    if setup.detector {
+        register.push(Control {
+            kind: ControlType::Detective,
+            trigger: Trigger::Timer(Duration::from_secs(10)),
+            ..common::control(20)
+        });
+    }
+    let config = controls_engine::Config::new(
+        Arc::new(Register::new(register).unwrap()),
         Arc::new(common::principals()),
         NonZeroUsize::new(8).unwrap(),
         &policies(),
     )
     .unwrap()
-    .with_approvals(approvals)
+    .with_approvals(approvals);
+    if !setup.detector {
+        return config;
+    }
+    let registration = Registration {
+        control: ControlId(20),
+        implementation: "probe".to_owned(),
+        scopes: vec![RiskScope::Instrument(instrument("ACME"))],
+        subscriptions: vec![FactKind::Control],
+        parameters: std::collections::BTreeMap::new(),
+        state_schema_version: 1,
+        restriction: Restriction::Halt,
+        release: ReleaseRule::Operator,
+        state_bytes: 1,
+        max_findings: 1,
+        price_comparison: None,
+    };
+    config
+        .with_detectors(vec![registration], &[Arc::new(Probe)], Duration::from_secs(1))
+        .unwrap()
 }
 
 fn data_config() -> DataConfig {
@@ -351,10 +452,7 @@ fn build(setup: Setup, bundle: Option<Emitters>) -> (Node<ProductionChain>, Chai
         state,
     })
     .unwrap();
-    let chain = Chain {
-        chain,
-        fail_sweep: false,
-    };
+    let chain = Chain { chain, fail: None };
     (node, chain, scripted)
 }
 
@@ -409,7 +507,32 @@ impl Run {
     fn activate(&mut self, now: i64) -> Outputs {
         self.report(account(), 0, 1_000, now);
         self.report(other_account(), 0, 1_000, now + 1);
-        self.release(Engine::Kernel, Scope::Node, now + 2)
+        self.release_startup(now + 2)
+    }
+
+    fn release_startup(&mut self, now: i64) -> Outputs {
+        self.release(Engine::Kernel, Scope::Node, Reason::Startup, now)
+    }
+
+    /// The operator releases the fault hold of a turn failed by [`Fail`].
+    fn release_fault(&mut self, now: i64) -> Outputs {
+        let reason = Reason::Fault(Code::CapacityReached);
+        self.release(Engine::Kernel, Scope::Node, reason, now)
+    }
+
+    /// One turn made to fail at `at`.
+    fn fail(&mut self, at: Fail, now: i64, input: Input) -> Outputs {
+        self.chain.fail = Some(at);
+        let (outputs, disposition) = self.apply(SourceTag::new(1), now, input);
+        assert_eq!(disposition, Disposition::NotApplied, "{outputs:?}");
+        assert_eq!(self.chain.fail, None, "the turn never reached {at:?}");
+        outputs
+    }
+
+    fn quote_input(&mut self, now: i64) -> Input {
+        self.quotes += 1;
+        let quote = data::quote(self.quotes, now * 1_000_000, "10", "10");
+        Input::Market(MarketData::Observation(quote))
     }
 
     fn session(&mut self, now: i64) -> Outputs {
@@ -523,8 +646,13 @@ impl Run {
         self.step(now, Input::Operator(input))
     }
 
-    fn release(&mut self, source: Engine, scope: Scope, now: i64) -> Outputs {
-        self.operator(OperatorCommand::ReleaseHold { source, scope }, now)
+    fn release(&mut self, source: Engine, scope: Scope, reason: Reason, now: i64) -> Outputs {
+        let command = OperatorCommand::ReleaseHold {
+            source,
+            scope,
+            reason,
+        };
+        self.operator(command, now)
     }
 
     fn answer(&mut self, request: ApprovalFact, approved: bool, now: i64) -> Outputs {
@@ -861,10 +989,7 @@ fn a_kill_sweeps_by_itself_through_a_failed_turn_and_a_restart() {
     };
     assert_eq!(commands(&sweep(&mut run, 301)).len(), 1);
 
-    run.chain.fail_sweep = true;
-    let go = Input::Lifecycle(LifecycleInput::SweepContinue);
-    let (_, disposition) = run.apply(SourceTag::new(1), 302, go);
-    assert_eq!(disposition, Disposition::NotApplied);
+    run.fail(Fail::Sweep, 302, Input::Lifecycle(LifecycleInput::SweepContinue));
     assert_eq!(commands(&sweep(&mut run, 303)).len(), 1);
 
     // The process stops in the middle of the sweep.
@@ -884,7 +1009,7 @@ fn activation_needs_a_watched_and_healthy_audit_log() {
     run.start(100);
     let outputs = run.activate(110);
     assert!(
-        decisions(&outputs).contains(&DecisionCode::ReleaseStartupNotApproved),
+        decisions(&outputs).contains(&DecisionCode::ReleaseStartupAuditLog),
         "{outputs:?}"
     );
     assert_eq!(run.holds(), [HoldReason::Startup, HoldReason::AuditLog]);
@@ -892,7 +1017,7 @@ fn activation_needs_a_watched_and_healthy_audit_log() {
     // A healthy reading lifts that hold and no other.
     run.audit(true, 120);
     assert_eq!(run.holds(), [HoldReason::Startup]);
-    run.release(Engine::Kernel, Scope::Node, 121);
+    run.release_startup(121);
     assert_eq!(run.trading(), TradingState::Active);
 
     run.audit(false, 130);
@@ -958,7 +1083,8 @@ fn an_overdue_fee_is_released_only_on_the_books_own_evidence() {
     }
     // Whether the fee's hold stands after the operator asked, and what controls decided.
     let release = |run: &mut Run, now| {
-        let outputs = run.release(Engine::Controls, Scope::Account(account()), now);
+        let overdue = Reason::Fault(Code::FeeExecutionOverdue);
+        let outputs = run.release(Engine::Controls, Scope::Account(account()), overdue, now);
         let stands = run.holds().contains(&HoldReason::FeeOverdue);
         (stands, decisions(&outputs))
     };
@@ -1018,6 +1144,256 @@ fn an_emitter_of_another_bundle_places_no_hold() {
         Input::Market(MarketData::Observation(quote)),
     );
     assert_eq!(disposition, Disposition::NotApplied);
+}
+
+fn refused_with(outputs: &Outputs, why: DecisionCode) {
+    assert!(decisions(outputs).contains(&why), "{outputs:?}");
+}
+
+#[test]
+fn a_report_from_before_a_restart_releases_no_start_up_hold() {
+    let mut run = Run::active().restart();
+    assert_eq!(run.trading(), TradingState::Active);
+    run.start(400);
+    // The replayed reports agreed, and are older than the hold.
+    let outputs = run.release_startup(401);
+    refused_with(&outputs, DecisionCode::ReleaseStartupNotReconciled);
+    // One account is not enough.
+    run.report(account(), 0, 1_000, 410);
+    let outputs = run.release_startup(411);
+    refused_with(&outputs, DecisionCode::ReleaseStartupNotReconciled);
+    run.report(other_account(), 0, 1_000, 420);
+    run.release_startup(421);
+    assert_eq!(run.trading(), TradingState::Active);
+}
+
+#[test]
+fn a_fault_hold_needs_a_new_report_and_no_order_of_unknown_outcome() {
+    let mut run = Run::active();
+    run.propose("a", 5, 200);
+    let quote = run.quote_input(300);
+    run.fail(Fail::Data, 300, quote);
+    // The reports of the activation agreed, before the fault.
+    let outputs = run.release_fault(301);
+    refused_with(&outputs, DecisionCode::ReleaseFaultNotReconciled);
+
+    run.report(account(), 0, 1_000, 310);
+    run.report(other_account(), 0, 1_000, 320);
+    // The place has had no answer: its outcome is unknown.
+    assert_eq!(run.status("a"), Some(Status::PendingNew));
+    let outputs = run.release_fault(321);
+    refused_with(&outputs, DecisionCode::ReleaseFaultNotReconciled);
+
+    let acknowledged = VenueFact::Order {
+        scope: account(),
+        client_order_id: ClientOrderId::new("a").unwrap(),
+        event: OrderEvent::Acknowledged,
+    };
+    run.step(330, Input::Venue(acknowledged));
+    // A working order is not unknown, and what the venue said voids no agreement.
+    run.report(account(), 0, 1_000, 340);
+    let outputs = run.release_fault(341);
+    refused_with(&outputs, DecisionCode::HoldReleased);
+    assert_eq!(run.trading(), TradingState::Active);
+}
+
+#[test]
+fn each_activation_needs_the_approved_activation() {
+    for audit in [false, true] {
+        let setup = Setup {
+            each_activation: true,
+            audit,
+            ..Setup::default()
+        };
+        let mut run = Run::new(setup);
+        let mut outputs = run.step(100, Input::Lifecycle(LifecycleInput::Start));
+        outputs.extend(run.session(100));
+        outputs.extend(run.quote(100));
+        if audit {
+            outputs.extend(run.audit(true, 105));
+        }
+        let refused = run.activate(110);
+        refused_with(&refused, DecisionCode::ReleaseStartupNotApproved);
+        assert_eq!(run.trading(), TradingState::Halted, "audit {audit}");
+        outputs.extend(refused);
+
+        let asked = facts(&outputs)
+            .filter_map(|fact| {
+                if let Fact::Approval(approval) = fact
+                    && approval.status == ApprovalStatus::Pending
+                {
+                    return Some(*approval);
+                }
+                None
+            })
+            .last()
+            .expect("an activation request");
+        run.answer(asked, true, 120);
+        run.release_startup(121);
+        assert_eq!(run.trading(), TradingState::Active, "audit {audit}");
+    }
+}
+
+#[test]
+fn a_release_names_one_hold_and_leaves_the_others() {
+    let setup = Setup {
+        detector: true,
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    let scope = Scope::Instrument(instrument("ACME"));
+    run.operator(OperatorCommand::Halt { scope }, 200);
+    let finding = HoldReason::Finding(3);
+    let both = run.holds();
+    assert!(
+        both.contains(&HoldReason::Operator) && both.contains(&finding),
+        "{both:?}"
+    );
+
+    // A reason that names no hold releases none.
+    let outputs = run.release(Engine::Controls, scope, Reason::Kill, 201);
+    assert!(
+        facts(&outputs).any(|fact| matches!(fact, Fact::Rejected(_))),
+        "{outputs:?}"
+    );
+    assert_eq!(run.holds(), both);
+
+    run.release(Engine::Controls, scope, Reason::Operator, 202);
+    assert_eq!(run.holds(), [finding]);
+    let found = Reason::Finding {
+        control: 20,
+        number: Some(3),
+    };
+    run.release(Engine::Controls, scope, found, 203);
+    assert!(run.holds().is_empty());
+}
+
+#[test]
+fn a_second_venue_is_refused_and_another_venues_session_does_not_count() {
+    let (controls, emitters) = controls_config(Setup::default()).issue_emitters();
+    let mut state = state_config(controls);
+    let mut book = state.portfolio.books[0].clone();
+    book.venue = ids::VenueId::new("V2").unwrap();
+    state.portfolio.books.push(book);
+    let strategies = vec![(common::ME, Scripted::default())];
+    let refused = Production::try_new(&state, emitters, policies(), strategies, None);
+    assert!(matches!(refused, Err(ProductionError::TooManyVenues)));
+
+    let mut run = Run::new(Setup::default());
+    run.step(100, Input::Lifecycle(LifecycleInput::Start));
+    for (venue, connected) in [("V1", false), ("V2", true)] {
+        let venue = ids::VenueId::new(venue).unwrap();
+        let status = VenueFact::SessionStatus { venue, connected };
+        run.step(100, Input::Venue(status));
+    }
+    run.quote(100);
+    let outputs = run.activate(110);
+    refused_with(&outputs, DecisionCode::ReleaseStartupSessionUnusable);
+}
+
+/// Each node built has its own emitter partition number, which is no part of what a turn does.
+fn without_partition_number(controls: &str) -> String {
+    let (head, tail) = controls.split_once("partition: ").expect("the field");
+    let (_, rest) = tail.split_once(", ").expect("a field after it");
+    format!("{head}{rest}")
+}
+
+/// The state a partition saves, which leaves out its scratch buffers.
+fn saved<S: Persist>(partition: &S) -> String
+where
+    S::Data: std::fmt::Debug,
+{
+    let mut data = partition.empty_data();
+    partition.save(&mut data);
+    format!("{data:?}")
+}
+
+/// What each of the six partitions holds. Risk and controls save nothing yet.
+fn partitions(run: &Run) -> [String; 6] {
+    run.node.read(|state| {
+        let views = state.get().views();
+        [
+            saved(views.data.get()),
+            saved(views.strategy.get()),
+            format!("{:?}", views.risk.get()),
+            without_partition_number(&format!("{:?}", views.controls.get())),
+            saved(views.execution.get()),
+            saved(views.portfolio.get()),
+        ]
+    })
+}
+
+#[test]
+fn a_failed_turn_leaves_all_six_partitions_as_committed() {
+    const NAMES: [&str; 6] = ["data", "strategy", "risk", "controls", "execution", "portfolio"];
+    // Each case: what is run first, the input of the turn, where it fails before it has changed
+    // anything and where it fails once it has done its work.
+    type Case = (fn() -> Run, fn(&mut Run) -> Input, Fail, Fail);
+    let cases: [Case; 3] = [
+        // An order is proposed, reserved, cleared and staged.
+        (
+            Run::active,
+            |run| {
+                run.script.0.borrow_mut().next = Some(Wish {
+                    id: "a",
+                    quantity: 5,
+                    deadline: 9_000_000_000,
+                });
+                run.quote_input(300)
+            },
+            Fail::Data,
+            Fail::Permit,
+        ),
+        // A fill is booked, its reservation consumed and the limits judged.
+        (
+            || {
+                let mut run = Run::active();
+                run.propose("a", 5, 200);
+                run
+            },
+            |_| Input::Venue(VenueFact::Execution(filled("a", "exec-1", 5, 300))),
+            Fail::Fill,
+            Fail::Breaches,
+        ),
+        // An operator's halt is placed and execution hears of it.
+        (
+            Run::active,
+            |_| {
+                Input::Operator(OperatorInput {
+                    command_id: CommandId::new("halt").unwrap(),
+                    principal: OPERATOR,
+                    command: OperatorCommand::Halt { scope: Scope::Node },
+                })
+            },
+            Fail::Controls,
+            Fail::Execution,
+        ),
+    ];
+    let mut touched = [false; 6];
+    for (prepare, input, early, late) in cases {
+        let failed_at = |at| {
+            let mut run = prepare();
+            let input = input(&mut run);
+            run.fail(at, 300, input);
+            partitions(&run)
+        };
+        // The same turn failed before and after its work leaves the same state: the fault's own
+        // hold and nothing of the turn.
+        let (before, after) = (failed_at(early), failed_at(late));
+        for ((name, before), after) in NAMES.iter().zip(&before).zip(&after) {
+            assert_eq!(before, after, "{name} after {late:?}");
+        }
+        // And the comparison sees what the turn does when it is applied.
+        let mut run = prepare();
+        let unchanged = partitions(&run);
+        let input = input(&mut run);
+        run.step(300, input);
+        let applied = partitions(&run);
+        for ((touched, unchanged), applied) in touched.iter_mut().zip(&unchanged).zip(&applied) {
+            *touched |= unchanged != applied;
+        }
+    }
+    assert_eq!(touched, [true; 6]);
 }
 
 #[test]

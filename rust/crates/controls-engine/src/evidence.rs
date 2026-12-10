@@ -67,11 +67,13 @@ pub enum DecisionCode {
     ReleaseAccountNotReconciled,
     /// A breach's hold stays while its limit is broken or its value unknown.
     ReleaseLimitBroken,
+    /// The startup hold stays while the audit log is not watched or not healthy.
+    ReleaseStartupAuditLog,
 }
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
@@ -110,6 +112,7 @@ impl DecisionCode {
         Self::ReleaseFeesUnresolved,
         Self::ReleaseAccountNotReconciled,
         Self::ReleaseLimitBroken,
+        Self::ReleaseStartupAuditLog,
     ];
 
     /// The name under which the code is persisted. A new meaning gets a new code.
@@ -154,6 +157,7 @@ impl DecisionCode {
             Self::ReleaseFeesUnresolved => "release_fees_unresolved",
             Self::ReleaseAccountNotReconciled => "release_account_not_reconciled",
             Self::ReleaseLimitBroken => "release_limit_broken",
+            Self::ReleaseStartupAuditLog => "release_startup_audit_log",
         }
     }
 }

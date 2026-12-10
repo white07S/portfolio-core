@@ -195,6 +195,10 @@ pub enum ReleaseError {
     StartupNotReady(StartupPrerequisite),
     #[error("the fault hold's prerequisite {0:?} is not met")]
     FaultNotReady(FaultPrerequisite),
+    /// The startup hold stays while the audit log's own hold is in force: the log is not watched
+    /// or not healthy.
+    #[error("the audit log is not healthy")]
+    AuditLogUnhealthy,
     /// The control responsible for the hold has not run successfully since it last asked for it.
     #[error("the hold's condition has not been shown to clear")]
     ConditionNotCleared,
@@ -239,6 +243,7 @@ impl From<ReleaseError> for DecisionCode {
             ReleaseError::FaultNotReady(FaultPrerequisite::TimersResumed) => {
                 Self::ReleaseFaultTimersSuspended
             }
+            ReleaseError::AuditLogUnhealthy => Self::ReleaseStartupAuditLog,
             ReleaseError::ConditionNotCleared => Self::ReleaseConditionNotCleared,
             ReleaseError::SweepIncomplete => Self::ReleaseSweepIncomplete,
             ReleaseError::FeesUnresolved => Self::ReleaseFeesUnresolved,
@@ -892,7 +897,7 @@ impl ControlsState {
 
     /// An operator releases the hold `id`, whose rule is `Operator`. The principal needs the
     /// release role at the hold's scope, and the startup and fault holds also need every one of
-    /// their prerequisites.
+    /// their prerequisites. The startup hold also stays while the audit log's hold is in force.
     pub fn release_by_operator(
         &mut self,
         id: HoldId,
@@ -910,10 +915,13 @@ impl ControlsState {
                 Err(ReleaseError::NotAuthorised)
             }
             Some(hold) => match hold.key.reason {
-                Reason::Startup => self
-                    .startup
-                    .first_missing()
-                    .map_or(Ok(()), |missing| Err(ReleaseError::StartupNotReady(missing))),
+                Reason::Startup => match self.startup.first_missing() {
+                    Some(missing) => Err(ReleaseError::StartupNotReady(missing)),
+                    None if self.holds().any(|held| held.key.reason == Reason::AuditLog) => {
+                        Err(ReleaseError::AuditLogUnhealthy)
+                    }
+                    None => Ok(()),
+                },
                 Reason::Fault(_) => self
                     .fault
                     .first_missing()

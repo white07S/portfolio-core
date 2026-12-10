@@ -458,6 +458,7 @@ fn inputs() -> Vec<Input> {
         OperatorCommand::ReleaseHold {
             source: Engine::Kernel,
             scope: Scope::Node,
+            reason: Reason::Startup,
         },
     ];
     let other = other
