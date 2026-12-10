@@ -17,6 +17,12 @@
         "$ref": "#/$defs/BookSettings"
       }
     },
+    "fee_execution_grace": {
+      "description": "How long, in nanoseconds, a fee may wait for its execution after its first admission;\npositive.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
     "waiting_fee_capacity": {
       "description": "[`Limits::waiting_fees`] of every book.",
       "type": "integer",
@@ -28,14 +34,34 @@
   "required": [
     "books",
     "accounting_capacity",
-    "waiting_fee_capacity"
+    "waiting_fee_capacity",
+    "fee_execution_grace"
   ],
   "$defs": {
+    "AccountingKind": {
+      "description": "What a source may be bound to report.",
+      "type": "string",
+      "enum": [
+        "fee",
+        "deposit",
+        "withdrawal",
+        "interest",
+        "dividend",
+        "charge"
+      ]
+    },
     "BookSettings": {
       "type": "object",
       "properties": {
         "account": {
           "type": "string"
+        },
+        "accounting_sources": {
+          "description": "Which sources may report which fees and movements of this book. An empty list accepts\nnone.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSettings"
+          }
         },
         "limits": {
           "$ref": "#/$defs/LimitSettings"
@@ -56,7 +82,8 @@
         "venue",
         "account",
         "opening_cash",
-        "limits"
+        "limits",
+        "accounting_sources"
       ]
     },
     "CashSettings": {
@@ -107,6 +134,30 @@
         "positions",
         "lots_per_position",
         "currencies"
+      ]
+    },
+    "SourceSettings": {
+      "description": "One source bound to a book. The input port gives the source tag; a payload cannot.",
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "description": "The kinds it may report; not empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AccountingKind"
+          }
+        },
+        "source": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "kinds"
       ]
     }
   }

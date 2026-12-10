@@ -45,7 +45,7 @@ use market_data::{Bar, Header, SourceTag};
 use money::{Currency, Notional, Quantity, Size};
 use node::*;
 use node_runtime::*;
-use portfolio::{Balance, Book, Limits as BookLimits, RestoredPosition};
+use portfolio::{Balance, Book, Limits as BookLimits, RestoredAccounting, RestoredPosition};
 use risk_engine::{
     Check, Config as RiskConfig, CurrencyCaps, Denial, Mark, Policies, RiskScope, RiskState, RuleRefusal,
     View, WindowConfig,
@@ -162,7 +162,11 @@ impl Engines<Composition> for Wiring {
             Input::Timer(_) | Input::Lifecycle(_) => {
                 data_engine::check(state, received.now, &mut out).map_err(failed)
             }
-            Input::Market(_) | Input::Venue(_) | Input::Operator(_) | Input::Approval(_) => Ok(()),
+            Input::Market(_)
+            | Input::Venue(_)
+            | Input::Operator(_)
+            | Input::Approval(_)
+            | Input::Accounting(_) => Ok(()),
         }
     }
     fn controls(&mut self, received: &ReceivedInput, event: Event<'_>, mut state: Write<'_, Controls>,
@@ -553,6 +557,12 @@ fn consumers(runner: &Subject, limit: &str) -> (Result<(), DecisionCode>, [Resul
                 realized: Balance::new(self::data::decimal("0"), usd),
                 lots: [(self::data::decimal("100"), self::data::price("90"))],
             }],
+            RestoredAccounting {
+                fees: [],
+                movements: [],
+                fee_totals: [],
+                movement_totals: [],
+            },
         )
         .unwrap();
         // The collar and the exposure cap are met at the broker's 100, not at the file's 101.

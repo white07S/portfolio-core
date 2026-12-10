@@ -1,19 +1,27 @@
 //! The partition: the books and how often each has changed.
 
+use std::time::Duration;
+
 use cache::State;
+use ids::FeeId;
 use money::Price;
 use orders::{Booking, FillBook, Scope};
-use portfolio::{ApplyError, Balance, Book, RestoredPosition};
+use portfolio::{
+    ApplyError, Balance, Book, CashMovement, MovementTotals, RestoredAccounting, RestoredFee,
+    RestoredPosition,
+};
 use rust_decimal::Decimal;
 
 use crate::fill::BookingError;
-use crate::settings::{Settings, SettingsError};
+use crate::settings::{Settings, SettingsError, Sources};
 
 /// A book and its revision.
 #[derive(Debug, PartialEq, Eq)]
-struct Held {
-    book: Book,
-    revision: u64,
+pub(crate) struct Held {
+    pub(crate) book: Book,
+    pub(crate) revision: u64,
+    /// From the settings: it does not change and is not copied.
+    pub(crate) sources: Sources,
 }
 
 /// The portfolio engine's partition: one [`Book`] per configured venue and account. The book
@@ -25,12 +33,25 @@ struct Held {
 ///
 /// Books are read through [`Self::book`] and changed only through [`FillBook::book`], whose
 /// [`Booking`] only `orders::NewExecution::apply` can make, and through
-/// [`Self::restore_book`] from saved state.
-#[derive(Debug, PartialEq, Eq)]
+/// [`Self::restore_book`] from saved state. Fees and movements reach a book through
+/// [`crate::accounting`].
+#[derive(Debug)]
 pub struct PortfolioState {
     /// In scope order.
     books: Box<[Held]>,
+    pub(crate) grace: Duration,
+    /// The fee ids one step is publishing, with room for every waiting fee. Empty between
+    /// steps and not part of the state.
+    scratch: Vec<FeeId>,
 }
+
+impl PartialEq for PortfolioState {
+    fn eq(&self, other: &Self) -> bool {
+        self.books == other.books && self.grace == other.grace
+    }
+}
+
+impl Eq for PortfolioState {}
 
 impl PortfolioState {
     /// Every book, in scope order.
@@ -51,29 +72,41 @@ impl PortfolioState {
     }
 
     /// Replace the book of `scope` and its revision with saved ones, as [`Book::restore`]
-    /// does. Each fill that opened a position raised the revision, so a lower revision than
-    /// the number of positions is refused. A refusal changes nothing.
-    pub fn restore_book<C, P, L>(
+    /// does. Each fill that opened a position and each admitted fee and movement raised the
+    /// revision, so a lower revision than their number is refused. A refusal changes nothing.
+    pub fn restore_book<C, P, L, F, M, FT, MT>(
         &mut self,
         scope: &Scope,
         revision: u64,
         cash: C,
         positions: P,
+        accounting: RestoredAccounting<F, M, FT, MT>,
     ) -> Result<(), BookingError>
     where
         C: IntoIterator<Item = Balance> + Clone,
         P: IntoIterator<Item = RestoredPosition<L>> + Clone,
         L: IntoIterator<Item = (Decimal, Price)> + Clone,
+        F: IntoIterator<Item = RestoredFee> + Clone,
+        M: IntoIterator<Item = CashMovement> + Clone,
+        FT: IntoIterator<Item = Balance> + Clone,
+        MT: IntoIterator<Item = MovementTotals> + Clone,
     {
         let held = self
             .find(scope)
             .and_then(|index| self.books.get_mut(index))
             .ok_or(BookingError::UnknownBook)?;
-        let opened = u64::try_from(positions.clone().into_iter().count());
+        let opened = u64::try_from(
+            positions
+                .clone()
+                .into_iter()
+                .count()
+                .saturating_add(accounting.fees.clone().into_iter().count())
+                .saturating_add(accounting.movements.clone().into_iter().count()),
+        );
         if opened.map_or(true, |opened| opened > revision) {
             return Err(ApplyError::BrokenState.into());
         }
-        held.book.restore(cash, positions)?;
+        held.book.restore(cash, positions, accounting)?;
         held.revision = revision;
         Ok(())
     }
@@ -81,6 +114,23 @@ impl PortfolioState {
     fn held(&self, scope: &Scope) -> Option<&Held> {
         let index = self.find(scope)?;
         self.books.get(index)
+    }
+
+    /// The book of `scope` with its number.
+    pub(crate) fn find_held(&mut self, scope: &Scope) -> Option<(u32, &mut Held)> {
+        let index = self.find(scope)?;
+        Some((u32::try_from(index).ok()?, self.books.get_mut(index)?))
+    }
+
+    /// The book numbered `index`, in scope order, and the scratch list.
+    pub(crate) fn held_and_scratch(&mut self, index: u32) -> Option<(&mut Held, &mut Vec<FeeId>)> {
+        let held = self.books.get_mut(usize::try_from(index).ok()?)?;
+        Some((held, &mut self.scratch))
+    }
+
+    /// The fees the last booking applied, taken for publishing.
+    pub(crate) fn scratch(&mut self) -> &mut Vec<FeeId> {
+        &mut self.scratch
     }
 
     fn find(&self, scope: &Scope) -> Option<usize> {
@@ -99,9 +149,19 @@ impl State for PortfolioState {
         let mut held = Vec::new();
         held.try_reserve_exact(books.len())
             .map_err(|_| SettingsError::Memory)?;
-        held.extend(books.into_iter().map(|book| Held { book, revision: 0 }));
+        held.extend(books.into_iter().map(|(book, sources)| Held {
+            book,
+            revision: 0,
+            sources,
+        }));
+        let mut scratch = Vec::new();
+        scratch
+            .try_reserve_exact(settings.waiting_fee_capacity)
+            .map_err(|_| SettingsError::Memory)?;
         Ok(Self {
             books: held.into_boxed_slice(),
+            grace: Duration::from_nanos(settings.fee_execution_grace),
+            scratch,
         })
     }
 
@@ -131,6 +191,11 @@ impl FillBook for PortfolioState {
             .revision
             .checked_add(1)
             .ok_or(BookingError::RevisionExhausted)?;
+        // Noted before booking applies them, in the fee-id order it uses.
+        self.scratch.clear();
+        let execution = booking.execution().fill.execution_id;
+        self.scratch
+            .extend(held.book.waiting_for(&execution).map(portfolio::ExecutionFee::id));
         held.book.book(booking)?;
         held.revision = revision;
         Ok(())

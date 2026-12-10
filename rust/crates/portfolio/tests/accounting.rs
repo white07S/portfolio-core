@@ -19,8 +19,9 @@ use orders::{
     PlaceOrder, Scope, Status,
 };
 use portfolio::{
-    ApplyError, Balance, Book, Capacity, Difference, ForeignPolicy, Limits, Reconciliation, Report,
-    ReportedPosition, RestoredPosition, Snapshot, SnapshotError,
+    ApplyError, Balance, Book, Capacity, CashMovement, Difference, ForeignPolicy, Limits, MovementTotals,
+    Reconciliation, Report, ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition, Snapshot,
+    SnapshotError,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -804,7 +805,26 @@ fn restore_from(target: &mut Book, source: &Book) -> Result<(), ApplyError> {
             lots: position.lots(),
         })
         .collect();
-    target.restore(source.cash().iter().copied(), positions.iter().cloned())
+    target.restore(
+        source.cash().iter().copied(),
+        positions.iter().cloned(),
+        RestoredAccounting {
+            fees: source.saved_fees().collect::<Vec<_>>(),
+            movements: source.movements().copied().collect::<Vec<_>>(),
+            fee_totals: source.applied_fees().iter().copied(),
+            movement_totals: source.movement_totals().iter().copied(),
+        },
+    )
+}
+
+fn nothing_accounted()
+-> RestoredAccounting<[RestoredFee; 0], [CashMovement; 0], [Balance; 0], [MovementTotals; 0]> {
+    RestoredAccounting {
+        fees: [],
+        movements: [],
+        fee_totals: [],
+        movement_totals: [],
+    }
 }
 
 #[test]
@@ -849,7 +869,9 @@ fn a_refused_restore_changes_nothing() {
         lots,
     };
     assert_eq!(
-        target.book.restore([cash("0")], [position.clone()]),
+        target
+            .book
+            .restore([cash("0")], [position.clone()], nothing_accounted()),
         Err(ApplyError::CapacityReached(Capacity::Lots))
     );
     // Lots that do not add up to the position.
@@ -858,7 +880,7 @@ fn a_refused_restore_changes_nothing() {
         ..position
     };
     assert_eq!(
-        source.book.restore([cash("0")], [short]),
+        source.book.restore([cash("0")], [short], nothing_accounted()),
         Err(ApplyError::BrokenState)
     );
     assert_eq!(target.book, before);

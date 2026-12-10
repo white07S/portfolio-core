@@ -432,10 +432,12 @@ fn node() -> Node<Test> {
         "books": [{
             "venue": "V1", "account": "A1",
             "opening_cash": [{"currency": "USD", "scale": 2, "amount": "100000"}],
-            "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1}
+            "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
+            "accounting_sources": []
         }],
         "accounting_capacity": 4,
-        "waiting_fee_capacity": 2
+        "waiting_fee_capacity": 2,
+        "fee_execution_grace": 100
     }))
     .unwrap();
     let risk = risk_engine::Config {

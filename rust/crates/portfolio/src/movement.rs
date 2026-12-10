@@ -116,6 +116,25 @@ pub struct MovementTotals {
 }
 
 impl MovementTotals {
+    /// Saved totals, for [`crate::Book::restore`], which checks them.
+    pub fn restored(
+        currency: Currency,
+        deposits: Decimal,
+        withdrawals: Decimal,
+        interest: Decimal,
+        dividends: Decimal,
+        charges: Decimal,
+    ) -> Self {
+        Self {
+            currency,
+            deposits,
+            withdrawals,
+            interest,
+            dividends,
+            charges,
+        }
+    }
+
     pub(crate) fn empty(currency: Currency) -> Self {
         Self {
             currency,

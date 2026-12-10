@@ -574,8 +574,12 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `portfolio.books[].limits.positions` | integer | most instruments with a position, flat ones included (positive) | required | `100` |
 | `portfolio.books[].limits.lots_per_position` | integer | most open FIFO lots in one position (positive) | required | `64` |
 | `portfolio.books[].limits.currencies` | integer | most cash currencies, opening ones included (positive) | required | `4` |
+| `portfolio.books[].accounting_sources` | array | which input sources may report which fees and cash movements of the book; an empty list accepts none | required | `[{"source": 2, "kinds": ["fee", "deposit"]}]` |
+| `portfolio.books[].accounting_sources[].source` | integer | source tag the input port gives its inputs; each once per book | required | `2` |
+| `portfolio.books[].accounting_sources[].kinds` | array | what the source may report, of `fee`, `deposit`, `withdrawal`, `interest`, `dividend`, `charge`; not empty, each once | required | `["fee", "deposit"]` |
 | `portfolio.accounting_capacity` | integer | most fees and cash movements each book remembers; none is evicted (positive) | required | `10000` |
 | `portfolio.waiting_fee_capacity` | integer | most fees each book holds waiting for their execution (positive, at most `accounting_capacity`) | required | `100` |
+| `portfolio.fee_execution_grace` | integer | nanoseconds from its first admission a fee may wait for its execution before it is overdue and its account is asked to halt (positive) | required | `60000000000` |
 | `orders_client` | object | the client of the connector's order interface | required | see below |
 | `orders_client.endpoint` | string | the connector's order interface; `https`, or `http` to a loopback address | required | `http://127.0.0.1:9000` |
 | `orders_client.auth` | object | how the client authenticates | required | `{"token_file": "/srv/example/connector.token"}` |
@@ -682,10 +686,12 @@ An example of the whole `portfolio` section:
   "books": [
     {"venue": "XNAS", "account": "main",
      "opening_cash": [{"currency": "USD", "scale": 2, "amount": "10000"}],
-     "limits": {"positions": 100, "lots_per_position": 64, "currencies": 4}}
+     "limits": {"positions": 100, "lots_per_position": 64, "currencies": 4},
+     "accounting_sources": [{"source": 2, "kinds": ["fee", "deposit", "withdrawal"]}]}
   ],
   "accounting_capacity": 10000,
-  "waiting_fee_capacity": 100
+  "waiting_fee_capacity": 100,
+  "fee_execution_grace": 60000000000
 }
 ```
 

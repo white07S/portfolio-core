@@ -1,19 +1,24 @@
 //! The snapshot form of the portfolio partition.
 
+use clock::Timestamp;
 use ids::InstrumentId;
 use money::Price;
-use portfolio::{Balance, Book, RestoredPosition};
+use portfolio::{
+    Balance, Book, CashMovement, ExecutionFee, MovementTotals, RestoredAccounting, RestoredFee,
+    RestoredPosition, RestoredWaiting,
+};
 use portfolio_engine::PortfolioState;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use journal::wire::decimal;
+use journal::wire::{decimal, timestamp};
 
-use crate::wire::{account, balance, price};
+use crate::wire::{account, balance, cash_movement, execution_fee, movement_totals, price};
 use crate::{Persist, StateRefused};
 
-/// The portfolio partition as plain data: every book, in scope order. The books of this
-/// partition are changed by fills only, so they hold no fee or cash movement to save.
+/// The portfolio partition as plain data: every book, in scope order, with the fees and cash
+/// movements it remembers, their totals and each waiting fee's original deadline. A form that
+/// lacks any of these is refused.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortfolioSnapshot {
@@ -30,7 +35,41 @@ struct SavedBook {
     positions: Vec<SavedPosition>,
     /// The lots of every position, in the order of `positions`.
     lots: Vec<SavedLot>,
+    /// In fee-id order.
+    fees: Vec<SavedFee>,
+    /// In movement-id order.
+    movements: Vec<SavedMovement>,
+    fee_totals: Vec<SavedCash>,
+    movement_totals: Vec<SavedTotals>,
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedFee {
+    #[serde(with = "execution_fee")]
+    fee: ExecutionFee,
+    /// `null` once the fee is applied. The field itself is required.
+    #[serde(deserialize_with = "Option::deserialize")]
+    waiting: Option<SavedWaiting>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedWaiting {
+    #[serde(with = "timestamp")]
+    admitted_at: Timestamp,
+    #[serde(with = "timestamp")]
+    deadline: Timestamp,
+    overdue: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SavedMovement(#[serde(with = "cash_movement")] CashMovement);
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SavedTotals(#[serde(with = "movement_totals")] MovementTotals);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -73,6 +112,10 @@ impl Persist for PortfolioState {
                         positions: Vec::with_capacity(limits.positions),
                         // `Book` has reserved this many lots, so the product fits.
                         lots: Vec::with_capacity(limits.positions.saturating_mul(limits.lots_per_position)),
+                        fees: Vec::with_capacity(limits.accounting_identities),
+                        movements: Vec::with_capacity(limits.accounting_identities),
+                        fee_totals: Vec::with_capacity(limits.currencies),
+                        movement_totals: Vec::with_capacity(limits.currencies),
                     }
                 })
                 .collect(),
@@ -122,6 +165,27 @@ fn save_book(saved: &mut SavedBook, book: &Book) {
                 .map(|(quantity, price)| SavedLot { quantity, price }),
         );
     }
+    saved.fees.clear();
+    saved.fees.extend(book.saved_fees().map(|saved| SavedFee {
+        fee: saved.fee,
+        waiting: saved.waiting.map(|waiting| SavedWaiting {
+            admitted_at: waiting.admitted_at,
+            deadline: waiting.deadline,
+            overdue: waiting.overdue,
+        }),
+    }));
+    saved.movements.clear();
+    saved
+        .movements
+        .extend(book.movements().copied().map(SavedMovement));
+    saved.fee_totals.clear();
+    saved
+        .fee_totals
+        .extend(book.applied_fees().iter().copied().map(SavedCash));
+    saved.movement_totals.clear();
+    saved
+        .movement_totals
+        .extend(book.movement_totals().iter().copied().map(SavedTotals));
 }
 
 fn restore_book(state: &mut PortfolioState, saved: &SavedBook) -> Result<(), StateRefused> {
@@ -148,7 +212,20 @@ fn restore_book(state: &mut PortfolioState, saved: &SavedBook) -> Result<(), Sta
         })
     });
     let cash = saved.cash.iter().map(|cash| cash.0);
+    let accounting = RestoredAccounting {
+        fees: saved.fees.iter().map(|saved| RestoredFee {
+            fee: saved.fee,
+            waiting: saved.waiting.as_ref().map(|waiting| RestoredWaiting {
+                admitted_at: waiting.admitted_at,
+                deadline: waiting.deadline,
+                overdue: waiting.overdue,
+            }),
+        }),
+        movements: saved.movements.iter().map(|saved| saved.0),
+        fee_totals: saved.fee_totals.iter().map(|saved| saved.0),
+        movement_totals: saved.movement_totals.iter().map(|saved| saved.0),
+    };
     state
-        .restore_book(&saved.scope, saved.revision, cash, positions)
+        .restore_book(&saved.scope, saved.revision, cash, positions, accounting)
         .map_err(|_| StateRefused)
 }

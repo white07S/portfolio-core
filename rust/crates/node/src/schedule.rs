@@ -15,6 +15,7 @@ const COVERAGE: u64 = 0;
 const STRATEGY: u64 = 1;
 const CONTROLS: u64 = 2;
 const DATA: u64 = 3;
+const PORTFOLIO: u64 = 4;
 
 const fn owned(owner: u64, local: u32) -> TimerId {
     TimerId::new((owner << 32) | local as u64)
@@ -38,6 +39,22 @@ pub const fn data_timer(local: u32) -> TimerId {
     owned(DATA, local)
 }
 
+/// The id of the fee grace timer of the book numbered `book`, as
+/// [`portfolio_engine::Output::fee_timer`] numbers it.
+#[must_use]
+pub const fn portfolio_timer(book: u32) -> TimerId {
+    owned(PORTFOLIO, book)
+}
+
+/// The book whose fee grace timer `id` is, to give its firing to
+/// [`portfolio_engine::fee_timer`]; `None` for any other timer.
+#[must_use]
+pub fn portfolio_timer_book(id: TimerId) -> Option<u32> {
+    // The lower half of a node timer id is the engine's own number.
+    let book = u32::try_from(id.get() & u64::from(u32::MAX)).ok()?;
+    (portfolio_timer(book) == id).then_some(book)
+}
+
 /// The id of the node's timer at the end of the coverage of the calendar at `index` in
 /// [`crate::StateConfig::calendars`].
 #[must_use]
@@ -54,11 +71,12 @@ pub(crate) fn is_coverage_end(id: TimerId, calendars: &[Calendar]) -> bool {
     usize::try_from(id.get()).is_ok_and(|index| index < calendars.len())
 }
 
-/// Whether a saved timer is one the node could have armed: the strategy's, controls', the data engine's, or the
+/// Whether a saved timer is one the node could have armed: the strategy's, controls', the data
+/// engine's, the portfolio engine's, or the
 /// end of a configured calendar's coverage at exactly that time.
 pub(crate) fn is_node_timer(id: TimerId, deadline: Timestamp, calendars: &[Calendar]) -> bool {
     match id.get() >> 32 {
-        STRATEGY | CONTROLS | DATA => true,
+        STRATEGY | CONTROLS | DATA | PORTFOLIO => true,
         COVERAGE => usize::try_from(id.get())
             .ok()
             .and_then(|index| calendars.get(index))
@@ -106,7 +124,11 @@ pub(crate) fn count_turn(kernel: &mut Kernel, input: &Input) {
     match input {
         Input::Timer(_) => kernel.timer_burst = kernel.timer_burst.saturating_add(1),
         Input::Lifecycle(_) => {}
-        Input::Market(_) | Input::Venue(_) | Input::Operator(_) | Input::Approval(_) => {
+        Input::Market(_)
+        | Input::Venue(_)
+        | Input::Operator(_)
+        | Input::Approval(_)
+        | Input::Accounting(_) => {
             kernel.timer_burst = 0;
         }
     }

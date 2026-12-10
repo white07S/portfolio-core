@@ -6,6 +6,25 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `portfolio-engine`: fee and cash-movement inputs. `accounting` admits an `AccountingInput` from
+  a source bound to its book; a fee whose execution is not booked waits and is applied by the fill
+  that books it; `fee_timer` makes it overdue once at its deadline and asks for an account halt.
+  New required settings `portfolio.fee_execution_grace` and
+  `portfolio.books[].accounting_sources`. **Migration:** add the settings; `Output` gains `fee`,
+  `movement`, `refused`, `alert` and `fee_timer`; `fill` takes the turn's time; `FillError` gains
+  `Fee`; `restore_book` takes a `RestoredAccounting`.
+- `node`: `Input::Accounting`, `Fact::Fee`, `Fact::Movement` and `Fact::AccountingRefused` with
+  their `Tag`s, `portfolio_timer`, `portfolio_timer_book`, `accounting_code`, and the codes
+  `accounting_not_effective`, `accounting_conflict`, `accounting_evidence_missing`,
+  `duplicate_accounting` and `fee_execution_overdue`. `Books::apply` publishes the fees a fill
+  applied. The portfolio snapshot keeps fees, movements, totals and waiting fees. **Migration:**
+  exhaustive matches need the new arms; size `timers` for one timer per book; a portfolio
+  snapshot in the earlier form is refused; an earlier version cannot read the new records. Output
+  envelopes and bus deliveries grow, within the 512-byte limit.
+- `node-runtime`: `External::new` takes an accounting input.
+- `portfolio`: `Book::restore` also takes the saved fees, movements and totals
+  (`RestoredAccounting`); `saved_fees`, `movements`, `net_income` and `MovementTotals::restored`
+  are new. **Migration:** pass an empty `RestoredAccounting` for a book that has admitted none.
 - `execution-engine`: recovery. `ExecutionState::delivery` takes a command's correlated outcome;
   an unknown one asks for a halt and records a read-only `Query`. `not_found` and
   `Retry::decide` say whether an unchanged command may be sent again, by default never.

@@ -158,7 +158,7 @@ only to what your detectors read.
 the firing as `Input::Timer`, with that `now`), `Selection::External` (your oldest queued input)
 or `Selection::Idle`. A due timer comes first, in `(deadline, timer_id, generation)` order, but at
 most `timer_burst_limit` consecutive timer turns go ahead of a queued external input. The count is
-`Kernel::timer_burst`; market, venue, operator and approval inputs reset it, lifecycle inputs
+`Kernel::timer_burst`; market, venue, operator, approval and accounting inputs reset it, lifecycle inputs
 leave it alone. A `Start` or `Stop` turn asks controls for a node-wide halt with
 `Reason::Startup` or `Reason::Shutdown`. An `InputFault` turn, for a parked input, asks for one with
 `Reason::Fault` and its code, and gives a critical notice. `Kernel::last_now` is the time of the last turn, and is
@@ -227,7 +227,7 @@ stores nothing itself. Implement `Persist` for every partition and `Durable` for
 `decode_turn` and `decode_snapshot` accept only the exact bytes the codec writes, so another
 spelling, an omitted field or reordered fields are refused. Recording, encoding, snapshot saving
 and restoring allocate nothing after construction; decoding may allocate. A saved timer must be a
-strategy or controls timer, or the end of a configured calendar's coverage at that time.
+strategy, controls, data or portfolio timer, or the end of a configured calendar's coverage at that time.
 `restore` cannot know whether the position is a committed turn end or whether the node's
 configuration is the manifest's: check both before you call it.
 
@@ -289,7 +289,7 @@ subscribed, before any subscriber hears of the input. Execution gets its own wri
 [`portfolio-engine`](../portfolio-engine/README.md)'s `PortfolioState`, which must be your
 portfolio partition: ledger, order and book change together or not at all. When `fill` returns,
 the node publishes what was booked as `Fact::Portfolio`, with the position, cash, realized profit
-and revision read from the book.
+and revision read from the book, then each fee the booking applied as `Fact::Fee`.
 
 Subscribers of the input, and of the facts that follow it, therefore read the booked state. A
 refusal changes and publishes nothing; return it as a `TurnError` (`booking_code` gives the code)
@@ -298,7 +298,22 @@ by the node and `apply` consumes it, so no other call can write the books and a 
 most one execution. Do not book from `Engines::execution`.
 
 `PortfolioState` is `Persist` (`PortfolioSnapshot`): a snapshot keeps each book's cash,
-positions, lots and revision.
+positions, lots and revision, its remembered fees and cash movements, their totals and the waiting
+fees with their original deadlines.
+
+## Fees and cash movements
+
+`Input::Accounting` carries a fee or a cash movement. Subscribe `Engine::Portfolio` to
+`Tag::AccountingInput` and `Tag::TimerInput`; from `Engines::portfolio`, give an input to
+`portfolio_engine::accounting`, with the turn's `source` and execution's ledger, and a firing that
+`portfolio_timer_book` names to `portfolio_engine::fee_timer`. The portfolio emitter is their
+`Output`: it publishes `Fact::Fee`, `Fact::Movement` and `Fact::AccountingRefused`, arms
+`portfolio_timer(book)` and asks controls for an account halt, with the reason
+`fee_execution_overdue` or `accounting_conflict`. `accounting_code` gives the code of a refusal.
+Size `timers` for one timer per book. An error of
+either call fails the turn; for a book's refusal, `booking_code(&BookingError::Book(error))` gives
+the code. The rules are in
+[`portfolio-engine`](../portfolio-engine/README.md#fees-and-cash-movements).
 
 ## Strategies
 

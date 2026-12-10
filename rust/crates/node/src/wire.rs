@@ -14,16 +14,20 @@ use data_engine::{
 };
 use execution_engine::Query;
 use ids::{
-    AccountId, ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InstrumentId, PhaseId, SessionId,
-    VenueId, VenueOrderId,
+    AccountId, ClientOrderId, CommandId, EvidenceId, ExecutionId, ExecutionPhase, FeeId, InstrumentId,
+    MovementId, PhaseId, SessionId, VenueId, VenueOrderId,
 };
 use journal::RecordSeq;
 use journal::wire::{decimal, source, timestamp};
 use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
 use money::{Currency, Price, Quantity, Size};
 use orders::{CommandOutcome, Execution, Fill, OrderEvent, RejectCode, Status};
-use portfolio::{Balance, ReportedPosition};
-use portfolio_engine::PortfolioChange;
+use portfolio::{
+    Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, MovementTotals, ReportedPosition,
+};
+use portfolio_engine::{
+    AccountingId, AccountingInput, AccountingRefusal, FeeChange, MovementChange, PortfolioChange, Refused,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use timers::{Generation, TimerFired, TimerId};
@@ -800,7 +804,6 @@ enum LifecycleInputDef {
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Input", rename_all = "snake_case")]
-#[expect(clippy::large_enum_variant, reason = "mirrors `Input`; never built")]
 pub(crate) enum InputDef {
     Market(#[serde(with = "MarketDataDef")] MarketData),
     Venue(#[serde(with = "VenueFactDef")] VenueFact),
@@ -808,6 +811,7 @@ pub(crate) enum InputDef {
     Operator(#[serde(with = "OperatorInputDef")] OperatorInput),
     Approval(#[serde(with = "ApprovalDef")] Approval),
     Lifecycle(#[serde(with = "LifecycleInputDef")] LifecycleInput),
+    Accounting(#[serde(with = "AccountingInputDef")] AccountingInput),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -955,6 +959,243 @@ struct PortfolioChangeDef {
     cash: Balance,
     #[serde(with = "balance")]
     realized: Balance,
+    revision: u64,
+}
+
+// A fee and a movement are read through their constructors, which refuse a wrong sign.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExecutionFeeData {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    id: FeeId,
+    execution: ExecutionId,
+    #[serde(with = "balance")]
+    amount: Balance,
+    #[serde(with = "timestamp")]
+    effective_at: Timestamp,
+    evidence: EvidenceId,
+}
+
+through!(
+    execution_fee,
+    ExecutionFee,
+    ExecutionFeeData,
+    |fee| ExecutionFeeData {
+        scope: *fee.scope(),
+        id: fee.id(),
+        execution: fee.execution(),
+        amount: fee.amount(),
+        effective_at: fee.effective_at(),
+        evidence: fee.evidence(),
+    },
+    |data| ExecutionFee::new(
+        data.scope,
+        data.id,
+        data.execution,
+        data.amount,
+        data.effective_at,
+        data.evidence
+    )
+    .map_err(de::Error::custom)
+);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "MovementKind", rename_all = "snake_case")]
+enum MovementKindDef {
+    Deposit,
+    Withdrawal,
+    Interest,
+    Dividend,
+    Charge,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CashMovementData {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    id: MovementId,
+    #[serde(with = "MovementKindDef")]
+    kind: MovementKind,
+    #[serde(with = "balance")]
+    amount: Balance,
+    #[serde(with = "timestamp")]
+    effective_at: Timestamp,
+    evidence: EvidenceId,
+}
+
+through!(
+    cash_movement,
+    CashMovement,
+    CashMovementData,
+    |movement| CashMovementData {
+        scope: *movement.scope(),
+        id: movement.id(),
+        kind: movement.kind(),
+        amount: movement.amount(),
+        effective_at: movement.effective_at(),
+        evidence: movement.evidence(),
+    },
+    |data| CashMovement::new(
+        data.scope,
+        data.id,
+        data.kind,
+        data.amount,
+        data.effective_at,
+        data.evidence
+    )
+    .map_err(de::Error::custom)
+);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MovementTotalsData {
+    #[serde(with = "currency")]
+    currency: Currency,
+    #[serde(with = "decimal")]
+    deposits: Decimal,
+    #[serde(with = "decimal")]
+    withdrawals: Decimal,
+    #[serde(with = "decimal")]
+    interest: Decimal,
+    #[serde(with = "decimal")]
+    dividends: Decimal,
+    #[serde(with = "decimal")]
+    charges: Decimal,
+}
+
+through!(
+    movement_totals,
+    MovementTotals,
+    MovementTotalsData,
+    |totals| MovementTotalsData {
+        currency: totals.currency(),
+        deposits: totals.deposits(),
+        withdrawals: totals.withdrawals(),
+        interest: totals.interest(),
+        dividends: totals.dividends(),
+        charges: totals.charges(),
+    },
+    |data| Ok(MovementTotals::restored(
+        data.currency,
+        data.deposits,
+        data.withdrawals,
+        data.interest,
+        data.dividends,
+        data.charges
+    ))
+);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AccountingInput", rename_all = "snake_case")]
+enum AccountingInputDef {
+    Fee(#[serde(with = "execution_fee")] ExecutionFee),
+    Movement(#[serde(with = "cash_movement")] CashMovement),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AccountingId", rename_all = "snake_case")]
+enum AccountingIdDef {
+    Fee(FeeId),
+    Movement(MovementId),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AccountingRefusal", rename_all = "snake_case")]
+enum AccountingRefusalDef {
+    UnknownBook,
+    EvidenceMissing,
+    NotEffective,
+    Conflict,
+    Duplicate,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Refused", deny_unknown_fields)]
+struct RefusedDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    #[serde(with = "AccountingIdDef")]
+    id: AccountingId,
+    evidence: EvidenceId,
+    #[serde(with = "AccountingRefusalDef")]
+    reason: AccountingRefusal,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "FeeStatus", rename_all = "snake_case")]
+enum FeeStatusDef {
+    Applied,
+    Waiting,
+    Overdue,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct At(#[serde(with = "timestamp")] Timestamp);
+
+mod optional_timestamp {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<Timestamp>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.map(At).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Timestamp>, D::Error> {
+        Ok(Option::<At>::deserialize(deserializer)?.map(|at| at.0))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "FeeChange", deny_unknown_fields)]
+struct FeeChangeDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    id: FeeId,
+    execution: ExecutionId,
+    evidence: EvidenceId,
+    #[serde(with = "balance")]
+    amount: Balance,
+    #[serde(with = "FeeStatusDef")]
+    status: FeeStatus,
+    #[serde(with = "optional_timestamp")]
+    deadline: Option<Timestamp>,
+    #[serde(with = "decimal")]
+    cash_delta: Decimal,
+    #[serde(with = "decimal")]
+    cash: Decimal,
+    #[serde(with = "decimal")]
+    applied_fees: Decimal,
+    #[serde(with = "decimal")]
+    waiting: Decimal,
+    #[serde(with = "decimal")]
+    net_income: Decimal,
+    revision: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "MovementChange", deny_unknown_fields)]
+struct MovementChangeDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    id: MovementId,
+    #[serde(with = "MovementKindDef")]
+    kind: MovementKind,
+    evidence: EvidenceId,
+    #[serde(with = "balance")]
+    amount: Balance,
+    #[serde(with = "decimal")]
+    cash: Decimal,
+    #[serde(with = "movement_totals")]
+    totals: MovementTotals,
+    #[serde(with = "decimal")]
+    net_income: Decimal,
     revision: u64,
 }
 
@@ -1321,6 +1562,9 @@ pub(crate) enum FactDef {
     Rejected(#[serde(with = "TurnErrorDef")] TurnError),
     Order(#[serde(with = "OrderChangeDef")] OrderChange),
     Portfolio(#[serde(with = "PortfolioChangeDef")] PortfolioChange),
+    Fee(#[serde(with = "FeeChangeDef")] FeeChange),
+    Movement(#[serde(with = "MovementChangeDef")] MovementChange),
+    AccountingRefused(#[serde(with = "RefusedDef")] Refused),
     TimerScheduled(#[serde(with = "TimerFiredDef")] TimerFired),
     TimerCancelled(#[serde(with = "TimerFiredDef")] TimerFired),
     Hold(#[serde(with = "HoldChangeDef")] HoldChange),

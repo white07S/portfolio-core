@@ -16,6 +16,9 @@ use journal::{Disposition, RecordSeq, TurnId};
 use orders::Execution;
 use timers::{TimerError, TimerFired};
 
+use portfolio_engine::Output as _;
+
+use crate::booking::Booked;
 use crate::schedule::{count_turn, is_coverage_end, is_strategy_timer, select};
 use crate::subscriptions::Frozen;
 use crate::{
@@ -254,6 +257,8 @@ pub struct Node<N: Chain + Partitions> {
 struct Turn<N: Chain> {
     mailbox: Mailbox<N>,
     subscriptions: Frozen,
+    /// What the turn's fill booked, until it is published.
+    booked: Booked,
     /// Commands waiting for the second barrier, in the order execution emitted them.
     staged: Vec<Option<N::Command>>,
     outputs: Vec<OutputEnvelope<N::Command>>,
@@ -333,10 +338,14 @@ impl<N: Chain + Partitions> Node<N> {
             .map_err(|_| InvalidCapacity::TooLarge {
                 capacity: config.messages,
             })?;
+        let booked = Booked::try_new(config.messages).ok_or(InvalidCapacity::TooLarge {
+            capacity: config.messages,
+        })?;
         Ok(Self {
             banks: Banks::try_new(&config.state)?,
             turn: Turn {
                 mailbox,
+                booked,
                 subscriptions: config.subscriptions.freeze(),
                 staged,
                 outputs,
@@ -664,12 +673,22 @@ impl<N: Chain + Partitions> Turn<N> {
     ) -> Result<(), TurnError> {
         // Whatever is booked may change what the final check reads.
         self.unjudged = true;
-        let mut booked = None;
+        self.booked.clear();
         let (own, mut portfolio, views) = state.fill();
-        let books = Books::new(portfolio.get_mut(), &mut booked);
+        let books = Books::new(portfolio.get_mut(), &mut self.booked, received.now);
         engines.fill(received, execution, own, books, views, self.mailbox.execution())?;
-        if let Some(change) = booked {
-            self.mailbox.portfolio().booked(change).map_err(full)?;
+        if let Some(code) = self.booked.lost {
+            return Err(failure(code));
+        }
+        let mut out = self.mailbox.portfolio();
+        if let Some(change) = self.booked.change.take() {
+            out.booked(change).map_err(full)?;
+        }
+        for change in self.booked.fees.drain(..) {
+            out.fee(change).map_err(full)?;
+        }
+        if let Some((book, deadline)) = self.booked.timer.take() {
+            out.fee_timer(book, deadline).map_err(full)?;
         }
         self.refuse_overflow()
     }

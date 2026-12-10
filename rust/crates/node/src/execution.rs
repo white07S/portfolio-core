@@ -153,6 +153,8 @@ impl Book for Books<'_, PortfolioState> {
             portfolio_engine::FillError::Refused(refused) => refused,
             // The node's own output never refuses.
             portfolio_engine::FillError::Output(never) => match never {},
+            // `Books::apply` has marked the turn to fail.
+            portfolio_engine::FillError::Fee(error) => FillRefused::Book(BookingError::Book(error)),
         })
     }
 }

@@ -134,7 +134,7 @@ impl Engines<Test> for Commanding {
                 out.command(Wire(state.get_mut().0)).unwrap();
             }
             Input::Market(_) | Input::Venue(_) | Input::Timer(_) | Input::Approval(_)
-            | Input::Lifecycle(_) => {}
+            | Input::Accounting(_) | Input::Lifecycle(_) => {}
         }
         Ok(())
     }

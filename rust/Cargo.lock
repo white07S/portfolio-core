@@ -1796,6 +1796,7 @@ dependencies = [
  "contracts",
  "ids",
  "instruments",
+ "market-data",
  "money",
  "orders",
  "portfolio",

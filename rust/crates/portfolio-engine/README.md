@@ -13,6 +13,7 @@ that and then emits a `PortfolioChange` through your `Output`: the execution and
 filled quantity and price, and, read from the book after the booking, the signed position, the
 cash in that currency, the instrument's realized profit (before fees) and the book's revision. A
 refused fill changes no order, book or ledger and emits nothing; a duplicate never gets here.
+A fee the booking applied follows as its own `fee` fact.
 
 In a [`node`](../node/README.md), execution does not call `fill` itself. It is given the books as
 a `node::Books` in `Engines::fill`.
@@ -22,6 +23,31 @@ a `node::Books` in `Engines::fill`.
 | `UnknownBook` | no book is configured for the execution's venue and account |
 | `RevisionExhausted` | the book's revision cannot go higher |
 | `Book(ApplyError)` | the book refused the fill, for example because it is full |
+
+## Fees and cash movements
+
+An `AccountingInput` is a fee for an execution or a cash movement, with its own id and evidence.
+`accounting` admits it through the book, if the source it came from is bound to that book for its
+kind. A fee whose execution the execution ledger has recorded is applied at once. Otherwise it
+waits: cash is unchanged, `Book::waiting_amount` holds the amount, and booking the execution
+applies it, with every other fee waiting for that execution, in the same step as the fill.
+
+| Outcome | Facts and requests |
+|---|---|
+| Applied or waiting | `fee` or `movement`, with the book's cash, totals, net income and revision |
+| Identical redelivery | `refused` with `Duplicate`; no deadline restarts |
+| Same id, other contents | `refused` with `Conflict`, and an `alert` for the account |
+| Unbound source, no such book, dated in the future | `refused` |
+| Grace passed | `fee` with `Overdue` once, and one `alert` for the account per firing |
+
+Each book has one timer, armed through `Output::fee_timer` for its earliest waiting deadline;
+give its firing to `fee_timer`. The deadline is the first admission's time plus
+`fee_execution_grace`. A late fill still applies an overdue fee; nothing here releases a hold.
+In a [`node`](../node/README.md) an alert is a request for an account-wide halt. A full table or
+failed arithmetic is an error: discard the turn.
+
+An execution the ledger no longer remembers cannot be confirmed here: a fee that names it stays
+waiting.
 
 ## Settings
 
@@ -36,7 +62,9 @@ orders and executions that made them.
 ## Snapshots
 
 `PortfolioState` is `node::Persist`, so a node with this partition can be `node::Durable`. The
-saved form holds every book's cash, positions, FIFO lots and revision. Restoring goes through
+saved form holds every book's cash, positions, FIFO lots and revision, the fees and movements it
+remembers, their totals and each waiting fee's admission time, deadline and status. Restoring goes
+through
 `restore_book`, which uses `Book::restore`: the configured books must all be there, in order,
-within their limits, or the node refuses the snapshot. Fees and cash movements are not part of
-the form, because no input of the node adds them to these books.
+within their limits, or the node refuses the snapshot. A snapshot in the earlier form, without
+fees and movements, is refused too.
