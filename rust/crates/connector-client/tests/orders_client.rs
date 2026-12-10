@@ -6,8 +6,8 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use connector_client::fake::FakeConnector;
 use connector_client::{
-    AccessSetting, Auth, BehaviourSetting, ConnectError, DuplicateSendSetting, OrdersClient,
-    OrdersClientSettings, RetrySettings,
+    AccessSetting, Auth, BehaviourMismatch, BehaviourSetting, ConnectError, DuplicateSendSetting,
+    ListedVenue, OrdersClient, OrdersClientSettings, RetrySettings,
 };
 use tempfile::TempDir;
 use venue_access::Access;
@@ -48,11 +48,58 @@ fn settings(endpoint: &str, files: &Files) -> OrdersClientSettings {
     }
 }
 
+const VENUE: &str = "example-venue";
+
+fn listed(venue: &str, behaviour: BehaviourSetting) -> ListedVenue {
+    ListedVenue {
+        venue: venue.to_owned(),
+        behaviour,
+    }
+}
+
+/// Starts a client of a manifest whose `execution.venues` repeats its behaviour.
+async fn connect(settings: &OrdersClientSettings) -> Result<OrdersClient, ConnectError> {
+    OrdersClient::connect(settings, VENUE, &[listed(VENUE, settings.behaviour)]).await
+}
+
+#[tokio::test]
+async fn start_is_refused_unless_execution_venues_repeats_the_behaviour() {
+    let connector = FakeConnector::start(Access::ReadWrite, TOKEN).await.unwrap();
+    let files = token_file(TOKEN, 0o600);
+    let settings = settings(connector.endpoint(), &files);
+    let declared = settings.behaviour;
+    let venue = || VENUE.to_owned();
+    let other = BehaviourSetting {
+        absence_is_final: !declared.absence_is_final,
+        ..declared
+    };
+    let cases = [
+        (vec![], BehaviourMismatch::NotListed { venue: venue() }),
+        (
+            vec![listed("another-venue", declared)],
+            BehaviourMismatch::NotListed { venue: venue() },
+        ),
+        (
+            vec![listed(VENUE, other)],
+            BehaviourMismatch::Differs { venue: venue() },
+        ),
+    ];
+    for (venues, expected) in cases {
+        let error = OrdersClient::connect(&settings, VENUE, &venues)
+            .await
+            .unwrap_err();
+        assert_eq!(error, ConnectError::Behaviour(expected));
+    }
+    OrdersClient::connect(&settings, VENUE, &[listed(VENUE, declared)])
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_write_against_a_read_only_connector_is_refused_at_start() {
     let connector = FakeConnector::start(Access::ReadOnly, TOKEN).await.unwrap();
     let files = token_file(TOKEN, 0o600);
-    let refused = OrdersClient::connect(&settings(connector.endpoint(), &files))
+    let refused = connect(&settings(connector.endpoint(), &files))
         .await
         .unwrap_err();
     assert!(matches!(refused, ConnectError::Access(_)), "{refused}");
@@ -87,10 +134,8 @@ async fn start_is_refused_for_each_bad_setting() {
         ),
     ];
     for (settings, expected) in cases {
-        let error = OrdersClient::connect(&settings).await.unwrap_err();
+        let error = connect(&settings).await.unwrap_err();
         assert_eq!(error, expected, "{}", settings.endpoint);
     }
-    OrdersClient::connect(&settings(connector.endpoint(), &good))
-        .await
-        .unwrap();
+    connect(&settings(connector.endpoint(), &good)).await.unwrap();
 }

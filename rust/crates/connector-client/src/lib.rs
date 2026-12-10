@@ -1,6 +1,9 @@
 //! The node's clients of a broker connector. See the README for the contract.
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod contract;
 mod data_client;
+mod declared;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 mod http;
@@ -12,6 +15,7 @@ mod retry;
 mod settings;
 
 pub use data_client::{DataClient, DataFault, DataFaultKind, DataSources, Position, StartError};
+pub use declared::{BehaviourMismatch, ListedVenue};
 pub use liveness::{LivenessClient, LivenessStartError};
 pub use orders_client::{ConnectError, OrdersClient};
 pub use query_client::{QueryClient, QueryConnectError, QueryFault, QueryFaultKind};

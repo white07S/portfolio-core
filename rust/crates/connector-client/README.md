@@ -10,7 +10,9 @@ of the connector's session status.
 
 ## Starting the orders client
 
-`OrdersClient::connect` checks the `orders_client` settings, reads the token file and asks the
+`OrdersClient::connect` takes the `orders_client` settings, the venue whose orders go to the
+connector and the manifest's `execution.venues`
+([checked first](#one-venue-one-declaration)). It checks the settings, reads the token file and asks the
 connector for its access (`GET /v1/access`). It fails unless the connector reports the
 configured `access`. The endpoint is `https`, or `http` only to a loopback address, and holds
 no credentials, query or fragment. The token file must not be readable by group or others; the
@@ -64,6 +66,23 @@ node as an input.
 - A failed read is tried again as `query_retry` says, a `busy` answer is waited out, and
   `query_timeout` bounds all of it. A question that fails gives no answer, only a fault: keep
   your own time limit.
+
+## One venue, one declaration
+
+A manifest declares the venue's behaviour twice: `orders_client.behaviour`, which this crate's
+query client follows, and `execution.venues[].behaviour`, which alone decides whether the
+execution engine finds a command safe to send again. The orders client does not start unless
+the two agree:
+
+```rust,ignore
+// `venues`: the manifest's `execution.venues`, read as `ListedVenue`.
+let orders = OrdersClient::connect(&orders_client, "V1", &venues).await?;
+```
+
+It refuses, before it reads the token or calls the connector, a manifest in which
+`execution.venues` does not list the venue (`BehaviourMismatch::NotListed`), or lists it with
+another behaviour (`Differs`). The venue is your argument, as the client takes each place's
+venue from its command: pass the one whose orders you route to this client.
 
 ## Bars
 
@@ -144,8 +163,39 @@ it cannot ask the broker.
 
 With the `test-support` feature, `fake::FakeConnector` is a connector on a loopback port that
 keeps commands in memory and can be told to refuse, stay silent, hang up or answer anything.
+A `broker` closure can decide the same for each new command, and `restart` drops every
+connection while keeping what it holds.
 Its execution interface answers from the orders and executions it is given.
 `fake::FakeDataConnector` does the same for the data interface.
+
+### Checking a connector
+
+The same feature has the `contract` module, which checks a connector against what it
+[must do](#what-a-connector-must-do). Implement `contract::ConnectorUnderTest` over your
+connector and a test broker you can drive: start it read-write or read-only, give its
+`orders_client` settings, kill and restart it, move the broker's time, return the facts the
+connector published and, where the broker can, inject faults. Then:
+
+```rust,ignore
+use connector_client::contract::{ConnectorVenue, check_connector};
+
+// Idempotency on the command id, the record across a restart, no write route when read-only.
+assert_eq!(check_connector::<MyConnector>(&setup), Vec::<String>::new());
+// The venue contract suite, through the orders and query clients.
+assert_eq!(venue_contract::run_all::<ConnectorVenue<MyConnector>>(&setup), []);
+let faults = venue_contract::run_faults::<ConnectorVenue<MyConnector>>(&setup);
+let recovery = venue_contract::run_recovery::<ConnectorVenue<MyConnector>>(&setup);
+```
+
+The write checks see a durable record only as far as `restart` does: it has to kill the
+process, not stop it cleanly. A fault your broker cannot inject skips the checks that need it,
+and the suite names them in `skipped`.
+
+[`tests/connector_contract.rs`](tests/connector_contract.rs) does this for the fake connector in
+front of the simulated venue. There one recovery check is always skipped,
+`unknown_cancel_is_answered`: the execution interface looks up orders and does not say what
+became of a modify or cancel command, so the node learns that only from the facts the connector
+publishes, or from a report.
 
 Settings are in the root README's configuration reference (`orders_client.*`,
 `data_client.*`, `session.*`). The crate is an

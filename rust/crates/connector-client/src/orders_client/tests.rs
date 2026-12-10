@@ -39,6 +39,15 @@ fn settings(endpoint: &str, token_dir: &TempDir, access: AccessSetting) -> Order
     }
 }
 
+/// Starts a client of a manifest whose `execution.venues` repeats its behaviour.
+async fn connect(settings: &OrdersClientSettings) -> Result<OrdersClient, ConnectError> {
+    let listed = ListedVenue {
+        venue: "example-venue".to_owned(),
+        behaviour: settings.behaviour,
+    };
+    OrdersClient::connect(settings, "example-venue", &[listed]).await
+}
+
 async fn pair(access: Access) -> (FakeConnector, OrdersClient, TempDir) {
     let connector = FakeConnector::start(access, TOKEN).await.unwrap();
     let dir = TempDir::new().unwrap();
@@ -46,7 +55,7 @@ async fn pair(access: Access) -> (FakeConnector, OrdersClient, TempDir) {
         Access::ReadOnly => AccessSetting::ReadOnly,
         Access::ReadWrite => AccessSetting::ReadWrite,
     };
-    let client = OrdersClient::connect(&settings(connector.endpoint(), &dir, setting))
+    let client = connect(&settings(connector.endpoint(), &dir, setting))
         .await
         .unwrap();
     (connector, client, dir)
