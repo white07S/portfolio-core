@@ -332,6 +332,24 @@ either call fails the turn; for a book's refusal, `booking_code(&BookingError::B
 the code. The rules are in
 [`portfolio-engine`](../portfolio-engine/README.md#fees-and-cash-movements).
 
+Risk needs no subscription for these: it reads the book, and deducts the waiting fees from cash.
+
+**Strategies.** Subscribe `Engine::Strategy` to `Tag::FeeFact` and `Tag::MovementFact` and
+deliver them as `strategy_engine::Event::Fee`, with `fee_owner` as the owner, and
+`Event::Movement`.
+
+**An overdue fee's hold.** From `Engines::apply_hold`, when `overdue_fee_account` names an
+account, place a hold in controls with the emitter of a register control that the portfolio
+engine enforces: `Reason::FeeOverdue`, `Restriction::Halt`, `ReleaseRule::Operator` at that
+account. Controls publishes it as `fee_execution_overdue`. A late fill books the fee and
+releases nothing. To release it, call `ControlsState::release_overdue_fees` with your
+`AccountAccounting`: `overdue_fees_resolved` answers for the book, and your reconciliation says
+whether the account has agreed since the time it is given.
+
+**A fee for an execution the ledger has dropped.** Give the retained record of the booked
+execution to `ExecutionState::association`, and send `confirmation` of the result as an
+`Input::Accounting` from a source bound for `confirmation`.
+
 ## Strategies
 
 `strategy_engine::deliver` runs one registered strategy; call it from `Engines::strategy` with

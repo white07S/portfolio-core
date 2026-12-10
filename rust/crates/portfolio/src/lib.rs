@@ -1,12 +1,14 @@
 #![doc = include_str!("../README.md")]
 
 mod book;
+mod change;
 mod fee;
 mod movement;
 mod position;
 mod reconcile;
 
 pub use book::{Book, Limits, RestoredAccounting, RestoredFee, RestoredPosition, RestoredWaiting};
+pub use change::{FeeChange, MovementChange};
 pub use fee::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
 pub use movement::{CashMovement, MovementDisposition, MovementKind, MovementTotals};
 pub use position::Position;

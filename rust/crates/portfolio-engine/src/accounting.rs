@@ -9,8 +9,8 @@ use market_data::SourceTag;
 use money::Currency;
 use orders::{ExecutionLedger, Scope};
 use portfolio::{
-    ApplyError, Balance, Book, CashMovement, ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus,
-    MovementDisposition, MovementKind, MovementTotals,
+    ApplyError, Balance, Book, CashMovement, ExecutionConfirmation, ExecutionFee, FeeChange, FeeDisposition,
+    FeeStatus, MovementChange, MovementDisposition, MovementKind,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -137,45 +137,6 @@ pub struct Refused {
     pub id: AccountingId,
     pub evidence: EvidenceId,
     pub reason: AccountingRefusal,
-}
-
-/// Where a fee stands after a change. The totals are the book's, in the fee's currency.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FeeChange {
-    pub scope: Scope,
-    pub id: FeeId,
-    /// The execution the fee is for; booked only when `status` is [`FeeStatus::Applied`].
-    pub execution: ExecutionId,
-    pub evidence: EvidenceId,
-    pub amount: Balance,
-    pub status: FeeStatus,
-    /// Set while the fee waits for its execution.
-    pub deadline: Option<Timestamp>,
-    /// What this change posted to cash: minus the amount when applied, else zero.
-    pub cash_delta: Decimal,
-    pub cash: Decimal,
-    /// [`Book::applied_fees`].
-    pub applied_fees: Decimal,
-    /// [`Book::waiting_amount`].
-    pub waiting: Decimal,
-    /// [`Book::net_income`].
-    pub net_income: Decimal,
-    pub revision: u64,
-}
-
-/// An applied cash movement. The totals are the book's, in the movement's currency.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MovementChange {
-    pub scope: Scope,
-    pub id: MovementId,
-    pub kind: MovementKind,
-    pub evidence: EvidenceId,
-    /// Signed: the change of cash.
-    pub amount: Balance,
-    pub cash: Decimal,
-    pub totals: MovementTotals,
-    pub net_income: Decimal,
-    pub revision: u64,
 }
 
 /// Why an account has to be halted.

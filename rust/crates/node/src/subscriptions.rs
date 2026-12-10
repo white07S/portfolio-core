@@ -112,7 +112,10 @@ impl Subscriptions {
     }
 
     pub fn subscribe(&mut self, tag: Tag, engine: Engine) -> Result<(), SubscriptionError> {
-        let allowed = matches!(tag, Tag::DataFact | Tag::PortfolioFact | Tag::TimerInput);
+        let allowed = matches!(
+            tag,
+            Tag::DataFact | Tag::PortfolioFact | Tag::FeeFact | Tag::MovementFact | Tag::TimerInput
+        );
         if engine == Engine::Strategy && !allowed {
             return Err(SubscriptionError::NotForStrategy { tag });
         }

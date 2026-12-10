@@ -44,7 +44,9 @@ applies it, with every other fee waiting for that execution, in the same step as
 Each book has one timer, armed through `Output::fee_timer` for its earliest waiting deadline;
 give its firing to `fee_timer`. The deadline is the first admission's time plus
 `fee_execution_grace`. A late fill still applies an overdue fee; nothing here releases a hold.
-In a [`node`](../node/README.md) an alert is a request for an account-wide halt. A full table or
+In a [`node`](../node/README.md) an alert is a request for an account-wide halt, and the
+[node's README](../node/README.md#fees-and-cash-movements) says how an overdue fee's hold is
+placed in controls and released. A full table or
 failed arithmetic is an error: discard the turn.
 
 A fee for an execution the ledger no longer remembers waits until a `Confirmation` arrives from a

@@ -420,7 +420,10 @@ impl ExecutionLedger {
         self.entries.is_empty()
     }
 
-    fn is_too_old(&self, executed_at: Timestamp) -> bool {
+    /// Whether an execution of `executed_at` is past the retention horizon as of
+    /// [`Self::observed_at`], so that the ledger no longer holds it even if it recorded it.
+    #[must_use]
+    pub fn is_too_old(&self, executed_at: Timestamp) -> bool {
         self.now.since(executed_at) > self.horizon
     }
 

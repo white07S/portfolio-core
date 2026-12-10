@@ -1,0 +1,885 @@
+//! Accounting seen by the other engines in whole turns, with the real risk, controls, execution,
+//! portfolio and strategy partitions: risk's available cash before and after a fee is booked, the
+//! strategy's fee and movement facts, the account hold of an overdue fee and its release, and
+//! execution's confirmation of an execution its ledger has dropped.
+
+#![allow(
+    unreachable_pub,
+    dead_code,
+    reason = "the test engines are shared with other tests, as separate crates would be"
+)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "tests fail by panicking and use small invented numbers"
+)]
+#![allow(
+    clippy::result_large_err,
+    reason = "the trait returns a fixed-size turn error"
+)]
+
+#[path = "../../controls-engine/tests/common/mod.rs"]
+mod common;
+#[allow(dead_code, reason = "shared with the data tests; this file uses some of it")]
+#[path = "../../data-engine/tests/common/mod.rs"]
+mod data;
+mod engines;
+#[path = "../../controls-engine/tests/common/market.rs"]
+mod market;
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cache::{Read, State, Write};
+use clock::Timestamp;
+use common::{account, instrument, policies};
+use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+use controls_engine::{
+    AccountAccounting, Approvals, Control, ControlId, ControlsState, Emitter, Enforcer, Market,
+    Reason as HoldReason, ReleaseError, ReleaseRule, Restriction, SubmitError, Submitted, TradingState,
+    Trigger,
+};
+use data_engine::{DataConfig, DataState, admit};
+use engines::Counter;
+use execution_engine::{Command, ExecutionState, Settings};
+use instruments::{InstrumentSpec, PriceSign};
+use journal::{Disposition, RecordSeq, TurnId};
+use market::{CONTINUOUS, milliseconds, ns};
+use market_data::SourceTag;
+use money::{Currency, Price, Quantity};
+use node::{
+    AccountingInput, Books, Chain, Code, ControlsEmitter, ControlsViews, Engine, Engines, Event,
+    ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig, OperatorCommand,
+    OperatorInput, Partitions, PortfolioEmitter, PortfolioViews, ReceivedInput, RiskEmitter, RiskViews,
+    Scope, Selection, StateConfig, StrategyEmitter, StrategyViews, Subscriptions, Tag, TurnError, VenueFact,
+    Verdict, confirmation, execution_code, fee_owner, fill_code, overdue_fee_account, overdue_fees_resolved,
+    portfolio_timer_book, submit_code,
+};
+use orders::{Execution, Fill, Status};
+use portfolio::{Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind};
+use portfolio_engine::PortfolioState;
+use risk_engine::{Check, Denial, Mark, PassedOrder, Policies, RiskScope, RiskState, View};
+use rust_decimal::Decimal;
+use strategy_engine::{
+    Context, Emitter as StrategyOut, Inputs, Proposal, Strategy, StrategyFault, StrategyState, Trading, Views,
+};
+
+/// The control that halts an account for an overdue fee.
+const FEE_CONTROL: ControlId = ControlId(20);
+/// The fee grace.
+const GRACE_MS: i64 = 100;
+
+/// `millis` milliseconds in: command deadlines are whole milliseconds.
+fn ms(millis: i64) -> Timestamp {
+    ns(millis * 1_000_000)
+}
+
+fn usd() -> Currency {
+    Currency::new("USD", 2).unwrap()
+}
+
+#[derive(Debug)]
+struct Wanted;
+
+impl From<strategy_engine::Intent> for Wanted {
+    fn from(_: strategy_engine::Intent) -> Self {
+        Self
+    }
+}
+
+struct Test;
+
+impl Chain for Test {
+    type Intent = Wanted;
+    type Passed = PassedOrder;
+    type Cleared = Submitted;
+    type Command = Command;
+
+    fn is_cancel(command: &Command) -> bool {
+        command.is_cancel()
+    }
+
+    fn command_id(command: &Command) -> CommandId {
+        command.command_id()
+    }
+}
+
+impl Partitions for Test {
+    type Data = Counter;
+    type Strategy = StrategyState;
+    type Risk = RiskState;
+    type Controls = ControlsState;
+    type Execution = ExecutionState;
+    type Portfolio = PortfolioState;
+}
+
+/// Counts the fee facts by status, and the movements, in its state.
+struct Watcher;
+
+const WAITING: usize = 0;
+const OVERDUE: usize = 1;
+const APPLIED: usize = 2;
+const MOVEMENTS: usize = 3;
+
+impl Strategy for Watcher {
+    fn on_event<O: strategy_engine::Output>(
+        &self,
+        context: &Context<'_>,
+        state: &mut [u8],
+        _: &mut StrategyOut<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        let at = match context.event {
+            strategy_engine::Event::Fee { change, .. } => match change.status {
+                FeeStatus::Waiting => WAITING,
+                FeeStatus::Overdue => OVERDUE,
+                FeeStatus::Applied => APPLIED,
+            },
+            strategy_engine::Event::Movement(_) => MOVEMENTS,
+            strategy_engine::Event::Observation(_)
+            | strategy_engine::Event::Timer { .. }
+            | strategy_engine::Event::Order(_) => return Ok(()),
+        };
+        state[at] += 1;
+        Ok(())
+    }
+}
+
+fn failed(code: Code) -> TurnError {
+    TurnError {
+        code,
+        scope: Scope::Node,
+        correlation: node::Correlation::default(),
+    }
+}
+
+/// An order to propose, or only to ask risk about.
+#[derive(Clone, Copy)]
+struct Wish {
+    id: &'static str,
+    quantity: i64,
+    probe: bool,
+}
+
+struct Composed {
+    data: DataState,
+    calendar: timers::Calendar,
+    policies: Policies,
+    fees: Emitter,
+    next: Wish,
+    /// Whether risk admitted the last probe, or the check that refused it.
+    probed: Option<Result<(), Check>>,
+    /// The cutoff of the latest agreeing reconciliation: stands in for its owner.
+    reconciled: Option<Timestamp>,
+    released: Option<Result<(), ReleaseError>>,
+}
+
+/// What controls reads before it releases an overdue fee's hold.
+struct Accounting<'a> {
+    books: &'a PortfolioState,
+    reconciled: Option<Timestamp>,
+}
+
+impl AccountAccounting for Accounting<'_> {
+    fn fees_resolved(&self, account: &orders::Scope) -> bool {
+        overdue_fees_resolved(self.books, account)
+    }
+
+    fn reconciled_since(&self, _: &orders::Scope, since: Timestamp) -> bool {
+        self.reconciled.is_some_and(|cutoff| cutoff > since)
+    }
+}
+
+impl Composed {
+    fn admit(
+        &self,
+        state: &mut RiskState,
+        views: &RiskViews<'_, Test>,
+        now: Timestamp,
+        proposal: &Proposal,
+    ) -> Result<PassedOrder, Denial> {
+        let spec = InstrumentSpec::new(
+            Decimal::new(1, 2),
+            Decimal::ONE,
+            Decimal::ZERO,
+            usd(),
+            PriceSign::Positive,
+        )
+        .unwrap();
+        let marks = [Mark {
+            instrument: instrument("ACME"),
+            currency: usd(),
+            revision: 1,
+            reference: Some(Price::from_decimal(Decimal::from(100)).unwrap()),
+            closed: false,
+        }];
+        let book = views.portfolio.get().book(&account()).unwrap();
+        state.admit(
+            &self.policies,
+            &View {
+                now,
+                spec,
+                spec_revision: 1,
+                marks: &marks,
+                books: &[book],
+            },
+            common::ME,
+            proposal,
+        )
+    }
+}
+
+impl Engines<Test> for Composed {
+    fn risk(
+        &mut self,
+        received: &ReceivedInput,
+        event: Event<'_>,
+        mut state: Write<'_, RiskState>,
+        views: RiskViews<'_, Test>,
+        mut out: RiskEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        let state = state.get_mut();
+        match event {
+            // The operator input stands in for a strategy's intent.
+            Event::Input(Input::Operator(OperatorInput {
+                command: OperatorCommand::Reconcile { .. },
+                ..
+            })) => {
+                let wish = self.next;
+                let proposal = Proposal {
+                    client_order_id: ClientOrderId::new(wish.id).unwrap(),
+                    account: account(),
+                    instrument: instrument("ACME"),
+                    side: OrderSide::Buy,
+                    quantity: Quantity::from_decimal(Decimal::from(wish.quantity)).unwrap(),
+                    limit: Price::from_decimal(Decimal::from(100)).unwrap(),
+                    phase: CONTINUOUS,
+                    deadline: ns(9_000_000_000),
+                };
+                let passed = self.admit(state, &views, received.now, &proposal);
+                if wish.probe {
+                    self.probed = Some(match &passed {
+                        Ok(_) => Ok(()),
+                        Err(Denial::Rule(refusal)) => Err(refusal.check),
+                        Err(Denial::State(other)) => panic!("{other}"),
+                    });
+                    state.release(proposal.client_order_id).unwrap();
+                } else {
+                    out.passed(passed.expect("admitted")).unwrap();
+                }
+            }
+            Event::Input(Input::Venue(VenueFact::Execution(execution))) => {
+                state
+                    .apply_fill(execution.client_order_id, execution.fill.quantity)
+                    .unwrap();
+            }
+            Event::Fact(Fact::Order(change))
+                if matches!(change.status, Status::Filled | Status::NeverSent) =>
+            {
+                state.release(change.client_order_id).unwrap();
+            }
+            Event::Input(_) | Event::Fact(_) => {}
+        }
+        Ok(())
+    }
+
+    fn strategy(
+        &mut self,
+        received: &ReceivedInput,
+        event: Event<'_>,
+        mut state: Write<'_, StrategyState>,
+        views: StrategyViews<'_, Test>,
+        mut out: StrategyEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        let event = match event {
+            Event::Fact(Fact::Fee(change)) => strategy_engine::Event::Fee {
+                change,
+                owner: fee_owner(views.execution.get(), change),
+            },
+            Event::Fact(Fact::Movement(change)) => strategy_engine::Event::Movement(change),
+            Event::Input(_) | Event::Fact(_) => return Ok(()),
+        };
+        let inputs = Inputs {
+            now: received.now,
+            trading: Trading::Open,
+            data: &self.data,
+            views: Views::default(),
+        };
+        strategy_engine::deliver(state.get_mut(), common::ME, &Watcher, &inputs, event, &mut out)
+            .map_err(|_| failed(Code::InvariantViolation))
+    }
+
+    fn controls(
+        &mut self,
+        received: &ReceivedInput,
+        event: Event<'_>,
+        mut state: Write<'_, ControlsState>,
+        views: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        let state = state.get_mut();
+        let Event::Input(Input::Operator(input)) = event else {
+            return Ok(());
+        };
+        match input.command {
+            OperatorCommand::ReleaseHold {
+                source: Engine::Controls,
+                ..
+            } => {
+                let id = state
+                    .holds()
+                    .find(|hold| hold.key.reason() == HoldReason::FeeOverdue)
+                    .map(|hold| hold.id)
+                    .unwrap();
+                let accounting = Accounting {
+                    books: views.portfolio.get(),
+                    reconciled: self.reconciled,
+                };
+                let decision = state.release_overdue_fees(id, input.principal, &accounting, received.now);
+                self.released = Some(decision.result.map(drop));
+            }
+            OperatorCommand::ReleaseHold { .. } => {
+                common::ready(state);
+                let id = common::startup_id(state);
+                assert!(
+                    state
+                        .release_by_operator(id, input.principal, received.now)
+                        .result
+                        .is_ok()
+                );
+            }
+            OperatorCommand::Halt { .. }
+            | OperatorCommand::Kill { .. }
+            | OperatorCommand::Cancel { .. }
+            | OperatorCommand::Reconcile { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn portfolio(
+        &mut self,
+        received: &ReceivedInput,
+        event: Event<'_>,
+        mut state: Write<'_, PortfolioState>,
+        views: PortfolioViews<'_, Test>,
+        mut out: PortfolioEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        let result = match event {
+            Event::Input(Input::Accounting(input)) => portfolio_engine::accounting(
+                state.get_mut(),
+                input,
+                received.source,
+                received.now,
+                views.execution.get().ledger(),
+                &mut out,
+            ),
+            Event::Input(Input::Timer(fired)) => match portfolio_timer_book(fired.timer_id) {
+                Some(book) => portfolio_engine::fee_timer(state.get_mut(), book, received.now, &mut out),
+                None => Ok(()),
+            },
+            Event::Input(_) | Event::Fact(_) => Ok(()),
+        };
+        result.map_err(|_| failed(Code::InvariantViolation))
+    }
+
+    fn check(
+        &mut self,
+        _: &ReceivedInput,
+        _: Wanted,
+        _: Write<'_, RiskState>,
+        _: RiskViews<'_, Test>,
+        _: RiskEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn clear(
+        &mut self,
+        received: &ReceivedInput,
+        order: PassedOrder,
+        mut state: Write<'_, ControlsState>,
+        views: ControlsViews<'_, Test>,
+        mut out: ControlsEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        let ttl = views.execution.get().command_ttl();
+        let market = Market {
+            calendar: &self.calendar,
+            data: &self.data,
+        };
+        match state.get_mut().submit(order, market, ttl, received.now, &mut out) {
+            Ok((submitted, _)) => out.cleared(submitted).unwrap(),
+            Err((_, SubmitError::Refused(_))) => {}
+            Err((_, error)) => return Err(failed(submit_code(&error).unwrap())),
+        }
+        Ok(())
+    }
+
+    fn place(
+        &mut self,
+        received: &ReceivedInput,
+        order: Submitted,
+        mut state: Write<'_, ExecutionState>,
+        _: ExecutionViews<'_, Test>,
+        mut out: ExecutionEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        let Submitted::Cleared(cleared) = order else {
+            panic!("nothing waits for approval")
+        };
+        state
+            .get_mut()
+            .place(cleared, received.now, &mut out)
+            .map_err(|error| failed(execution_code(&error)))
+    }
+
+    fn fill(
+        &mut self,
+        received: &ReceivedInput,
+        execution: &Execution,
+        mut state: Write<'_, ExecutionState>,
+        books: Books<'_, PortfolioState>,
+        _: FillViews<'_, Test>,
+        mut out: ExecutionEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        state
+            .get_mut()
+            .fill(execution, received.now, books, &mut out)
+            .map_err(|error| failed(fill_code(&error)))
+    }
+
+    fn apply_hold(
+        &mut self,
+        received: &ReceivedInput,
+        request: HoldRequest,
+        mut state: Write<'_, ControlsState>,
+        _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        if let Some(account) = overdue_fee_account(&request) {
+            let hold = self.fees.request(
+                RiskScope::Account(account),
+                HoldReason::FeeOverdue,
+                Restriction::Halt,
+                ReleaseRule::Operator,
+            );
+            state
+                .get_mut()
+                .place(&self.fees, hold, received.now)
+                .map_err(|_| failed(Code::CapacityReached))?;
+        }
+        Ok(())
+    }
+
+    fn preventative(
+        &mut self,
+        _: &ReceivedInput,
+        _: Write<'_, ControlsState>,
+        _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>,
+    ) -> Result<(), TurnError> {
+        Ok(())
+    }
+
+    fn permit(
+        &mut self,
+        _: &ReceivedInput,
+        _: &Command,
+        _: Read<'_, ControlsState>,
+        _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>,
+    ) -> Result<Verdict, TurnError> {
+        Ok(Verdict::Permit)
+    }
+}
+
+fn controls_config() -> controls_engine::Config {
+    let mut list = common::controls();
+    list.push(Control {
+        enforcer: Enforcer::Portfolio,
+        trigger: Trigger::OnFact,
+        ..common::control(FEE_CONTROL.0)
+    });
+    controls_engine::Config::new(
+        Arc::new(controls_engine::Register::new(list).unwrap()),
+        Arc::new(common::principals()),
+        NonZeroUsize::new(4).unwrap(),
+        &policies(&[1]),
+    )
+    .unwrap()
+    .with_approvals(Approvals::none())
+}
+
+fn node() -> Node<Test> {
+    let execution: Settings = serde_json::from_value(serde_json::json!({
+        "id_namespace": "node-a",
+        "command_ttl": 5_000_000,
+        "capacity": {"orders": 8, "report_rows": 8, "report_step": 8, "sweep_step": 1},
+        // Executions older than 200 ms are dropped at the next one.
+        "ledger": {"capacity": 8, "retention": 200_000_000}
+    }))
+    .unwrap();
+    let portfolio: portfolio_engine::Settings = serde_json::from_value(serde_json::json!({
+        "books": [{
+            "venue": "V1", "account": "A1",
+            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
+            "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
+            "accounting_sources": [{"source": 1, "kinds": ["fee", "deposit", "confirmation"]}]
+        }],
+        "accounting_capacity": 4,
+        "waiting_fee_capacity": 2,
+        "fee_execution_grace": GRACE_MS * 1_000_000
+    }))
+    .unwrap();
+    let strategy: strategy_engine::Settings = serde_json::from_value(serde_json::json!({
+        "registrations": [{
+            "tag": common::ME.0, "implementation": "watcher", "version": 1, "state_schema_version": 1,
+            "accounts": [{"venue": "V1", "account": "A1"}], "instruments": ["ACME"],
+            "capacity": {"state_bytes": 4, "pending": 4, "timers": 1, "emissions": 1}
+        }]
+    }))
+    .unwrap();
+    let risk = risk_engine::Config {
+        reservations: NonZeroUsize::new(8).unwrap(),
+        positions: NonZeroUsize::new(8).unwrap(),
+        windows: vec![risk_engine::WindowConfig {
+            scope: RiskScope::Node,
+            retention: Duration::from_secs(100),
+            entries: NonZeroUsize::new(32).unwrap(),
+        }],
+    };
+    let mut subscriptions = Subscriptions::new();
+    for (tag, engine) in [
+        (Tag::OperatorInput, Engine::Risk),
+        (Tag::OperatorInput, Engine::Controls),
+        (Tag::VenueInput, Engine::Risk),
+        (Tag::OrderFact, Engine::Risk),
+        (Tag::AccountingInput, Engine::Portfolio),
+        (Tag::TimerInput, Engine::Portfolio),
+        (Tag::FeeFact, Engine::Strategy),
+        (Tag::MovementFact, Engine::Strategy),
+    ] {
+        subscriptions.subscribe(tag, engine).unwrap();
+    }
+    Node::try_new(NodeConfig {
+        messages: 32,
+        outputs: 32,
+        timer_burst_limit: None,
+        timer_late_after: Duration::from_secs(1),
+        subscriptions,
+        state: StateConfig {
+            timers: 4,
+            calendars: Vec::new().into(),
+            data: (),
+            strategy,
+            risk,
+            controls: controls_config(),
+            execution,
+            portfolio,
+        },
+    })
+    .unwrap()
+}
+
+/// A quote that stays current for the whole run, which controls needs to clear a purchase.
+fn current_quote() -> DataState {
+    let settings = data::SETTINGS.replace("\"max_age\": 1000", "\"max_age\": 20000000000");
+    let all = || data::span(0, 20_000_000_000);
+    let calendar = timers::Calendar::new(
+        1,
+        all(),
+        vec![timers::SessionIntervals {
+            id: data::SESSION,
+            intervals: vec![all()],
+        }],
+        vec![timers::Listing {
+            venue: ids::VenueId::new("XTST").unwrap(),
+            instrument: data::acme(),
+            session: data::SESSION,
+        }],
+    )
+    .unwrap()
+    .with_bars(vec![timers::BarIntervals {
+        id: timers::BarScheduleId::new(1),
+        session: data::SESSION,
+        intervals: vec![data::span(0, 10)],
+    }])
+    .unwrap();
+    let config = DataConfig {
+        calendar: Arc::new(calendar),
+        ..data::config_of(serde_json::from_str(&settings).unwrap())
+    };
+    let mut state = DataState::try_new(&config).unwrap();
+    let quote = data::quote(101, 500, "10.00", "10.02");
+    admit(
+        Write::new(&mut state),
+        SourceTag::new(1),
+        ns(500),
+        &quote,
+        &mut data::Sink(Vec::new()),
+    )
+    .unwrap();
+    state
+}
+
+struct Run {
+    node: Node<Test>,
+    composed: Composed,
+    turns: u64,
+}
+
+impl Run {
+    /// A node whose startup hold is released.
+    fn new() -> Self {
+        let (_, mut emitters) = ControlsState::new(&controls_config()).unwrap();
+        let mut run = Self {
+            node: node(),
+            composed: Composed {
+                data: current_quote(),
+                calendar: milliseconds(),
+                policies: policies(&[1]),
+                fees: emitters.take_control(FEE_CONTROL).unwrap(),
+                next: Wish {
+                    id: "a",
+                    quantity: 1,
+                    probe: false,
+                },
+                probed: None,
+                reconciled: None,
+                released: None,
+            },
+            turns: 0,
+        };
+        run.release(Engine::Kernel, 500);
+        run
+    }
+
+    /// Run one turn and return how many commands it sent.
+    fn step(&mut self, now: i64, input: Input) -> usize {
+        self.turns += 1;
+        let received = ReceivedInput {
+            turn: TurnId::new(RecordSeq::BEFORE_FIRST.checked_add(self.turns * 100).unwrap()).unwrap(),
+            now: ms(now),
+            source: SourceTag::new(1),
+            source_key: None,
+            input,
+        };
+        let candidate = self.node.step(&received, &mut self.composed);
+        assert_eq!(
+            candidate.disposition(),
+            Disposition::Applied,
+            "{:?}",
+            candidate.fault()
+        );
+        let commands = candidate
+            .outputs()
+            .iter()
+            .filter(|envelope| matches!(envelope.output(), node::Output::Command(_)))
+            .count();
+        candidate.commit();
+        commands
+    }
+
+    fn operator(&mut self, command: OperatorCommand, now: i64) -> usize {
+        let input = OperatorInput {
+            command_id: CommandId::new("op-1").unwrap(),
+            principal: common::OPERATOR,
+            command,
+        };
+        self.step(now, Input::Operator(input))
+    }
+
+    fn release(&mut self, source: Engine, now: i64) -> Option<Result<(), ReleaseError>> {
+        let scope = Scope::Account(account());
+        self.operator(OperatorCommand::ReleaseHold { source, scope }, now);
+        self.composed.released.take()
+    }
+
+    fn propose(&mut self, id: &'static str, quantity: i64, now: i64) -> usize {
+        self.composed.next = Wish {
+            id,
+            quantity,
+            probe: false,
+        };
+        self.operator(OperatorCommand::Reconcile { scope: account() }, now)
+    }
+
+    /// What risk says to a purchase of `quantity` at 100, which reserves nothing.
+    fn probe(&mut self, quantity: i64, now: i64) -> Result<(), Check> {
+        self.composed.next = Wish {
+            id: "probe",
+            quantity,
+            probe: true,
+        };
+        self.operator(OperatorCommand::Reconcile { scope: account() }, now);
+        self.composed.probed.take().unwrap()
+    }
+
+    fn fee(&mut self, id: &str, execution: &str, amount: i64, now: i64) {
+        let fee = ExecutionFee::new(
+            account(),
+            ids::FeeId::new(id).unwrap(),
+            ExecutionId::new(execution).unwrap(),
+            Balance::new(Decimal::from(amount), usd()),
+            ms(500),
+            ids::EvidenceId::new("statement-1").unwrap(),
+        )
+        .unwrap();
+        self.step(now, Input::Accounting(AccountingInput::Fee(fee)));
+    }
+
+    fn fill(&mut self, execution: &Execution, now: i64) {
+        self.step(now, Input::Venue(VenueFact::Execution(execution.clone())));
+    }
+
+    /// Fire the fee grace timer, due at `now`.
+    fn expire(&mut self, now: i64) {
+        let Selection::Timer(fired) = self.node.select(ms(now), false) else {
+            panic!("the grace timer is due")
+        };
+        self.step(now, Input::Timer(fired));
+    }
+
+    fn trading(&self) -> TradingState {
+        self.node.read(|state| {
+            let controls = state.get().views().controls;
+            controls.get().state_at(RiskScope::Account(account()))
+        })
+    }
+
+    /// Cash and waiting fees.
+    fn cash(&self) -> (Decimal, Decimal) {
+        self.node.read(|state| {
+            let books = state.get().views().portfolio;
+            let book = books.get().book(&account()).unwrap();
+            (
+                book.cash().iter().map(|cash| cash.amount()).sum(),
+                book.waiting_amount(usd()).unwrap().amount(),
+            )
+        })
+    }
+
+    /// The facts the strategy was told: waiting, overdue and applied fees, and movements.
+    fn told(&self) -> [u8; 4] {
+        self.node.read(|state| {
+            let strategies = state.get().views().strategy;
+            let view = strategies.get().strategies().next().unwrap();
+            view.state.try_into().unwrap()
+        })
+    }
+}
+
+fn execution(id: &str, quantity: i64, at: i64) -> Execution {
+    Execution {
+        scope: account(),
+        instrument: instrument("ACME"),
+        client_order_id: ClientOrderId::new("a").unwrap(),
+        side: OrderSide::Buy,
+        fill: Fill {
+            execution_id: ExecutionId::new(id).unwrap(),
+            quantity: Quantity::from_decimal(Decimal::from(quantity)).unwrap(),
+            price: Price::from_decimal(Decimal::from(100)).unwrap(),
+            executed_at: ms(at),
+        },
+        currency: usd(),
+    }
+}
+
+fn dec(value: i64) -> Decimal {
+    Decimal::from(value)
+}
+
+#[test]
+fn risk_deducts_a_waiting_fee_and_then_its_booked_debit_once() {
+    let mut run = Run::new();
+    // 1000 of cash, 500 of it reserved by the working order.
+    assert_eq!(run.propose("a", 5, 600), 1);
+    assert_eq!(run.probe(5, 601), Ok(()));
+
+    run.fee("fee-1", "exec-1", 100, 602);
+    assert_eq!(run.cash(), (dec(1000), dec(100)));
+    assert_eq!(run.probe(4, 603), Ok(()));
+    assert_eq!(run.probe(5, 604), Err(Check::CashLimit));
+
+    // The fill books 500 and the fee: 400 stays available, as before.
+    run.fill(&execution("exec-1", 5, 605), 605);
+    assert_eq!(run.cash(), (dec(400), dec(0)));
+    assert_eq!(run.probe(4, 606), Ok(()));
+    assert_eq!(run.probe(5, 607), Err(Check::CashLimit));
+    assert_eq!(run.told(), [1, 0, 1, 0]);
+
+    let deposit = CashMovement::new(
+        account(),
+        ids::MovementId::new("move-1").unwrap(),
+        MovementKind::Deposit,
+        Balance::new(dec(100), usd()),
+        ms(500),
+        ids::EvidenceId::new("statement-1").unwrap(),
+    )
+    .unwrap();
+    run.step(608, Input::Accounting(AccountingInput::Movement(deposit)));
+    assert_eq!(run.probe(5, 609), Ok(()));
+    assert_eq!(run.told(), [1, 0, 1, 1]);
+}
+
+#[test]
+fn an_overdue_fee_holds_its_account_until_every_fee_reconciliation_and_an_operator() {
+    let mut run = Run::new();
+    assert_eq!(run.propose("a", 5, 600), 1);
+    run.fee("fee-1", "exec-1", 1, 601);
+    run.fee("fee-2", "exec-2", 1, 602);
+    run.expire(601 + GRACE_MS);
+    assert_eq!(run.trading(), TradingState::Halted);
+    run.expire(602 + GRACE_MS);
+    // The hold is up: nothing new is sent.
+    assert_eq!(run.propose("b", 1, 710), 0);
+    assert_eq!(
+        run.release(Engine::Controls, 711),
+        Some(Err(ReleaseError::FeesUnresolved))
+    );
+
+    // A late fill books its fee and releases nothing, and one fee of two is not enough.
+    run.fill(&execution("exec-1", 2, 712), 712);
+    run.composed.reconciled = Some(ms(713));
+    assert_eq!(run.trading(), TradingState::Halted);
+    assert_eq!(
+        run.release(Engine::Controls, 714),
+        Some(Err(ReleaseError::FeesUnresolved))
+    );
+    run.fill(&execution("exec-2", 3, 715), 715);
+    assert_eq!(run.trading(), TradingState::Halted);
+
+    // A reconciliation older than the hold's last request does not count.
+    run.composed.reconciled = Some(ms(600));
+    assert_eq!(
+        run.release(Engine::Controls, 716),
+        Some(Err(ReleaseError::AccountNotReconciled))
+    );
+    run.composed.reconciled = Some(ms(716));
+    assert_eq!(run.release(Engine::Controls, 717), Some(Ok(())));
+    assert_eq!(run.trading(), TradingState::Active);
+    assert_eq!(run.told(), [2, 2, 2, 0]);
+}
+
+#[test]
+fn execution_confirms_an_execution_its_ledger_dropped_without_booking_it_again() {
+    let mut run = Run::new();
+    assert_eq!(run.propose("a", 5, 600), 1);
+    let first = execution("exec-1", 2, 601);
+    run.fill(&first, 601);
+    // A later execution drops the first from the ledger.
+    run.fill(&execution("exec-2", 1, 900), 900);
+    run.fee("fee-1", "exec-1", 7, 901);
+    assert_eq!(run.cash(), (dec(700), dec(7)));
+
+    let association = run.node.read(|state| {
+        let execution = state.get().views().execution;
+        execution.get().association(&first)
+    });
+    let evidence = ids::EvidenceId::new("record-1").unwrap();
+    let input = AccountingInput::Confirmation(confirmation(association.unwrap(), evidence));
+    run.step(902, Input::Accounting(input));
+    assert_eq!(run.cash(), (dec(693), dec(0)));
+    assert_eq!(run.told(), [1, 0, 1, 0]);
+}

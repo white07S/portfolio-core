@@ -10,16 +10,17 @@
 mod common;
 
 use cache::{Banks, State};
+use clock::Timestamp;
 use common::{
     DESK, OPERATOR, account, at, config, config_with_control, emitters, instrument, owner, passes, ready,
     request, risk, running, snap, startup_id, ten,
 };
 use contracts::OrderSide;
 use controls_engine::{
-    ApprovalRecord, ChangeKind, ControlId, ControlsState, CountersExhausted, DecisionCode, Evidence,
-    EvidenceKind, FaultPrerequisite, FindingRecord, HoldChange, InvalidSnapshot, LastRun, Output, PlaceError,
-    Reason, ReleaseError, ReleaseRule, Restriction, RunResult, Source, StartupPrerequisite, SweptOrders,
-    TradingState,
+    AccountAccounting, ApprovalRecord, ChangeKind, ControlId, ControlsState, CountersExhausted, DecisionCode,
+    Emitter, Evidence, EvidenceKind, FaultPrerequisite, FindingRecord, HoldChange, HoldRequest,
+    InvalidSnapshot, LastRun, Output, PlaceError, Reason, ReleaseError, ReleaseRule, Restriction, RunResult,
+    Source, StartupPrerequisite, SweptOrders, TradingState,
 };
 use ids::{PrincipalTag, StrategyTag};
 use risk_engine::RiskScope;
@@ -1132,4 +1133,154 @@ fn a_kill_and_its_release_allocate_nothing() {
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!((out.changes.len(), out.refused.len()), (2, 1));
+}
+
+/// What controls reads of an account before it releases an overdue fee's hold.
+struct Accounting {
+    resolved: bool,
+    reconciled: Option<Timestamp>,
+}
+
+impl AccountAccounting for Accounting {
+    fn fees_resolved(&self, _: &orders::Scope) -> bool {
+        self.resolved
+    }
+
+    fn reconciled_since(&self, _: &orders::Scope, since: Timestamp) -> bool {
+        self.reconciled.is_some_and(|cutoff| cutoff > since)
+    }
+}
+
+fn overdue(emitter: &Emitter, scope: RiskScope) -> HoldRequest {
+    emitter.request(
+        scope,
+        Reason::FeeOverdue,
+        Restriction::Halt,
+        ReleaseRule::Operator,
+    )
+}
+
+#[test]
+fn an_overdue_fee_hold_needs_resolved_fees_a_later_reconciliation_and_a_principal() {
+    let mut state = running(4);
+    let mut emitters = emitters(4);
+    let control = emitters.take_control(ControlId(10)).unwrap();
+    let account = RiskScope::Account(account());
+    let id = state
+        .place(&control, overdue(&control, account), at(10))
+        .unwrap()
+        .hold
+        .id;
+    let id_of_repeat = state
+        .place(&control, overdue(&control, account), at(20))
+        .unwrap()
+        .hold
+        .id;
+    assert_eq!(id, id_of_repeat);
+
+    let ready = Accounting {
+        resolved: true,
+        reconciled: Some(at(21)),
+    };
+    for (principal, accounting, expected) in [
+        (PrincipalTag(99), &ready, ReleaseError::NotAuthorised),
+        (
+            OPERATOR,
+            &Accounting {
+                resolved: false,
+                ..ready
+            },
+            ReleaseError::FeesUnresolved,
+        ),
+        (
+            OPERATOR,
+            &Accounting {
+                reconciled: None,
+                ..ready
+            },
+            ReleaseError::AccountNotReconciled,
+        ),
+        // Reconciled before the hold last asked for it.
+        (
+            OPERATOR,
+            &Accounting {
+                reconciled: Some(at(15)),
+                ..ready
+            },
+            ReleaseError::AccountNotReconciled,
+        ),
+    ] {
+        let refused = state.release_overdue_fees(id, principal, accounting, at(22));
+        assert_eq!(refused.result, Err(expected));
+        assert_eq!(refused.evidence.kind, EvidenceKind::Refusal);
+        assert_eq!(refused.evidence.decision, DecisionCode::from(expected));
+    }
+    // No other kind of release takes it.
+    assert_eq!(
+        state.release_by_operator(id, OPERATOR, at(22)).result,
+        Err(ReleaseError::WrongRule)
+    );
+    assert_eq!(
+        state.release_condition(&control, id, at(22)).result,
+        Err(ReleaseError::WrongRule)
+    );
+    assert_eq!(state.state_at(account), TradingState::Halted);
+
+    // The hold survives a snapshot and still needs the same.
+    let saved = snap(&mut state);
+    let (mut restored, _) = ControlsState::restore(&config(4), &saved).unwrap();
+    let released = restored.release_overdue_fees(id, OPERATOR, &ready, at(23));
+    assert_eq!(released.result.unwrap().kind, ChangeKind::Released);
+    assert_eq!(restored.state_at(account), TradingState::Active);
+
+    let counted = allocation_counter::measure(|| {
+        assert!(
+            state
+                .release_overdue_fees(id, OPERATOR, &ready, at(23))
+                .result
+                .is_ok()
+        );
+        state.place(&control, overdue(&control, account), at(24)).unwrap();
+    });
+    assert_eq!(counted.count_total, 0);
+}
+
+#[test]
+fn only_a_control_places_an_overdue_fee_hold_on_one_account() {
+    let mut state = running(4);
+    let mut emitters = emitters(4);
+    let control = emitters.take_control(ControlId(10)).unwrap();
+    let rule = emitters.take_rule(risk_engine::RuleId(1)).unwrap();
+    let strategy = emitters.take_strategy().unwrap();
+    let account = RiskScope::Account(account());
+    for (emitter, request) in [
+        (&control, overdue(&control, RiskScope::Node)),
+        (&control, overdue(&control, acme())),
+        (&rule, overdue(&rule, account)),
+        (&strategy, overdue(&strategy, account)),
+        (
+            &control,
+            control.request(
+                account,
+                Reason::FeeOverdue,
+                Restriction::ReduceOnly,
+                ReleaseRule::Operator,
+            ),
+        ),
+        (
+            &control,
+            control.request(
+                account,
+                Reason::FeeOverdue,
+                Restriction::Halt,
+                ReleaseRule::Condition,
+            ),
+        ),
+    ] {
+        assert_eq!(
+            state.place(emitter, request, at(10)),
+            Err(PlaceError::OverdueFeeHold)
+        );
+    }
+    assert_eq!(state.state_at(account), TradingState::Active);
 }

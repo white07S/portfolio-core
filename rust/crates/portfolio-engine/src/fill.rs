@@ -8,7 +8,9 @@ use orders::{Applied, Execution, FillRefused, NewExecution, Order, Scope};
 use portfolio::{ApplyError, Balance};
 use rust_decimal::Decimal;
 
-use crate::accounting::{Alert, FeeChange, MovementChange, Refused, fee_change, rearm};
+use portfolio::{FeeChange, MovementChange};
+
+use crate::accounting::{Alert, Refused, fee_change, rearm};
 use crate::state::PortfolioState;
 
 /// What a booked fill did to its book. Every value but the execution's own is read from the

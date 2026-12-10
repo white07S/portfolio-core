@@ -52,6 +52,9 @@ pub enum Reason {
     TimerLate,
     /// An operator's kill switch: a halt whose open orders are being cancelled.
     Kill,
+    /// A fee's execution was not booked within its grace: a control's halt of one account,
+    /// released only by [`crate::ControlsState::release_overdue_fees`].
+    FeeOverdue,
 }
 
 /// How a hold ends: its condition clears, or an authorised operator releases it. Ordered from
@@ -392,6 +395,13 @@ impl Holds {
                 FAULT => kernel && matches!(hold.key.reason, Reason::Fault(_)),
                 _ => !kernel && !matches!(hold.key.reason, Reason::Startup | Reason::Fault(_)),
             };
+            // Only a control halts an account for an overdue fee.
+            let fits = fits
+                && (hold.key.reason != Reason::FeeOverdue
+                    || (matches!(hold.key.source, Source::Control(_))
+                        && matches!(hold.key.scope, RiskScope::Account(_))
+                        && hold.restriction == Restriction::Halt
+                        && hold.release == ReleaseRule::Operator));
             // Only an operator kills.
             let fits = fits && (hold.key.reason != Reason::Kill || hold.key.source == Source::Operator);
             if !fits {

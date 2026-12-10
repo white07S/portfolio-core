@@ -5,6 +5,7 @@ use std::time::Duration;
 use cache::State;
 use clock::Timestamp;
 use ids::PrincipalTag;
+use orders::Scope;
 use risk_engine::{Owner, PassedOrder, Policies, RiskScope, RuleId};
 
 use crate::Output;
@@ -177,6 +178,11 @@ pub enum ReleaseError {
     /// scope may still be open.
     #[error("an order of the killed scope may still be open")]
     SweepIncomplete,
+    /// An overdue fee's hold is released only by [`ControlsState::release_overdue_fees`].
+    #[error("a fee of the account is still overdue")]
+    FeesUnresolved,
+    #[error("the account has no agreeing reconciliation since the hold last asked for it")]
+    AccountNotReconciled,
 }
 
 impl From<ReleaseError> for DecisionCode {
@@ -207,6 +213,8 @@ impl From<ReleaseError> for DecisionCode {
             }
             ReleaseError::ConditionNotCleared => Self::ReleaseConditionNotCleared,
             ReleaseError::SweepIncomplete => Self::ReleaseSweepIncomplete,
+            ReleaseError::FeesUnresolved => Self::ReleaseFeesUnresolved,
+            ReleaseError::AccountNotReconciled => Self::ReleaseAccountNotReconciled,
         }
     }
 }
@@ -244,6 +252,8 @@ pub enum PlaceError {
     /// Only [`ControlsState::kill`] places a kill's hold.
     #[error("a kill's hold is placed only by the kill switch")]
     KillOnly,
+    #[error("an overdue fee's hold is a control's operator-released halt of one account")]
+    OverdueFeeHold,
 }
 
 /// What controls reads of the orders before it releases a kill's hold. The owner of the orders
@@ -252,6 +262,17 @@ pub trait SweptOrders {
     /// Whether every order of `scope` is closed at the venue, or was never sent, with no command
     /// of unknown outcome.
     fn resolved(&self, scope: RiskScope) -> bool;
+}
+
+/// What controls reads of an account's accounting before it releases an overdue fee's hold. The
+/// owners of the book and of reconciliation implement it; controls keeps no copy.
+pub trait AccountAccounting {
+    /// Whether no fee of `account` is still waiting past its deadline.
+    fn fees_resolved(&self, account: &Scope) -> bool;
+
+    /// Whether a complete, aligned reconciliation of `account` with a cutoff after `since`
+    /// agreed with the book, and nothing since has made it out of date. Without one, say no.
+    fn reconciled_since(&self, account: &Scope, since: Timestamp) -> bool;
 }
 
 /// A kill switch that abandons the turn.
@@ -488,6 +509,14 @@ impl ControlsState {
         if request.key.reason == Reason::Kill {
             return Err(PlaceError::KillOnly);
         }
+        if request.key.reason == Reason::FeeOverdue
+            && !(matches!(request.key.source, Source::Control(_))
+                && matches!(request.key.scope, RiskScope::Account(_))
+                && request.restriction == Restriction::Halt
+                && request.release == ReleaseRule::Operator)
+        {
+            return Err(PlaceError::OverdueFeeHold);
+        }
         let conditional = match emitter.source() {
             Source::Control(control) => {
                 self.register.get(control).ok_or(PlaceError::UnknownSource)?;
@@ -620,6 +649,44 @@ impl ControlsState {
         self.finish_release(id, result, now)
     }
 
+    /// An operator releases an overdue fee's hold `id`. It needs the release role at the
+    /// account, `accounting` showing that no fee of the account is still overdue, and a
+    /// reconciliation of the account that agreed after the hold last asked for it. The booking
+    /// of a late fee alone releases nothing.
+    pub fn release_overdue_fees(
+        &mut self,
+        id: HoldId,
+        principal: PrincipalTag,
+        accounting: &impl AccountAccounting,
+        now: Timestamp,
+    ) -> ReleaseDecision {
+        let result = match self.holds.find(id) {
+            None => Err(ReleaseError::UnknownHold),
+            Some(hold) if hold.key.reason != Reason::FeeOverdue => Err(ReleaseError::WrongRule),
+            Some(hold)
+                if !self
+                    .principals
+                    .allows(principal, Role::ReleaseHold, hold.key.scope) =>
+            {
+                Err(ReleaseError::NotAuthorised)
+            }
+            Some(hold) => match hold.key.scope {
+                RiskScope::Account(account) if !accounting.fees_resolved(&account) => {
+                    Err(ReleaseError::FeesUnresolved)
+                }
+                RiskScope::Account(account) if !accounting.reconciled_since(&account, hold.updated_at) => {
+                    Err(ReleaseError::AccountNotReconciled)
+                }
+                RiskScope::Account(_) => Ok(()),
+                // Neither `place` nor `restore` makes one.
+                RiskScope::Node | RiskScope::Strategy(_) | RiskScope::Instrument(_) => {
+                    Err(ReleaseError::WrongRule)
+                }
+            },
+        };
+        self.finish_release(id, result, now)
+    }
+
     /// A turn failed with `code`: place the node-wide fault halt in its reserved slot, or update
     /// it, and require every fault prerequisite again before it can be released.
     ///
@@ -651,7 +718,8 @@ impl ControlsState {
             | Reason::Shutdown
             | Reason::Finding(_)
             | Reason::TimerLate
-            | Reason::Kill => None,
+            | Reason::Kill
+            | Reason::FeeOverdue => None,
         }
     }
 
@@ -733,6 +801,7 @@ impl ControlsState {
                 | Reason::Finding(_)
                 | Reason::TimerLate => Ok(()),
                 Reason::Kill => Err(ReleaseError::SweepIncomplete),
+                Reason::FeeOverdue => Err(ReleaseError::WrongRule),
             },
         };
         self.finish_release(id, result, now)

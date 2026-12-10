@@ -121,6 +121,7 @@ fn reason(source: Source, reason: HoldReason) -> Reason {
         HoldReason::Finding(number) => finding(Some(number)),
         HoldReason::TimerLate => finding(None),
         HoldReason::Kill => Reason::Kill,
+        HoldReason::FeeOverdue => Reason::Fault(Code::FeeExecutionOverdue),
     }
 }
 
@@ -206,7 +207,8 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
                 | HoldReason::Shutdown
                 | HoldReason::Fault(_)
                 | HoldReason::TimerLate
-                | HoldReason::Kill => None,
+                | HoldReason::Kill
+                | HoldReason::FeeOverdue => None,
             },
             restriction: restriction(record.restriction),
             observed: record.observed,

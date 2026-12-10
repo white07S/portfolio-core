@@ -455,7 +455,13 @@ fn a_strategy_never_sees_refused_data() {
 #[test]
 fn a_strategy_subscribes_only_to_accepted_data_accounting_and_timers() {
     let mut subscriptions = Subscriptions::new();
-    for tag in [Tag::DataFact, Tag::PortfolioFact, Tag::TimerInput] {
+    for tag in [
+        Tag::DataFact,
+        Tag::PortfolioFact,
+        Tag::FeeFact,
+        Tag::MovementFact,
+        Tag::TimerInput,
+    ] {
         subscriptions.subscribe(tag, Engine::Strategy).unwrap();
     }
     for tag in [

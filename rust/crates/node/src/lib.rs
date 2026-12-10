@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod accounting;
 mod booking;
 mod books;
 mod code;
@@ -20,6 +21,7 @@ pub mod wire;
 #[cfg(doctest)]
 mod compile_fail;
 
+pub use accounting::{confirmation, fee_owner, overdue_fee_account, overdue_fees_resolved};
 pub use booking::{Books, accounting_code, booking_code};
 pub use books::PortfolioSnapshot;
 pub use bus::{InvalidCapacity, QueueFull};

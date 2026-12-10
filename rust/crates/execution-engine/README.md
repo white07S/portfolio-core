@@ -51,6 +51,11 @@ change nothing, are reported and ask for a halt of the venue account. A fill bey
 quantity is booked in full, reported and asks for the same. A full ledger or books that refuse
 fail the turn.
 
+`ExecutionState::association` is read-only. It confirms, from a retained record of a booked
+execution, that the execution belongs to an order the partition holds, for a fee that arrives
+after the ledger dropped it. It books nothing and keeps the duplicate protection. Past the
+ledger's horizon it takes your record's word that the execution was booked.
+
 ## Delivery outcomes
 
 Each staged command keeps a `SendState`. Give `ExecutionState::delivery` what sending it came to,

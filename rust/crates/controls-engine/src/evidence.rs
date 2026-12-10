@@ -61,11 +61,15 @@ pub enum DecisionCode {
     Killed,
     /// A kill's hold stays while an order of its scope may still be open.
     ReleaseSweepIncomplete,
+    /// An overdue fee's hold stays while a fee of its account is overdue.
+    ReleaseFeesUnresolved,
+    /// An overdue fee's hold stays until its account reconciles.
+    ReleaseAccountNotReconciled,
 }
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 37] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
@@ -101,6 +105,8 @@ impl DecisionCode {
         Self::ActivationRequired,
         Self::Killed,
         Self::ReleaseSweepIncomplete,
+        Self::ReleaseFeesUnresolved,
+        Self::ReleaseAccountNotReconciled,
     ];
 
     /// The name under which the code is persisted. A new meaning gets a new code.
@@ -142,6 +148,8 @@ impl DecisionCode {
             Self::ActivationRequired => "activation_required",
             Self::Killed => "killed",
             Self::ReleaseSweepIncomplete => "release_sweep_incomplete",
+            Self::ReleaseFeesUnresolved => "release_fees_unresolved",
+            Self::ReleaseAccountNotReconciled => "release_account_not_reconciled",
         }
     }
 }

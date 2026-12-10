@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use clock::Timestamp;
 use data_engine::{Admitted, DataState};
+use portfolio::{FeeChange, FeeStatus, MovementChange};
 
 use crate::emit::{Emitter, Failure, Output};
 use crate::state::{Meta, Ring};
@@ -30,6 +31,19 @@ pub enum Event<'a> {
     Timer { local: u16, scheduled_at: Timestamp },
     /// A fact about one of the strategy's orders, after the owning state changed.
     Order(OrderFact),
+    /// A fee, after the book changed: waiting for its execution, overdue, or applied.
+    ///
+    /// `owner` is the strategy whose order the execution filled, if that is known. An applied
+    /// fee with an owner reaches that strategy alone. Every other fee reaches each strategy it
+    /// is delivered to that is registered for the account: a fee still waiting has no verified
+    /// execution, so `owner` is ignored for it.
+    Fee {
+        change: &'a FeeChange,
+        owner: Option<StrategyTag>,
+    },
+    /// A cash movement, after the book changed. It reaches the strategies registered for its
+    /// account.
+    Movement(&'a MovementChange),
 }
 
 /// What the turn gives every call.
@@ -169,7 +183,9 @@ pub fn record_disposition<O: Output>(
 
 /// Run strategy `tag` on `event`.
 ///
-/// An observation of an instrument the strategy does not list is not delivered. The
+/// An observation of an instrument the strategy does not list is not delivered, and neither is
+/// the fee or movement of an account it is not registered for, or another strategy's applied
+/// fee. The
 /// notification timer delivers one pending fact and rearms while more wait. A refusal of a
 /// request is a value and a coded output; an error means the turn must be rolled back.
 pub fn deliver<S: Strategy, O: Output>(
@@ -222,6 +238,19 @@ pub fn deliver<S: Strategy, O: Output>(
                 return Err(Error::UnknownTimer);
             }
             *slot = None;
+            event
+        }
+        Event::Fee { change, owner } => {
+            let other = change.status == FeeStatus::Applied && owner.is_some_and(|owner| owner != tag);
+            if other || registration.accounts.binary_search(&change.scope).is_err() {
+                return Ok(());
+            }
+            event
+        }
+        Event::Movement(change) => {
+            if registration.accounts.binary_search(&change.scope).is_err() {
+                return Ok(());
+            }
             event
         }
         Event::Order(_) => event,

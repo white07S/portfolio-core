@@ -11,11 +11,15 @@ use cache::State;
 use clock::Timestamp;
 use contracts::OrderSide;
 use data_engine::{Admitted, Continuity, DataConfig, DataState, Defects, Observation, Revision, Value};
-use ids::{ClientOrderId, ExecutionPhase, InstrumentId, PhaseId, SessionId};
+use ids::{
+    ClientOrderId, EvidenceId, ExecutionId, ExecutionPhase, FeeId, InstrumentId, MovementId, PhaseId,
+    SessionId,
+};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
 use market_data::{Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity};
 use orders::{Scope, Status};
+use portfolio::{Balance, FeeChange, FeeStatus, MovementChange, MovementKind, MovementTotals};
 use rust_decimal::Decimal;
 use strategy_engine::testing::{Probe, Recorded, Recorder};
 use strategy_engine::{
@@ -940,4 +944,102 @@ fn reading_the_views_and_raising_notices_allocates_nothing() {
     assert_eq!(info.count_total, 0);
     assert_eq!(state.strategy(StrategyTag(2)).unwrap().state, [1, 1, 0, 1]);
     assert_eq!(out.records.len(), 1);
+}
+
+/// Counts the fees and the movements it is told of.
+struct Tally;
+
+impl Strategy for Tally {
+    fn on_event<O: Output>(
+        &self,
+        context: &Context<'_>,
+        state: &mut [u8],
+        _: &mut Emitter<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        match context.event {
+            Event::Fee { .. } => state[0] = state[0].saturating_add(1),
+            Event::Movement(_) => state[1] = state[1].saturating_add(1),
+            Event::Observation(_) | Event::Timer { .. } | Event::Order(_) => {}
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn accounting_facts_reach_the_account_and_an_applied_fee_only_its_owner() {
+    let usd = Currency::new("USD", 2).unwrap();
+    let balance = Balance::new(decimal("1"), usd);
+    let fee = |account: &str, status| FeeChange {
+        scope: Scope::new("XNAS", account).unwrap(),
+        id: FeeId::new("fee-1").unwrap(),
+        execution: ExecutionId::new("exec-1").unwrap(),
+        evidence: EvidenceId::new("statement-1").unwrap(),
+        amount: balance,
+        status,
+        deadline: None,
+        cash_delta: Decimal::ZERO,
+        cash: Decimal::ZERO,
+        applied_fees: Decimal::ZERO,
+        waiting: Decimal::ZERO,
+        net_income: Decimal::ZERO,
+        revision: 1,
+    };
+    let movement = |account: &str| MovementChange {
+        scope: Scope::new("XNAS", account).unwrap(),
+        id: MovementId::new("move-1").unwrap(),
+        kind: MovementKind::Deposit,
+        evidence: EvidenceId::new("statement-1").unwrap(),
+        amount: balance,
+        cash: Decimal::ONE,
+        totals: MovementTotals::restored(
+            usd,
+            Decimal::ONE,
+            Decimal::ZERO,
+            Decimal::ZERO,
+            Decimal::ZERO,
+            Decimal::ZERO,
+        ),
+        net_income: Decimal::ZERO,
+        revision: 1,
+    };
+    let (mut state, data, mut out) = (state(), data(), Recorder::default());
+    let inputs = Inputs {
+        now: at(1),
+        trading: Trading::Halted,
+        data: &data,
+        views: Views::default(),
+    };
+    let owner = Some(StrategyTag(2));
+    let (waiting, applied, elsewhere) = (
+        fee("main", FeeStatus::Waiting),
+        fee("main", FeeStatus::Applied),
+        fee("other", FeeStatus::Overdue),
+    );
+    let (here, there) = (movement("main"), movement("other"));
+    let counted = allocation_counter::measure(|| {
+        for tag in [1, 2] {
+            for event in [
+                Event::Fee {
+                    change: &waiting,
+                    owner,
+                },
+                Event::Fee {
+                    change: &applied,
+                    owner,
+                },
+                Event::Fee {
+                    change: &elsewhere,
+                    owner: None,
+                },
+                Event::Movement(&here),
+                Event::Movement(&there),
+            ] {
+                deliver(&mut state, StrategyTag(tag), &Tally, &inputs, event, &mut out).unwrap();
+            }
+        }
+    });
+    assert_eq!(counted.count_total, 0);
+    // A waiting fee has no verified owner yet; the applied one is its owner's alone.
+    assert_eq!(counts(&state, 1), [1, 1, 0]);
+    assert_eq!(counts(&state, 2), [2, 1, 0]);
 }

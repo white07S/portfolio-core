@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod association;
 mod command;
 mod output;
 mod recovery;
@@ -7,6 +8,7 @@ mod settings;
 mod state;
 mod sweep;
 
+pub use association::Association;
 pub use command::{Command, Values};
 pub use output::{Book, Error, FillError, Output, Reason, Refusal};
 pub use recovery::{

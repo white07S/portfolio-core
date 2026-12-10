@@ -201,7 +201,7 @@ pub use settings::{
     ReleaseSetting, RestrictionSetting, RoleSetting, ScopeKind, ScopeSettings, Settings, TriggerSetting,
 };
 pub use state::{
-    Config, ControlsSnapshot, ControlsState, FindingId, InvalidConfig, KillError, LastRun, OrderDecision,
-    Permit, PlaceError, ReleaseDecision, ReleaseError, RunResult, SweptOrders,
+    AccountAccounting, Config, ControlsSnapshot, ControlsState, FindingId, InvalidConfig, KillError, LastRun,
+    OrderDecision, Permit, PlaceError, ReleaseDecision, ReleaseError, RunResult, SweptOrders,
 };
 pub use watch::{DetectorSlot, FindingRecord, Output, WatchError};

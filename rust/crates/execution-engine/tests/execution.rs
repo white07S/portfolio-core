@@ -638,3 +638,41 @@ fn bad_settings_are_refused() {
         SettingsError::Ledger(_)
     ));
 }
+
+#[test]
+fn an_association_is_confirmed_only_for_a_recorded_execution_of_a_held_order() {
+    let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
+    let mut books = books(2);
+    let id = placed(&mut state, &mut chain, "a", &mut out);
+    let booked = execution("exec-1", id, 2);
+    // Not booked yet: nothing is filled and the ledger has not recorded it.
+    assert_eq!(state.association(&booked), None);
+    state.fill(&booked, ms(1), &mut books, &mut out).unwrap();
+
+    let confirmed = state.association(&booked).unwrap();
+    assert_eq!(
+        (confirmed.scope(), confirmed.execution(), confirmed.order()),
+        (booked.scope, booked.fill.execution_id, id)
+    );
+    // Other contents under a recorded id, an execution never recorded, more than the order
+    // filled and an unknown order are not confirmed.
+    assert_eq!(state.association(&execution("exec-1", id, 1)), None);
+    assert_eq!(state.association(&execution("exec-2", id, 1)), None);
+    assert_eq!(state.association(&execution("exec-1", id_of("b"), 2)), None);
+
+    // Once the horizon has passed it, the order and the retained record confirm it.
+    let mut later = execution("exec-3", id, 1);
+    later.fill.executed_at = ms(2_000);
+    state.fill(&later, ms(2_000), &mut books, &mut out).unwrap();
+    assert_eq!(state.ledger().get(&booked.scope, &booked.fill.execution_id), None);
+    assert_eq!(state.association(&execution("exec-1", id, 4)), None);
+    let before = state.ledger().clone();
+    let counted = allocation_counter::measure(|| {
+        assert_eq!(state.association(&booked), Some(confirmed));
+    });
+    assert_eq!(counted.count_total, 0);
+    assert_eq!(state.ledger(), &before);
+    const fn copy<T: Copy>() {}
+    copy::<execution_engine::Association>();
+    assert!(size_of::<execution_engine::Association>() <= 224);
+}

@@ -6,6 +6,21 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `strategy-engine`: fee and cash-movement facts, `Event::Fee` and `Event::Movement`, delivered
+  only to strategies of the account, an applied fee only to its owner. **Migration:** exhaustive
+  matches on `Event` need the two arms.
+- `controls-engine`: the hold of an overdue fee, `Reason::FeeOverdue`, released only by
+  `ControlsState::release_overdue_fees` once no fee of the account is overdue and the account has
+  reconciled since (`AccountAccounting`). **Migration:** exhaustive matches need
+  `Reason::FeeOverdue`, `PlaceError::OverdueFeeHold`, `ReleaseError::FeesUnresolved` and
+  `AccountNotReconciled`, and the `DecisionCode`s `ReleaseFeesUnresolved` and
+  `ReleaseAccountNotReconciled`. An earlier version cannot read a snapshot with such a hold.
+- `execution-engine`: `ExecutionState::association`, the read-only confirmation of an execution
+  the ledger has dropped.
+- `node`: `fee_owner`, `confirmation`, `overdue_fee_account` and `overdue_fees_resolved`; a
+  strategy may subscribe to `Tag::FeeFact` and `Tag::MovementFact`.
+- `portfolio`: `FeeChange` and `MovementChange` moved here from `portfolio-engine`, which still
+  exports them. `orders`: `ExecutionLedger::is_too_old` is public.
 - `controls-engine`: the kill switch. `ControlsState::kill` places an operator-release halt with
   `Reason::Kill`, and `release_kill` releases it only once `SweptOrders` shows every order of its
   scope resolved. **Migration:** exhaustive matches need `Reason::Kill`, `EvidenceKind::Halt`,
