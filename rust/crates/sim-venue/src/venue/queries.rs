@@ -4,7 +4,8 @@ use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId};
 use ids::VenueOrderId;
 use money::Size;
-use node::{Query, ReconciliationRow, VenueFact};
+use node::{ReconciliationRow, VenueFact};
+use node_runtime::Query;
 use orders::{OrderEvent, Scope};
 
 use super::{Kind, Life, SimError, SimVenue, Timed};
@@ -85,8 +86,14 @@ impl SimVenue {
         let mut facts = Vec::new();
         if let Some(entry) = self.orders.iter().find(|entry| entry.id == client_order_id) {
             facts.push(order(OrderEvent::Acknowledged));
-            // Before the fills, which may be more than the order was first placed for.
-            if seen.kind == Kind::Modify && seen.refused.is_none() {
+            // Before the fills, which may be more than the order was first placed for. A
+            // modify's terms are told only while they are the order's: a later modify replaced
+            // them, and a filled or cancelled order takes no change.
+            if seen.kind == Kind::Modify
+                && seen.refused.is_none()
+                && matches!(entry.life, Life::Open(_))
+                && self.last_modify(client_order_id) == Some(command_id)
+            {
                 facts.push(order(OrderEvent::Modified {
                     quantity: entry.quantity,
                     limit_price: Some(entry.limit),
@@ -109,6 +116,17 @@ impl SimVenue {
             (_, Some(code)) => facts.push(order(OrderEvent::CommandRefused { command_id, code })),
         }
         facts
+    }
+
+    /// The modify whose terms the order has now.
+    fn last_modify(&self, client_order_id: ClientOrderId) -> Option<CommandId> {
+        self.received
+            .iter()
+            .rev()
+            .find(|seen| {
+                seen.client_order_id == client_order_id && seen.kind == Kind::Modify && seen.refused.is_none()
+            })
+            .map(|seen| seen.command_id)
     }
 
     /// The open orders, then the executions since `since`, then the end marker.

@@ -47,7 +47,7 @@ accepted.
 ## Queries
 
 A node that does not know what became of a command, or wants an order report, records a
-`node::Query`. `SimOrders` implements `node_runtime::VenueQueries` for it, and
+`node_runtime::Query`. `SimOrders` implements `node_runtime::VenueQueries` for it, and
 `SimVenue::on_query` is the same answer from the core. Answers come from everything the venue
 holds, facts not yet visible or lost with a dropped link included. Asking changes no order and
 is not counted by the script.
@@ -56,12 +56,12 @@ is not counted by the script.
 use node_runtime::VenueQueries;
 
 orders.ask(query);                               // as of the adapter's current time
-while let Poll::Ready(fact) = orders.poll_answer(&mut context) { /* deliver as an input */ }
+while let Poll::Ready(part) = orders.poll_answer(&mut context) { /* deliver part.fact */ }
 ```
 
 | Question | Answer |
 |---|---|
-| `Query::Command` | If the venue received the command: the order's acknowledgement, new terms for a modify, executions and cancellation, then the command's confirmation or refusal. A refused place is answered with its rejection. Otherwise `CommandNotFound` with the time of the question. |
+| `Query::Command` | If the venue received the command: the order's acknowledgement, new terms for a modify, executions and cancellation, then the command's confirmation or refusal. A modify's terms are told only while the order is open and no later modify replaced them. A refused place is answered with its rejection. Otherwise `CommandNotFound` with the time of the question. |
 | `Query::Report` | A row for each open order, a row for each execution since `since`, then the end marker with the row count, complete. For another account: no rows, not complete. |
 
 While the link is down the answer waits for its return.

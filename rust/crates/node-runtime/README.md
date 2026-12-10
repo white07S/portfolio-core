@@ -139,15 +139,21 @@ When a command's outcome is unknown, or an order report is due, the engines reco
 `node::Fact::VenueQuery`. `VenueQueries` is the port that asks it:
 
 ```rust,ignore
-queries.ask(query);                              // a `node::Query` from a committed turn
+queries.ask(query);                              // a `node_runtime::Query` from a committed turn
 // later, from your `Arrivals`:
-if let Poll::Ready(fact) = queries.poll_answer(context) { /* an external input */ }
+if let Poll::Ready(part) = queries.poll_answer(context) { /* part.fact is an external input */ }
 ```
 
 A query is read-only, so it may be asked while trading is halted and asked again after a
-restart. The answers are `node::VenueFact`s: `Order`, `Execution`, `CommandNotFound`,
-`ReconciliationRow` and `ReconciliationEnd`. "Not found" alone does not make a resend safe; that
-needs a guarantee of the venue's.
+restart. Each part of an answer is a `QueryAnswer`:
+
+| Field | Meaning |
+|---|---|
+| `query` | the question, with its command id or request id |
+| `observed_at` | the observation cutoff: when the venue looked, not when the answer arrived |
+| `fact` | a `node::VenueFact` for the node: `Order`, `Execution`, `CommandNotFound`, `ReconciliationRow` or `ReconciliationEnd` |
+
+"Not found" alone does not make a resend safe; that needs a guarantee of the venue's.
 
 ## Lifecycle
 

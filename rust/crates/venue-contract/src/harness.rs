@@ -136,8 +136,13 @@ pub enum Query {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Answer {
-    /// A [`Fact::Order`] or [`Fact::Execution`] of the command asked about.
-    Fact(Fact),
+    /// A [`Fact::Order`] or [`Fact::Execution`] of the command asked about, with that command's
+    /// id and when the venue looked.
+    Fact {
+        command_id: CommandId,
+        observed_at: Timestamp,
+        fact: Fact,
+    },
     /// At `observed_at` the venue had not seen the command.
     NotFound {
         command_id: CommandId,

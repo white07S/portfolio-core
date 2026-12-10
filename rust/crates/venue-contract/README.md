@@ -50,7 +50,8 @@ unless claimed.
 `run_recovery` checks the answers a node relies on when it does not know what happened. Give
 your harness `ask`, which asks one `Query` and returns the whole answer; the default answers
 `Unsupported`. Like `run_faults`, it returns the violations and names each check it skipped
-because the harness could not inject the fault or ask.
+because the harness could not inject the fault or ask. Each `Answer::Fact` carries the command id
+asked about and when the venue looked, and the checks require both.
 
 ```rust,ignore
 let recovery = venue_contract::run_recovery::<MyVenue>(&setup);
@@ -60,7 +61,7 @@ println!("skipped: {:?}", recovery.skipped);
 
 | Check | Needs a fault | What it requires |
 |---|---|---|
-| `unknown_place_is_answered` | `Unknown` | the answer agrees with the facts; a command not applied is "not found" |
+| `unknown_place_is_answered` | `Unknown` | the answer agrees with the facts, executions field for field; a command not applied is "not found" |
 | `unknown_cancel_is_answered` | `Unknown` | an applied cancel is confirmed; one not applied is "not found" and the order stays open |
 | `pending_command_is_not_found` | `Late` | a command on its way is "not found" and unlisted; it may still take effect unless absence is declared final |
 | `report_lists_open_orders_and_executions` | none | exactly the open orders and the executions since the time asked, with a correct row count |

@@ -6,9 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- `node-runtime`: `VenueQueries`, the read-only query port (`ask`, `poll_answer`), and `Query`,
-  also exported by `node`. The runner does not call it; your program asks and delivers the
-  answers as inputs. **Migration:** none.
+- `node-runtime`: `VenueQueries`, the read-only query port (`ask`, `poll_answer`), with `Query`
+  and `QueryAnswer`: a venue fact with the question it answers and the observation cutoff. The
+  runner does not call it; your program asks and gives each answer's fact to the node as an
+  input. **Migration:** none.
 - `sim-venue`: answers queries (`SimVenue::on_query`, `Answered`, and `VenueQueries` for
   `SimOrders`), and the scripted fault `Action::Late`. **Migration:** `SimVenue::poll` now
   returns `Result<Vec<Timed>, SimError>`.

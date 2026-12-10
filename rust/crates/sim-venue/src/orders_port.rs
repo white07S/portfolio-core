@@ -7,8 +7,10 @@ use clock::Timestamp;
 use ids::SessionId;
 use journal::RecordSeq;
 use market_data::{Bar, Quote};
-use node::{Code, Query, VenueFact};
-use node_runtime::{CommandIdentity, Dispatch, OrdersPort, SendResult, Transport, VenueQueries};
+use node::{Code, VenueFact};
+use node_runtime::{
+    CommandIdentity, Dispatch, OrdersPort, Query, QueryAnswer, SendResult, Transport, VenueQueries,
+};
 use orders::{Command, CommandOutcome};
 use portfolio::ExecutionFee;
 
@@ -30,7 +32,7 @@ pub struct SimOrders {
     facts: TimedFacts,
     fees: TimedFacts<ExecutionFee>,
     results: VecDeque<SendResult>,
-    answers: TimedFacts,
+    answers: TimedFacts<QueryAnswer>,
     broken: Option<SimError>,
 }
 
@@ -193,15 +195,20 @@ impl VenueQueries for SimOrders {
         if let Ok(Answered { at, facts, reports }) = self.keep(answered) {
             self.queue(reports);
             for fact in facts {
-                self.answers.push(at, fact);
+                let part = QueryAnswer {
+                    query,
+                    observed_at: self.now,
+                    fact,
+                };
+                self.answers.push(at, part);
             }
         }
     }
 
-    fn poll_answer(&mut self, _: &mut Context<'_>) -> Poll<VenueFact> {
+    fn poll_answer(&mut self, _: &mut Context<'_>) -> Poll<QueryAnswer> {
         self.answers
             .pop_due(self.now)
-            .map_or(Poll::Pending, |(_, fact)| Poll::Ready(fact))
+            .map_or(Poll::Pending, |(_, part)| Poll::Ready(part))
     }
 }
 

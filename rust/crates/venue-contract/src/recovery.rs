@@ -34,15 +34,24 @@ impl<H: VenueHarness> Run<'_, H> {
             .ok()
     }
 
-    /// The facts of an answer about a command the venue has seen.
-    fn found(&self, answer: Vec<Answer>) -> Result<Vec<Fact>, Violation> {
+    /// The facts of an answer about a command the venue has seen, each of which must name that
+    /// command and a cutoff no earlier than now.
+    fn found(&self, answer: Vec<Answer>, asked: CommandId) -> Result<Vec<Fact>, Violation> {
         if answer.is_empty() {
             return Err(self.fail("a question about a command the venue took was not answered"));
         }
         answer
             .into_iter()
             .map(|part| match part {
-                Answer::Fact(fact) => Ok(fact),
+                Answer::Fact {
+                    command_id,
+                    observed_at,
+                    fact,
+                } if command_id == asked && observed_at >= self.now => Ok(fact),
+                other @ Answer::Fact { .. } => Err(self.fail(format!(
+                    "the answer about {asked} holds {other:?}, asked at {:?}",
+                    self.now
+                ))),
                 other @ (Answer::NotFound { .. }
                 | Answer::OpenOrder { .. }
                 | Answer::Execution { .. }
@@ -51,6 +60,18 @@ impl<H: VenueHarness> Run<'_, H> {
                 }
             })
             .collect()
+    }
+
+    /// An answer must list the same executions, field for field, as the venue reports.
+    fn same_executions(&self, answered: &[Fact], reported: &[Fact]) -> Result<(), Violation> {
+        let (answered, reported) = (executions(answered), executions(reported));
+        if answered.len() == reported.len() && reported.iter().all(|e| answered.contains(e)) {
+            Ok(())
+        } else {
+            Err(self.fail(format!(
+                "the answer lists the executions {answered:?}, the venue reported {reported:?}"
+            )))
+        }
     }
 
     fn not_found(
@@ -119,7 +140,7 @@ impl<H: VenueHarness> Run<'_, H> {
                     request_id,
                     execution,
                 } if request_id == request => report.executions.push(execution),
-                other @ (Answer::Fact(_)
+                other @ (Answer::Fact { .. }
                 | Answer::NotFound { .. }
                 | Answer::OpenOrder { .. }
                 | Answer::Execution { .. }
@@ -187,10 +208,13 @@ pub fn unknown_place_is_answered<H: VenueHarness>(setup: &Setup) -> Result<Ran, 
         };
         if applied {
             let mut asked = Tracker::new(CHECK, setup, &place)?;
-            asked.absorb(run.found(answer)?)?;
+            let answered = run.found(answer, place.command_id)?;
+            asked.absorb(answered.clone())?;
             run.tick();
+            let facts = run.venue.drain();
+            run.same_executions(&answered, &facts)?;
             let mut reported = Tracker::new(CHECK, setup, &place)?;
-            reported.absorb(run.venue.drain())?;
+            reported.absorb(facts)?;
             let (asked, reported) = (asked.order(), reported.order());
             if (asked.status(), asked.filled()) != (reported.status(), reported.filled()) {
                 return Err(run.fail(format!(
@@ -232,7 +256,7 @@ pub fn unknown_cancel_is_answered<H: VenueHarness>(setup: &Setup) -> Result<Ran,
             return Ok(Ran::Skipped);
         };
         if applied {
-            let facts = run.found(answer)?;
+            let facts = run.found(answer, cancel_id)?;
             let confirmed = Fact::Order {
                 client_order_id: place.client_order_id,
                 event: OrderEvent::CommandConfirmed {
@@ -244,10 +268,12 @@ pub fn unknown_cancel_is_answered<H: VenueHarness>(setup: &Setup) -> Result<Ran,
             }
             let mut asked = Tracker::new(CHECK, setup, &place)?;
             asked.sent(cancel_id);
-            asked.absorb(facts)?;
+            asked.absorb(facts.clone())?;
             asked.expect_status(Status::Cancelled)?;
             run.tick();
-            tracker.absorb(run.venue.drain())?;
+            let reported = run.venue.drain();
+            run.same_executions(&facts, &reported)?;
+            tracker.absorb(reported)?;
             tracker.expect_status(Status::Cancelled)?;
         } else {
             run.not_found(&answer, cancel_id, &place)?;
@@ -290,13 +316,15 @@ pub fn pending_command_is_not_found<H: VenueHarness>(setup: &Setup) -> Result<Ra
         return Err(run.fail("absence is declared final, but a command not found took effect"));
     }
     let mut tracker = Tracker::new(CHECK, setup, &place)?;
-    tracker.absorb(facts)?;
+    tracker.absorb(facts.clone())?;
     tracker.expect_status(Status::Working)?;
     let Some(answer) = run.about(place.command_id, &place) else {
         return Ok(Ran::Skipped);
     };
     let mut asked = Tracker::new(CHECK, setup, &place)?;
-    asked.absorb(run.found(answer)?)?;
+    let answered = run.found(answer, place.command_id)?;
+    run.same_executions(&answered, &facts)?;
+    asked.absorb(answered)?;
     asked.expect_status(Status::Working)?;
     Ok(Ran::Passed)
 }
