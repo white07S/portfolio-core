@@ -39,8 +39,9 @@ flowchart TB
     risk -- passed --> controls
     controls -- cleared --> execution
     execution -- fills --> portfolio
-    execution -- every input and output --> journal
     clock ~~~ bus ~~~ cache
+    io["every input and output"] --> journal
+    style io fill:none,stroke:none
   end
   feed -- "bar, quote, trade, instrument" --> node
   node ~~~ ports["storage, notices, approvals (ports)"]
