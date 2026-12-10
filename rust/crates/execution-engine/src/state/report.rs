@@ -1,5 +1,6 @@
 //! Order reports: the rows of one request are staged, and compared with the partition when its end
-//! marker arrives. A report changes no order; only the venue's facts do.
+//! marker arrives. A report changes no order's state; only the venue's facts do. A row about an order
+//! does restart the time it is held for before it may be reclaimed.
 
 use clock::Timestamp;
 use ids::{ClientOrderId, CommandId, ExecutionId};
@@ -106,7 +107,16 @@ impl ExecutionState {
 
     /// Takes one row of the report `request_id`. `None` is a row execution does not compare,
     /// which still counts. A row of any other report, or after the end marker, is ignored.
-    pub fn report_row(&mut self, request_id: CommandId, scope: Scope, row: Option<ReportRow>) {
+    ///
+    /// A row that names an order of `scope` is something taken about it: its retention counts from
+    /// `now`, also if the row does not fit.
+    pub fn report_row(
+        &mut self,
+        request_id: CommandId,
+        scope: Scope,
+        row: Option<ReportRow>,
+        now: Timestamp,
+    ) {
         let staged = self
             .report_orders
             .len()
@@ -117,11 +127,24 @@ impl ExecutionState {
             return;
         };
         report.received = report.received.saturating_add(1);
+        let named = match &row {
+            None => None,
+            Some(ReportRow::Order(order)) => Some(order.client_order_id),
+            Some(ReportRow::Execution(execution)) => {
+                (execution.scope == scope).then_some(execution.client_order_id)
+            }
+        };
         match row {
             None => {}
             Some(_) if staged >= self.report_rows => report.overflowed = true,
             Some(ReportRow::Order(order)) => self.report_orders.push(order),
             Some(ReportRow::Execution(execution)) => self.report_executions.push(execution),
+        }
+        if let Some(at) = named.and_then(|id| self.find(&id).ok())
+            && let Some(tracked) = self.orders.get_mut(at)
+            && tracked.order.scope() == scope
+        {
+            tracked.touch(now);
         }
     }
 

@@ -366,7 +366,7 @@ pub(super) fn execution(
                 scope,
                 row,
             } => {
-                state.report_row(*request_id, *scope, report_row(row));
+                state.report_row(*request_id, *scope, report_row(row), now);
                 Ok(())
             }
             VenueFact::ReconciliationEnd {

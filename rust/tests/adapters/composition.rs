@@ -375,7 +375,7 @@ impl Engines<Trading> for Composed {
                 scope,
                 row,
             })) => {
-                state.report_row(*request_id, *scope, report_row(row));
+                state.report_row(*request_id, *scope, report_row(row), received.now);
                 Ok(())
             }
             Event::Input(_) | Event::Fact(_) => Ok(()),

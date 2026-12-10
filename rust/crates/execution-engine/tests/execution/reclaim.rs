@@ -2,7 +2,7 @@
 //! for one that has.
 
 use controls_engine::SweptOrders;
-use execution_engine::{KillMark, SendState};
+use execution_engine::{KillMark, ReportOrder, ReportRow, SendState};
 use orders::CommandOutcome;
 use risk_engine::RiskScope;
 
@@ -191,6 +191,35 @@ fn a_fee_is_confirmed_while_its_order_is_held_and_not_after() {
     assert_eq!(state.association(&booked), None);
     // Nor can the books confirm it from the ledger.
     assert_eq!(state.ledger().get(&account(), &booked.fill.execution_id), None);
+}
+
+#[test]
+fn a_report_row_restarts_the_retention_of_the_order_it_names() {
+    for names_an_execution in [false, true] {
+        let (mut state, mut out) = (state(1), Seen::default());
+        working(&mut state, &["a"], &mut out);
+        close(&mut state, "a", CLOSED, &mut out);
+        let order = state.order(&id_of("a")).unwrap().order();
+        let row = if names_an_execution {
+            ReportRow::Execution(old_execution("exec-1", "a", 10))
+        } else {
+            ReportRow::Order(ReportOrder {
+                client_order_id: id_of("a"),
+                quantity: order.quantity(),
+                filled: order.filled(),
+                phase: order.phase(),
+            })
+        };
+        let request = command_id("report-1");
+        state.reconcile(request, account(), CLOSED, &mut out).unwrap();
+        state.report_row(request, account(), Some(row), NOW);
+        assert_eq!(place_at(&mut state, "b", NOW, &mut out), Err(Error::OrdersFull));
+        // One second after the row, and a nanosecond.
+        let later = Timestamp::from_unix_nanos(NOW.unix_nanos() + 1_000_000_001);
+        let cleared = Chain::new().cleared("b", 600);
+        let placed = state.place(cleared, later, &mut out);
+        assert_ne!(placed, Err(Error::OrdersFull));
+    }
 }
 
 #[test]

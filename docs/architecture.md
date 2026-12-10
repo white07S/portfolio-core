@@ -1319,7 +1319,7 @@ anything may still need it and may leave once all of this holds:
 2. no cancel of a kill's sweep is still due for it; and
 3. the partition has taken nothing about it for longer than `execution.closed_order_retention`:
    no change of the order, no venue report or result of a command that it accepted, even a
-   repeated one, and no new fill, counted from a fill's execution time where that is later than
+   repeated one, no row of the report being taken that names it, and no new fill, counted from a fill's execution time where that is later than
    the time it was taken.
 
 The retention is at least `execution.ledger.retention`, which is its default. So the turn that
@@ -1339,9 +1339,12 @@ is a client order id and not a position in the table.
 
 **Afterwards** the partition does not know the order:
 
-- A venue's order event, a result of sending, a report row or an answer that a command was not
-  seen changes nothing. It is reported as for any unknown order; a venue's event and a result of
-  sending also ask for a halt of the account where they name it.
+- A venue's order event, a result of sending or an answer that a command was not seen changes
+  nothing. It is reported as for any unknown order; a venue's event and a result of sending also
+  ask for a halt of the account where they name it.
+- A report row changes nothing either, and the report's comparison halts the account over it: an
+  order row as `UnknownOrder`, a row of an execution the ledger no longer holds as
+  `OrderContradiction`.
 - A command of the order that the dispatcher still has, such as a cancel overtaken by the last
   fill, is held back or given back, and the report of either changes nothing.
 - A fill is refused as `UnknownOrder` with a halt of the account and is not booked. A repeat of a

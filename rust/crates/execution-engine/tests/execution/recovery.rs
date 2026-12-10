@@ -323,7 +323,7 @@ fn run(
     let request = command_id(request);
     state.reconcile(request, account(), ms(0), out).unwrap();
     for row in rows {
-        state.report_row(request, account(), Some(row.clone()));
+        state.report_row(request, account(), Some(row.clone()), NOW);
     }
     state.report_end(request, account(), marker, out).unwrap();
     while let Some((request, scope)) = out.pending.pop() {
@@ -448,7 +448,7 @@ fn rows_and_ends_of_another_report_are_ignored_and_a_new_request_gives_up_the_ol
     state
         .reconcile(command_id("r-1"), account(), ms(0), &mut out)
         .unwrap();
-    state.report_row(command_id("r-0"), account(), None);
+    state.report_row(command_id("r-0"), account(), None, NOW);
     state
         .report_end(command_id("r-0"), account(), end(0), &mut out)
         .unwrap();
@@ -471,6 +471,7 @@ fn a_staged_report_and_delivery_states_copy_and_restore() {
         command_id("r-1"),
         account(),
         Some(ReportRow::Order(row(&source, id))),
+        NOW,
     );
     let mut copy = state(4);
     copy.copy_from(&source);
@@ -524,7 +525,7 @@ fn recovery_allocates_nothing() {
             .unwrap();
         state.reconcile(request, account(), ms(0), &mut out).unwrap();
         for row in rows {
-            state.report_row(request, account(), Some(row));
+            state.report_row(request, account(), Some(row), NOW);
         }
         state.report_end(request, account(), end(2), &mut out).unwrap();
         copy.copy_from(&state);
@@ -641,12 +642,12 @@ fn a_comparison_goes_on_over_turns_and_survives_a_restore() {
     state.reconcile(request, account(), ms(0), &mut out).unwrap();
     let mut stranger = row(&state, a);
     stranger.client_order_id = id_of("z");
-    state.report_row(request, account(), Some(ReportRow::Order(stranger)));
+    state.report_row(request, account(), Some(ReportRow::Order(stranger)), NOW);
     state.report_end(request, account(), end(1), &mut out).unwrap();
     assert_eq!(out.reasons(), [Reason::UnknownOrder]);
     assert!(out.reports.is_empty());
     // Rows and a second end marker are too late.
-    state.report_row(request, account(), None);
+    state.report_row(request, account(), None, NOW);
     state.report_end(request, account(), end(1), &mut out).unwrap();
     assert_eq!(state.report().unwrap().received, 1);
     assert_eq!(out.pending.len(), 1);

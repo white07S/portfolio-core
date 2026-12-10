@@ -15,7 +15,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   fills are refused as unknown and its fees can no longer be confirmed. Client order ids must
   not be used again. `orders` adds `ExecutionLedger::advance`. **Migration:** `await_approval`,
   `approval_ended`, `venue_event`, `command_refused` and `absent` take the turn's `now` before
-  `out`. Code that builds `Settings` adds `closed_order_retention`, and code that builds
+  `out`, and `report_row` takes it last. Code that builds `Settings` adds `closed_order_retention`, and code that builds
   `SavedOrder` adds `touched_at`. Handle `SettingsError::ClosedOrderRetention`. An execution
   snapshot made before reads as before, and the orders in it are never reclaimed.
 - `backtest`: a run's dispatch is guarded as in live, by `Production::dispatch_guard`
