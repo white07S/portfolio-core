@@ -1018,3 +1018,35 @@ async fn a_lagging_audit_log_holds_trading_until_it_has_caught_up() {
         .unwrap();
     assert!(written >= 207, "released only within max_lag, at {written}");
 }
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn a_lag_that_persists_keeps_the_hold() {
+    let mut env = Env::new("hold_lagging").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &audited(), 0).await;
+    append(&mut journal, &halts(200), 8).await;
+    // An uncommitted row at position 101 makes the batch that reaches it wait, with the batches
+    // before it committed.
+    env.admin.execute("BEGIN").await.unwrap();
+    sqlx::query(
+        "INSERT INTO projection_audit (stream_id, position, seq, kind, at_ns, source, detail, \
+         prev_hash, hash) VALUES ($1, 101, 0, '', 0, 0, '', $2, $2)",
+    )
+    .bind(STREAM.bytes().as_slice())
+    .bind([0_u8; 32].as_slice())
+    .execute(&mut env.admin)
+    .await
+    .unwrap();
+    let mut watched = Watched::start(&env, audit_settings(50, 1)).await;
+    assert!(watched.next().await);
+    watched.stays_held().await;
+    let mut other = env.connection("projections_test_auditor").await;
+    let written: i64 = sqlx::query_scalar("SELECT applied_end FROM projection_audit_head")
+        .fetch_one(&mut other)
+        .await
+        .unwrap();
+    assert!(written < 206, "still beyond max_lag, at {written}");
+    env.admin.execute("ROLLBACK").await.unwrap();
+    assert!(!watched.next().await);
+}
