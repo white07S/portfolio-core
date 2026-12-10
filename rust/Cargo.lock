@@ -264,14 +264,19 @@ version = "0.1.0"
 name = "connector-client"
 version = "0.1.0"
 dependencies = [
+ "clock",
  "connector-client",
  "connector-wire",
  "contracts",
+ "data-engine",
  "http-body-util",
  "hyper",
  "hyper-util",
  "ids",
+ "instruments",
+ "jiff",
  "journal",
+ "market-data",
  "money",
  "node",
  "node-runtime",
@@ -283,6 +288,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "timers",
  "tokio",
  "url",
  "venue-access",

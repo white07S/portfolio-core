@@ -1,11 +1,9 @@
 //! The node's orders port over the connector's order interface.
 
 use std::collections::VecDeque;
-use std::os::unix::fs::PermissionsExt as _;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use connector_wire::VERSION;
 use connector_wire::orders::{AccessReport, CommandRequest};
 use contracts::OrderSide;
 use journal::RecordSeq;
@@ -18,6 +16,7 @@ use tokio::runtime::Handle;
 use tokio::task::{Id, JoinSet};
 use venue_access::{Access, AccessMismatch};
 
+use crate::http::{LinkError, bounded_body, checked_endpoint, client, read_token, route};
 use crate::result::{Seen, transport};
 use crate::settings::OrdersClientSettings;
 
@@ -45,6 +44,17 @@ pub enum ConnectError {
     BadAnswer,
     #[error(transparent)]
     Access(#[from] AccessMismatch),
+}
+
+impl From<LinkError> for ConnectError {
+    fn from(error: LinkError) -> Self {
+        match error {
+            LinkError::BadEndpoint => Self::BadEndpoint,
+            LinkError::PlaintextNotLoopback => Self::PlaintextNotLoopback,
+            LinkError::BadToken => Self::BadToken,
+            LinkError::Client => Self::Client,
+        }
+    }
 }
 
 /// An [`OrdersPort`] that sends each command to a connector over HTTP, once.
@@ -79,16 +89,7 @@ impl OrdersClient {
             return Err(ConnectError::ZeroTimeout);
         }
         let authorization = read_token(&settings.auth.token_file)?;
-        // One connection per call, no proxy, no redirect and no retry of its own: what a failure
-        // means depends on knowing that this request was written at most once.
-        let http = Client::builder()
-            .timeout(Duration::from_millis(settings.send_timeout))
-            .pool_max_idle_per_host(0)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-            .map_err(|_| ConnectError::Client)?;
+        let http = client(Duration::from_millis(settings.send_timeout))?;
         let access = Access::from(settings.access);
         access.check_reported(reported(&http, route(&endpoint, "access")?, &authorization).await?)?;
         Ok(Self {
@@ -223,22 +224,10 @@ async fn see(call: reqwest::RequestBuilder) -> Seen {
         Err(_) => return Seen::Lost,
     };
     let status = response.status().as_u16();
-    match bounded_body(response).await {
+    match bounded_body(response, MAX_ANSWER).await {
         Some(body) => Seen::Answer { status, body },
         None => Seen::Lost,
     }
-}
-
-/// The body, or `None` if it could not be read or is longer than [`MAX_ANSWER`].
-async fn bounded_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > MAX_ANSWER.saturating_sub(body.len()) {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Some(body)
 }
 
 async fn reported(http: &Client, url: Url, authorization: &HeaderValue) -> Result<Access, ConnectError> {
@@ -252,64 +241,11 @@ async fn reported(http: &Client, url: Url, authorization: &HeaderValue) -> Resul
     if status != 200 {
         return Err(ConnectError::Status(status));
     }
-    let body = bounded_body(response).await.ok_or(ConnectError::BadAnswer)?;
+    let body = bounded_body(response, MAX_ANSWER)
+        .await
+        .ok_or(ConnectError::BadAnswer)?;
     let report: AccessReport = serde_json::from_slice(&body).map_err(|_| ConnectError::BadAnswer)?;
     report.access.parse().map_err(|_| ConnectError::BadAnswer)
-}
-
-/// An http or https URL without credentials, query or fragment; https unless the host is
-/// loopback.
-fn checked_endpoint(endpoint: &str) -> Result<Url, ConnectError> {
-    let url = Url::parse(endpoint).map_err(|_| ConnectError::BadEndpoint)?;
-    let plain = url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    if !plain {
-        return Err(ConnectError::BadEndpoint);
-    }
-    let loopback = match url.host() {
-        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => return Err(ConnectError::BadEndpoint),
-    };
-    match url.scheme() {
-        "https" => Ok(url),
-        "http" if loopback => Ok(url),
-        "http" => Err(ConnectError::PlaintextNotLoopback),
-        _ => Err(ConnectError::BadEndpoint),
-    }
-}
-
-/// `<endpoint>/v1/<name>`.
-fn route(endpoint: &Url, name: &str) -> Result<Url, ConnectError> {
-    let mut url = endpoint.clone();
-    url.path_segments_mut()
-        .map_err(|()| ConnectError::BadEndpoint)?
-        .pop_if_empty()
-        .extend([VERSION, name]);
-    Ok(url)
-}
-
-/// `Bearer <token>` from a file only its owner can read, marked so that no `Debug` output shows
-/// it.
-fn read_token(path: &str) -> Result<HeaderValue, ConnectError> {
-    let mode = std::fs::metadata(path)
-        .map_err(|_| ConnectError::BadToken)?
-        .permissions()
-        .mode();
-    if mode & 0o077 != 0 {
-        return Err(ConnectError::BadToken);
-    }
-    let token = std::fs::read_to_string(path).map_err(|_| ConnectError::BadToken)?;
-    let token = token.trim();
-    if token.is_empty() {
-        return Err(ConnectError::BadToken);
-    }
-    let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| ConnectError::BadToken)?;
-    value.set_sensitive(true);
-    Ok(value)
 }
 
 #[cfg(test)]

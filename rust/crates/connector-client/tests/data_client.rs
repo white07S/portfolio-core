@@ -1,0 +1,531 @@
+#![allow(clippy::unwrap_used, reason = "a failed unwrap fails the test")]
+#![allow(clippy::panic, reason = "a test fails by panicking")]
+//! The data client against the fake connector. Everything here is made up.
+
+use std::future::poll_fn;
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use clock::{Clock, RealClock, Timestamp};
+use connector_client::fake::{DataScript, FakeDataConnector};
+use connector_client::{
+    Auth, BarsOfSetting, DataClient, DataClientSettings, DataFault, DataFaultKind, DataSources,
+    DataStreamSettings, Position, RetrySettings, StartError,
+};
+use connector_wire::data::{ContractDetails, DailyBar, Session, TradingHours};
+use data_engine::{BarInterval, Observation, Revision, StreamKey, StreamKind, Value};
+use ids::{InstrumentId, SessionId};
+use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
+use market_data::{Bar, Header, SourceTag};
+use money::{Currency, Price, Size};
+use node::{Input, MarketData};
+use node_runtime::{Arrivals as _, External};
+use rust_decimal::Decimal;
+use tempfile::TempDir;
+use timers::{BarIntervals, BarScheduleId, Calendar, Interval, SessionIntervals};
+use tokio::sync::mpsc;
+
+const TOKEN: &str = "made-up-token";
+const CONID: i32 = 1001;
+const SOURCE: SourceTag = SourceTag::new(7);
+
+/// Real time, shifted to start close to a UTC midnight, so that two bars a few milliseconds
+/// apart fall on two dates.
+struct Shifted {
+    real: RealClock,
+    started: Timestamp,
+    /// The time shown at the start, in milliseconds from midnight.
+    from: i64,
+}
+
+const MIDNIGHT: &str = "2026-03-03T00:00:00Z";
+
+fn midnight() -> Timestamp {
+    let at: jiff::Timestamp = MIDNIGHT.parse().unwrap();
+    Timestamp::from_unix_nanos(i64::try_from(at.as_nanosecond()).unwrap())
+}
+
+fn millis_from_midnight(millis: i64) -> Timestamp {
+    let nanos = millis.checked_mul(1_000_000).unwrap();
+    Timestamp::from_unix_nanos(midnight().unix_nanos().checked_add(nanos).unwrap())
+}
+
+impl Clock for Shifted {
+    fn now(&self) -> Timestamp {
+        millis_from_midnight(self.from).plus(self.real.now().since(self.started))
+    }
+}
+
+fn clock(from: i64) -> Arc<Shifted> {
+    let real = RealClock::new();
+    let started = real.now();
+    Arc::new(Shifted { real, started, from })
+}
+
+/// The open and close of the two bars, in milliseconds from midnight: one closes before it and
+/// one after it.
+const BARS: [(i64, i64); 2] = [(-90, -50), (-40, 50)];
+
+fn open(index: usize) -> Timestamp {
+    millis_from_midnight(BARS.get(index).unwrap().0)
+}
+
+fn close(index: usize) -> Timestamp {
+    millis_from_midnight(BARS.get(index).unwrap().1)
+}
+
+fn calendar() -> Calendar {
+    let coverage = Interval {
+        start: millis_from_midnight(-86_400_000),
+        end: millis_from_midnight(86_400_000),
+    };
+    let session = SessionId::new(1);
+    Calendar::new(
+        1,
+        coverage,
+        vec![SessionIntervals {
+            id: session,
+            intervals: vec![coverage],
+        }],
+        vec![],
+    )
+    .unwrap()
+    .with_bars(vec![BarIntervals {
+        id: BarScheduleId::new(5),
+        session,
+        intervals: (0..2)
+            .map(|index| Interval {
+                start: open(index),
+                end: close(index),
+            })
+            .collect(),
+    }])
+    .unwrap()
+}
+
+fn instrument() -> InstrumentId {
+    InstrumentId::new("ACME").unwrap()
+}
+
+fn decimal(text: &str) -> Decimal {
+    Decimal::from_str_exact(text).unwrap()
+}
+
+fn revisions() -> Vec<Revision> {
+    let usd = Currency::new("USD", 2).unwrap();
+    let spec = InstrumentSpec::new(
+        decimal("0.01"),
+        decimal("1"),
+        Decimal::ZERO,
+        usd,
+        PriceSign::Positive,
+    )
+    .unwrap();
+    let tick_table = TickTable::new(vec![(Decimal::ZERO, decimal("0.01"))]).unwrap();
+    let acme = Instrument {
+        id: instrument(),
+        spec,
+        tick_table,
+    };
+    vec![Revision {
+        revision: 1,
+        instruments: InstrumentSet::new(vec![acme]).unwrap(),
+    }]
+}
+
+fn details() -> ContractDetails {
+    ContractDetails {
+        conid: CONID,
+        symbol: "ACME".to_owned(),
+        sec_type: "STK".to_owned(),
+        long_name: "Acme".to_owned(),
+        primary_exchange: "XNYS".to_owned(),
+        currency: "USD".to_owned(),
+        local_symbol: "ACME".to_owned(),
+        trading_class: "ACME".to_owned(),
+        min_tick: decimal("0.01"),
+        valid_exchanges: vec!["SMART".to_owned()],
+        time_zone: "UTC".to_owned(),
+        trading_hours: String::new(),
+        liquid_hours: String::new(),
+    }
+}
+
+fn daily(date: &str, close: &str) -> DailyBar {
+    DailyBar {
+        date: date.parse().unwrap(),
+        open: decimal("10.01"),
+        high: decimal("10.99"),
+        low: decimal("9.98"),
+        close: decimal(close),
+        volume: decimal("1234.5"),
+    }
+}
+
+/// Hours that list each of `dates` as closed.
+fn hours(closed: &[&str]) -> TradingHours {
+    TradingHours {
+        conid: CONID,
+        time_zone: "UTC".to_owned(),
+        sessions: closed
+            .iter()
+            .map(|date| Session::Closed {
+                date: date.parse().unwrap(),
+            })
+            .collect(),
+    }
+}
+
+async fn connector() -> FakeDataConnector {
+    let connector = FakeDataConnector::start(TOKEN).await.unwrap();
+    connector.contract(details()).await;
+    connector.hours(hours(&[])).await;
+    connector.bar(CONID, daily("2026-03-02", "10.07")).await;
+    connector.bar(CONID, daily("2026-03-03", "10.08")).await;
+    connector
+}
+
+fn stream_key() -> StreamKey {
+    StreamKey {
+        source: SOURCE,
+        instrument: instrument(),
+        kind: StreamKind::Bar(BarInterval(1)),
+    }
+}
+
+fn settings(connector: &FakeDataConnector, dir: &TempDir) -> DataClientSettings {
+    let path = dir.path().join("token");
+    std::fs::write(&path, TOKEN).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    DataClientSettings {
+        endpoint: connector.endpoint().to_owned(),
+        auth: Auth {
+            token_file: path.to_str().unwrap().to_owned(),
+        },
+        request_timeout: 500,
+        deadline: 3000,
+        retry: RetrySettings {
+            max_attempts: 2,
+            min_backoff: 10,
+            max_backoff: 20,
+        },
+        streams: vec![DataStreamSettings {
+            source: SOURCE.get(),
+            instrument: instrument(),
+            revision: 1,
+            bar_interval: 1,
+            bar_schedule: 5,
+            delay: 0,
+            conid: CONID,
+            symbol: "ACME".to_owned(),
+            exchange: "SMART".to_owned(),
+            bars_of: BarsOfSetting::Trades,
+            date_offset_minutes: 0,
+        }],
+    }
+}
+
+fn position(sequence: u64, last_close: Option<Timestamp>) -> Position {
+    Position {
+        stream: stream_key(),
+        generation: 3,
+        sequence,
+        last_close,
+    }
+}
+
+fn start(
+    settings: &DataClientSettings,
+    position: Position,
+) -> Result<(DataClient, mpsc::Receiver<DataFault>), StartError> {
+    start_at(-100, settings, position)
+}
+
+fn start_at(
+    from: i64,
+    settings: &DataClientSettings,
+    position: Position,
+) -> Result<(DataClient, mpsc::Receiver<DataFault>), StartError> {
+    let (revisions, calendar) = (revisions(), calendar());
+    DataClient::start(
+        settings,
+        DataSources {
+            revisions: &revisions,
+            calendar: &calendar,
+            clock: clock(from),
+            positions: &[position],
+        },
+    )
+}
+
+async fn next(client: &mut DataClient) -> External {
+    let input = poll_fn(|context| client.poll_input(context));
+    tokio::time::timeout(Duration::from_secs(10), input)
+        .await
+        .unwrap()
+}
+
+async fn fault(faults: &mut mpsc::Receiver<DataFault>) -> DataFault {
+    tokio::time::timeout(Duration::from_secs(10), faults.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The input expected for bar `index`, with the receive time the client gave `got`.
+fn expected(got: &External, index: usize, sequence: u64, close_price: &str) -> External {
+    let price = |text| Price::from_decimal(decimal(text)).unwrap();
+    let make = |received| {
+        let header = Header::new(instrument(), SOURCE, close(index), received);
+        let bar = Bar::new(
+            header,
+            open(index),
+            price("10.01"),
+            price("10.99"),
+            price("9.98"),
+            price(close_price),
+            Size::from_decimal(decimal("1234.5")).unwrap(),
+        );
+        let observation = Observation {
+            value: Value::Bar(bar, BarInterval(1)),
+            revision: 1,
+            generation: 3,
+            sequence,
+        };
+        External::new(SOURCE, None, Input::Market(MarketData::Observation(observation))).unwrap()
+    };
+    let received = received_time(got);
+    assert!(received >= close(index), "{received:?}");
+    make(received)
+}
+
+fn received_time(external: &External) -> Timestamp {
+    let Input::Market(MarketData::Observation(observation)) = external.input() else {
+        panic!("not an observation");
+    };
+    observation.value.header().receive_time
+}
+
+#[tokio::test]
+async fn each_expected_bar_arrives_exactly_and_is_numbered_by_the_client() {
+    let connector = connector().await;
+    let dir = TempDir::new().unwrap();
+    let (mut client, mut faults) = start(&settings(&connector, &dir), position(41, None)).unwrap();
+    let first = next(&mut client).await;
+    assert_eq!(first, expected(&first, 0, 42, "10.07"));
+    let second = next(&mut client).await;
+    assert_eq!(second, expected(&second, 1, 43, "10.08"));
+    assert!(faults.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_busy_connector_is_waited_for_as_long_as_it_asks() {
+    let connector = connector().await;
+    for _ in 0..3 {
+        connector.script(DataScript::Busy(100)).await;
+    }
+    let dir = TempDir::new().unwrap();
+    let (mut client, mut faults) = start(&settings(&connector, &dir), position(0, None)).unwrap();
+    let first = next(&mut client).await;
+    // Three waits, more than the two attempts, none of them cut short.
+    assert!(received_time(&first) >= close(0).plus(Duration::from_millis(300)));
+    assert_eq!(first, expected(&first, 0, 1, "10.07"));
+    assert!(faults.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_silent_connector_gives_one_fault_and_the_next_bar_takes_the_next_number() {
+    let connector = connector().await;
+    connector.script(DataScript::Silent).await;
+    connector.script(DataScript::Silent).await;
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(&connector, &dir);
+    settings.request_timeout = 100;
+    let (mut client, mut faults) = start(&settings, position(41, None)).unwrap();
+    let second = next(&mut client).await;
+    assert_eq!(second, expected(&second, 1, 42, "10.08"));
+    let missed = fault(&mut faults).await;
+    assert_eq!(
+        (missed.close, missed.kind),
+        (close(0), DataFaultKind::Unavailable)
+    );
+    assert!(faults.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn the_deadline_ends_a_wait_that_would_outlast_it() {
+    let connector = connector().await;
+    connector.script(DataScript::Busy(60_000)).await;
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(&connector, &dir);
+    settings.deadline = 200;
+    let (mut client, mut faults) = start(&settings, position(0, None)).unwrap();
+    let second = next(&mut client).await;
+    assert_eq!(second, expected(&second, 1, 1, "10.08"));
+    assert_eq!(fault(&mut faults).await.kind, DataFaultKind::Unavailable);
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_be_trusted_is_refused_and_not_asked_again() {
+    let raw = |status, body: String| DataScript::Raw { status, body };
+    let extra = serde_json::to_value([details()]).unwrap();
+    let mut extra = extra.as_array().unwrap().clone();
+    extra[0]["extra"] = serde_json::json!(1);
+    let other = |change: fn(&mut ContractDetails)| {
+        let mut details = details();
+        change(&mut details);
+        raw(200, serde_json::to_string(&[details]).unwrap())
+    };
+    let cases = [
+        (raw(200, "not json".to_owned()), DataFaultKind::BadAnswer),
+        (
+            raw(200, serde_json::to_string(&extra).unwrap()),
+            DataFaultKind::BadAnswer,
+        ),
+        (raw(200, "x".repeat(100_000)), DataFaultKind::BadAnswer),
+        (
+            raw(400, r#"{"error":"bad_request","message":"no"}"#.to_owned()),
+            DataFaultKind::Refused,
+        ),
+        (
+            other(|d| d.currency = "EUR".to_owned()),
+            DataFaultKind::ContractMismatch,
+        ),
+        (
+            other(|d| d.symbol = "OTHER".to_owned()),
+            DataFaultKind::ContractMismatch,
+        ),
+        (
+            other(|d| d.min_tick = decimal("0.05")),
+            DataFaultKind::ContractMismatch,
+        ),
+    ];
+    for (script, kind) in cases {
+        let connector = connector().await;
+        connector.script(script.clone()).await;
+        let dir = TempDir::new().unwrap();
+        let (mut client, mut faults) = start(&settings(&connector, &dir), position(0, None)).unwrap();
+        assert_eq!(fault(&mut faults).await.kind, kind, "{script:?}");
+        let second = next(&mut client).await;
+        assert_eq!(second, expected(&second, 1, 1, "10.08"));
+        // One call for the refused bar, three for the next one.
+        assert_eq!(connector.requests().await.len(), 4, "{script:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_date_the_connector_says_is_closed_is_a_fault_and_its_bar_is_not_asked() {
+    let connector = connector().await;
+    connector.hours(hours(&["2026-03-02"])).await;
+    let dir = TempDir::new().unwrap();
+    let (mut client, mut faults) = start(&settings(&connector, &dir), position(0, None)).unwrap();
+    assert_eq!(fault(&mut faults).await.kind, DataFaultKind::HoursMismatch);
+    let second = next(&mut client).await;
+    assert_eq!(second, expected(&second, 1, 1, "10.08"));
+    let asked: Vec<String> = connector
+        .requests()
+        .await
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "/v1/contract-details",
+            "/v1/trading-hours",
+            "/v1/contract-details",
+            "/v1/trading-hours",
+            "/v1/daily-bars",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_bar_the_connector_does_not_have_is_never_made_up() {
+    let connector = FakeDataConnector::start(TOKEN).await.unwrap();
+    connector.contract(details()).await;
+    connector.hours(hours(&[])).await;
+    connector.bar(CONID, daily("2026-03-03", "10.08")).await;
+    let dir = TempDir::new().unwrap();
+    let (mut client, mut faults) = start(&settings(&connector, &dir), position(0, None)).unwrap();
+    assert_eq!(fault(&mut faults).await.kind, DataFaultKind::NoBar);
+    let second = next(&mut client).await;
+    assert_eq!(second, expected(&second, 1, 1, "10.08"));
+}
+
+#[tokio::test]
+async fn a_restart_resumes_the_schedule_after_the_last_bar_the_node_took() {
+    let connector = connector().await;
+    let dir = TempDir::new().unwrap();
+    let (mut client, _faults) = start(&settings(&connector, &dir), position(42, Some(close(0)))).unwrap();
+    let second = next(&mut client).await;
+    assert_eq!(second, expected(&second, 1, 43, "10.08"));
+    let asked = connector.requests().await;
+    assert!(
+        asked.iter().all(|(_, body)| !body.contains("2026-03-02")),
+        "{asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_bar_still_within_its_delay_at_the_start_is_asked_for() {
+    let connector = connector().await;
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(&connector, &dir);
+    settings.streams[0].delay = 200;
+    // The first bar closed 30 ms ago and is due in 170 ms.
+    let (mut client, _faults) = start_at(-20, &settings, position(0, None)).unwrap();
+    let first = next(&mut client).await;
+    assert_eq!(first, expected(&first, 0, 1, "10.07"));
+    assert!(received_time(&first) >= close(0).plus(Duration::from_millis(200)));
+    // With the delay over, it is left out.
+    settings.streams[0].delay = 10;
+    let (mut client, _faults) = start_at(-20, &settings, position(0, None)).unwrap();
+    let second = next(&mut client).await;
+    assert_eq!(second, expected(&second, 1, 1, "10.08"));
+}
+
+#[tokio::test]
+async fn start_is_refused_for_each_bad_setting() {
+    let connector = connector().await;
+    let dir = TempDir::new().unwrap();
+    let good = settings(&connector, &dir);
+    let with = |change: fn(&mut DataClientSettings)| {
+        let mut settings = good.clone();
+        change(&mut settings);
+        settings
+    };
+    let cases = [
+        (
+            with(|s| s.endpoint = "http://connector.example.com".to_owned()),
+            StartError::PlaintextNotLoopback,
+        ),
+        (with(|s| s.request_timeout = 0), StartError::ZeroTimeout),
+        (with(|s| s.deadline = 0), StartError::ZeroTimeout),
+        (with(|s| s.retry.max_attempts = 0), StartError::BadRetry),
+        (with(|s| s.retry.min_backoff = 30), StartError::BadRetry),
+        (with(|s| s.streams.clear()), StartError::NoStreams),
+        (
+            with(|s| s.streams.push(s.streams[0].clone())),
+            StartError::DuplicateStream(1),
+        ),
+        (
+            with(|s| s.streams[0].revision = 2),
+            StartError::UnknownDefinition(0),
+        ),
+        (
+            with(|s| s.streams[0].bar_schedule = 6),
+            StartError::UnknownSchedule(0),
+        ),
+        // A day earlier by the offset, both bars are of one date.
+        (
+            with(|s| s.streams[0].date_offset_minutes = 720),
+            StartError::NotDaily(0),
+        ),
+        (with(|s| s.streams[0].source = 8), StartError::NoPosition(0)),
+    ];
+    for (settings, expected) in cases {
+        assert_eq!(start(&settings, position(0, None)).unwrap_err(), expected);
+    }
+}

@@ -349,9 +349,10 @@ schema in CI.
 refused); `Settings::config` builds the partition's capacities and `Settings::policies` the rules; both reject what cannot work. A
 script compares this table with the settings' schema in CI.
 
-**connector-client** takes the `orders_client` settings below as `ConnectorClientSettings` (read
-with serde, unknown keys are refused); `OrdersClient::connect` takes its `orders_client` section
-and refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
+**connector-client** takes the `orders_client` and `data_client` settings below as
+`ConnectorClientSettings` (read with serde, unknown keys are refused); `OrdersClient::connect`
+takes its `orders_client` section, `DataClient::start` its `data_client` section, and each
+refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
 compares this table with the settings' schema in CI.
 
 **controls-engine** takes the `controls` settings below (register, principals, hold capacity and
@@ -556,6 +557,28 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `orders_client.auth.token_file` | string | file holding the bearer token, not readable by group or others; read once at start | required | `/srv/example/connector.token` |
 | `orders_client.send_timeout` | integer | milliseconds bounding one place, modify or cancel call, and the access check at start; above zero | required | `5000` |
 | `orders_client.access` | one of `read_only`, `read_write` | access the connector is expected to report; a mismatch stops startup | required | `read_write` |
+| `data_client` | object | the client of the connector's data interface | null | see below |
+| `data_client.endpoint` | string | the connector's data interface; `https`, or `http` to a loopback address | required | `http://127.0.0.1:9001` |
+| `data_client.auth` | object | how the client authenticates | required | `{"token_file": "/srv/example/connector.token"}` |
+| `data_client.auth.token_file` | string | file holding the bearer token, not readable by group or others; read once at start | required | `/srv/example/connector.token` |
+| `data_client.request_timeout` | integer | milliseconds bounding one call; above zero | required | `5000` |
+| `data_client.deadline` | integer | milliseconds bounding everything done for one bar of one stream, waits included; above zero | required | `300000` |
+| `data_client.retry` | object | how a failed read is tried again | {"max_attempts": 3, "max_backoff": 30000, "min_backoff": 1000} | `{}` |
+| `data_client.retry.max_attempts` | integer | calls of one read, the first included; `busy` answers are not counted; above zero | 3 | `3` |
+| `data_client.retry.min_backoff` | integer | milliseconds no backoff or `busy` wait is shorter than; the backoff doubles from it, with jitter; above zero | 1000 | `1000` |
+| `data_client.retry.max_backoff` | integer | milliseconds no backoff exceeds; at least `min_backoff` | 30000 | `30000` |
+| `data_client.streams` | array | the bar streams to ask for; at least one | required | see below |
+| `data_client.streams[].source` | integer | source tag the bars carry | required | `1` |
+| `data_client.streams[].instrument` | string | instrument id | required | `ACME` |
+| `data_client.streams[].revision` | integer | instrument definition the bars are built under | required | `1` |
+| `data_client.streams[].bar_interval` | integer | interval identity of the node's data stream | required | `1` |
+| `data_client.streams[].bar_schedule` | integer | calendar bar schedule of daily bars | required | `1` |
+| `data_client.streams[].delay` | integer | milliseconds after a bar's close before it is asked for | 0 | `600000` |
+| `data_client.streams[].conid` | integer | the connector's contract id | required | `1001` |
+| `data_client.streams[].symbol` | string | symbol the connector must report for the contract | required | `ACME` |
+| `data_client.streams[].exchange` | string | exchange asked | "SMART" | `SMART` |
+| `data_client.streams[].bars_of` | one of `adjusted_last`, `trades`, `midpoint` | what the bars report | "adjusted_last" | `trades` |
+| `data_client.streams[].date_offset_minutes` | integer | minutes added to a bar's close before its UTC date is taken as the connector's date | 0 | `-300` |
 | `notify.url` | string | where notices are posted; https, or http only to a loopback address | required | `http://127.0.0.1:8080/notices` |
 | `notify.timeout` | integer | milliseconds to wait for one post to be answered (positive) | required | `5000` |
 | `notify.min_severity` | one of `info`, `warning`, `critical` | notices below this severity are not posted | "warning" | `warning` |

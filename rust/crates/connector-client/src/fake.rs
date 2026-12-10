@@ -1,9 +1,14 @@
-//! An in-process connector for tests: the order interface on a loopback port, keeping what it
-//! accepted in memory. It makes no broker call.
+//! In-process connectors for tests: [`FakeConnector`] serves the order interface and
+//! [`FakeDataConnector`] the data interface, each on a loopback port and from memory. Neither
+//! makes a broker call.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use connector_wire::data::{
+    ApiError, ContractDetails, ContractQuery, DailyBar, DailyBars, DailyBarsRequest, TradingHours,
+    TradingHoursRequest,
+};
 use connector_wire::orders::{AccessReport, CommandAccepted, CommandError, CommandRequest};
 use contracts::{CommandId, RejectCode};
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -60,15 +65,12 @@ pub struct FakeConnector {
 impl FakeConnector {
     /// Listens on a free loopback port, with `access`, for the bearer `token`.
     pub async fn start(access: Access, token: &str) -> std::io::Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = format!("http://{}", listener.local_addr()?);
         let shared = Arc::new(Shared {
             access,
             authorization: format!("Bearer {token}"),
             state: Mutex::default(),
         });
-        let mut server = JoinSet::new();
-        server.spawn(serve(listener, Arc::clone(&shared)));
+        let (endpoint, server) = listen(Arc::clone(&shared), answer).await?;
         Ok(Self {
             endpoint,
             shared,
@@ -96,7 +98,27 @@ impl FakeConnector {
     }
 }
 
-async fn serve(listener: TcpListener, shared: Arc<Shared>) {
+/// Binds a free loopback port and answers every request on it with `answer`.
+async fn listen<S, F>(
+    shared: Arc<S>,
+    answer: fn(Arc<S>, Request<Incoming>) -> F,
+) -> std::io::Result<(String, JoinSet<()>)>
+where
+    S: Send + Sync + 'static,
+    F: Future<Output = Reply> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let mut server = JoinSet::new();
+    server.spawn(serve(listener, shared, answer));
+    Ok((endpoint, server))
+}
+
+async fn serve<S, F>(listener: TcpListener, shared: Arc<S>, answer: fn(Arc<S>, Request<Incoming>) -> F)
+where
+    S: Send + Sync + 'static,
+    F: Future<Output = Reply> + Send + 'static,
+{
     let mut connections = JoinSet::new();
     while let Ok((socket, _)) = listener.accept().await {
         let shared = Arc::clone(&shared);
@@ -132,12 +154,15 @@ fn failure(error: &CommandError) -> Reply {
     json(error.status(), error)
 }
 
-async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Reply {
-    let authorised = request
+fn authorised(request: &Request<Incoming>, expected: &str) -> bool {
+    request
         .headers()
         .get(AUTHORIZATION)
-        .is_some_and(|value| value.as_bytes() == shared.authorization.as_bytes());
-    if !authorised {
+        .is_some_and(|value| value.as_bytes() == expected.as_bytes())
+}
+
+async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Reply {
+    if !authorised(&request, &shared.authorization) {
         return failure(&CommandError::Unauthorised {});
     }
     let method = request.method().clone();
@@ -192,5 +217,157 @@ async fn write(shared: &Shared, command: CommandRequest) -> Reply {
             Ok(()) => json(200, &CommandAccepted { command_id }),
             Err(error) => failure(&error),
         },
+    }
+}
+
+/// What the fake data connector does with the next request instead of answering it from what it
+/// holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataScript {
+    /// Answer `busy` with this wait in milliseconds.
+    Busy(u64),
+    /// Never answer.
+    Silent,
+    /// Answer with these bytes.
+    Raw { status: u16, body: String },
+}
+
+#[derive(Debug, Default)]
+struct DataState {
+    script: VecDeque<DataScript>,
+    contracts: HashMap<i32, ContractDetails>,
+    bars: HashMap<i32, Vec<DailyBar>>,
+    hours: HashMap<i32, TradingHours>,
+    /// The path and body of every request, in the order they came.
+    requests: Vec<(String, String)>,
+}
+
+#[derive(Debug)]
+struct DataShared {
+    authorization: String,
+    state: Mutex<DataState>,
+}
+
+/// A running fake of the data interface. Dropping it stops it.
+#[derive(Debug)]
+pub struct FakeDataConnector {
+    endpoint: String,
+    shared: Arc<DataShared>,
+    _server: JoinSet<()>,
+}
+
+impl FakeDataConnector {
+    /// Listens on a free loopback port for the bearer `token`.
+    pub async fn start(token: &str) -> std::io::Result<Self> {
+        let shared = Arc::new(DataShared {
+            authorization: format!("Bearer {token}"),
+            state: Mutex::default(),
+        });
+        let (endpoint, server) = listen(Arc::clone(&shared), data_answer).await?;
+        Ok(Self {
+            endpoint,
+            shared,
+            _server: server,
+        })
+    }
+
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// Queues what happens to a coming request; each entry is used once.
+    pub async fn script(&self, script: DataScript) {
+        self.shared.state.lock().await.script.push_back(script);
+    }
+
+    /// Holds `details` under its contract id.
+    pub async fn contract(&self, details: ContractDetails) {
+        let mut state = self.shared.state.lock().await;
+        state.contracts.insert(details.conid, details);
+    }
+
+    /// Holds `hours` under their contract id.
+    pub async fn hours(&self, hours: TradingHours) {
+        self.shared.state.lock().await.hours.insert(hours.conid, hours);
+    }
+
+    /// Adds a day's bar of a contract.
+    pub async fn bar(&self, conid: i32, bar: DailyBar) {
+        self.shared
+            .state
+            .lock()
+            .await
+            .bars
+            .entry(conid)
+            .or_default()
+            .push(bar);
+    }
+
+    /// The path and body of every request received.
+    pub async fn requests(&self) -> Vec<(String, String)> {
+        self.shared.state.lock().await.requests.clone()
+    }
+}
+
+fn data_failure(error: &ApiError) -> Reply {
+    json(error.status(), error)
+}
+
+async fn data_answer(shared: Arc<DataShared>, request: Request<Incoming>) -> Reply {
+    if !authorised(&request, &shared.authorization) {
+        return reply(401, Bytes::new());
+    }
+    if request.method() != Method::POST {
+        return reply(404, Bytes::new());
+    }
+    let path = request.uri().path().to_owned();
+    let body = Limited::new(request.into_body(), MAX_REQUEST);
+    let body = body.collect().await.map_err(|_| Hangup)?.to_bytes();
+    let mut state = shared.state.lock().await;
+    state
+        .requests
+        .push((path.clone(), String::from_utf8_lossy(&body).into_owned()));
+    match state.script.pop_front() {
+        Some(DataScript::Busy(retry_after_ms)) => return data_failure(&ApiError::Busy { retry_after_ms }),
+        Some(DataScript::Silent) => {
+            drop(state);
+            return std::future::pending().await;
+        }
+        Some(DataScript::Raw { status, body }) => return reply(status, body),
+        None => {}
+    }
+    match path.as_str() {
+        "/v1/contract-details" => {
+            let Ok(ContractQuery::Conid { conid, .. }) = serde_json::from_slice(&body) else {
+                return reply(400, Bytes::new());
+            };
+            match state.contracts.get(&conid) {
+                Some(details) => json(200, &[details]),
+                None => data_failure(&ApiError::NotFound {}),
+            }
+        }
+        "/v1/trading-hours" => {
+            let Ok(TradingHoursRequest { conid, .. }) = serde_json::from_slice(&body) else {
+                return reply(400, Bytes::new());
+            };
+            match state.hours.get(&conid) {
+                Some(hours) => json(200, hours),
+                None => data_failure(&ApiError::NotFound {}),
+            }
+        }
+        "/v1/daily-bars" => {
+            let Ok(DailyBarsRequest { conid, from, to, .. }) = serde_json::from_slice(&body) else {
+                return reply(400, Bytes::new());
+            };
+            let held = state.bars.get(&conid).map(Vec::as_slice).unwrap_or_default();
+            let bars = held
+                .iter()
+                .filter(|bar| from <= bar.date && bar.date <= to)
+                .cloned()
+                .collect();
+            json(200, &DailyBars { conid, bars })
+        }
+        _ => reply(404, Bytes::new()),
     }
 }

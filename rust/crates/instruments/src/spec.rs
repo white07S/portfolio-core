@@ -47,6 +47,12 @@ impl InstrumentSpec {
         })
     }
 
+    /// The price step: every price is a multiple of it.
+    #[must_use]
+    pub fn tick(&self) -> Decimal {
+        self.tick
+    }
+
     /// The quantity step: every order and fill quantity is a multiple of it.
     #[must_use]
     pub fn lot(&self) -> Decimal {

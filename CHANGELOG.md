@@ -37,6 +37,15 @@ no stable API: a minor version may change any public item, and the entry says ho
   its bundled zone data (`tzdb-bundle-always`), so trading hours do not depend on the host's zone
   database. **Migration:** none.
 
+- `connector-client`: `DataClient`, the node runtime's `Arrivals` source of daily bars from a
+  connector's data interface. It asks for each bar the calendar expects, compares the
+  connector's contract with the instrument and its trading hours with the bar's date, retries
+  and waits out `busy` within a deadline,
+  numbers the observations itself (`ingress_counter`) and reports each bar it cannot get as a
+  `DataFault`. `fake::FakeDataConnector` is its fake. Adds the `data_client.*` settings (README
+  configuration reference). `instruments`: adds `InstrumentSpec::tick`. `node-runtime`: adds
+  `External::input`. **Migration:** a `ConnectorClientSettings` built in code needs the
+  `data_client` field (`None` for no bars); manifests need no change.
 - `controls-engine`: detectors and the mandatory checks. A `Detector` reads typed facts and its
   own timer and returns bounded findings; controls validates them, records each and owns the
   hold. A timer firing later than `controls.timer_lateness` is itself a critical finding. `ControlsState::permission`, `clear` and `recheck` check reconciliation, holds, calendar
