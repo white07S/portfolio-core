@@ -14,6 +14,7 @@
 //! for the log.
 
 use crate::decimal::{self, option as decimal_option};
+use contracts::{ExecutionPhase, InstrumentId};
 use jiff::Timestamp;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,15 @@ pub enum Side {
     Sell,
 }
 
+/// The session occurrence and phase an order was placed for, as its place command named them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderPhase {
+    pub phase: ExecutionPhase,
+    pub session: u64,
+    pub occurrence: u64,
+}
+
 /// An order at the broker. `status` is the broker's own word (`Submitted`, `Filled`, ...),
 /// unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +107,10 @@ pub struct Order {
     pub remaining: Option<Decimal>,
     #[serde(default, with = "decimal_option")]
     pub average_fill_price: Option<Decimal>,
+    /// The `phase`, `session` and `occurrence` of the place command that made the order; absent
+    /// for an order the connector did not place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<OrderPhase>,
 }
 
 /// The answer of `/v1/open-orders`.
@@ -130,6 +144,13 @@ pub struct Execution {
     #[serde(default, with = "decimal_option")]
     pub commission: Option<Decimal>,
     pub commission_currency: Option<String>,
+    /// The `instrument` of the place command that made the order; absent if the connector does
+    /// not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<InstrumentId>,
+    /// `time` as an instant; absent if the connector cannot tell it exactly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executed_at: Option<Timestamp>,
 }
 
 /// The answer of `/v1/executions`.

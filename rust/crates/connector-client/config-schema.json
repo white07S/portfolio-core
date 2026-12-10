@@ -57,6 +57,25 @@
         "midpoint"
       ]
     },
+    "BehaviourSetting": {
+      "description": "[`venue_contract::Behaviour`] as the manifest writes it. Unknown keys are refused.",
+      "type": "object",
+      "properties": {
+        "absence_is_final": {
+          "description": "The connector's lookup sees every order it ever accepted, so one it does not find can\nnever take effect.",
+          "type": "boolean",
+          "default": false
+        },
+        "duplicate_send": {
+          "description": "How a command sent again under the same command id is answered.",
+          "$ref": "#/$defs/DuplicateSendSetting"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "duplicate_send"
+      ]
+    },
     "DataClientSettings": {
       "description": "The `data_client` settings. Unknown keys are refused. Durations are in milliseconds.",
       "type": "object",
@@ -185,6 +204,14 @@
         "symbol"
       ]
     },
+    "DuplicateSendSetting": {
+      "description": "[`venue_contract::DuplicateSend`] as the manifest writes it.",
+      "type": "string",
+      "enum": [
+        "idempotent",
+        "refused"
+      ]
+    },
     "OrdersClientSettings": {
       "description": "The `orders_client` settings. Unknown keys are refused.",
       "type": "object",
@@ -197,9 +224,36 @@
           "description": "How the client authenticates.",
           "$ref": "#/$defs/Auth"
         },
+        "behaviour": {
+          "description": "What the venue behind the connector guarantees.",
+          "$ref": "#/$defs/BehaviourSetting"
+        },
         "endpoint": {
           "description": "Where the connector's order interface is.",
           "type": "string"
+        },
+        "query_endpoint": {
+          "description": "Where the connector's execution interface, which queries read, is; `endpoint` if absent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "query_retry": {
+          "description": "How a failed read of a query is tried again. A send is never tried again.",
+          "$ref": "#/$defs/RetrySettings",
+          "default": {
+            "max_attempts": 3,
+            "max_backoff": 30000,
+            "min_backoff": 1000
+          }
+        },
+        "query_timeout": {
+          "description": "Milliseconds bounding everything done for one query, retries and `busy` waits included.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         },
         "send_timeout": {
           "description": "Milliseconds bounding one place, modify or cancel call, and the access check at start.",
@@ -213,7 +267,9 @@
         "endpoint",
         "auth",
         "send_timeout",
-        "access"
+        "access",
+        "query_timeout",
+        "behaviour"
       ]
     },
     "RetrySettings": {

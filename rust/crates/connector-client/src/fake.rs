@@ -1,5 +1,5 @@
 //! In-process connectors for tests: [`FakeConnector`] serves the order interface and
-//! [`FakeDataConnector`] the data interface, each on a loopback port and from memory. Neither
+//! and the execution interface, [`FakeDataConnector`] the data interface, each on a loopback port and from memory. Neither
 //! makes a broker call.
 
 use std::collections::{HashMap, VecDeque};
@@ -9,6 +9,7 @@ use connector_wire::data::{
     ApiError, ContractDetails, ContractQuery, DailyBar, DailyBars, DailyBarsRequest, TradingHours,
     TradingHoursRequest,
 };
+use connector_wire::execution::{Execution, ExecutionError, Executions, OpenOrders, Order, OrderLookup};
 use connector_wire::orders::{AccessReport, CommandAccepted, CommandError, CommandRequest};
 use contracts::{CommandId, RejectCode};
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -45,6 +46,12 @@ struct State {
     accepted: Vec<CommandRequest>,
     /// Write requests received.
     writes: usize,
+    /// What the execution interface answers from.
+    orders: Vec<Order>,
+    executions: Vec<Execution>,
+    read_script: VecDeque<DataScript>,
+    /// The path, with its query, of every read received.
+    reads: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -90,6 +97,29 @@ impl FakeConnector {
 
     pub async fn accepted(&self) -> Vec<CommandRequest> {
         self.shared.state.lock().await.accepted.clone()
+    }
+
+    /// Holds `order`, which the open-order list and the lookup answer from. Every held order
+    /// counts as open.
+    pub async fn order(&self, order: Order) {
+        self.shared.state.lock().await.orders.push(order);
+    }
+
+    /// Holds `execution`, which the execution list and the lookup answer from. The list does
+    /// not filter by `since`.
+    pub async fn execution(&self, execution: Execution) {
+        self.shared.state.lock().await.executions.push(execution);
+    }
+
+    /// Queues what happens to a coming read of the execution interface; each entry is used
+    /// once.
+    pub async fn read_script(&self, script: DataScript) {
+        self.shared.state.lock().await.read_script.push_back(script);
+    }
+
+    /// The path, with its query, of every read of the execution interface.
+    pub async fn reads(&self) -> Vec<String> {
+        self.shared.state.lock().await.reads.clone()
     }
 
     /// How many write requests arrived, repeats included.
@@ -181,8 +211,64 @@ async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Reply {
             };
             write(&shared, command).await
         }
+        path if method == Method::GET && is_read(path) => {
+            let target = request
+                .uri()
+                .path_and_query()
+                .map_or(path, |target| target.as_str())
+                .to_owned();
+            read(&shared, path, target).await
+        }
         _ => reply(404, Bytes::new()),
     }
+}
+
+const LOOKUP: &str = "/v1/orders/by-client-id/";
+
+fn is_read(path: &str) -> bool {
+    matches!(path, "/v1/open-orders" | "/v1/executions") || path.starts_with(LOOKUP)
+}
+
+/// The execution interface. Ids are matched as the path writes them, without decoding.
+async fn read(shared: &Shared, path: &str, target: String) -> Reply {
+    let mut state = shared.state.lock().await;
+    state.reads.push(target);
+    match state.read_script.pop_front() {
+        Some(DataScript::Busy(retry_after_ms)) => {
+            let busy = ExecutionError::Busy { retry_after_ms };
+            return json(busy.status(), &busy);
+        }
+        Some(DataScript::Silent) => {
+            drop(state);
+            return std::future::pending().await;
+        }
+        Some(DataScript::Raw { status, body }) => return reply(status, body),
+        None => {}
+    }
+    if path == "/v1/open-orders" {
+        let orders = state.orders.clone();
+        return json(200, &OpenOrders { orders });
+    }
+    let Some(id) = path.strip_prefix(LOOKUP) else {
+        let executions = state.executions.clone();
+        return json(200, &Executions { executions });
+    };
+    let order = state
+        .orders
+        .iter()
+        .find(|order| order.client_order_id == id)
+        .cloned();
+    let executions: Vec<Execution> = state
+        .executions
+        .iter()
+        .filter(|execution| execution.client_order_id == id)
+        .cloned()
+        .collect();
+    if order.is_none() && executions.is_empty() {
+        let absent = ExecutionError::NotFound {};
+        return json(absent.status(), &absent);
+    }
+    json(200, &OrderLookup { order, executions })
 }
 
 async fn write(shared: &Shared, command: CommandRequest) -> Reply {
@@ -220,8 +306,7 @@ async fn write(shared: &Shared, command: CommandRequest) -> Reply {
     }
 }
 
-/// What the fake data connector does with the next request instead of answering it from what it
-/// holds.
+/// What a fake does with the next read instead of answering it from what it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataScript {
     /// Answer `busy` with this wait in milliseconds.

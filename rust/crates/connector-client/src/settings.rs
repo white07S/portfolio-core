@@ -4,6 +4,7 @@ use connector_wire::data::BarsOf;
 use ids::InstrumentId;
 use serde::Deserialize;
 use venue_access::Access;
+use venue_contract::{Behaviour, DuplicateSend};
 
 /// The sections this crate reads. Unknown keys are refused.
 #[derive(Debug, Clone, Deserialize)]
@@ -30,6 +31,52 @@ pub struct OrdersClientSettings {
     pub send_timeout: u64,
     /// The access the connector is expected to run with.
     pub access: AccessSetting,
+    /// Milliseconds bounding everything done for one query, retries and `busy` waits included.
+    pub query_timeout: u64,
+    /// Where the connector's execution interface, which queries read, is; `endpoint` if absent.
+    #[serde(default)]
+    pub query_endpoint: Option<String>,
+    /// How a failed read of a query is tried again. A send is never tried again.
+    #[serde(default)]
+    pub query_retry: RetrySettings,
+    /// What the venue behind the connector guarantees.
+    pub behaviour: BehaviourSetting,
+}
+
+/// [`venue_contract::Behaviour`] as the manifest writes it. Unknown keys are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct BehaviourSetting {
+    /// How a command sent again under the same command id is answered.
+    pub duplicate_send: DuplicateSendSetting,
+    /// The connector's lookup sees every order it ever accepted, so one it does not find can
+    /// never take effect.
+    #[serde(default)]
+    pub absence_is_final: bool,
+}
+
+/// [`venue_contract::DuplicateSend`] as the manifest writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateSendSetting {
+    Idempotent,
+    Refused,
+}
+
+impl From<BehaviourSetting> for Behaviour {
+    fn from(setting: BehaviourSetting) -> Self {
+        let behaviour = Behaviour::new(match setting.duplicate_send {
+            DuplicateSendSetting::Idempotent => DuplicateSend::Idempotent,
+            DuplicateSendSetting::Refused => DuplicateSend::Refused,
+        });
+        if setting.absence_is_final {
+            behaviour.with_final_absence()
+        } else {
+            behaviour
+        }
+    }
 }
 
 /// The `data_client` settings. Unknown keys are refused. Durations are in milliseconds.
@@ -63,6 +110,13 @@ pub struct RetrySettings {
     pub min_backoff: u64,
     /// No backoff is longer than this.
     pub max_backoff: u64,
+}
+
+impl RetrySettings {
+    /// Whether there is an attempt and the backoff bounds are in order.
+    pub(crate) fn is_valid(self) -> bool {
+        self.max_attempts > 0 && self.min_backoff > 0 && self.min_backoff <= self.max_backoff
+    }
 }
 
 impl Default for RetrySettings {

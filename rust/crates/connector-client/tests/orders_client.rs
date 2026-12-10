@@ -5,7 +5,10 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use connector_client::fake::FakeConnector;
-use connector_client::{AccessSetting, Auth, ConnectError, OrdersClient, OrdersClientSettings};
+use connector_client::{
+    AccessSetting, Auth, BehaviourSetting, ConnectError, DuplicateSendSetting, OrdersClient,
+    OrdersClientSettings, RetrySettings,
+};
 use tempfile::TempDir;
 use venue_access::Access;
 
@@ -35,6 +38,13 @@ fn settings(endpoint: &str, files: &Files) -> OrdersClientSettings {
         },
         send_timeout: 2000,
         access: AccessSetting::ReadWrite,
+        query_timeout: 2000,
+        query_endpoint: None,
+        query_retry: RetrySettings::default(),
+        behaviour: BehaviourSetting {
+            duplicate_send: DuplicateSendSetting::Idempotent,
+            absence_is_final: false,
+        },
     }
 }
 

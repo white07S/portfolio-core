@@ -14,6 +14,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::fake::{FakeConnector, Script};
 use crate::settings::{AccessSetting, Auth};
+use crate::settings::{BehaviourSetting, DuplicateSendSetting, RetrySettings};
 
 const TOKEN: &str = "made-up-token";
 
@@ -28,6 +29,13 @@ fn settings(endpoint: &str, token_dir: &TempDir, access: AccessSetting) -> Order
         },
         send_timeout: 300,
         access,
+        query_timeout: 2000,
+        query_endpoint: None,
+        query_retry: RetrySettings::default(),
+        behaviour: BehaviourSetting {
+            duplicate_send: DuplicateSendSetting::Idempotent,
+            absence_is_final: false,
+        },
     }
 }
 

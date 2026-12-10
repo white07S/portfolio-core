@@ -6,6 +6,14 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `connector-client`: `QueryClient`, the `VenueQueries` port over a connector's execution
+  interface. "Not found" is reported as a fact only if the venue is declared to prove absence
+  with it. New settings `orders_client.query_timeout`, `query_endpoint`, `query_retry` and
+  `behaviour`, and the fake connector serves the execution interface. **Migration:** add
+  `query_timeout` and `behaviour` to `orders_client`.
+- `connector-wire`: `Order::phase` (`OrderPhase`), `Execution::instrument` and
+  `Execution::executed_at`, all optional. **Migration:** code that builds these types adds the
+  fields. A connector that leaves them out gets incomplete reports.
 - `portfolio-engine`: fee and cash-movement inputs. `accounting` admits an `AccountingInput` from
   a source bound to its book; a fee whose execution is not booked waits and is applied by the fill
   that books it; `fee_timer` makes it overdue once at its deadline and asks for an account halt.
