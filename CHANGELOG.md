@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `backtest`: replay acceptance tests over the simulated venue's scripted faults, each run
+  restarted from genesis and from a snapshot at every turn end
+  ([how](rust/crates/backtest/README.md#the-self-check)). The README starts with a quick start
+  that backtests an example from a fresh clone. **Migration:** none; no code outside tests
+  changes.
 - `example-strategies`: the second example strategy, `MidpointMeanReversion`, a mean reversion
   on the quote midpoint, with a configuration example whose orders fill in parts and its expected
   report ([how](rust/crates/example-strategies/README.md#the-quote-strategy-mean-reversion-on-the-midpoint)).

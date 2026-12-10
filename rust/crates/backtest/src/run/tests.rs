@@ -12,6 +12,8 @@
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
+mod faults;
+
 use std::path::Path;
 
 use common::*;

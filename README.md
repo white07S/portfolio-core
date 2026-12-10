@@ -99,6 +99,32 @@ programs comes in through constructors, configuration and interfaces.
 
 ## Quick start
 
+### Backtest an example
+
+With [Git](https://git-scm.com) and [rustup](https://rustup.rs), from nothing to a report. No
+account, venue or service is needed: the market data and settings are made up and the venue is
+simulated.
+
+```sh
+git clone https://github.com/white07S/portfolio-core
+cd portfolio-core/rust
+mkdir -p output/bars
+cargo run -p example-strategies -- run \
+    crates/example-strategies/examples/bars/recording \
+    crates/example-strategies/examples/bars/settings.toml \
+    output/bars/journal.jsonl --verify
+cargo run -p example-strategies -- report output/bars/journal.jsonl output/bars/report
+cat output/bars/report/summary.json
+```
+
+`run` feeds the recorded bars through a node and the simulated venue, writes the journal and
+replays it to check that it comes out the same. `report` reads that journal alone and writes
+`orders.csv`, `fills.csv`, `book.csv` and `summary.json`. For the quote strategy, put `ticks`
+for `bars`. [What the strategies do, the settings and the expected results](rust/crates/example-strategies/README.md);
+[how a run works](rust/crates/backtest/README.md#a-run).
+
+### Use the crates
+
 The crates are not on crates.io. The example uses the unreleased fixed-point and instruments
 APIs. Pin all crates to the same commit containing them: replace `<commit>` with its full hash.
 

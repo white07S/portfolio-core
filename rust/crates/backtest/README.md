@@ -146,6 +146,12 @@ finished
 The same recording, setup, settings, strategies and build also write the same journal, byte
 for byte.
 
+The crate's own tests hold the production chain to this under the venue's
+[scripted faults](../sim-venue/README.md#scripted-faults): refused, unknown, late and delayed
+commands, partial, repeated and conflicting executions, early and overdue fees, a lost session
+and a cancel that loses to a fill. Each run is also restarted from a snapshot taken at every
+turn end (`src/run/tests/faults.rs`).
+
 ## The report
 
 `report` reads a run's journal, from its first turn to its committed end, and needs nothing else

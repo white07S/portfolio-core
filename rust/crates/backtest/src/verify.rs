@@ -174,11 +174,11 @@ async fn half_way<J: Journal>(
 
 /// A journal read up to `end`, with a snapshot of its own, so that [`node_runtime::restore`]
 /// does both replays without a write to the journal.
-struct View<'a, J> {
-    journal: &'a mut J,
+pub(crate) struct View<'a, J> {
+    pub(crate) journal: &'a mut J,
     /// The turn end to stop at; `None` for the committed end.
-    end: Option<RecordSeq>,
-    snapshot: Option<RunState>,
+    pub(crate) end: Option<RecordSeq>,
+    pub(crate) snapshot: Option<RunState>,
 }
 
 impl<J: Journal + Send> Journal for View<'_, J> {
