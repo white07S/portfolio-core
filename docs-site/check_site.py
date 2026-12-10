@@ -1,19 +1,26 @@
 """Check the site: the built pages in `out/` and the generated sources in `content/`.
 
 No dead internal link or anchor, nothing loaded from elsewhere, no backtick left as text, no
-diagram drawn in text and no Mermaid block that does not parse.
+diagram drawn in text, no Mermaid block that does not parse and, in a browser, no page with a
+diagram that is wider than a phone's screen.
 """
 
+from functools import partial
 from html.parser import HTMLParser
+from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+from threading import Thread
 from urllib.parse import unquote, urljoin, urlsplit
 
 from markdown_it import MarkdownIt
+from playwright.sync_api import Error as BrowserError, sync_playwright
+
+import preview
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "out"
@@ -21,6 +28,15 @@ CONTENT = HERE / "content"
 # Box-drawing characters, arrowheads and ASCII arrows with a shaft of two or more.
 DRAWING = re.compile("[\u2500-\u25ff]|--+>|<--+")
 VERBATIM = ("code", "pre", "script", "style")  # where a backtick is meant to show
+PHONE = 390  # CSS pixels
+# Whether the page, its header or a diagram's box reaches past the screen's sides.
+# A phone widens `innerWidth` to hold an overflowing page, so the screen's width is passed in.
+TOO_WIDE = """(width) => document.documentElement.scrollWidth > width
+    || [...document.querySelectorAll('header, [data-diagram]')].some((element) => {
+        const box = element.getBoundingClientRect();
+        return box.left < 0 || box.right > width;
+    })"""
+DRAWN = "() => [...document.querySelectorAll('[data-diagram]')].every((d) => d.querySelector('svg'))"
 HINTS = ("preconnect", "dns-prefetch")  # name a host, not a file
 LOADS = {"script": "src", "img": "src", "iframe": "src", "source": "src", "link": "href"}
 
@@ -108,14 +124,52 @@ def diagram_problems(content):
             yield parsed.stderr.strip()
 
 
+class QuietHandler(preview.Handler):
+    def log_message(self, *args):
+        pass
+
+
+class QuietServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), ConnectionError):  # the browser left the page
+            super().handle_error(request, client_address)
+
+
+def width_problems(out, base):
+    """Draw each page that has a diagram on a phone's screen and name the ones too wide for it."""
+    names = [path.relative_to(out).as_posix() for path in sorted(out.rglob("*.html"))
+             if "data-diagram" in path.read_text()]
+    if not names:
+        return
+    handler = partial(QuietHandler, base=base, directory=out)
+    with QuietServer(("127.0.0.1", 0), handler) as server, sync_playwright() as driver:
+        Thread(target=server.serve_forever, daemon=True).start()
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width": PHONE, "height": 844}, is_mobile=True)
+        for name in names:
+            url = f"http://127.0.0.1:{server.server_port}{base}/{name.removesuffix('index.html')}"
+            try:
+                page.goto(url)
+                page.wait_for_function(DRAWN)
+            except BrowserError as error:
+                yield f"{name}: a diagram was not drawn: {error.message.splitlines()[0]}"
+                continue
+            if page.evaluate(TOO_WIDE, PHONE):
+                yield f"{name}: wider than a {PHONE} px screen"
+        browser.close()
+        server.shutdown()
+
+
 def main():
     base = os.environ.get("DOCS_BASE_PATH", "")
-    found = sorted(set(problems(OUT, base)) | set(diagram_problems(CONTENT)))
+    found = sorted(set(problems(OUT, base)) | set(diagram_problems(CONTENT))
+                   | set(width_problems(OUT, base)))
     for problem in found:
         print(problem, file=sys.stderr)
     if found:
         sys.exit(1)
-    print("No dead link or anchor, nothing from another host, no stray backtick, every diagram parses.")
+    print("No dead link or anchor, nothing from another host, no stray backtick, every diagram "
+          "parses and fits a phone.")
 
 
 if __name__ == "__main__":

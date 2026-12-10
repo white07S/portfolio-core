@@ -78,5 +78,18 @@ class Diagrams(unittest.TestCase):
         self.assertIn("a.md", found[0])
 
 
+class Widths(unittest.TestCase):
+    def problems(self, box):
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "index.html").write_text(
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                f'<header>h</header><div data-diagram {box}><svg width="900"></svg></div>')
+            return list(check_site.width_problems(Path(folder), "/base"))
+
+    def test_a_diagram_that_widens_the_page_is_named(self):
+        self.assertEqual(self.problems(""), ["index.html: wider than a 390 px screen"])
+        self.assertEqual(self.problems('style="overflow-x: auto"'), [])
+
+
 if __name__ == "__main__":
     unittest.main()

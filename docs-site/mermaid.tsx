@@ -63,6 +63,7 @@ export function Mermaid({ chart }: { chart: string }) {
     <div
       className="not-prose my-4 overflow-x-auto rounded-xl border bg-fd-background p-4 [&>svg]:mx-auto md:[&>svg]:h-auto md:[&>svg]:max-w-full"
       tabIndex={0}
+      data-diagram=""
       dangerouslySetInnerHTML={{ __html: svg }}
     />
   );

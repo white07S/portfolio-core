@@ -7,8 +7,9 @@
   },
   "scripts": {
     "generate": "uv run --no-project --with-requirements requirements.txt python generate.py",
+    "browser": "uv run --no-project --with-requirements requirements.txt playwright install --only-shell chromium",
     "test": "uv run --no-project --with-requirements requirements.txt python -m unittest",
-    "build": "npm run test && npm run generate && NEXT_TELEMETRY_DISABLED=1 next build && npm run check",
+    "build": "npm run browser && npm run test && npm run generate && NEXT_TELEMETRY_DISABLED=1 next build && npm run check",
     "check": "uv run --no-project --with-requirements requirements.txt python check_site.py",
     "dev": "npm run generate && NEXT_TELEMETRY_DISABLED=1 next dev",
     "preview": "uv run --no-project python preview.py"

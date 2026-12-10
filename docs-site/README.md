@@ -15,8 +15,12 @@ just docs
 
 It installs the locked packages, runs the generator's tests, generates the pages, builds the site
 into `docs-site/out/` and fails on a dead internal link or anchor, on anything the pages would
-load from another host, on a backtick left as text, on a diagram drawn in text and on a Mermaid
-block that does not parse. The first run downloads packages; the built site needs no other host.
+load from another host, on a backtick left as text, on a diagram drawn in text, on a Mermaid
+block that does not parse and on a page with a diagram that is wider than a 390 px screen. The
+first run downloads packages and the headless Chromium that
+[Playwright](https://playwright.dev/python/) uses for the last check (if the browser does not
+start, its system libraries are missing: see Playwright's `install-deps`); the built site needs no
+other host.
 
 Look at the result at <http://127.0.0.1:3000/> (`PORT` picks another port):
 
@@ -55,7 +59,7 @@ The generated pages (`content/`) and the build output are not tracked.
 
 Write a diagram as a ```` ```mermaid ```` block in the source document; GitHub draws it too. The
 site draws it in the browser in the page's colours, at its natural size: on a narrow screen it
-scrolls inside its frame, so prefer top-to-bottom layouts. A code block without a language (or
+scrolls inside its frame. A code block without a language (or
 `text`) that holds box-drawing characters or long arrows fails the check.
 
 ## Where things are
