@@ -278,14 +278,14 @@ impl Engines<Test> for Composed {
                 .decide_approval(&approval_decision(approval), now, &mut out)
                 .unwrap(),
             Event::Input(Input::Lifecycle(LifecycleInput::Start)) => {
-                state.restart_approvals();
+                state.restart_approvals(now, &mut out).unwrap();
                 state.sweep_approvals(now, &mut out).unwrap();
             }
             Event::Input(Input::Timer(fired)) if controls_timer_owner(fired.timer_id) == Some(APPROVAL) => {
                 state.fire_approvals(fired.scheduled_at, now, &mut out).unwrap();
             }
             Event::Fact(Fact::Order(change)) if change.status == Status::NeverSent => {
-                state.order_closed(change.client_order_id);
+                state.order_closed(change.client_order_id, now, &mut out).unwrap();
             }
             Event::Fact(Fact::ApprovalRecheckFailed { client_order_id }) => {
                 state.recheck_failed(*client_order_id, now, &mut out).unwrap();
@@ -644,11 +644,17 @@ fn a_denial_an_expiry_a_cancel_and_a_hold_close_the_order_and_free_it() {
     assert_eq!(run.reservations(), 0);
 
     let waiting = request(&run.propose("c", 1_900));
-    run.operator(
+    let outputs = run.operator(
         OperatorCommand::Cancel {
             client_order_id: ClientOrderId::new("c").unwrap(),
         },
         2_000,
+    );
+    // The cancel ends the request, and that is published.
+    let withdrawn = request(&outputs);
+    assert_eq!(
+        (withdrawn.request_id, withdrawn.status),
+        (waiting.request_id, ApprovalStatus::Withdrawn)
     );
     assert_eq!(run.status("c"), Some(Status::NeverSent));
     assert_eq!(run.reservations(), 0);

@@ -478,7 +478,7 @@ fn an_activation_lasts_until_a_restriction_a_restart_or_its_expiry() {
     assert!(matches!(run.submit("e", 660), Ok(Submitted::Cleared(_))));
 
     // So does a restart.
-    run.state.restart_approvals();
+    run.state.restart_approvals(ns(665), &mut run.sink).unwrap();
     assert_eq!(
         run.submit("f", 670).unwrap_err().1,
         DecisionCode::ActivationRequired
@@ -490,6 +490,69 @@ fn an_activation_lasts_until_a_restriction_a_restart_or_its_expiry() {
         run.submit("h", 1180).unwrap_err().1,
         DecisionCode::ActivationRequired
     );
+}
+
+#[test]
+fn an_order_approval_is_void_once_the_decision_is() {
+    let mut run = Run::new(Vec::new());
+    let order = run.waiting("a", 600);
+    let request = run.last();
+    let decision = ApprovalDecision {
+        request_id: request.request_id,
+        approved: true,
+        scope: request.scope,
+        principal: APPROVER,
+        expires_at: ns(660),
+    };
+    run.state
+        .decide_approval(&decision, ns(650), &mut run.sink)
+        .unwrap();
+    assert_eq!(run.last().expires_at, ns(660));
+    let Ok(Submitted::Cleared(cleared)) = run.resume(&order, 650) else {
+        panic!("cleared")
+    };
+    let market = Market {
+        calendar: &run.calendar,
+        data: &run.data,
+    };
+    assert!(run.state.recheck(&cleared, market, ns(659)).is_ok());
+    // The command deadline allows longer, but it must not leave on a void decision.
+    assert!(cleared.command_deadline() > ns(660));
+    let refused = run.state.recheck(&cleared, market, ns(660)).unwrap_err();
+    assert_eq!(refused.evidence.decision, DecisionCode::ApprovalRequired);
+}
+
+#[test]
+fn every_end_of_a_pending_request_is_published() {
+    // The order closed by another path.
+    let mut run = Run::new(Vec::new());
+    let order = run.waiting("a", 600);
+    let id = order.proposal().client_order_id;
+    run.state.order_closed(id, ns(650), &mut run.sink).unwrap();
+    assert_eq!(run.last().status, ApprovalStatus::Withdrawn);
+    run.state.order_closed(id, ns(660), &mut run.sink).unwrap();
+    assert_eq!(run.sink.records.len(), 2);
+
+    // A decided request has been published already.
+    let _ = run.waiting("b", 700);
+    run.answer(false, APPROVER, 710);
+    let closed = run.last().order.unwrap().client_order_id;
+    run.state.order_closed(closed, ns(720), &mut run.sink).unwrap();
+    assert_eq!(run.last().status, ApprovalStatus::Denied);
+
+    // A restart drops a pending activation request, not an order's.
+    let node = vec![rule(RiskScope::Node, ApprovalPolicy::EachActivation)];
+    let config = config(node, 4);
+    let state = ControlsState::try_new(&config).unwrap();
+    let mut run = Run::around(config, state);
+    run.sweep(1);
+    let asked = run.last().request_id;
+    run.state.restart_approvals(ns(2), &mut run.sink).unwrap();
+    assert_eq!(
+        (run.last().request_id, run.last().status),
+        (asked, ApprovalStatus::Withdrawn)
+    );
+    assert_eq!(run.state.approvals().count(), 0);
 }
 
 #[test]

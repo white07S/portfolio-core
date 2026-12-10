@@ -258,7 +258,7 @@ pub struct ApprovalEntry {
     pub subject: ApprovalSubject,
     /// The permission epoch it binds.
     pub epoch: u64,
-    /// A decision at or after this is too late; an activation it grants ends here.
+    /// A decision at or after this is too late; an approval or activation granted ends here.
     pub expires_at: Timestamp,
     pub status: ApprovalStatus,
 }
@@ -340,14 +340,6 @@ impl ApprovalBook {
     fn entries(&self) -> impl Iterator<Item = &ApprovalEntry> {
         self.slots.iter().flatten()
     }
-
-    fn order(&mut self, id: ClientOrderId) -> Option<&mut ApprovalEntry> {
-        self.slots.iter_mut().flatten().find(|entry| {
-            matches!(entry.subject, ApprovalSubject::Order { proposal, .. }
-                if proposal.client_order_id == id)
-                && matches!(entry.status, ApprovalStatus::Pending | ApprovalStatus::Approved)
-        })
-    }
 }
 
 fn record(entry: &ApprovalEntry) -> Option<ApprovalRecord> {
@@ -426,10 +418,8 @@ impl ControlsState {
             Ok((cleared, evidence)) => return Ok((Submitted::Cleared(cleared), evidence)),
             Err(refused) => refused,
         };
-        if let Some(mut entry) = waiting {
-            entry.status = ApprovalStatus::Withdrawn;
-            self.store(entry);
-            let error = match self.publish_approval(&entry, DecisionCode::ApprovalStale, now, out) {
+        if let Some(entry) = waiting {
+            let error = match self.withdraw(entry, now, out) {
                 Ok(()) => SubmitError::Refused(refused),
                 Err(error) => SubmitError::Output(error),
             };
@@ -574,9 +564,7 @@ impl ControlsState {
             DecisionCode::ApprovalStale
         } else if decision.approved {
             entry.status = ApprovalStatus::Approved;
-            if entry.subject == ApprovalSubject::Activation {
-                entry.expires_at = entry.expires_at.min(decision.expires_at);
-            }
+            entry.expires_at = entry.expires_at.min(decision.expires_at);
             DecisionCode::ApprovalGranted
         } else {
             entry.status = ApprovalStatus::Denied;
@@ -656,23 +644,45 @@ impl ControlsState {
     }
 
     /// A node that starts again has no activation in force: each one is asked for anew by the next
-    /// [`Self::sweep_approvals`]. Pending orders' requests stay.
-    pub fn restart_approvals(&mut self) {
-        for slot in &mut self.approvals.slots {
-            if slot.is_some_and(|entry| entry.subject == ApprovalSubject::Activation) {
+    /// [`Self::sweep_approvals`]. A pending activation request is withdrawn and published as such.
+    /// Pending orders' requests stay.
+    ///
+    /// # Errors
+    /// The output's error; discard the turn.
+    pub fn restart_approvals<O: Output>(&mut self, now: Timestamp, out: &mut O) -> Result<(), O::Error> {
+        for at in 0..self.approvals.slots.len() {
+            let Some(mut entry) = self.approvals.slots.get(at).copied().flatten() else {
+                continue;
+            };
+            if entry.subject != ApprovalSubject::Activation {
+                continue;
+            }
+            if entry.status == ApprovalStatus::Pending {
+                entry.status = ApprovalStatus::Withdrawn;
+                self.publish_approval(&entry, DecisionCode::ApprovalStale, now, out)?;
+            }
+            if let Some(slot) = self.approvals.slots.get_mut(at) {
                 *slot = None;
             }
         }
         self.record_activation(Timestamp::from_unix_nanos(i64::MIN));
+        Ok(())
     }
 
-    /// The order `id` ended by another path, such as a cancel of a waiting order or a refused
-    /// recheck: its request is no longer open.
-    pub fn order_closed(&mut self, id: ClientOrderId) {
-        if let Some(entry) = self.approvals.order(id)
-            && entry.status == ApprovalStatus::Pending
-        {
-            entry.status = ApprovalStatus::Withdrawn;
+    /// The order `id` ended by another path, such as a cancel while it waited: a request still
+    /// pending is withdrawn and published as such. A decided one stays as it was.
+    ///
+    /// # Errors
+    /// The output's error; discard the turn.
+    pub fn order_closed<O: Output>(
+        &mut self,
+        id: ClientOrderId,
+        now: Timestamp,
+        out: &mut O,
+    ) -> Result<(), O::Error> {
+        match self.approval_of(id) {
+            Some(entry) if entry.status == ApprovalStatus::Pending => self.withdraw(*entry, now, out),
+            _ => Ok(()),
         }
     }
 
@@ -687,11 +697,20 @@ impl ControlsState {
         now: Timestamp,
         out: &mut O,
     ) -> Result<(), O::Error> {
-        let Some(entry) = self.approvals.order(id) else {
-            return Ok(());
-        };
+        match self.approval_of(id) {
+            Some(entry) => self.withdraw(*entry, now, out),
+            None => Ok(()),
+        }
+    }
+
+    fn withdraw<O: Output>(
+        &mut self,
+        mut entry: ApprovalEntry,
+        now: Timestamp,
+        out: &mut O,
+    ) -> Result<(), O::Error> {
         entry.status = ApprovalStatus::Withdrawn;
-        let entry = *entry;
+        self.store(entry);
         self.publish_approval(&entry, DecisionCode::ApprovalStale, now, out)
     }
 

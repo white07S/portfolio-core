@@ -75,7 +75,10 @@
 //! the fresh proof through every check again. Duplicates change nothing; a contradicting second
 //! decision is a finding with a halt. A denial, an expiry, a failed recheck or an intervening
 //! restrictive hold ends the request, published as an [`ApprovalRecord`] on which execution
-//! closes the order and risk releases it. [`ControlsState::sweep_approvals`] ends what time and
+//! closes the order and risk releases it. An order closed by another path, such as a cancel while
+//! it waits, is reported with [`ControlsState::order_closed`], which publishes the withdrawal of
+//! its request. An approval is void at the earlier of the request's expiry and the decision's,
+//! and the final barrier refuses a command that would leave after that. [`ControlsState::sweep_approvals`] ends what time and
 //! holds have ended and asks for missing activations, which are granted for one permission
 //! epoch: a new restrictive hold or [`ControlsState::restart_approvals`] ends them.
 //!
