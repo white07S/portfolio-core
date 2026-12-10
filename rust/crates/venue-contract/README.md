@@ -67,6 +67,13 @@ println!("skipped: {:?}", recovery.skipped);
 | `report_lists_open_orders_and_executions` | none | exactly the open orders and the executions since the time asked, with a correct row count |
 | `report_after_disconnect` | `Disconnect` | a fill lost with the link is listed |
 
+## Declaring it to a node
+
+A node's manifest declares a connected venue's behaviour twice, for the
+[`connector-client`](../connector-client/README.md) and for the execution engine. The client's
+`check_declared_behaviour` refuses at start-up a manifest in which the two differ, or which does
+not list the venue for the engine.
+
 ## Checks
 
 | Check | What it requires |

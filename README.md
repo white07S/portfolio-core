@@ -360,7 +360,8 @@ script compares this table with the settings' schema in CI.
 **connector-client** takes the `orders_client`, `data_client` and `session` settings below as
 `ConnectorClientSettings` (read with serde, unknown keys are refused); `OrdersClient::connect`
 takes its `orders_client` section, `DataClient::start` its `data_client` section,
-`LivenessClient::start` its `session` section, and each refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
+`LivenessClient::start` its `session` section, and each refuses what cannot work ([details](rust/crates/connector-client/README.md)). `check_declared_behaviour` refuses at start-up a
+`orders_client.behaviour` that `execution.venues` does not repeat for the venue. A script
 compares this table with the settings' schema in CI.
 
 **closes-file** takes the `closes` settings below as `ClosesSettings` (read with serde,
