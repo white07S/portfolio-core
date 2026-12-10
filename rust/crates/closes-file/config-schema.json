@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ClosesSettings",
+  "description": "The `closes` settings. Unknown keys are refused.",
+  "type": "object",
+  "properties": {
+    "field": {
+      "description": "The column that holds the closing price.",
+      "type": "string"
+    },
+    "instruments": {
+      "description": "The node's instrument of each symbol the file may name.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "max_rows": {
+      "description": "The most rows the file may hold, the header not counted.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "path": {
+      "description": "The CSV file of closes.",
+      "type": "string"
+    },
+    "poll_interval": {
+      "description": "Milliseconds between two reads of the file.",
+      "type": "integer",
+      "format": "uint64",
+      "default": 60000,
+      "minimum": 0
+    },
+    "source_tag": {
+      "description": "The source tag the bars carry; no other source may use it.",
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "path",
+    "source_tag",
+    "instruments",
+    "field",
+    "max_rows"
+  ]
+}

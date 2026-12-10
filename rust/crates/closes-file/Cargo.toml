@@ -1,0 +1,42 @@
+[package]
+name = "closes-file"
+description = "A reference-only source of daily bars read from a file of closing prices."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+clock.workspace = true
+csv = "1.4"
+data-engine = { path = "../data-engine" }
+ids.workspace = true
+jiff.workspace = true
+market-data = { path = "../market-data" }
+money.workspace = true
+node = { path = "../node" }
+node-runtime = { path = "../node-runtime" }
+rust_decimal.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+timers.workspace = true
+tokio = { workspace = true, features = ["rt", "time", "sync"] }
+
+[dev-dependencies]
+cache.workspace = true
+contracts.workspace = true
+controls-engine = { path = "../controls-engine" }
+instruments.workspace = true
+journal.workspace = true
+orders.workspace = true
+portfolio = { path = "../portfolio" }
+risk-engine.workspace = true
+strategy-engine = { path = "../strategy-engine" }
+schemars = "1"
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
+
+[lints]
+workspace = true

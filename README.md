@@ -76,6 +76,9 @@ The node is being built. What you can use today are its first building blocks:
 - `connector-client`: the orders port over HTTP to a broker connector, with the result mapping
   that decides what is unknown, and a fake connector for tests
   ([contract](rust/crates/connector-client/README.md));
+- `closes-file`: daily closes read from a CSV file as a second, reference-only bar source for the
+  price comparison; it never supplies a valuation, risk or order price
+  ([file format and rules](rust/crates/closes-file/README.md));
 - `ibkr-mapping`: pure mapping from Interactive Brokers records to the connector wire types:
   decimals, request pacing, trading hours and history windows, with made-up fixtures; no I/O;
 - `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
@@ -355,6 +358,11 @@ takes its `orders_client` section, `DataClient::start` its `data_client` section
 refuses what cannot work ([details](rust/crates/connector-client/README.md)). A script
 compares this table with the settings' schema in CI.
 
+**closes-file** takes the `closes` settings below as `ClosesSettings` (read with serde,
+unknown keys are refused); `ClosesSource::start` also takes the node's data state, and refuses a
+source tag that a data reference names ([details](rust/crates/closes-file/README.md)). A script
+compares this table with the settings' schema in CI.
+
 **controls-engine** takes the `controls` settings below (register, principals, hold capacity and
 detectors),
 read with serde (unknown keys are refused); `Settings::config` validates the register and the
@@ -595,6 +603,12 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `facts.ack_wait` | integer | milliseconds before an unacknowledged delivery returns (positive) | required | `30000` |
 | `facts.user` | string | broker user name; without it the secret is used as a token | none | `node` |
 | `facts.secret_file` | string | file holding the password or token, readable by its owner only | none | `/run/secrets/facts` |
+| `closes.path` | string | the CSV file of closes | required | `/srv/example/closes.csv` |
+| `closes.source_tag` | integer | source tag the bars carry; no other stream and no data reference may use it | required | `3` |
+| `closes.instruments` | object | instrument id of each symbol the file may name; not empty, no instrument twice | required | `{"ACME": "ACME"}` |
+| `closes.field` | string | column that holds the closing price | required | `close` |
+| `closes.poll_interval` | integer | milliseconds between two reads of the file; above zero | 60000 | `60000` |
+| `closes.max_rows` | integer | most rows the file may hold, the header not counted; above zero | required | `10000` |
 
 An example of the whole `data` section:
 
