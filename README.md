@@ -58,7 +58,8 @@ The node is being built. What you can use today are its first building blocks:
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
   reconciliation ([API and examples](rust/crates/portfolio/README.md));
 - `projections-postgres`: rebuildable read-side tables of positions, orders, executions, fees
-  and holds, and the projector that fills them from the journal ([tables and roles](rust/crates/projections-postgres/README.md));
+  and holds, a hash-chained audit log with its check command, and the projectors that fill them
+  from the journal ([tables and roles](rust/crates/projections-postgres/README.md));
 - `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
   delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));
 - `facts-nats`: a connector's facts from NATS JetStream into the node's inbox bridge, each bound
@@ -373,7 +374,7 @@ principals and takes the risk rules the register must cover and your detector im
 passing test of its configured version, is refused. A script compares this table with the settings'
 schema in CI.
 
-**projections-postgres** takes `enabled`, `batch` and `statement_timeout_ms` (the `projections-postgres.*` rows below) as `Settings`
+**projections-postgres** takes `enabled`, `batch`, `statement_timeout_ms` and `audit` (the `projections-postgres.*` rows below) as `Settings`
 (read with serde, unknown keys are refused) ([details](rust/crates/projections-postgres/README.md)). A script compares this table with
 the settings' schema in CI.
 
@@ -427,6 +428,11 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `projections-postgres.enabled` | boolean | whether the composition runs the projector | `false` | `true` |
 | `projections-postgres.batch` | integer | most journal records the projector applies in one transaction; a larger turn is applied alone (positive) | `500` | `500` |
 | `projections-postgres.statement_timeout_ms` | integer | milliseconds bounding each projector statement; zero is refused (positive) | required | `10000` |
+| `projections-postgres.audit` | object | the audit log | `{"enabled": false, "export_head": null, "kinds": ["approval", "approval_disposition", "hold", "operator_command", "control_finding", "control_decision", "manifest", "notice"], "max_lag": null}` | `{"enabled": true, "max_lag": 1000}` |
+| `projections-postgres.audit.enabled` | boolean | whether the composition runs the audit log | `false` | `true` |
+| `projections-postgres.audit.export_head` | string | file the chain head is appended to; none exports nothing | `null` | `/var/log/node/audit-head` |
+| `projections-postgres.audit.kinds` | array | kinds recorded; the list is fixed and a narrower one is refused | `["approval", "approval_disposition", "hold", "operator_command", "control_finding", "control_decision", "manifest", "notice"]` | `["approval", "approval_disposition", "hold", "operator_command", "control_finding", "control_decision", "manifest", "notice"]` |
+| `projections-postgres.audit.max_lag` | integer | most journal positions the log may be behind before it is a finding; required when the log is enabled (positive) | `null` | `1000` |
 | `strategy.registrations` | array | the registered strategies, in ascending tag order; may be empty, which is observation-only operation | required | see below |
 | `strategy.registrations[].tag` | integer | compact identity of the strategy; unique | required | `1` |
 | `strategy.registrations[].implementation` | string | name of the implementation the application composes for the tag; not empty | required | `mean-reversion` |

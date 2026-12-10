@@ -4,6 +4,25 @@
   "description": "What a projector needs besides its connection. Unknown keys are refused.",
   "type": "object",
   "properties": {
+    "audit": {
+      "description": "The audit log, which [`AuditProjector`] writes.",
+      "$ref": "#/$defs/AuditSettings",
+      "default": {
+        "enabled": false,
+        "export_head": null,
+        "kinds": [
+          "approval",
+          "approval_disposition",
+          "hold",
+          "operator_command",
+          "control_finding",
+          "control_decision",
+          "manifest",
+          "notice"
+        ],
+        "max_lag": null
+      }
+    },
     "batch": {
       "description": "The most journal records applied in one transaction. A turn is applied whole, so a turn\nwith more records than this is applied alone. Defaults to 500.",
       "type": "integer",
@@ -26,5 +45,99 @@
   "additionalProperties": false,
   "required": [
     "statement_timeout_ms"
-  ]
+  ],
+  "$defs": {
+    "AuditKind": {
+      "description": "A kind of audit row. The list is fixed.",
+      "oneOf": [
+        {
+          "description": "An approver's decision, as admitted.",
+          "type": "string",
+          "const": "approval"
+        },
+        {
+          "description": "What controls or risk made of a request for approval.",
+          "type": "string",
+          "const": "approval_disposition"
+        },
+        {
+          "description": "A hold placed or released.",
+          "type": "string",
+          "const": "hold"
+        },
+        {
+          "description": "A command of an operator.",
+          "type": "string",
+          "const": "operator_command"
+        },
+        {
+          "description": "A detector's finding.",
+          "type": "string",
+          "const": "control_finding"
+        },
+        {
+          "description": "A decision of a control, other than a pass.",
+          "type": "string",
+          "const": "control_decision"
+        },
+        {
+          "description": "The configuration manifest of the first turn, and each change of it.",
+          "type": "string",
+          "const": "manifest"
+        },
+        {
+          "description": "A notice committed for delivery.",
+          "type": "string",
+          "const": "notice"
+        }
+      ]
+    },
+    "AuditSettings": {
+      "description": "The `audit` settings. Unknown keys are refused.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether the composition runs the audit log. Off unless set.",
+          "type": "boolean",
+          "default": false
+        },
+        "export_head": {
+          "description": "A file the chain's head is appended to after it moves, one line of stream id, row count\nand hash. None by default.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "kinds": {
+          "description": "The kinds recorded. The list is fixed: one that leaves a kind out is refused.",
+          "type": "array",
+          "default": [
+            "approval",
+            "approval_disposition",
+            "hold",
+            "operator_command",
+            "control_finding",
+            "control_decision",
+            "manifest",
+            "notice"
+          ],
+          "items": {
+            "$ref": "#/$defs/AuditKind"
+          }
+        },
+        "max_lag": {
+          "description": "The most journal positions the log may be behind. Required when `enabled`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  }
 }

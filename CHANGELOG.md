@@ -6,6 +6,14 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `projections-postgres`: the audit log. `AuditProjector` writes the approvals, holds, operator
+  commands, control findings and decisions, manifests and notices of the journal to a hash-chained
+  table; `verify_audit_log` and the `audit-verify` command find an edited, removed or reordered
+  row; `AuditProjector::finding` reports a stopped, broken or lagging log. It places no hold
+  itself. New settings `audit.enabled`, `audit.kinds`, `audit.export_head` and `audit.max_lag`.
+  The projection schema version is 3. **Migration:** apply `AUDIT_MIGRATION` after
+  `FEE_MIGRATION`; code that builds `Settings` adds `audit`, and `Settings` is no longer `Copy`;
+  exhaustive matches on `Error` need `MaxLag`, `BrokenChain`, `Encode` and `Export`.
 - `controls-engine`: the kill switch. `ControlsState::kill` places an operator-release halt with
   `Reason::Kill`, and `release_kill` releases it only once `SweptOrders` shows every order of its
   scope resolved. **Migration:** exhaustive matches need `Reason::Kill`, `EvidenceKind::Halt`,

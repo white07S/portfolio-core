@@ -15,8 +15,10 @@ portfolio = { path = "../portfolio" }
 contracts.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
 thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [dev-dependencies]
 schemars = "1"
