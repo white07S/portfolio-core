@@ -70,6 +70,11 @@ Persist accepted events atomically with the application's state, and replay them
 original acceptance order, with the same opening cash. Existing positions are adopted by
 replaying their fills, each with its order.
 
+A snapshot reader can instead call `Book::restore` with saved cash and, for each position, its
+`quantity`, `realized_profit` and `lots` (`RestoredPosition`; the cost basis follows from the
+lots). It checks the limits and that the lots add up, and a refusal changes nothing. It leaves
+the book with no fee or movement, so it is not for a book that has admitted any.
+
 Each instrument nets to one signed quantity. FIFO lots preserve execution prices, and a fill
 crossing zero closes old lots before opening the remainder at the new price. Negative prices
 are supported when the supplied `money::Price` allows them. Transfers, corporate actions,

@@ -1,11 +1,14 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cache::State;
 use clock::Timestamp;
 use ids::PrincipalTag;
 use risk_engine::{Owner, PassedOrder, Policies, RiskScope, RuleId};
 
+use crate::detector::{Detector, InvalidDetector, Outcome, Registration};
+use crate::detectors::Detectors;
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
 use crate::gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
 use crate::hold::{
@@ -14,6 +17,7 @@ use crate::hold::{
 };
 use crate::principals::{Principals, Role};
 use crate::register::{ControlId, Mandatory, Register};
+use crate::watch::DetectorSlot;
 
 /// What the partition is built from. The register and principals are validated when they are made,
 /// and [`Self::new`] checks the register against risk's rules, so this cannot hold an inactive
@@ -23,6 +27,7 @@ pub struct Config {
     register: Arc<Register>,
     principals: Arc<Principals>,
     holds: NonZeroUsize,
+    detectors: Arc<Detectors>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -61,7 +66,29 @@ impl Config {
             register,
             principals,
             holds,
+            detectors: Arc::default(),
         })
+    }
+
+    /// The same configuration with detectors: each registration's implementation is the one of its
+    /// name whose version the register entry names. `lateness` is how late a detector's timer may
+    /// fire before the node is halted.
+    ///
+    /// # Errors
+    /// [`InvalidDetector`] for the first registration that cannot be activated.
+    pub fn with_detectors(
+        mut self,
+        registrations: Vec<Registration>,
+        implementations: &[Arc<dyn Detector>],
+        lateness: Duration,
+    ) -> Result<Self, InvalidDetector> {
+        self.detectors = Arc::new(Detectors::new(
+            &self.register,
+            registrations,
+            implementations,
+            lateness,
+        )?);
+        Ok(self)
     }
 
     #[must_use]
@@ -207,6 +234,9 @@ pub struct ControlsSnapshot {
     pub last_runs: Vec<LastRun>,
     pub startup: StartupGate,
     pub fault: FaultGate,
+    /// In ascending detector id order.
+    pub detectors: Vec<DetectorSlot>,
+    pub next_finding: u64,
 }
 
 /// The controls engine's partition: holds in force, the control register's live side and the
@@ -217,14 +247,20 @@ pub struct ControlsSnapshot {
 /// operator releases and only once every [`StartupPrerequisite`] is recorded as met.
 #[derive(Debug)]
 pub struct ControlsState {
-    register: Arc<Register>,
+    pub(crate) register: Arc<Register>,
     principals: Arc<Principals>,
     /// The holds control, whose id and version stamp this partition's own evidence.
-    holds_control: (ControlId, u32),
-    holds: Holds,
-    last_runs: Vec<LastRun>,
-    startup: StartupGate,
+    pub(crate) holds_control: (ControlId, u32),
+    pub(crate) holds: Holds,
+    pub(crate) last_runs: Vec<LastRun>,
+    pub(crate) startup: StartupGate,
     fault: FaultGate,
+    pub(crate) detectors: Arc<Detectors>,
+    /// Beside each detector.
+    pub(crate) slots: Vec<DetectorSlot>,
+    /// Where one evaluation writes, sized for the largest. Not part of the state.
+    pub(crate) outcomes: Vec<Outcome>,
+    pub(crate) next_finding: u64,
     /// What [`Self::snapshot`] refreshes and returns.
     image: ControlsSnapshot,
 }
@@ -238,6 +274,32 @@ fn startup_request() -> HoldRequest {
         },
         restriction: Restriction::Halt,
         release: ReleaseRule::Operator,
+    }
+}
+
+/// Zeroed state and no armed timer for each detector.
+fn detector_slots(detectors: &Detectors) -> Option<Vec<DetectorSlot>> {
+    let mut slots = Vec::new();
+    slots.try_reserve_exact(detectors.entries().len()).ok()?;
+    for entry in detectors.entries() {
+        let mut state = Vec::new();
+        state.try_reserve_exact(entry.state_bytes).ok()?;
+        state.resize(entry.state_bytes, 0);
+        slots.push(DetectorSlot {
+            state_schema_version: entry.state_schema_version,
+            state,
+            armed: None,
+        });
+    }
+    Some(slots)
+}
+
+/// Both sides come from one configuration, so the lengths agree.
+fn copy_slots(into: &mut [DetectorSlot], from: &[DetectorSlot]) {
+    for (into, from) in into.iter_mut().zip(from) {
+        into.state_schema_version = from.state_schema_version;
+        into.state.clone_from(&from.state);
+        into.armed = from.armed;
     }
 }
 
@@ -260,7 +322,22 @@ impl State for ControlsState {
         holds
             .place_reserved(STARTUP, startup_request(), Timestamp::from_unix_nanos(i64::MIN))
             .map_err(|_| InvalidConfig::Counters)?;
+        let slots = detector_slots(&config.detectors).ok_or(InvalidConfig::CapacityTooLarge)?;
+        let mut outcomes = Vec::new();
+        outcomes
+            .try_reserve_exact(
+                config
+                    .detectors
+                    .entries()
+                    .iter()
+                    .map(|entry| entry.max_findings)
+                    .max()
+                    .unwrap_or(0),
+            )
+            .map_err(|_| InvalidConfig::CapacityTooLarge)?;
         let image = ControlsSnapshot {
+            detectors: detector_slots(&config.detectors).ok_or(InvalidConfig::CapacityTooLarge)?,
+            next_finding: 0,
             holds: holds.snapshot(),
             last_runs: last_runs.clone(),
             startup: StartupGate::default(),
@@ -274,6 +351,10 @@ impl State for ControlsState {
             last_runs,
             startup: StartupGate::default(),
             fault: FaultGate::default(),
+            detectors: Arc::clone(&config.detectors),
+            slots,
+            outcomes,
+            next_finding: 0,
             image,
         })
     }
@@ -283,6 +364,8 @@ impl State for ControlsState {
         self.last_runs.copy_from_slice(&source.last_runs);
         self.startup = source.startup;
         self.fault = source.fault;
+        copy_slots(&mut self.slots, &source.slots);
+        self.next_finding = source.next_finding;
     }
 }
 
@@ -414,9 +497,12 @@ impl ControlsState {
     pub fn fault_hold(&self) -> Option<u16> {
         match self.holds.reserved(FAULT)?.key.reason {
             Reason::Fault(code) => Some(code),
-            Reason::Startup | Reason::Operator | Reason::Strategy | Reason::Shutdown | Reason::Finding(_) => {
-                None
-            }
+            Reason::Startup
+            | Reason::Operator
+            | Reason::Strategy
+            | Reason::Shutdown
+            | Reason::Finding(_)
+            | Reason::TimerLate => None,
         }
     }
 
@@ -492,7 +578,11 @@ impl ControlsState {
                     .fault
                     .first_missing()
                     .map_or(Ok(()), |missing| Err(ReleaseError::FaultNotReady(missing))),
-                Reason::Operator | Reason::Strategy | Reason::Shutdown | Reason::Finding(_) => Ok(()),
+                Reason::Operator
+                | Reason::Strategy
+                | Reason::Shutdown
+                | Reason::Finding(_)
+                | Reason::TimerLate => Ok(()),
             },
         };
         self.finish_release(id, result, now)
@@ -541,6 +631,8 @@ impl ControlsState {
         self.image.last_runs.clone_from(&self.last_runs);
         self.image.startup = self.startup;
         self.image.fault = self.fault;
+        copy_slots(&mut self.image.detectors, &self.slots);
+        self.image.next_finding = self.next_finding;
         &self.image
     }
 
@@ -561,6 +653,16 @@ impl ControlsState {
         state.last_runs.copy_from_slice(&snapshot.last_runs);
         state.startup = snapshot.startup;
         state.fault = snapshot.fault;
+        let fits = snapshot.detectors.len() == state.slots.len()
+            && snapshot.detectors.iter().zip(&state.slots).all(|(saved, slot)| {
+                saved.state_schema_version == slot.state_schema_version
+                    && saved.state.len() == slot.state.len()
+            });
+        if !fits {
+            return Err(InvalidSnapshot::Shape);
+        }
+        copy_slots(&mut state.slots, &snapshot.detectors);
+        state.next_finding = snapshot.next_finding;
         let emitters = Emitters::of(&state.register);
         Ok((state, emitters))
     }
@@ -576,14 +678,7 @@ impl ControlsState {
             strategy: order.strategy(),
             instrument: proposal.instrument,
         };
-        let held = self
-            .holds
-            .strictest(&owner)
-            .copied()
-            .filter(|hold| match hold.restriction {
-                Restriction::Halt => true,
-                Restriction::ReduceOnly => !order.reduces_exposure(),
-            });
+        let held = self.blocking_hold(&owner, order.reduces_exposure());
         let epoch = self.holds.epoch();
         let (kind, decision, scope, cause) = match held {
             None => (
@@ -618,6 +713,17 @@ impl ControlsState {
                 at: now,
             },
         }
+    }
+
+    /// The strictest hold that stops an order of `owner`.
+    pub(crate) fn blocking_hold(&self, owner: &Owner, reduces_exposure: bool) -> Option<Hold> {
+        self.holds
+            .strictest(owner)
+            .copied()
+            .filter(|hold| match hold.restriction {
+                Restriction::Halt => true,
+                Restriction::ReduceOnly => !reduces_exposure,
+            })
     }
 
     /// Records the last run of the control `emitter` acts for: its own, or the control that

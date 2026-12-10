@@ -1,11 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Settings",
-  "description": "The `controls` section of a node's manifest, as far as this engine reads it. Unknown keys are\nrefused. Detectors, approvals and timers are settings of the slices that add them.",
+  "description": "The `controls` section of a node's manifest, as far as this engine reads it. Unknown keys are\nrefused. Approvals are settings of the slice that adds them.",
   "type": "object",
   "properties": {
     "capacity": {
       "$ref": "#/$defs/CapacitySettings"
+    },
+    "detectors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DetectorSettings"
+      }
     },
     "principals": {
       "type": "array",
@@ -18,13 +24,20 @@
       "items": {
         "$ref": "#/$defs/ControlSettings"
       }
+    },
+    "timer_lateness": {
+      "description": "Nanoseconds a detector's timer may fire late before the node is halted.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
     }
   },
   "additionalProperties": false,
   "required": [
     "register",
     "principals",
-    "capacity"
+    "capacity",
+    "timer_lateness"
   ],
   "$defs": {
     "CapacitySettings": {
@@ -146,6 +159,85 @@
         "detective"
       ]
     },
+    "DetectorCapacitySettings": {
+      "type": "object",
+      "properties": {
+        "max_findings": {
+          "description": "The most outcomes of one evaluation; positive.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "state_bytes": {
+          "description": "Bytes of state kept for the detector.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state_bytes",
+        "max_findings"
+      ]
+    },
+    "DetectorSettings": {
+      "description": "A detector. `id` is that of its register entry.",
+      "type": "object",
+      "properties": {
+        "capacity": {
+          "$ref": "#/$defs/DetectorCapacitySettings"
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "implementation": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "release": {
+          "$ref": "#/$defs/ReleaseSetting"
+        },
+        "restriction": {
+          "$ref": "#/$defs/RestrictionSetting"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScopeSettings"
+          }
+        },
+        "state_schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "subscriptions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FactSetting"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "implementation",
+        "scopes",
+        "state_schema_version",
+        "restriction",
+        "release",
+        "capacity"
+      ]
+    },
     "EnforcerSetting": {
       "type": "string",
       "enum": [
@@ -154,6 +246,16 @@
         "controls",
         "execution",
         "portfolio"
+      ]
+    },
+    "FactSetting": {
+      "type": "string",
+      "enum": [
+        "data",
+        "quality",
+        "accounting",
+        "order",
+        "control"
       ]
     },
     "LastTestSettings": {
@@ -225,6 +327,20 @@
         "tag",
         "roles",
         "scopes"
+      ]
+    },
+    "ReleaseSetting": {
+      "type": "string",
+      "enum": [
+        "condition",
+        "operator"
+      ]
+    },
+    "RestrictionSetting": {
+      "type": "string",
+      "enum": [
+        "reduce_only",
+        "halt"
       ]
     },
     "RoleSetting": {

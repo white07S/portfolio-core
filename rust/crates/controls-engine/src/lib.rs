@@ -53,8 +53,29 @@
 //!
 //! [`ControlsState::decide`] reads a [`risk_engine::PassedOrder`] against the holds: a halt
 //! refuses it, reduce-only refuses it unless risk proved it reduces exposure. It does not
-//! recalculate risk's rules and builds no clearance; that, the session, approval and deadline
-//! checks and the detectors are later slices.
+//! recalculate risk's rules.
+//!
+//! # Both barriers
+//!
+//! The mandatory checks are startup reconciliation, the holds, the calendar's coverage, the exact
+//! session phase with its entry interval and cut-off, and a usable reference price. A proven
+//! reduction needs no reference. [`ControlsState::permission`] is the first barrier, per phase;
+//! [`ControlsState::clear`] is the final one and alone makes a [`ClearedOrder`], consuming risk's
+//! proof; [`ControlsState::recheck`] repeats it before the command leaves the turn. Approval
+//! policies are not applied yet, so a composition must not send on a clearance alone where an
+//! approval is required.
+//!
+//! # Detectors
+//!
+//! A [`Detector`] reads and finds; it cannot hold, release, clear or send. Detectors are given to
+//! [`Config::with_detectors`] and run in ascending id order through [`ControlsState::observe`] and
+//! [`ControlsState::fire_detector`]. Each has a detective register entry that controls enforces,
+//! which holds its version, test evidence and timer period, and one timer. Controls checks each
+//! finding against the registered scopes and restriction, records it and places or updates the
+//! hold of (detector, scope, reason). A cleared condition releases only a condition hold of that
+//! key. A detector that fails, finds more than its capacity or asks for what it is not
+//! registered for fails the turn. Its state is preallocated bytes in this partition, so it is
+//! copied, saved and restored with it.
 //!
 //! A hold's source cannot be claimed: [`HoldKey`] and [`HoldRequest`] have no public fields, and
 //! the only way to build a request is an [`Emitter`]. Building the state ([`ControlsState::new`],
@@ -102,6 +123,9 @@
 //! }
 //! ```
 
+mod barrier;
+mod detector;
+mod detectors;
 mod evidence;
 mod gate;
 mod hold;
@@ -109,7 +133,13 @@ mod principals;
 mod register;
 mod settings;
 mod state;
+mod watch;
 
+pub use barrier::{ClearedOrder, Market, Permission, Refused};
+pub use detector::{
+    Context, Detector, DetectorFault, Fact, FactKind, Finding, Findings, InvalidDetector, OrderFact, Outcome,
+    Registration, ScopedData, Severity,
+};
 pub use evidence::{DecisionCode, Evidence, EvidenceKind};
 pub use gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
 pub use hold::{
@@ -122,11 +152,12 @@ pub use register::{
     Register, Trigger,
 };
 pub use settings::{
-    CapacitySettings, ControlSettings, ControlTypeSetting, EnforcerSetting, InvalidSettings,
-    LastTestSettings, MandatorySetting, PrincipalSettings, RoleSetting, ScopeKind, ScopeSettings, Settings,
-    TriggerSetting,
+    CapacitySettings, ControlSettings, ControlTypeSetting, DetectorCapacitySettings, DetectorSettings,
+    EnforcerSetting, FactSetting, InvalidSettings, LastTestSettings, MandatorySetting, PrincipalSettings,
+    ReleaseSetting, RestrictionSetting, RoleSetting, ScopeKind, ScopeSettings, Settings, TriggerSetting,
 };
 pub use state::{
     Config, ControlsSnapshot, ControlsState, FindingId, InvalidConfig, LastRun, OrderDecision, Permit,
     PlaceError, ReleaseDecision, ReleaseError, RunResult,
 };
+pub use watch::{DetectorSlot, FindingRecord, Output, WatchError};

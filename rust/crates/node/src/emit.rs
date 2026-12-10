@@ -3,11 +3,12 @@
 use bus::{InvalidCapacity, Queue, QueueFull};
 use clock::Timestamp;
 use journal::TurnId;
+use portfolio_engine::PortfolioChange;
 
 use crate::{
-    Chain, Code, Correlation, DataFact, Delivery, Engine, Fact, HoldChange, HoldRequest, Input,
-    MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, PortfolioChange, Reason,
-    Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, data_timer, strategy_timer,
+    Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange, HoldRequest,
+    Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, Reason, Restriction, Scope,
+    Severity, TimerRequest, TurnError, controls_timer, data_timer, strategy_timer,
 };
 
 /// Where emitters write.
@@ -271,6 +272,14 @@ impl<C: Chain> RiskEmitter<'_, C> {
 }
 
 impl<C: Chain> ControlsEmitter<'_, C> {
+    pub fn found(&mut self, finding: Finding) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Finding(finding)))
+    }
+
+    pub fn evidence(&mut self, record: Evidence) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Evidence(record)))
+    }
+
     pub fn cleared(&mut self, order: C::Cleared) -> Result<(), QueueFull> {
         self.queue.push(Message::Cleared(order))
     }
@@ -297,5 +306,14 @@ impl<C: Chain> ExecutionEmitter<'_, C> {
 impl<C: Chain> PortfolioEmitter<'_, C> {
     pub fn booked(&mut self, change: PortfolioChange) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::Portfolio(change)))
+    }
+}
+
+/// The portfolio engine's output over its emitter.
+impl<C: Chain> portfolio_engine::Output for PortfolioEmitter<'_, C> {
+    type Error = QueueFull;
+
+    fn booked(&mut self, change: PortfolioChange) -> Result<(), QueueFull> {
+        PortfolioEmitter::booked(self, change)
     }
 }

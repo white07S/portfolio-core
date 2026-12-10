@@ -6,14 +6,56 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `ibkr-mapping`: new crate, pure mapping from Interactive Brokers records to the `connector-wire`
+  types: decimals, request pacing, trading hours and history windows, tested with made-up
+  fixtures. It does no I/O and is listed as an adapter in the dependency policy. Uses `jiff` with
+  its bundled zone data (`tzdb-bundle-always`), so trading hours do not depend on the host's zone
+  database. **Migration:** none.
+
 - `connector-client`: `DataClient`, the node runtime's `Arrivals` source of daily bars from a
   connector's data interface. It asks for each bar the calendar expects, compares the
-  connector's contract with the instrument and its trading hours with the bar's date, retries and waits out `busy` within a deadline,
+  connector's contract with the instrument and its trading hours with the bar's date, retries
+  and waits out `busy` within a deadline,
   numbers the observations itself (`ingress_counter`) and reports each bar it cannot get as a
   `DataFault`. `fake::FakeDataConnector` is its fake. Adds the `data_client.*` settings (README
   configuration reference). `instruments`: adds `InstrumentSpec::tick`. `node-runtime`: adds
   `External::input`. **Migration:** a `ConnectorClientSettings` built in code needs the
   `data_client` field (`None` for no bars); manifests need no change.
+- `controls-engine`: detectors and the mandatory checks. A `Detector` reads typed facts and its
+  own timer and returns bounded findings; controls validates them, records each and owns the
+  hold. A timer firing later than `controls.timer_lateness` is itself a critical finding. `ControlsState::permission`, `clear` and `recheck` check reconciliation, holds, calendar
+  coverage, session phase and cut-off and reference data at both barriers; `clear` consumes a
+  `PassedOrder` and alone makes a `ClearedOrder`. Approval policies are not applied yet. New
+  settings `controls.detectors` and `controls.timer_lateness`. **Migration:**
+  `controls.timer_lateness` is required; `Settings::config` also takes your detector
+  implementations; `ControlsSnapshot` gains `detectors` and `next_finding`; `Reason` gains
+  `TimerLate`, `EvidenceKind` gains `Finding` and `DecisionCode` gains ten codes.
+- `node`: the controls mapping. `controls_engine::ControlsState` is a `node::ControlsState`,
+  the controls emitter is the detectors' output, and `controls_timer_owner` names the detector of
+  a timer. Each finding, each hold change of a detector and the evidence of that change are facts:
+  new `Fact::Finding`, `Fact::Evidence`, `Reason::Finding`, `Tag::FindingFact` and
+  `Tag::EvidenceFact`. `Reason::Finding` names the detector, so two detectors' holds stay apart.
+  The controls partition is not `node::Persist` yet. `projections-postgres` stores the new reason
+  as `finding:<control>:<number>`, or `finding:<control>:timer_late` for a late timer. **Migration:** exhaustive matches on `Fact`, `Reason` and `Tag`
+  need an arm; a journal holding a finding is not readable by an earlier version.
+
+- `portfolio-engine`: new crate, the portfolio partition. `PortfolioState` holds one bounded
+  `portfolio::Book` per configured venue and account with a revision for each, and is the
+  `orders::FillBook` of the node. New `portfolio.books`, `portfolio.accounting_capacity` and
+  `portfolio.waiting_fee_capacity` settings.
+- `portfolio`, `node`: snapshots of the books. New `Book::restore` with `RestoredPosition`, which
+  replaces a book's cash and positions after checking its rules and limits, and
+  `Position::lots`. `PortfolioState` is `node::Persist` (`PortfolioSnapshot`), so a node using it
+  can be `Durable`.
+- `node`: the booking bridge. New `Engines::fill`, called for every execution input before its
+  subscribers, with the new `Books` and `FillViews`; `booking_code` maps a refused booking to a
+  `Code`. The accounting fact `PortfolioChange` is now `portfolio-engine`'s and adds the order,
+  side, filled quantity, price, cash, realized profit and book revision; an output envelope grows
+  accordingly. **Migration:** the journal form of the `portfolio` fact gains `client_order_id`,
+  `side`, `filled`, `price`, `cash`, `realized` and `revision`. It is amended in place, as no
+  release has carried it yet: a record in the earlier form is refused, so a journal written
+  before must be replayed with the build that wrote it. An engine that books fills moves that
+  from `Engines::execution` to `Engines::fill`.
 
 - `connector-client`: new crate. `OrdersClient` is the node runtime's `OrdersPort` over HTTP to a
   broker connector: bearer token from a file, a start-up check of the connector's access, one

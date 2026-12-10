@@ -21,6 +21,7 @@ journal = { path = "crates/journal" }
 timers = { path = "crates/timers" }
 session = { path = "crates/session" }
 money = { path = "crates/money" }
+connector-wire = { path = "crates/connector-wire" }
 instruments = { path = "crates/instruments" }
 ids = { path = "crates/ids" }
 orders = { path = "crates/orders" }

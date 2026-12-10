@@ -1,0 +1,22 @@
+[package]
+name = "ibkr-mapping"
+description = "Pure mapping from Interactive Brokers records to the connector's wire types: decimals, pacing, trading hours and history windows. No I/O, no SDK, no clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+connector-wire.workspace = true
+money.workspace = true
+rust_decimal.workspace = true
+# Bundled zone data, so hours do not depend on the host's tz database.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

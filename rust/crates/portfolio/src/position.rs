@@ -9,7 +9,7 @@ use rust_decimal::Decimal;
 
 use orders::Execution;
 
-use crate::Balance;
+use crate::{ApplyError, Balance, Capacity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Lot {
@@ -65,6 +65,58 @@ impl Position {
     /// How many FIFO lots are open, out of [`crate::Limits::lots_per_position`].
     pub fn open_lots(&self) -> usize {
         self.lots.len()
+    }
+    /// The open lots, oldest first: each its unsigned quantity and the price it opened at.
+    pub fn lots(&self) -> impl ExactSizeIterator<Item = (Decimal, Price)> + Clone {
+        self.lots.iter().map(|lot| (lot.quantity, lot.price))
+    }
+
+    /// The cost basis of a position of `quantity` held in `lots`, refusing lots that are not
+    /// positive or do not add up to the quantity, and more than `limit` of them.
+    pub(crate) fn basis_of(
+        quantity: Decimal,
+        lots: impl IntoIterator<Item = (Decimal, Price)>,
+        limit: usize,
+    ) -> Result<Decimal, ApplyError> {
+        let direction = if quantity.is_sign_negative() {
+            Decimal::NEGATIVE_ONE
+        } else {
+            Decimal::ONE
+        };
+        let mut held = Decimal::ZERO;
+        let mut basis = Decimal::ZERO;
+        for (index, (lot, price)) in lots.into_iter().enumerate() {
+            if index >= limit {
+                return Err(ApplyError::CapacityReached(Capacity::Lots));
+            }
+            if lot <= Decimal::ZERO {
+                return Err(ApplyError::BrokenState);
+            }
+            held = exact_add(held, lot)?;
+            basis = exact_add(basis, exact_mul(direction, exact_mul(price.to_decimal(), lot)?)?)?;
+        }
+        if held == quantity.abs() {
+            Ok(basis)
+        } else {
+            Err(ApplyError::BrokenState)
+        }
+    }
+
+    /// Replace this position with one whose rules [`Self::basis_of`] has checked, keeping its
+    /// own lot storage.
+    pub(crate) fn restore(
+        &mut self,
+        quantity: Decimal,
+        basis: Balance,
+        realized: Balance,
+        lots: impl IntoIterator<Item = (Decimal, Price)>,
+    ) {
+        self.quantity = quantity;
+        self.basis = basis;
+        self.realized = realized;
+        self.lots.clear();
+        self.lots
+            .extend(lots.into_iter().map(|(quantity, price)| Lot { quantity, price }));
     }
 
     /// Replace this position with `source`, keeping its own lot storage.

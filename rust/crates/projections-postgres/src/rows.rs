@@ -177,6 +177,10 @@ fn reason(reason: Reason) -> String {
         Reason::Startup => "startup".to_owned(),
         Reason::Operator => "operator".to_owned(),
         Reason::Shutdown => "shutdown".to_owned(),
+        Reason::Finding { control, number } => number.map_or_else(
+            || format!("finding:{control}:timer_late"),
+            |number| format!("finding:{control}:{number}"),
+        ),
     }
 }
 

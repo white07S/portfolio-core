@@ -18,6 +18,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 thiserror.workspace = true
 
 [dev-dependencies]
+portfolio = { path = "../portfolio" }
 schemars = "1"
 clock.workspace = true
 ids.workspace = true

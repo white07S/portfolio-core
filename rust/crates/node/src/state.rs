@@ -205,6 +205,34 @@ macro_rules! split {
     };
 }
 
+/// What [`crate::Engines::fill`] reads besides execution's partition. The portfolio partition is
+/// not among it: it is read through [`crate::Books`], which also books into it.
+pub struct FillViews<'a, P: Partitions> {
+    pub kernel: Read<'a, Kernel>,
+    pub data: Read<'a, P::Data>,
+    pub strategy: Read<'a, P::Strategy>,
+    pub risk: Read<'a, P::Risk>,
+    pub controls: Read<'a, P::Controls>,
+}
+
+impl<P: Partitions> NodeState<P> {
+    /// The two partitions a fill changes. Only the turn takes both write handles, and it gives
+    /// the portfolio's to no engine: a [`crate::Books`] holds it.
+    pub(crate) fn fill(&mut self) -> (Write<'_, P::Execution>, Write<'_, P::Portfolio>, FillViews<'_, P>) {
+        (
+            Write::new(&mut self.execution),
+            Write::new(&mut self.portfolio),
+            FillViews {
+                kernel: Read::new(&self.kernel),
+                data: Read::new(&self.data),
+                strategy: Read::new(&self.strategy),
+                risk: Read::new(&self.risk),
+                controls: Read::new(&self.controls),
+            },
+        )
+    }
+}
+
 split!(data, Data, DataViews, [strategy: P::Strategy, risk: P::Risk, controls: P::Controls,
     execution: P::Execution, portfolio: P::Portfolio]);
 split!(strategy, Strategy, StrategyViews, [data: P::Data, risk: P::Risk, controls: P::Controls,

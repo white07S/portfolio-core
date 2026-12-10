@@ -7,24 +7,26 @@
 
 use clock::Timestamp;
 use contracts::OrderSide;
+use controls_engine::{DecisionCode, EvidenceKind};
 use data_engine::{
     Admitted, BarInterval, Continuity, Defects, Freshness, MissingRange, Observation, QualityChange,
     Recovered, Refusal, Rejection, StreamKey, StreamKind, Value,
 };
-use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
+use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, InstrumentId, PhaseId, VenueId, VenueOrderId};
 use journal::RecordSeq;
 use journal::wire::{decimal, source, timestamp};
 use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
 use money::{Currency, Price, Quantity, Size};
 use orders::{CommandOutcome, Execution, Fill, OrderEvent, RejectCode, Status};
 use portfolio::{Balance, ReportedPosition};
+use portfolio_engine::PortfolioChange;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use timers::{Generation, TimerFired, TimerId};
 
 use crate::{
-    Approval, Code, CommandResult, Correlation, DataFact, Engine, Fact, HoldChange, HoldRequest, Input,
-    LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange, PortfolioChange,
+    Approval, Code, CommandResult, Correlation, DataFact, Engine, Evidence, Fact, Finding, HoldChange,
+    HoldRequest, Input, LifecycleInput, MarketData, Notice, OperatorCommand, OperatorInput, OrderChange,
     PrincipalTag, Reason, ReconciliationResult, ReconciliationRow, Restriction, Scope, Severity, StrategyTag,
     TradingState, TurnError, VenueFact,
 };
@@ -60,14 +62,14 @@ pub mod code {
 /// `price`, `quantity` and `size`: exact decimal text, checked by the type's constructor.
 macro_rules! amount {
     ($module:ident, $type:ident) => {
-        mod $module {
+        pub(crate) mod $module {
             use super::*;
 
-            pub(super) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
+            pub(crate) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
                 decimal::serialize(&value.to_decimal(), serializer)
             }
 
-            pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
+            pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
                 $type::from_decimal(decimal::deserialize(deserializer)?).map_err(de::Error::custom)
             }
         }
@@ -97,15 +99,15 @@ mod optional_price {
 /// Adapts a foreign type that is built by a constructor, through a data struct with its fields.
 macro_rules! through {
     ($module:ident, $type:ty, $data:ident, $take:expr, $build:expr) => {
-        mod $module {
+        pub(crate) mod $module {
             use super::*;
 
-            pub(super) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
+            pub(crate) fn serialize<S: Serializer>(value: &$type, serializer: S) -> Result<S::Ok, S::Error> {
                 let take: fn(&$type) -> $data = $take;
                 take(value).serialize(serializer)
             }
 
-            pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
+            pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$type, D::Error> {
                 let build: fn($data) -> Result<$type, D::Error> = $build;
                 build($data::deserialize(deserializer)?)
             }
@@ -830,6 +832,7 @@ enum ReasonDef {
     Startup,
     Operator,
     Shutdown,
+    Finding { control: u32, number: Option<u16> },
 }
 
 /// The version-1 form of a [`HoldRequest`].
@@ -916,8 +919,19 @@ struct PortfolioChangeDef {
     scope: orders::Scope,
     instrument: InstrumentId,
     execution_id: ExecutionId,
+    client_order_id: ClientOrderId,
+    side: OrderSide,
+    #[serde(with = "quantity")]
+    filled: Quantity,
+    #[serde(with = "price")]
+    price: Price,
     #[serde(with = "decimal")]
     quantity: Decimal,
+    #[serde(with = "balance")]
+    cash: Balance,
+    #[serde(with = "balance")]
+    realized: Balance,
+    revision: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -933,6 +947,175 @@ enum ReconciliationResultDef {
     Agreed,
     Differs,
     Incomplete,
+}
+
+/// A decimal as text, inside an option or an array.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct Exact(#[serde(with = "decimal")] Decimal);
+
+mod optional_decimal {
+    use rust_decimal::Decimal;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Exact;
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<Decimal>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.map(Exact).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Decimal>, D::Error> {
+        Ok(Option::<Exact>::deserialize(deserializer)?.map(|value| value.0))
+    }
+}
+
+mod observed {
+    use rust_decimal::Decimal;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Exact;
+
+    pub(super) fn serialize<S: Serializer>(
+        values: &[Option<Decimal>; 2],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        values.map(|value| value.map(Exact)).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[Option<Decimal>; 2], D::Error> {
+        Ok(<[Option<Exact>; 2]>::deserialize(deserializer)?.map(|value| value.map(|value| value.0)))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Finding", deny_unknown_fields)]
+struct FindingDef {
+    id: u64,
+    control: u32,
+    version: u32,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    #[serde(with = "SeverityDef")]
+    severity: Severity,
+    reason: Option<u16>,
+    #[serde(with = "RestrictionDef")]
+    restriction: Restriction,
+    #[serde(with = "observed")]
+    observed: [Option<Decimal>; 2],
+    #[serde(with = "optional_decimal")]
+    limit: Option<Decimal>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "EvidenceKind", rename_all = "snake_case")]
+enum EvidenceKindDef {
+    Pass,
+    Refusal,
+    Release,
+    Finding,
+}
+
+/// A [`DecisionCode`] as its [`DecisionCode::wire_name`].
+mod decision {
+    use controls_engine::DecisionCode;
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub(super) fn serialize<S: Serializer>(value: &DecisionCode, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.wire_name())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DecisionCode, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        DecisionCode::ALL
+            .into_iter()
+            .find(|code| code.wire_name() == name)
+            .ok_or_else(|| de::Error::custom("unknown decision code"))
+    }
+}
+
+mod optional_phase {
+    use ids::{ExecutionPhase, PhaseId, SessionId};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Phase {
+        session: u64,
+        occurrence: u64,
+        phase: ExecutionPhase,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<PhaseId>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value
+            .map(|id| Phase {
+                session: id.session.get(),
+                occurrence: id.occurrence,
+                phase: id.phase,
+            })
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<PhaseId>, D::Error> {
+        Ok(Option::<Phase>::deserialize(deserializer)?.map(|data| PhaseId {
+            session: SessionId::new(data.session),
+            occurrence: data.occurrence,
+            phase: data.phase,
+        }))
+    }
+}
+
+mod optional_reason {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Reason, ReasonDef};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Cause(#[serde(with = "ReasonDef")] Reason);
+
+    pub(super) fn serialize<S: Serializer>(value: &Option<Reason>, serializer: S) -> Result<S::Ok, S::Error> {
+        value.map(Cause).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Reason>, D::Error> {
+        Ok(Option::<Cause>::deserialize(deserializer)?.map(|cause| cause.0))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Evidence", deny_unknown_fields)]
+struct EvidenceDef {
+    #[serde(with = "EvidenceKindDef")]
+    kind: EvidenceKind,
+    control: u32,
+    version: u32,
+    #[serde(with = "optional_phase")]
+    phase: Option<PhaseId>,
+    #[serde(with = "ScopeDef")]
+    scope: Scope,
+    #[serde(with = "optional_reason")]
+    cause: Option<Reason>,
+    #[serde(with = "decision")]
+    decision: DecisionCode,
+    permission_epoch: u64,
+    rule_version: Option<u32>,
+    reference_revision: Option<u32>,
+    #[serde(with = "timestamp")]
+    at: Timestamp,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -955,4 +1138,6 @@ pub(crate) enum FactDef {
         #[serde(with = "ReconciliationResultDef")]
         result: ReconciliationResult,
     },
+    Finding(#[serde(with = "FindingDef")] Finding),
+    Evidence(#[serde(with = "EvidenceDef")] Evidence),
 }

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use clock::Timestamp;
 use contracts::OrderSide;
-use money::{Currency, MoneyError, arithmetic::exact_add, notional};
+use money::{Currency, MoneyError, Price, arithmetic::exact_add, notional};
 use rust_decimal::Decimal;
 
 use ids::{ExecutionId, FeeId, InstrumentId, MovementId};
@@ -36,8 +36,21 @@ pub struct Limits {
     pub waiting_fees: usize,
 }
 
-/// One venue/account book. Its state must be reconstructed by replay before accepting new
-/// events after a restart. It keeps no execution ids: `orders::ExecutionLedger` does.
+/// A position as [`Book::restore`] takes it, read earlier from a [`Position`].
+#[derive(Debug, Clone)]
+pub struct RestoredPosition<L> {
+    pub instrument: InstrumentId,
+    /// Signed.
+    pub quantity: Decimal,
+    /// Its currency is the position's.
+    pub realized: Balance,
+    /// [`Position::lots`], oldest first. The cost basis follows from them.
+    pub lots: L,
+}
+
+/// One venue/account book. Its state must be reconstructed by replay, or with
+/// [`Book::restore`], before accepting new events after a restart. It keeps no execution ids:
+/// `orders::ExecutionLedger` does.
 ///
 /// All its storage is reserved when it is built, so booking a fill and [`Book::copy_from`] do
 /// not allocate. A clone reserves the same storage again.
@@ -185,6 +198,74 @@ impl Book {
         self.movement_totals.extend_from_slice(&source.movement_totals);
         self.waiting.clear();
         self.waiting.extend_from_slice(&source.waiting);
+    }
+
+    /// Replace the cash and positions with saved ones, so that the book holds exactly these
+    /// and no fee or movement: it is for a book that has admitted none. Every rule and limit
+    /// is checked first, so a refusal changes nothing. Does not allocate.
+    pub fn restore<C, P, L>(&mut self, cash: C, positions: P) -> Result<(), ApplyError>
+    where
+        C: IntoIterator<Item = Balance> + Clone,
+        P: IntoIterator<Item = RestoredPosition<L>> + Clone,
+        L: IntoIterator<Item = (Decimal, Price)> + Clone,
+    {
+        for (index, balance) in cash.clone().into_iter().enumerate() {
+            if index >= self.limits.currencies {
+                return Err(ApplyError::CapacityReached(Capacity::Currencies));
+            }
+            let code = balance.currency();
+            if cash
+                .clone()
+                .into_iter()
+                .take(index)
+                .any(|other| other.currency().code() == code.code())
+            {
+                return Err(ApplyError::DuplicateCurrency);
+            }
+        }
+        let mut last = None;
+        for (index, position) in positions.clone().into_iter().enumerate() {
+            if index >= self.limits.positions {
+                return Err(ApplyError::CapacityReached(Capacity::Positions));
+            }
+            // In instrument order, each once, in a currency the book has cash in.
+            let currency = position.realized.currency();
+            if last.is_some_and(|last| last >= position.instrument)
+                || !cash.clone().into_iter().any(|held| held.currency() == currency)
+            {
+                return Err(ApplyError::BrokenState);
+            }
+            last = Some(position.instrument);
+            Position::basis_of(position.quantity, position.lots, self.limits.lots_per_position)?;
+        }
+
+        self.spare
+            .extend(self.positions.drain(..).map(|(_, position)| position.into_lots()));
+        self.cash.clear();
+        self.cash.extend(cash);
+        self.fee_totals.clear();
+        self.fees.clear();
+        self.movements.clear();
+        self.movement_totals.clear();
+        self.waiting.clear();
+        for saved in positions {
+            let currency = saved.realized.currency();
+            let basis =
+                Position::basis_of(saved.quantity, saved.lots.clone(), self.limits.lots_per_position)?;
+            let lots = self
+                .spare
+                .pop()
+                .ok_or(ApplyError::CapacityReached(Capacity::Positions))?;
+            let mut position = Position::flat(currency, lots);
+            position.restore(
+                saved.quantity,
+                Balance::new(basis, currency),
+                saved.realized,
+                saved.lots,
+            );
+            self.positions.push((saved.instrument, position));
+        }
+        Ok(())
     }
 
     pub fn scope(&self) -> &Scope {

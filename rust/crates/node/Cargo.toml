@@ -12,6 +12,7 @@ bus = { path = "../bus" }
 cache.workspace = true
 clock.workspace = true
 contracts.workspace = true
+controls-engine = { path = "../controls-engine" }
 data-engine = { path = "../data-engine" }
 ids.workspace = true
 journal.workspace = true
@@ -19,6 +20,8 @@ market-data = { path = "../market-data" }
 money.workspace = true
 orders.workspace = true
 portfolio = { path = "../portfolio" }
+portfolio-engine = { path = "../portfolio-engine" }
+risk-engine.workspace = true
 rust_decimal.workspace = true
 serde = { workspace = true, features = ["derive"] }
 strategy-engine = { path = "../strategy-engine" }

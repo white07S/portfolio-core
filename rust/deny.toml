@@ -1,11 +1,15 @@
 # Used separately for each pure crate by scripts/check_decision_dependencies.py.
 # An allow-list fails closed for new runtime, database, network and file crates,
 # including indirect dependencies. Test-only dependencies are excluded.
+#
+# `jiff-tzdb` (bundled zone data) is deliberately not allowed here. The adapter `ibkr-mapping`
+# enables it so that trading hours do not depend on the host's zone database; a pure crate that
+# reaches it must fail this check until reviewed.
 [bans]
 multiple-versions = "allow"
 allow = [
     "bus", "cache", "clock", "contracts", "controls-engine", "data-engine", "ids", "inbox", "instruments", "journal", "market-data", "money",
-    "node", "orders", "portfolio", "risk-engine", "session", "strategy-engine", "timers", "venue-access", "venue-contract",
+    "node", "orders", "portfolio", "portfolio-engine", "risk-engine", "session", "strategy-engine", "timers", "venue-access", "venue-contract",
     "arrayvec", "autocfg", "num-traits", "rust_decimal",
     "thiserror", "thiserror-impl", "proc-macro2", "quote", "syn", "unicode-ident",
     "serde", "serde_core", "serde_derive", "serde_json", "memchr", "itoa", "zmij",
