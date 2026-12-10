@@ -21,6 +21,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   strategy may subscribe to `Tag::FeeFact` and `Tag::MovementFact`.
 - `portfolio`: `FeeChange` and `MovementChange` moved here from `portfolio-engine`, which still
   exports them. `orders`: `ExecutionLedger::is_too_old` is public.
+- `portfolio-engine`: a source bound to a book for `confirmation` may be bound for no other kind
+  of that book, so a fee's source cannot vouch for the execution its fee names. **Migration:** a
+  configuration that binds one source for `confirmation` and another kind must give confirmations
+  their own source. Exhaustive matches of `SettingsError` need `ConfirmationNotAlone`.
 - `controls-engine`: the kill switch. `ControlsState::kill` places an operator-release halt with
   `Reason::Kill`, and `release_kill` releases it only once `SweptOrders` shows every order of its
   scope resolved. **Migration:** exhaustive matches need `Reason::Kill`, `EvidenceKind::Halt`,

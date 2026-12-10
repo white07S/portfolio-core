@@ -525,7 +525,10 @@ fn node() -> Node<Test> {
             "venue": "V1", "account": "A1",
             "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
             "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
-            "accounting_sources": [{"source": 1, "kinds": ["fee", "deposit", "confirmation"]}]
+            "accounting_sources": [
+                {"source": 1, "kinds": ["fee", "deposit"]},
+                {"source": 2, "kinds": ["confirmation"]}
+            ]
         }],
         "accounting_capacity": 4,
         "waiting_fee_capacity": 2,
@@ -658,10 +661,16 @@ impl Run {
     /// Run one turn and return how many commands it sent.
     fn step(&mut self, now: i64, input: Input) -> usize {
         self.turns += 1;
+        // A source that confirms reports nothing else.
+        let source = if matches!(input, Input::Accounting(AccountingInput::Confirmation(_))) {
+            2
+        } else {
+            1
+        };
         let received = ReceivedInput {
             turn: TurnId::new(RecordSeq::BEFORE_FIRST.checked_add(self.turns * 100).unwrap()).unwrap(),
             now: ms(now),
-            source: SourceTag::new(1),
+            source: SourceTag::new(source),
             source_key: None,
             input,
         };

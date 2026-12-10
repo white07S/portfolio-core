@@ -53,7 +53,9 @@ A fee for an execution the ledger no longer remembers waits until a `Confirmatio
 source bound to the book for `confirmation`. It names the execution, its order and the retained
 record that shows the booking, books no fill, and applies every fee waiting for the execution in
 fee-id order. With none waiting it is refused as `NothingWaiting` and not remembered, so send it
-after the fee. The source vouches for the booking: bind only one that holds that record.
+after the fee. The source vouches for the booking: bind only one that holds that record. A source
+bound for `confirmation` may be bound for no other kind of that book, so the source of a fee cannot
+vouch for the execution the fee names; the settings check refuses a book that tries.
 
 ## Settings
 
