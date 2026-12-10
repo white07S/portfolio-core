@@ -395,6 +395,12 @@ fn a_registration_that_does_not_fit_is_refused() {
         );
     }
     assert_eq!(
+        refused(&|given| {
+            given.parameters.insert("fast_typo".to_owned(), "99".to_owned());
+        }),
+        ParameterError::Unknown("fast_typo".to_owned())
+    );
+    assert_eq!(
         refused(&|given| given.capacity.state_bytes = 71),
         ParameterError::State { needed: 72 }
     );

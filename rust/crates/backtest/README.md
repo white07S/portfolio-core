@@ -146,13 +146,6 @@ finished
 The same recording, setup, settings, strategies and build also write the same journal, byte
 for byte.
 
-## Journal files
-
-`write_journal` writes a journal's manifest and committed turns to a file as
-[JSON Lines](https://jsonlines.org), one encoded document on each line. `JournalFile::open`
-reads such a file back as a read-only journal, refusing a line that is not the canonical
-document within the limits you give; `report` takes it.
-
 ## The report
 
 `report` reads a run's journal, from its first turn to its committed end, and needs nothing else

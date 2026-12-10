@@ -9,8 +9,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `example-strategies`: a new crate with the first example strategy, a moving-average crossover
   on bars, a configuration example with its expected report, and the tool `example-backtest`,
   which runs a recording, checks the journal with `--verify` and reports on it
-  ([how](rust/crates/example-strategies/README.md)). `backtest` adds `write_journal` and
-  `JournalFile`, which keep a journal in a file. **Migration:** none.
+  ([how](rust/crates/example-strategies/README.md)). **Migration:** none.
 - `backtest`: the report. `report` reads a run's journal and writes `orders.csv`, `fills.csv`,
   `book.csv` and `summary.json`, with its schema ([how](rust/crates/backtest/README.md#the-report)).
   It reads the journal alone and runs nothing again: no setup, settings or strategy is passed in.

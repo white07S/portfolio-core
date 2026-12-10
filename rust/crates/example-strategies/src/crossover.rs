@@ -15,10 +15,12 @@ use strategy_engine::{
 };
 
 /// A registration that [`MovingAverageCrossover`] cannot run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParameterError {
     #[error("the parameter {0} is missing or not valid")]
     Parameter(&'static str),
+    #[error("the parameter {0} is not one of this strategy's")]
+    Unknown(String),
     #[error("capacity.state_bytes must be at least {needed}")]
     State { needed: usize },
     #[error("the registration does not list the account and instrument of the parameters")]
@@ -116,6 +118,18 @@ impl MovingAverageCrossover {
     pub const IMPLEMENTATION: &'static str = "moving_average_crossover";
     pub const VERSION: u32 = 1;
     pub const STATE_SCHEMA_VERSION: u32 = 1;
+    /// The names of the parameters a registration gives, all of them required.
+    pub const PARAMETERS: [&'static str; 9] = [
+        "venue",
+        "account",
+        "instrument",
+        "fast",
+        "slow",
+        "quantity",
+        "session",
+        "occurrence",
+        "order_ttl",
+    ];
 
     /// Checks a registration at start-up, so that a mistake in it does not first show as a
     /// fault of a running node.
@@ -123,6 +137,13 @@ impl MovingAverageCrossover {
     /// # Errors
     /// The first parameter, capacity or scope that does not fit.
     pub fn check(registration: &RegistrationSettings) -> Result<(), ParameterError> {
+        if let Some(name) = registration
+            .parameters
+            .keys()
+            .find(|name| !Self::PARAMETERS.contains(&name.as_str()))
+        {
+            return Err(ParameterError::Unknown(name.clone()));
+        }
         let parameters = Parameters::parse(|name| registration.parameters.get(name).map(String::as_str))?;
         let needed = parameters.state_bytes();
         if (registration.capacity.state_bytes as usize) < needed {

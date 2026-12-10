@@ -11,7 +11,7 @@ use serde::Serialize;
 
 /// Why a journal file was not written or read. A line is counted from 1.
 #[derive(Debug, thiserror::Error)]
-pub enum JournalFileError {
+pub(crate) enum JournalFileError {
     #[error("cannot read or write the journal file")]
     Io(#[from] std::io::Error),
     #[error("the journal failed")]
@@ -30,7 +30,7 @@ pub enum JournalFileError {
 ///
 /// # Errors
 /// A journal that cannot be read, or a file that cannot be written.
-pub async fn write_journal<J: Journal>(
+pub(crate) async fn write_journal<J: Journal>(
     journal: &mut J,
     limits: Limits,
     path: &Path,
@@ -65,7 +65,7 @@ fn line(out: &mut impl Write, document: &[u8]) -> std::io::Result<()> {
 /// A journal read from a file that [`write_journal`] made. It is read only: an append is
 /// refused as [`StoreError::Unavailable`].
 #[derive(Debug)]
-pub struct JournalFile {
+pub(crate) struct JournalFile {
     manifest: Vec<u8>,
     /// Each turn's end position and document.
     turns: Vec<(RecordSeq, Vec<u8>)>,
@@ -76,7 +76,7 @@ impl JournalFile {
     ///
     /// # Errors
     /// A file that cannot be read, or a line that is not the canonical document it should be.
-    pub fn open(path: &Path, limits: Limits) -> Result<Self, JournalFileError> {
+    pub(crate) fn open(path: &Path, limits: Limits) -> Result<Self, JournalFileError> {
         let codec = Codec::new(limits);
         let mut lines = BufReader::new(File::open(path)?).split(b'\n');
         let manifest = lines.next().ok_or(JournalFileError::Manifest(None))??;

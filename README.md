@@ -703,6 +703,20 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `closes.field` | string | column that holds the closing price | required | `close` |
 | `closes.poll_interval` | integer | milliseconds between two reads of the file; above zero | 60000 | `60000` |
 | `closes.max_rows` | integer | most rows the file may hold, the header not counted; above zero | required | `10000` |
+| `example-strategies.journal` | object | room of the in-memory journal of a backtest run | required | see below |
+| `example-strategies.journal.turns` | integer | most turns the run may commit | required | `512` |
+| `example-strategies.journal.bytes` | integer | room for their encoded documents, in bytes | required | `4194304` |
+| `example-strategies.journal.obligations` | integer | most commands the run may send | required | `64` |
+| `example-strategies.parameters` | object | text parameters of a `moving_average_crossover` registration, `strategy.registrations[].parameters` | required | see below |
+| `example-strategies.parameters.venue` | string | venue of the account to trade | required | `V1` |
+| `example-strategies.parameters.account` | string | account to trade; the registration must list it | required | `A1` |
+| `example-strategies.parameters.instrument` | string | instrument to trade; the registration must list it | required | `ACME` |
+| `example-strategies.parameters.fast` | string | closes in the fast mean, at least 1 | required | `2` |
+| `example-strategies.parameters.slow` | string | closes in the slow mean, more than `fast` | required | `4` |
+| `example-strategies.parameters.quantity` | string | quantity to buy, an exact decimal above zero | required | `10` |
+| `example-strategies.parameters.session` | string | session of the calendar whose continuous phase the orders are for | required | `1` |
+| `example-strategies.parameters.occurrence` | string | occurrence of that session | required | `1` |
+| `example-strategies.parameters.order_ttl` | string | nanoseconds an order may work, above zero | required | `15000000000` |
 
 An example of the whole `data` section:
 
@@ -818,6 +832,17 @@ An example of the `approval` section ([`approval-http`](rust/crates/approval-htt
   "publisher": "approvals",
   "subject": "facts.approvals",
   "broker": {"urls": ["nats://127.0.0.1:4222"]}
+}
+```
+
+An example of `journal` and of the strategy's `parameters`, as JSON
+([`example-strategies`](rust/crates/example-strategies/README.md)):
+
+```json
+{
+  "journal": {"turns": 512, "bytes": 4194304, "obligations": 64},
+  "parameters": {"venue": "V1", "account": "A1", "instrument": "ACME", "fast": "2", "slow": "4",
+                 "quantity": "10", "session": "1", "occurrence": "1", "order_ttl": "15000000000"}
 }
 ```
 

@@ -36,8 +36,8 @@ account and instrument, and a capacity with at least `24 + 16 * slow` `state_byt
 | `session`, `occurrence` | The session occurrence of the calendar's continuous phase the orders are for. | `1`, `1` |
 | `order_ttl` | Nanoseconds an order may work. | `15000000000` |
 
-`MovingAverageCrossover::check` refuses a registration that does not fit, which a program does
-at start-up. Two limits follow from the strategy interface and the bar fill rules:
+`MovingAverageCrossover::check` refuses a registration that does not fit, a parameter name it
+does not know included, which a program does at start-up. Two limits follow from the strategy interface and the bar fill rules:
 
 - A strategy is not told the calendar, so `session` and `occurrence` are fixed: one registration
   trades one occurrence, such as one day.
@@ -71,7 +71,8 @@ snapshot of 4 MiB; `node.outputs` must be within the first.
 
 ### Settings file
 
-A TOML file. There are no defaults.
+A TOML file. There are no defaults. [`config-schema.json`](config-schema.json) describes what
+this crate adds to a node's settings, the `journal` table and the strategy's parameters.
 
 | Table | Meaning |
 |---|---|

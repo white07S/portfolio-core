@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExampleSettings",
+  "description": "What this crate adds to the settings a node already has.",
+  "type": "object",
+  "properties": {
+    "journal": {
+      "description": "The room of the journal a run is written to.",
+      "$ref": "#/$defs/Room"
+    },
+    "parameters": {
+      "description": "The text parameters of a `moving_average_crossover` registration.",
+      "$ref": "#/$defs/Parameters"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "journal",
+    "parameters"
+  ],
+  "$defs": {
+    "Parameters": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "fast": {
+          "type": "string"
+        },
+        "instrument": {
+          "type": "string"
+        },
+        "occurrence": {
+          "type": "string"
+        },
+        "order_ttl": {
+          "type": "string"
+        },
+        "quantity": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "slow": {
+          "type": "string"
+        },
+        "venue": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "venue",
+        "account",
+        "instrument",
+        "fast",
+        "slow",
+        "quantity",
+        "session",
+        "occurrence",
+        "order_ttl"
+      ]
+    },
+    "Room": {
+      "description": "The room of the in-memory journal a run is written to.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "obligations": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "turns": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "turns",
+        "bytes",
+        "obligations"
+      ]
+    }
+  }
+}

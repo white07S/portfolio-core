@@ -13,6 +13,7 @@ use strategy_engine::Settings as StrategySettings;
 
 /// The room of the in-memory journal a run is written to.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Room {
     turns: usize,
@@ -97,5 +98,63 @@ impl File {
         }
         tags.sort_unstable();
         Ok(tags)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use example_strategies::MovingAverageCrossover;
+    use schemars::JsonSchema;
+
+    use super::Room;
+
+    /// What this crate adds to the settings a node already has.
+    #[derive(JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    #[expect(dead_code, reason = "read only to describe the settings in a schema")]
+    struct ExampleSettings {
+        /// The room of the journal a run is written to.
+        journal: Room,
+        /// The text parameters of a `moving_average_crossover` registration.
+        parameters: Parameters,
+    }
+
+    #[derive(JsonSchema)]
+    #[schemars(deny_unknown_fields)]
+    #[expect(dead_code, reason = "read only to describe the settings in a schema")]
+    struct Parameters {
+        venue: String,
+        account: String,
+        instrument: String,
+        fast: String,
+        slow: String,
+        quantity: String,
+        session: String,
+        occurrence: String,
+        order_ttl: String,
+    }
+
+    // The committed schema is what the README's configuration reference is checked against.
+    #[test]
+    fn the_committed_schema_is_the_schema_of_the_settings() {
+        let schema = schemars::schema_for!(ExampleSettings);
+        let generated = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/config-schema.json");
+        if std::env::var_os("UPDATE_CONFIG_SCHEMA").is_some() {
+            std::fs::write(path, &generated).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            generated,
+            "run this test with UPDATE_CONFIG_SCHEMA=1, then update the README"
+        );
+        let named = schema.as_value()["$defs"]["Parameters"]["properties"]
+            .as_object()
+            .unwrap();
+        let mut accepted = MovingAverageCrossover::PARAMETERS;
+        accepted.sort_unstable();
+        let mut named: Vec<&str> = named.keys().map(String::as_str).collect();
+        named.sort_unstable();
+        assert_eq!(named, accepted);
     }
 }

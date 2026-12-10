@@ -1,5 +1,6 @@
 //! Backtests the example strategies: `run` writes a journal, `report` reads one.
 
+mod journal_file;
 mod settings;
 
 use std::error::Error;
@@ -7,7 +8,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use backtest::{Backtest, JournalFile, Verify, read_recording, report, run, write_journal};
+use backtest::{Backtest, Verify, read_recording, report, run};
 use clap::{Parser, Subcommand};
 use example_strategies::MovingAverageCrossover;
 use ids::StrategyTag;
@@ -15,6 +16,7 @@ use journal::{BuildId, Codec, Limits, ManifestId, MemoryStore, StreamId};
 use market_data::SourceTag;
 use sim_venue::Script;
 
+use journal_file::{JournalFile, write_journal};
 use settings::File;
 
 /// The ids of every journal the tool writes, so that the same run writes the same bytes.
