@@ -43,7 +43,6 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 
 [dev-dependencies]
 connector-client = { path = ".", features = ["test-support"] }
-execution-engine = { path = "../execution-engine" }
 schemars = "1"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "time", "io-util", "sync"] }

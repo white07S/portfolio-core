@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use orders::InvalidLedger;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::recovery::VenueGuarantees;
 
@@ -11,7 +11,7 @@ use crate::recovery::VenueGuarantees;
 pub(crate) const NAMESPACE_BYTES: usize = 15;
 
 /// The `execution` section of a node's manifest. Unknown keys are refused.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -28,7 +28,7 @@ pub struct Settings {
 }
 
 /// One entry of `execution.venues`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct VenueSettings {
@@ -38,7 +38,7 @@ pub struct VenueSettings {
     pub behaviour: BehaviourSetting,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CapacitySettings {
@@ -52,7 +52,7 @@ pub struct CapacitySettings {
     pub sweep_step: usize,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LedgerSettings {
@@ -72,7 +72,7 @@ impl Settings {
 
 /// What a venue declares it guarantees: the same table as the connector client's
 /// `orders_client.behaviour`, copied here so that the retry decision reads only the manifest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BehaviourSetting {
@@ -86,7 +86,7 @@ pub struct BehaviourSetting {
 /// How a venue answers a repeated command id: `idempotent` takes it and makes no second order;
 /// `refused` refuses it, which is no resend guarantee, as that refusal would be taken as the
 /// refusal of the command, whose first send may be working.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DuplicateSendSetting {
