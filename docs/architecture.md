@@ -30,22 +30,21 @@ the only way in or out.
 
 The engines run in a fixed order:
 
-```text
-           data port (live feed, stored data, replay)
-                 │ bar, quote, trade, instrument
-                 ▼
-  ┌─ node ─ one process, one event loop ─────────────────────────────┐
-  │  validators ─▶ data ─▶ strategy ─▶ risk ─▶ controls ─▶ execution │
-  │                                   passed   cleared        │      │
-  │                         portfolio ◀── fills ──────────────┤      │
-  │                                                           │      │
-  │  clock   bus   cache   journal ◀── every input and output ┘      │
-  └──────────────────────────────────────────┬───────────────────────┘
-                    storage, notices,        │ after the journal commit
-                    approvals (ports)        ▼
-                                      orders port ─▶ venue
-                                      (fills and order state come back
-                                       through it as inputs)
+```mermaid
+flowchart TB
+  feed["data port (live feed, stored data, replay)"]
+  subgraph node["node: one process, one event loop"]
+    direction TB
+    validators --> data --> strategy --> risk
+    risk -- passed --> controls
+    controls -- cleared --> execution
+    execution -- fills --> portfolio
+    execution -- every input and output --> journal
+    clock ~~~ bus ~~~ cache ~~~ validators
+  end
+  feed -- "bar, quote, trade, instrument" --> node
+  node -- "storage, notices, approvals (ports)<br/>after the journal commit" --> orders["orders port<br/>(fills and order state come back through it as inputs)"]
+  orders --> venue
 ```
 
 - **data** keeps the cache's market data current;
@@ -2500,14 +2499,15 @@ differently. **None of these changes is in the code yet.** v0.1.0 contains `mone
 
 Where the new and changed crates sit (an arrow points at a dependency):
 
-```text
-  market-data ─▶ ids, money, clock
-  instruments ─▶ ids, money
-  orders      ─▶ contracts, ids, money, clock
-  contracts   ─▶ ids
-  session     ─▶ clock
-  session-uds ─▶ session, clock
-  portfolio   ─▶ orders, contracts, ids, money
+```mermaid
+flowchart TB
+  market-data --> ids & money & clock
+  instruments --> ids & money
+  orders --> contracts & ids & money & clock
+  contracts --> ids
+  session --> clock
+  session-uds --> session & clock
+  portfolio --> orders & contracts & ids & money
 ```
 
 `portfolio ─▶ orders` is the edge by which `Book::apply` accepts the `NewExecution` that the

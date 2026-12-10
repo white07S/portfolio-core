@@ -51,10 +51,18 @@ application's messages, `Event::Close` to stop, and `Event::Disconnected` when t
 
 ## How it works
 
-```text
-initiator:  Connected --Start--> LogonSent --Logon--> Active --Close--> LogoutSent --Logout--> Closed
-acceptor:   Connected ---------------Logon----------> Active --Close--> LogoutSent --Logout--> Closed
-            (any phase) --timeout, refusal, peer Logout, disconnect--> Closed
+```mermaid
+flowchart TB
+  subgraph initiator
+    i1["Connected"] -- Start --> i2["LogonSent"] -- Logon --> i3["Active"]
+    i3 -- Close --> i4["LogoutSent"] -- Logout --> i5["Closed"]
+  end
+  subgraph acceptor
+    a1["Connected"] -- Logon --> a3["Active"]
+    a3 -- Close --> a4["LogoutSent"] -- Logout --> a5["Closed"]
+  end
+  initiator ~~~ acceptor ~~~ any
+  any["(any phase)"] -- "timeout, refusal, peer Logout, disconnect" --> closed["Closed"]
 ```
 
 - **Logon.** The initiator sends Logon with its heartbeat interval; the acceptor answers with the

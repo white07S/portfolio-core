@@ -3,17 +3,20 @@
 The execution partition of a trading node. It owns each order's life from the cleared order to the
 last fill, and does no I/O: nothing here sends anything.
 
-```text
-ClearedOrder ──place──▶ PendingNew + a staged place Command
-AwaitingOrder ──await_approval──▶ WaitingForApproval ──place──▶ PendingNew (or approval_ended ──▶ NeverSent)
-cancel request ───────▶ a staged cancel Command (the order waits for the venue)
-venue order fact ─────▶ the orders lifecycle
-execution ──fill──▶ ExecutionLedger::admit ──▶ NewExecution::apply ──▶ order and books
-refused command ──────▶ NeverSent
-delivery result ──────▶ delivered, refused, or unknown (halt and a read-only query)
-venue "not seen" ─────▶ a retry decision
-order report ─────────▶ differences, and Agreed, Differs or Incomplete
-committed kill ───────▶ marked orders, then bounded steps of cancel Commands
+```mermaid
+flowchart LR
+  cleared["ClearedOrder"] -- place --> placed["PendingNew + a staged place Command"]
+  awaiting["AwaitingOrder"] -- await_approval --> waiting["WaitingForApproval"]
+  waiting -- place --> pending["PendingNew"]
+  waiting -- approval_ended --> never["NeverSent"]
+  cancel["cancel request"] --> staged["a staged cancel Command (the order waits for the venue)"]
+  fact["venue order fact"] --> lifecycle["the orders lifecycle"]
+  execution -- fill --> admit["ExecutionLedger::admit"] --> apply["NewExecution::apply"] --> books["order and books"]
+  refused["refused command"] --> never
+  delivery["delivery result"] --> outcome["delivered, refused, or unknown (halt and a read-only query)"]
+  unseen["venue #quot;not seen#quot;"] --> retry["a retry decision"]
+  report["order report"] --> differences["differences, and Agreed, Differs or Incomplete"]
+  kill["committed kill"] --> marked["marked orders, then bounded steps of cancel Commands"]
 ```
 
 `ExecutionState` is a `cache::State`, so a node copies it between turns without allocating, and a
