@@ -5,6 +5,7 @@ use money::Size;
 use orders::{Applied, FillRefused, NewExecution, Order, Scope, Status};
 
 use crate::command::Command;
+use crate::recovery::{Query, ReportResult};
 
 /// Why execution refused something, or what it found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,6 +19,8 @@ pub enum Reason {
     ExecutionTooOld,
     /// The command's deadline had passed when it was to be staged.
     CommandExpired,
+    /// A command's outcome is unknown: it may or may not have taken effect.
+    DeliveryUnknown,
     /// More has filled than the order was for. The fill is booked in full.
     Overfill,
     /// The order holds as many commands of unknown outcome as it can.
@@ -49,6 +52,10 @@ pub trait Output {
         filled: Size,
     ) -> Result<(), Self::Error>;
     fn refused(&mut self, refusal: Refusal) -> Result<(), Self::Error>;
+    /// Record a read-only question for the venue. Nothing has been asked yet.
+    fn query(&mut self, query: Query) -> Result<(), Self::Error>;
+    /// A report ended, or was given up.
+    fn reconciled(&mut self, request_id: CommandId, result: ReportResult) -> Result<(), Self::Error>;
     /// Ask for a halt of `scope`: what the venue and this partition say no longer agree.
     fn hold(&mut self, scope: Scope, reason: Reason) -> Result<(), Self::Error>;
 }

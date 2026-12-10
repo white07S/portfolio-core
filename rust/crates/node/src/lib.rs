@@ -36,7 +36,7 @@ pub use emit::{
     ControlsEmitter, DataEmitter, ExecutionEmitter, Mailbox, PortfolioEmitter, RiskEmitter, StrategyEmitter,
     ValidatorsEmitter,
 };
-pub use execution::{CommandData, ExecutionSnapshot, execution_code, fill_code};
+pub use execution::{CommandData, ExecutionSnapshot, execution_code, fill_code, report_row};
 pub use market_data::SourceTag;
 pub use message::{
     Approval, ApprovalFact, Chain, CommandResult, DataFact, Delivery, Engine, Evidence, Fact, Finding,

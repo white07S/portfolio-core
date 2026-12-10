@@ -15,7 +15,11 @@ use orders::{
 
 use crate::command::{Command, Kind, place, place_of};
 use crate::output::{Book, Error, FillError, Output, Reason, Refusal};
+use crate::recovery::{PendingReport, ReportOrder, SendState};
 use crate::settings::{NAMESPACE_BYTES, Settings, SettingsError};
+
+mod recovery;
+mod report;
 
 const NANOS_PER_MILLI: i64 = 1_000_000;
 
@@ -38,6 +42,8 @@ pub struct Issued {
     pub command_id: CommandId,
     /// Unix epoch milliseconds after which it must not be sent.
     pub deadline_ms: i64,
+    /// What is known of its delivery.
+    pub send: SendState,
 }
 
 /// One order of the partition.
@@ -71,6 +77,24 @@ impl Tracked {
     }
     fn id(&self) -> &ClientOrderId {
         self.order.client_order_id()
+    }
+
+    /// The venue answered for the order, so its place arrived.
+    fn place_arrived(&mut self) {
+        if let Some(place) = self.place.as_mut() {
+            place.send = SendState::Delivered;
+        }
+    }
+
+    /// Records `send` for the current cancel, if it is `command_id`.
+    fn settle_cancel(&mut self, command_id: CommandId, send: SendState) {
+        if let Some(cancel) = self
+            .cancel
+            .as_mut()
+            .filter(|cancel| cancel.command_id == command_id)
+        {
+            cancel.send = send;
+        }
     }
 }
 
@@ -111,6 +135,14 @@ pub struct InvalidSaved;
 /// }
 /// ```
 ///
+/// A report's rows are staged only through [`Self::report_row`]:
+///
+/// ```compile_fail,E0616
+/// fn reach(state: &mut execution_engine::ExecutionState) {
+///     state.report_orders.clear();
+/// }
+/// ```
+///
 /// Only a cleared order places: risk's proof is not enough.
 ///
 /// ```compile_fail,E0308
@@ -147,6 +179,12 @@ pub struct ExecutionState {
     ledger: ExecutionLedger,
     /// How many command ids have been made.
     issued: u64,
+    /// How long the ledger remembers an execution.
+    retention: Duration,
+    report_rows: usize,
+    report: Option<PendingReport>,
+    report_orders: Vec<ReportOrder>,
+    report_executions: Vec<Execution>,
 }
 
 impl State for ExecutionState {
@@ -170,14 +208,20 @@ impl State for ExecutionState {
         if capacity == 0 {
             return Err(SettingsError::NoOrders);
         }
+        let report_rows = settings.capacity.report_rows;
+        if report_rows == 0 {
+            return Err(SettingsError::NoReportRows);
+        }
         let mut orders = Vec::new();
+        let mut report_orders = Vec::new();
+        let mut report_executions = Vec::new();
         orders
             .try_reserve_exact(capacity)
+            .and_then(|()| report_orders.try_reserve_exact(report_rows))
+            .and_then(|()| report_executions.try_reserve_exact(report_rows))
             .map_err(|_| SettingsError::Memory)?;
-        let ledger = ExecutionLedger::new(
-            settings.ledger.capacity,
-            Duration::from_nanos(settings.ledger.retention),
-        )?;
+        let retention = Duration::from_nanos(settings.ledger.retention);
+        let ledger = ExecutionLedger::new(settings.ledger.capacity, retention)?;
         Ok(Self {
             namespace,
             namespace_len: text.len(),
@@ -186,6 +230,11 @@ impl State for ExecutionState {
             orders,
             ledger,
             issued: 0,
+            retention,
+            report_rows,
+            report: None,
+            report_orders,
+            report_executions,
         })
     }
 
@@ -195,6 +244,9 @@ impl State for ExecutionState {
         self.orders.clone_from(&source.orders);
         self.ledger.copy_from(&source.ledger);
         self.issued = source.issued;
+        self.report = source.report;
+        self.report_orders.clone_from(&source.report_orders);
+        self.report_executions.clone_from(&source.report_executions);
     }
 }
 
@@ -309,6 +361,7 @@ impl ExecutionState {
             place: Some(Issued {
                 command_id,
                 deadline_ms,
+                send: SendState::Staged,
             }),
             cancel: None,
         };
@@ -461,6 +514,7 @@ impl ExecutionState {
             Status::PendingNew | Status::Working | Status::PartiallyFilled => {
                 let outstanding = tracked.cancel.is_some_and(|cancel| {
                     millis(now) < cancel.deadline_ms
+                        || matches!(cancel.send, SendState::Unknown { .. })
                         || tracked.order.unresolved().any(|id| id == cancel.command_id)
                 });
                 if outstanding {
@@ -469,6 +523,7 @@ impl ExecutionState {
                 tracked.cancel = Some(Issued {
                     command_id,
                     deadline_ms,
+                    send: SendState::Staged,
                 });
                 self.issued = self.issued.saturating_add(1);
                 out.command(Command(Kind::Cancel(CancelOrder::new(
@@ -541,7 +596,24 @@ impl ExecutionState {
         {
             tracked.cancel = None;
         }
-        match tracked.order.apply(event.clone()) {
+        let applied = tracked.order.apply(event.clone());
+        let taken = !matches!(applied, Applied::Invalid(_));
+        match event {
+            OrderEvent::Acknowledged
+            | OrderEvent::Rejected { .. }
+            | OrderEvent::Cancelled
+            | OrderEvent::Modified { .. } => {
+                if taken {
+                    tracked.place_arrived();
+                }
+            }
+            OrderEvent::CommandConfirmed { command_id } => {
+                tracked.settle_cancel(*command_id, SendState::Delivered);
+            }
+            // The refusal of a cancel forgot it above.
+            OrderEvent::CommandUnknown { .. } | OrderEvent::CommandRefused { .. } => {}
+        }
+        match applied {
             Applied::Changed | Applied::Overfilled { .. } => {
                 let (status, filled) = (tracked.order.status(), tracked.order.filled());
                 out.order_changed(client_order_id, status, filled)
@@ -555,7 +627,8 @@ impl ExecutionState {
 
     /// A staged command was refused before it left, so it was certainly never sent: a refused
     /// place closes its order as `NeverSent` and a refused cancel is forgotten. Any other id is
-    /// not this partition's and changes nothing.
+    /// not this partition's and changes nothing. A place already known to have arrived, or
+    /// with an unknown outcome, is a contradiction and keeps its order.
     ///
     /// Do not call it for a command that may have reached the venue.
     ///
@@ -574,10 +647,14 @@ impl ExecutionState {
                 tracked.cancel = None;
                 return Ok(());
             }
-            if tracked.place.is_none_or(|place| place.command_id != command_id) {
+            let Some(place) = tracked.place.filter(|place| place.command_id == command_id) else {
                 continue;
-            }
+            };
             let id = *tracked.id();
+            if place.send != SendState::Staged {
+                let refusal = recovery::about(tracked, command_id, Reason::OrderContradiction);
+                return report(out, refusal).map_err(Error::Output);
+            }
             return match tracked.order.apply_local(LocalEvent::NeverSent) {
                 Applied::Changed => out.order_changed(id, tracked.order.status(), tracked.order.filled()),
                 Applied::Invalid(_) => report(
@@ -657,6 +734,7 @@ impl ExecutionState {
             }
             Err(FillRefused::Book(error)) => return Err(FillError::Book(error)),
         };
+        tracked.place_arrived();
         out.order_changed(id, tracked.order.status(), tracked.order.filled())
             .map_err(FillError::Output)?;
         if matches!(applied, Applied::Overfilled { .. }) {
@@ -679,6 +757,7 @@ impl ExecutionState {
         executions: impl IntoIterator<Item = Execution>,
     ) -> Result<(), InvalidSaved> {
         self.orders.clear();
+        self.clear_report();
         for saved in orders {
             let order = Order::from_record(saved.order).map_err(|_| InvalidSaved)?;
             let cancel = saved.cancel.map(|cancel| cancel.command_id);
@@ -732,13 +811,17 @@ impl ExecutionState {
 
     /// Whether `id` is one this partition would still make after `issued` ids.
     fn not_yet_made(&self, id: CommandId, issued: u64) -> bool {
+        self.number_of(id).is_some_and(|number| number > issued)
+    }
+
+    /// The number of an id of this partition's namespace.
+    fn number_of(&self, id: CommandId) -> Option<u64> {
         id.as_str()
             .as_bytes()
             .strip_prefix(self.namespace.get(..self.namespace_len).unwrap_or_default())
             .and_then(|rest| rest.strip_prefix(b"-"))
             .and_then(|digits| std::str::from_utf8(digits).ok())
             .and_then(|digits| digits.parse::<u64>().ok())
-            .is_some_and(|number| number > issued)
     }
 
     /// `<namespace>-<number>`, the number one above `issued`.
@@ -774,6 +857,6 @@ fn report<O: Output>(out: &mut O, refusal: Refusal) -> Result<(), O::Error> {
 }
 
 /// Whole milliseconds, rounded down, so that a deadline is never later than the one given.
-fn millis(at: Timestamp) -> i64 {
+pub(crate) fn millis(at: Timestamp) -> i64 {
     at.unix_nanos().div_euclid(NANOS_PER_MILLI)
 }

@@ -6,11 +6,12 @@ use std::fmt::Debug;
 use clock::Timestamp;
 use controls_engine::{DecisionCode, EvidenceKind};
 use data_engine::{Admitted, Observation, QualityChange, Recovered, Rejection};
+use execution_engine::Query;
 use ids::PhaseId;
 use ids::{ClientOrderId, CommandId, InstrumentId, VenueId, VenueOrderId};
 use journal::{RecordSeq, SourceKey, TurnId};
 use market_data::{Bar, Quote, SourceTag, Trade};
-use money::Size;
+use money::{Quantity, Size};
 use orders::{CommandOutcome, Execution, OrderEvent, Status};
 use portfolio::{Balance, ReportedPosition};
 use portfolio_engine::PortfolioChange;
@@ -89,7 +90,9 @@ pub enum ReconciliationRow {
     Order {
         client_order_id: ClientOrderId,
         venue_order_id: VenueOrderId,
+        quantity: Quantity,
         filled: Size,
+        phase: PhaseId,
     },
     Execution(Execution),
 }
@@ -113,6 +116,18 @@ pub enum VenueFact {
         request_id: CommandId,
         scope: orders::Scope,
         rows: u64,
+        /// When the venue observed what the report says.
+        cutoff: Timestamp,
+        /// The venue asserts that the report is complete.
+        complete: bool,
+    },
+    /// The answer to a question about one command: at `observed_at` the venue had not seen it.
+    /// An order it has seen is reported by [`Self::Order`] facts instead.
+    CommandNotFound {
+        scope: orders::Scope,
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+        observed_at: Timestamp,
     },
     SessionStatus {
         venue: VenueId,
@@ -394,6 +409,8 @@ pub enum Fact {
     ApprovalRecheckFailed {
         client_order_id: ClientOrderId,
     },
+    /// A read-only question for the venue, for the port that asks it once the turn commits.
+    VenueQuery(Query),
 }
 
 /// Everything a turn can produce. `C` is the execution engine's [`Chain::Command`].

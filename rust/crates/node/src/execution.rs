@@ -5,8 +5,8 @@ use bus::QueueFull;
 use clock::Timestamp;
 use contracts::{OrderSide, RejectCode};
 use execution_engine::{
-    Book, Clearance, Command, Error, ExecutionState, FillError, Issued, Output, Reason as Found, Refusal,
-    SavedOrder, Values,
+    Book, Clearance, Command, Error, ExecutionState, FillError, Issued, Output, PendingReport, Query,
+    Reason as Found, Refusal, ReportOrder, ReportResult, ReportRow, SavedOrder, SendState, Values,
 };
 use ids::{ClientOrderId, CommandId, InstrumentId, PhaseId, StrategyTag};
 use journal::wire::timestamp;
@@ -20,9 +20,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::wire::{ExecutionDef, StatusDef, account, optional_price, phase, quantity, size};
 use crate::{
-    Books, Chain, Code, Correlation, ExecutionEmitter, OrderChange, Persist, Reason, Restriction, Scope,
-    StateRefused, TurnError, booking_code,
+    Books, Chain, Code, Correlation, ExecutionEmitter, OrderChange, Persist, Reason, ReconciliationResult,
+    ReconciliationRow, Restriction, Scope, StateRefused, TurnError, booking_code,
 };
+
+/// The row execution compares of a report row; `None` for a position or cash row, which it only
+/// counts. Give either to [`ExecutionState::report_row`].
+#[must_use]
+pub fn report_row(row: &ReconciliationRow) -> Option<ReportRow> {
+    match row {
+        ReconciliationRow::Position(_) | ReconciliationRow::Cash(_) => None,
+        ReconciliationRow::Order {
+            client_order_id,
+            venue_order_id: _,
+            quantity,
+            filled,
+            phase,
+        } => Some(ReportRow::Order(ReportOrder {
+            client_order_id: *client_order_id,
+            quantity: *quantity,
+            filled: *filled,
+            phase: *phase,
+        })),
+        ReconciliationRow::Execution(execution) => Some(ReportRow::Execution(execution.clone())),
+    }
+}
 
 /// The code of what execution refused or found.
 const fn code(reason: Found) -> Code {
@@ -33,7 +55,7 @@ const fn code(reason: Found) -> Code {
         Found::ExecutionTooOld => Code::ExecutionTooOld,
         Found::CommandExpired => Code::CommandExpired,
         Found::Overfill => Code::Overfill,
-        Found::UnresolvedCommands => Code::DeliveryUnknown,
+        Found::UnresolvedCommands | Found::DeliveryUnknown => Code::DeliveryUnknown,
     }
 }
 
@@ -94,6 +116,19 @@ where
                 execution_id: refusal.execution_id,
             },
         })
+    }
+
+    fn query(&mut self, query: Query) -> Result<(), QueueFull> {
+        ExecutionEmitter::query(self, query)
+    }
+
+    fn reconciled(&mut self, request_id: CommandId, result: ReportResult) -> Result<(), QueueFull> {
+        let result = match result {
+            ReportResult::Agreed => ReconciliationResult::Agreed,
+            ReportResult::Differs => ReconciliationResult::Differs,
+            ReportResult::Incomplete => ReconciliationResult::Incomplete,
+        };
+        ExecutionEmitter::reconciled(self, request_id, result)
     }
 
     fn hold(&mut self, scope: orders::Scope, reason: Found) -> Result<(), QueueFull> {
@@ -201,11 +236,25 @@ impl From<CommandData> for orders::Command {
     }
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SavedSend {
+    #[default]
+    Staged,
+    Delivered,
+    Unknown {
+        since_ms: i64,
+    },
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedIssued {
     command_id: CommandId,
     deadline_ms: i64,
+    /// Absent in a snapshot made before delivery was recorded.
+    #[serde(default)]
+    send: SavedSend,
 }
 
 impl From<Issued> for SavedIssued {
@@ -213,6 +262,11 @@ impl From<Issued> for SavedIssued {
         Self {
             command_id: issued.command_id,
             deadline_ms: issued.deadline_ms,
+            send: match issued.send {
+                SendState::Staged => SavedSend::Staged,
+                SendState::Delivered => SavedSend::Delivered,
+                SendState::Unknown { since_ms } => SavedSend::Unknown { since_ms },
+            },
         }
     }
 }
@@ -222,6 +276,11 @@ impl SavedIssued {
         Issued {
             command_id: self.command_id,
             deadline_ms: self.deadline_ms,
+            send: match self.send {
+                SavedSend::Staged => SendState::Staged,
+                SavedSend::Delivered => SendState::Delivered,
+                SavedSend::Unknown { since_ms } => SendState::Unknown { since_ms },
+            },
         }
     }
 }
@@ -350,6 +409,28 @@ struct Remembered(#[serde(with = "ExecutionDef")] Execution);
 #[serde(transparent)]
 struct ObservedAt(#[serde(with = "timestamp")] Timestamp);
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedReport {
+    request_id: CommandId,
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    received: u64,
+    overflowed: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedRow {
+    client_order_id: ClientOrderId,
+    #[serde(with = "quantity")]
+    quantity: Quantity,
+    #[serde(with = "size")]
+    filled: Size,
+    #[serde(with = "phase")]
+    phase: PhaseId,
+}
+
 /// The execution partition as plain data: the orders in client order id order and the
 /// ledger's executions, oldest first.
 #[derive(Debug, Serialize, Deserialize)]
@@ -359,6 +440,13 @@ pub struct ExecutionSnapshot {
     orders: Vec<Held>,
     observed_at: ObservedAt,
     executions: Vec<Remembered>,
+    /// The order report being staged, with its rows.
+    #[serde(default)]
+    report: Option<SavedReport>,
+    #[serde(default)]
+    report_orders: Vec<SavedRow>,
+    #[serde(default)]
+    report_executions: Vec<Remembered>,
 }
 
 impl Persist for ExecutionState {
@@ -370,6 +458,9 @@ impl Persist for ExecutionState {
             orders: Vec::with_capacity(self.order_capacity()),
             observed_at: ObservedAt(Timestamp::from_unix_nanos(i64::MIN)),
             executions: Vec::with_capacity(self.ledger().capacity()),
+            report: None,
+            report_orders: Vec::with_capacity(self.report_capacity()),
+            report_executions: Vec::with_capacity(self.report_capacity()),
         }
     }
 
@@ -392,6 +483,25 @@ impl Persist for ExecutionState {
                 execution.fill.execution_id,
             )
         });
+        data.report = self.report().map(|report| SavedReport {
+            request_id: report.request_id,
+            scope: report.scope,
+            received: report.received,
+            overflowed: report.overflowed,
+        });
+        data.report_orders.clear();
+        data.report_orders
+            .extend(self.report_orders().map(|row| SavedRow {
+                client_order_id: row.client_order_id,
+                quantity: row.quantity,
+                filled: row.filled,
+                phase: row.phase,
+            }));
+        data.report_executions.clear();
+        data.report_executions.extend(
+            self.report_executions()
+                .map(|execution| Remembered(execution.clone())),
+        );
     }
 
     fn restore(&mut self, data: &ExecutionSnapshot) -> Result<(), StateRefused> {
@@ -404,6 +514,24 @@ impl Persist for ExecutionState {
                 .iter()
                 .map(|Remembered(execution)| execution.clone()),
         )
-        .map_err(|_| StateRefused)
+        .map_err(|_| StateRefused)?;
+        let report = data.report.as_ref().map(|report| PendingReport {
+            request_id: report.request_id,
+            scope: report.scope,
+            received: report.received,
+            overflowed: report.overflowed,
+        });
+        let orders = data.report_orders.iter().map(|row| ReportOrder {
+            client_order_id: row.client_order_id,
+            quantity: row.quantity,
+            filled: row.filled,
+            phase: row.phase,
+        });
+        let executions = data
+            .report_executions
+            .iter()
+            .map(|Remembered(execution)| execution.clone());
+        self.restore_report(report, orders, executions)
+            .map_err(|_| StateRefused)
     }
 }

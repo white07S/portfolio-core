@@ -27,6 +27,8 @@ pub struct Settings {
 pub struct CapacitySettings {
     /// The most orders the partition holds. None is evicted.
     pub orders: usize,
+    /// The most order and execution rows of one report that are staged.
+    pub report_rows: usize,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -56,6 +58,8 @@ pub enum SettingsError {
     CommandTtl,
     #[error("execution.capacity.orders must be positive")]
     NoOrders,
+    #[error("execution.capacity.report_rows must be positive")]
+    NoReportRows,
     #[error("execution.ledger: {0}")]
     Ledger(#[from] InvalidLedger),
     #[error("the memory of the execution partition cannot be reserved")]

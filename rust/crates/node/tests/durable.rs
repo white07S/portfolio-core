@@ -28,7 +28,7 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{BarField, Comparison};
 use data_engine::{BarInterval, Defects};
 use engines::{Counter, controls, execution, risk, strategy};
-use ids::{InstrumentId, VenueId, VenueOrderId};
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, VenueId, VenueOrderId};
 use journal::{Codec, Limits, MAX_MESSAGE_BYTES, ManifestId, Record, RecordSeq, SourceKey, StreamId, TurnId};
 use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
 use money::{Currency, Price, Quantity, Size};
@@ -381,7 +381,13 @@ fn inputs() -> Vec<Input> {
         ReconciliationRow::Order {
             client_order_id: order_id(),
             venue_order_id: VenueOrderId::new("venue-1").unwrap(),
+            quantity: Quantity::from_decimal(Decimal::ONE).unwrap(),
             filled: Size::ZERO,
+            phase: PhaseId {
+                session: SessionId::new(1),
+                occurrence: 1,
+                phase: ExecutionPhase::Continuous,
+            },
         },
         ReconciliationRow::Execution(fill()),
     ];
@@ -399,6 +405,14 @@ fn inputs() -> Vec<Input> {
                 request_id: command_id(),
                 scope: account(),
                 rows: 4,
+                cutoff: Timestamp::from_unix_nanos(7),
+                complete: true,
+            },
+            VenueFact::CommandNotFound {
+                scope: account(),
+                command_id: command_id(),
+                client_order_id: order_id(),
+                observed_at: Timestamp::from_unix_nanos(7),
             },
             VenueFact::SessionStatus {
                 venue,

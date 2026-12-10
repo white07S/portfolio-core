@@ -5,12 +5,14 @@ use clock::Timestamp;
 use journal::TurnId;
 use portfolio_engine::PortfolioChange;
 
-use ids::ClientOrderId;
+use execution_engine::Query;
+use ids::{ClientOrderId, CommandId};
 
 use crate::{
     ApprovalFact, Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding, HoldChange,
     HoldRequest, Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange, Reason,
-    Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, data_timer, strategy_timer,
+    ReconciliationResult, Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer, data_timer,
+    strategy_timer,
 };
 
 /// Where emitters write.
@@ -306,6 +308,20 @@ impl<C: Chain> ControlsEmitter<'_, C> {
 }
 
 impl<C: Chain> ExecutionEmitter<'_, C> {
+    /// A question for the venue, as a fact: it is asked only after the turn commits.
+    pub fn query(&mut self, query: Query) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::VenueQuery(query)))
+    }
+
+    pub fn reconciled(
+        &mut self,
+        request_id: CommandId,
+        result: ReconciliationResult,
+    ) -> Result<(), QueueFull> {
+        self.queue
+            .push(Message::Fact(Fact::Reconciliation { request_id, result }))
+    }
+
     pub fn command(&mut self, command: C::Command) -> Result<(), QueueFull> {
         self.queue.push(Message::Command(command))
     }

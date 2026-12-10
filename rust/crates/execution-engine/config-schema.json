@@ -37,11 +37,18 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0
+        },
+        "report_rows": {
+          "description": "The most order and execution rows of one report that are staged.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
         }
       },
       "additionalProperties": false,
       "required": [
-        "orders"
+        "orders",
+        "report_rows"
       ]
     },
     "LedgerSettings": {

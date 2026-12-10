@@ -16,6 +16,8 @@ mod common;
 mod data;
 #[path = "../../controls-engine/tests/common/market.rs"]
 mod market;
+#[path = "execution/recovery.rs"]
+mod recovery;
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -26,8 +28,8 @@ use common::{ME, Risk, account, instrument, risk, running};
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide, RejectCode};
 use controls_engine::{ClearedOrder, ControlsState, Market};
 use execution_engine::{
-    Book, CapacitySettings, Command, Error, ExecutionState, FillError, LedgerSettings, Output, Reason,
-    Refusal, SavedOrder, Settings, SettingsError, Values,
+    Book, CapacitySettings, Command, Error, ExecutionState, FillError, LedgerSettings, Output, Query, Reason,
+    Refusal, ReportResult, SavedOrder, Settings, SettingsError, Values,
 };
 use ids::StrategyTag;
 use market::{CONTINUOUS, TTL, listed, ns, quoted};
@@ -42,6 +44,8 @@ struct Seen {
     orders: Vec<(ClientOrderId, Status, Size)>,
     refusals: Vec<Refusal>,
     holds: Vec<(Scope, Reason)>,
+    queries: Vec<Query>,
+    reports: Vec<(CommandId, ReportResult)>,
 }
 
 impl Default for Seen {
@@ -51,6 +55,8 @@ impl Default for Seen {
             orders: Vec::with_capacity(32),
             refusals: Vec::with_capacity(32),
             holds: Vec::with_capacity(32),
+            queries: Vec::with_capacity(32),
+            reports: Vec::with_capacity(8),
         }
     }
 }
@@ -72,6 +78,14 @@ impl Output for Seen {
     }
     fn hold(&mut self, scope: Scope, reason: Reason) -> Result<(), Infallible> {
         self.holds.push((scope, reason));
+        Ok(())
+    }
+    fn query(&mut self, query: Query) -> Result<(), Infallible> {
+        self.queries.push(query);
+        Ok(())
+    }
+    fn reconciled(&mut self, request_id: CommandId, result: ReportResult) -> Result<(), Infallible> {
+        self.reports.push((request_id, result));
         Ok(())
     }
 }
@@ -109,7 +123,10 @@ fn settings(orders: usize, ledger: usize) -> Settings {
     Settings {
         id_namespace: "node-a".into(),
         command_ttl: 5_000_000,
-        capacity: CapacitySettings { orders },
+        capacity: CapacitySettings {
+            orders,
+            report_rows: 8,
+        },
         ledger: LedgerSettings {
             capacity: ledger,
             retention: 1_000_000_000,
@@ -591,6 +608,10 @@ fn bad_settings_are_refused() {
     );
     assert_eq!(refused(|s| s.command_ttl = 999_999), SettingsError::CommandTtl);
     assert_eq!(refused(|s| s.capacity.orders = 0), SettingsError::NoOrders);
+    assert_eq!(
+        refused(|s| s.capacity.report_rows = 0),
+        SettingsError::NoReportRows
+    );
     assert!(matches!(
         refused(|s| s.ledger.capacity = 0),
         SettingsError::Ledger(_)

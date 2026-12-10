@@ -42,7 +42,8 @@ The node is being built. What you can use today are its first building blocks:
   one fill path, with the accounting fact of each booked fill
   ([API and rules](rust/crates/portfolio-engine/README.md));
 - `execution-engine`: each order's life in the node's state, opaque place and cancel commands
-  with stable ids and deadlines, and the one fill path; nothing is sent yet
+  with stable ids and deadlines, the one fill path, delivery outcomes, venue queries, order
+  reports and the retry decision; nothing is sent yet
   ([API and rules](rust/crates/execution-engine/README.md));
 - `market-data`: fixed-size bar, quote and trade events with a common typed header
   ([API and examples](rust/crates/market-data/README.md));
@@ -552,6 +553,7 @@ refused) ([rules](rust/crates/execution-engine/README.md)).
 | `execution.command_ttl` | integer | longest a command may live, nanoseconds (at least one millisecond) | required | `5000000000` |
 | `execution.capacity` | object | limits reserved at startup | required | see below |
 | `execution.capacity.orders` | integer | most orders held, closed ones included; none is evicted yet (positive) | required | `10000` |
+| `execution.capacity.report_rows` | integer | most order and execution rows of one order report that are staged; more makes the report incomplete (positive) | required | `10000` |
 | `execution.ledger` | object | the memory of applied executions | required | see below |
 | `execution.ledger.capacity` | integer | most executions remembered within the retention (positive) | required | `100000` |
 | `execution.ledger.retention` | integer | nanoseconds from its execution time an execution is remembered; an older one is refused (positive) | required | `86400000000000` |

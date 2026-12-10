@@ -39,7 +39,7 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{ClearedOrder, ControlsState as Clearing, Market};
 use data_engine::DataState;
 use engines::Counter;
-use execution_engine::{Command, ExecutionState, Settings};
+use execution_engine::{Command, ExecutionState, Query, ReportEnd, SendState, Settings, VenueGuarantees};
 use journal::{Codec, Disposition, Limits, ManifestId, RecordSeq, StreamId, TurnId};
 use market::{CONTINUOUS, listed, milliseconds, ns, quoted};
 use market_data::SourceTag;
@@ -48,10 +48,10 @@ use node::{
     Books, Chain, Code, CommandData, CommandResult, ControlsEmitter, ControlsViews, Durable, Engine, Engines,
     Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, Node, NodeConfig, NodeData,
     OperatorCommand, OperatorInput, OutputData, Partitions, Persist, PrincipalTag, ReceivedInput,
-    RiskEmitter, RiskViews, StateConfig, StateRefused, Subscriptions, Tag, TurnError, VenueFact, Verdict,
-    execution_code, fill_code,
+    ReconciliationResult, ReconciliationRow, RiskEmitter, RiskViews, StateConfig, StateRefused,
+    Subscriptions, Tag, TurnError, VenueFact, Verdict, execution_code, fill_code, report_row,
 };
-use orders::{Execution, Fill, Status};
+use orders::{CommandOutcome, Execution, Fill, Status};
 use portfolio_engine::PortfolioState;
 use risk_engine::PassedOrder;
 use rust_decimal::Decimal;
@@ -193,7 +193,7 @@ impl Engines<Test> for Wired {
 
     fn execution(
         &mut self,
-        _: &ReceivedInput,
+        received: &ReceivedInput,
         event: Event<'_>,
         mut state: Write<'_, ExecutionState>,
         _: ExecutionViews<'_, Test>,
@@ -210,6 +210,55 @@ impl Engines<Test> for Wired {
                 command_id,
                 result: CommandResult::Refused(_),
             }) => state.command_refused(*command_id, &mut out),
+            Event::Input(Input::Venue(VenueFact::CommandDelivery {
+                command_id,
+                client_order_id,
+                outcome,
+            })) => state.delivery(*command_id, *client_order_id, outcome, received.now, &mut out),
+            Event::Input(Input::Venue(VenueFact::CommandNotFound {
+                scope,
+                command_id,
+                client_order_id,
+                observed_at,
+            })) => state
+                .not_found(
+                    *scope,
+                    *command_id,
+                    *client_order_id,
+                    *observed_at,
+                    received.now,
+                    VenueGuarantees::default(),
+                    &mut out,
+                )
+                .map(drop),
+            Event::Input(Input::Venue(VenueFact::ReconciliationRow {
+                request_id,
+                scope,
+                row,
+            })) => {
+                state.report_row(*request_id, *scope, report_row(row));
+                Ok(())
+            }
+            Event::Input(Input::Venue(VenueFact::ReconciliationEnd {
+                request_id,
+                scope,
+                rows,
+                cutoff: _,
+                complete,
+            })) => {
+                let end = ReportEnd {
+                    rows: *rows,
+                    complete: *complete,
+                };
+                state.report_end(*request_id, *scope, end, &mut out)
+            }
+            Event::Input(Input::Operator(OperatorInput {
+                command_id,
+                command: OperatorCommand::Reconcile { scope },
+                ..
+            })) if command_id.as_str() != "op-1" => {
+                state.reconcile(*command_id, *scope, received.now, &mut out)
+            }
             Event::Input(_) | Event::Fact(_) => Ok(()),
         }
         .map_err(|error| failed(execution_code(&error)))
@@ -275,7 +324,7 @@ fn node() -> Node<Test> {
     let execution: Settings = serde_json::from_value(serde_json::json!({
         "id_namespace": "node-a",
         "command_ttl": 5_000_000,
-        "capacity": {"orders": 4},
+        "capacity": {"orders": 4, "report_rows": 4},
         "ledger": {"capacity": 8, "retention": 1_000_000_000}
     }))
     .unwrap();
@@ -293,6 +342,9 @@ fn node() -> Node<Test> {
     subscriptions.subscribe(Tag::OperatorInput, Engine::Risk).unwrap();
     subscriptions
         .subscribe(Tag::VenueInput, Engine::Execution)
+        .unwrap();
+    subscriptions
+        .subscribe(Tag::OperatorInput, Engine::Execution)
         .unwrap();
     subscriptions
         .subscribe(Tag::CommandFact, Engine::Execution)
@@ -519,4 +571,121 @@ fn the_execution_partition_is_saved_and_restored() {
         serde_json::to_string(&data).unwrap()
     );
     assert_eq!(status(&restored), Some(Status::PartiallyFilled));
+}
+
+fn venue(fact: VenueFact) -> ReceivedInput {
+    received(ns(2_000_000), Input::Venue(fact))
+}
+
+#[test]
+fn a_lost_reply_and_its_report_are_recovered_through_whole_turns() {
+    let (mut source, mut risk) = (node(), risk());
+    let mut wired = wired(&mut risk, NOW, milliseconds());
+    let produced = outputs(&mut source, &go(NOW), &mut wired);
+    let Some(OutputData::Command(CommandData::Place {
+        command_id,
+        client_order_id,
+        ..
+    })) = produced.last()
+    else {
+        panic!("{produced:?}")
+    };
+    let (command_id, client_order_id) = (*command_id, *client_order_id);
+
+    let lost = venue(VenueFact::CommandDelivery {
+        command_id,
+        client_order_id,
+        outcome: CommandOutcome::Unknown,
+    });
+    let produced = outputs(&mut source, &lost, &mut wired);
+    let asked = Query::Command {
+        scope: account(),
+        command_id,
+        client_order_id,
+    };
+    assert!(
+        produced.contains(&OutputData::Fact(Fact::VenueQuery(asked))),
+        "{produced:?}"
+    );
+    assert!(
+        produced
+            .iter()
+            .any(|output| matches!(output, OutputData::HoldRequest(_))),
+        "{produced:?}"
+    );
+
+    let absent = venue(VenueFact::CommandNotFound {
+        scope: account(),
+        command_id,
+        client_order_id,
+        observed_at: ns(2_000_000),
+    });
+    let produced = outputs(&mut source, &absent, &mut wired);
+    // The command's deadline is long past: it stays unknown and nothing is sent.
+    assert!(
+        !produced
+            .iter()
+            .any(|output| matches!(output, OutputData::Command(_))),
+        "{produced:?}"
+    );
+    assert_eq!(status(&source), Some(Status::PendingNew));
+
+    let request_id = CommandId::new("reconcile-1").unwrap();
+    let reconcile = received(
+        ns(2_000_000),
+        Input::Operator(OperatorInput {
+            command_id: request_id,
+            principal: PrincipalTag(1),
+            command: OperatorCommand::Reconcile { scope: account() },
+        }),
+    );
+    outputs(&mut source, &reconcile, &mut wired);
+    let row = venue(VenueFact::ReconciliationRow {
+        request_id,
+        scope: account(),
+        row: ReconciliationRow::Order {
+            client_order_id,
+            venue_order_id: ids::VenueOrderId::new("venue-1").unwrap(),
+            quantity: Quantity::from_decimal(Decimal::from(10)).unwrap(),
+            filled: money::Size::ZERO,
+            phase: CONTINUOUS,
+        },
+    });
+    outputs(&mut source, &row, &mut wired);
+
+    // The staged report and the unknown delivery are part of the saved state.
+    let (stream, manifest) = (StreamId::new([1; 16]), ManifestId::new([2; 16]));
+    let mut data: NodeData<Test> = source.empty_data();
+    let codec = Codec::new(Limits::new(16, 65_536, 65_536).unwrap());
+    let mut bytes = vec![0; 1 << 16];
+    let length = {
+        let snapshot = source.snapshot(stream, manifest, &mut data).unwrap();
+        codec.encode_snapshot(&snapshot, &mut bytes).unwrap()
+    };
+    let snapshot = node::decode_snapshot(codec, &bytes[..length], &mut vec![0; 1 << 16]).unwrap();
+    let mut restored = node();
+    restored.restore(stream, manifest, &snapshot).unwrap();
+    restored.read(|state| {
+        let views = state.get().views();
+        let execution = views.execution.get();
+        assert_eq!(execution.report_orders().len(), 1);
+        let place = execution.order(&client_order_id).unwrap().place().unwrap();
+        assert!(matches!(place.send, SendState::Unknown { .. }));
+    });
+
+    let end = venue(VenueFact::ReconciliationEnd {
+        request_id,
+        scope: account(),
+        rows: 1,
+        cutoff: ns(2_000_000),
+        complete: true,
+    });
+    let produced = outputs(&mut restored, &end, &mut wired);
+    assert!(
+        produced.contains(&OutputData::Fact(Fact::Reconciliation {
+            request_id,
+            result: ReconciliationResult::Differs,
+        })),
+        "{produced:?}"
+    );
 }

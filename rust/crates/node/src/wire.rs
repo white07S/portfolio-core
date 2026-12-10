@@ -12,6 +12,7 @@ use data_engine::{
     Admitted, BarInterval, Continuity, Defects, Freshness, MissingRange, Observation, QualityChange,
     Recovered, Refusal, Rejection, StreamKey, StreamKind, Value,
 };
+use execution_engine::Query;
 use ids::{
     AccountId, ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InstrumentId, PhaseId, SessionId,
     VenueId, VenueOrderId,
@@ -565,8 +566,12 @@ enum ReconciliationRowDef {
     Order {
         client_order_id: ClientOrderId,
         venue_order_id: VenueOrderId,
+        #[serde(with = "quantity")]
+        quantity: Quantity,
         #[serde(with = "size")]
         filled: Size,
+        #[serde(with = "phase")]
+        phase: PhaseId,
     },
     Execution(#[serde(with = "ExecutionDef")] Execution),
 }
@@ -628,6 +633,17 @@ enum VenueFactDef {
         #[serde(with = "account")]
         scope: orders::Scope,
         rows: u64,
+        #[serde(with = "timestamp")]
+        cutoff: Timestamp,
+        complete: bool,
+    },
+    CommandNotFound {
+        #[serde(with = "account")]
+        scope: orders::Scope,
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+        #[serde(with = "timestamp")]
+        observed_at: Timestamp,
     },
     SessionStatus {
         venue: VenueId,
@@ -950,6 +966,24 @@ enum ReconciliationResultDef {
     Agreed,
     Differs,
     Incomplete,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Query", rename_all = "snake_case", deny_unknown_fields)]
+enum QueryDef {
+    Command {
+        #[serde(with = "account")]
+        scope: orders::Scope,
+        command_id: CommandId,
+        client_order_id: ClientOrderId,
+    },
+    Report {
+        #[serde(with = "account")]
+        scope: orders::Scope,
+        request_id: CommandId,
+        #[serde(with = "timestamp")]
+        since: Timestamp,
+    },
 }
 
 /// A decimal as text, inside an option or an array.
@@ -1301,4 +1335,5 @@ pub(crate) enum FactDef {
     ApprovalRecheckFailed {
         client_order_id: ClientOrderId,
     },
+    VenueQuery(#[serde(with = "QueryDef")] Query),
 }
