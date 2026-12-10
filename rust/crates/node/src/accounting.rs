@@ -9,11 +9,14 @@ use portfolio_engine::{Confirmation, FeeChange, PortfolioState};
 use crate::{Code, Engine, HoldRequest, Reason, Scope};
 
 /// The strategy whose order the fee's execution filled, for
-/// [`strategy_engine::Event::Fee`]. `None` when the ledger does not hold the execution.
+/// [`strategy_engine::Event::Fee`]. `None` while the fee waits, or when the partition no longer
+/// holds the order. The ledger may already have dropped the execution.
 #[must_use]
 pub fn fee_owner(execution: &ExecutionState, change: &FeeChange) -> Option<StrategyTag> {
-    let booked = execution.ledger().get(&change.scope, &change.execution)?;
-    let tracked = execution.order(&booked.client_order_id)?;
+    let tracked = execution.order(&change.order?)?;
+    if tracked.order().scope() != change.scope {
+        return None;
+    }
     Some(tracked.clearance().strategy)
 }
 

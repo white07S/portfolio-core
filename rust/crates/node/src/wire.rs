@@ -1179,6 +1179,7 @@ struct FeeChangeDef {
     scope: orders::Scope,
     id: FeeId,
     execution: ExecutionId,
+    order: Option<ClientOrderId>,
     evidence: EvidenceId,
     #[serde(with = "balance")]
     amount: Balance,

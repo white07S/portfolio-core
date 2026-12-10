@@ -973,6 +973,7 @@ fn accounting_facts_reach_the_account_and_an_applied_fee_only_its_owner() {
         scope: Scope::new("XNAS", account).unwrap(),
         id: FeeId::new("fee-1").unwrap(),
         execution: ExecutionId::new("exec-1").unwrap(),
+        order: None,
         evidence: EvidenceId::new("statement-1").unwrap(),
         amount: balance,
         status,

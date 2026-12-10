@@ -46,6 +46,7 @@ use controls_engine::{
 use data_engine::{DataConfig, DataState, admit};
 use engines::Counter;
 use execution_engine::{Command, ExecutionState, Settings};
+use ids::StrategyTag;
 use instruments::{InstrumentSpec, PriceSign};
 use journal::{Disposition, RecordSeq, TurnId};
 use market::{CONTINUOUS, milliseconds, ns};
@@ -72,6 +73,8 @@ use strategy_engine::{
 const FEE_CONTROL: ControlId = ControlId(20);
 /// The fee grace.
 const GRACE_MS: i64 = 100;
+/// A second strategy of the same account, which owns no order.
+const OTHER: StrategyTag = StrategyTag(2);
 
 /// `millis` milliseconds in: command deadlines are whole milliseconds.
 fn ms(millis: i64) -> Timestamp {
@@ -172,15 +175,15 @@ struct Composed {
     next: Wish,
     /// Whether risk admitted the last probe, or the check that refused it.
     probed: Option<Result<(), Check>>,
-    /// The cutoff of the latest agreeing reconciliation: stands in for its owner.
-    reconciled: Option<Timestamp>,
+    reconciled: Vec<(orders::Scope, Timestamp)>,
     released: Option<Result<(), ReleaseError>>,
 }
 
 /// What controls reads before it releases an overdue fee's hold.
 struct Accounting<'a> {
     books: &'a PortfolioState,
-    reconciled: Option<Timestamp>,
+    /// The cutoff of each account's latest agreeing reconciliation: stands in for its owner.
+    reconciled: &'a [(orders::Scope, Timestamp)],
 }
 
 impl AccountAccounting for Accounting<'_> {
@@ -188,8 +191,10 @@ impl AccountAccounting for Accounting<'_> {
         overdue_fees_resolved(self.books, account)
     }
 
-    fn reconciled_since(&self, _: &orders::Scope, since: Timestamp) -> bool {
-        self.reconciled.is_some_and(|cutoff| cutoff > since)
+    fn reconciled_since(&self, account: &orders::Scope, since: Timestamp) -> bool {
+        self.reconciled
+            .iter()
+            .any(|(held, cutoff)| held == account && *cutoff > since)
     }
 }
 
@@ -308,8 +313,11 @@ impl Engines<Test> for Composed {
             data: &self.data,
             views: Views::default(),
         };
-        strategy_engine::deliver(state.get_mut(), common::ME, &Watcher, &inputs, event, &mut out)
-            .map_err(|_| failed(Code::InvariantViolation))
+        for tag in [common::ME, OTHER] {
+            strategy_engine::deliver(state.get_mut(), tag, &Watcher, &inputs, event, &mut out)
+                .map_err(|_| failed(Code::InvariantViolation))?;
+        }
+        Ok(())
     }
 
     fn controls(
@@ -336,7 +344,7 @@ impl Engines<Test> for Composed {
                     .unwrap();
                 let accounting = Accounting {
                     books: views.portfolio.get(),
-                    reconciled: self.reconciled,
+                    reconciled: &self.reconciled,
                 };
                 let decision = state.release_overdue_fees(id, input.principal, &accounting, received.now);
                 self.released = Some(decision.result.map(drop));
@@ -522,6 +530,11 @@ fn node() -> Node<Test> {
     .unwrap();
     let portfolio: portfolio_engine::Settings = serde_json::from_value(serde_json::json!({
         "books": [{
+            "venue": "V1", "account": "A2",
+            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "50"}],
+            "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
+            "accounting_sources": [{"source": 1, "kinds": ["deposit"]}]
+        }, {
             "venue": "V1", "account": "A1",
             "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
             "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
@@ -537,6 +550,10 @@ fn node() -> Node<Test> {
     .unwrap();
     let strategy: strategy_engine::Settings = serde_json::from_value(serde_json::json!({
         "registrations": [{
+            "tag": OTHER.0, "implementation": "watcher", "version": 1, "state_schema_version": 1,
+            "accounts": [{"venue": "V1", "account": "A1"}], "instruments": ["ACME"],
+            "capacity": {"state_bytes": 4, "pending": 4, "timers": 1, "emissions": 1}
+        }, {
             "tag": common::ME.0, "implementation": "watcher", "version": 1, "state_schema_version": 1,
             "accounts": [{"venue": "V1", "account": "A1"}], "instruments": ["ACME"],
             "capacity": {"state_bytes": 4, "pending": 4, "timers": 1, "emissions": 1}
@@ -649,7 +666,7 @@ impl Run {
                     probe: false,
                 },
                 probed: None,
-                reconciled: None,
+                reconciled: Vec::new(),
                 released: None,
             },
             turns: 0,
@@ -769,12 +786,28 @@ impl Run {
         })
     }
 
-    /// The facts the strategy was told: waiting, overdue and applied fees, and movements.
-    fn told(&self) -> [u8; 4] {
+    /// The facts a strategy was told: waiting, overdue and applied fees, and movements.
+    fn told_to(&self, tag: StrategyTag) -> [u8; 4] {
         self.node.read(|state| {
             let strategies = state.get().views().strategy;
-            let view = strategies.get().strategies().next().unwrap();
+            let view = strategies
+                .get()
+                .strategies()
+                .find(|view| view.tag == tag)
+                .unwrap();
             view.state.try_into().unwrap()
+        })
+    }
+
+    /// What the owner of the orders was told.
+    fn told(&self) -> [u8; 4] {
+        self.told_to(common::ME)
+    }
+
+    fn fees_resolved(&self, account: &orders::Scope) -> bool {
+        self.node.read(|state| {
+            let books = state.get().views().portfolio;
+            overdue_fees_resolved(books.get(), account)
         })
     }
 }
@@ -830,11 +863,15 @@ fn risk_deducts_a_waiting_fee_and_then_its_booked_debit_once() {
     run.step(608, Input::Accounting(AccountingInput::Movement(deposit)));
     assert_eq!(run.probe(5, 609), Ok(()));
     assert_eq!(run.told(), [1, 0, 1, 1]);
+    // The applied fee is the order owner's alone; the rest is the account's.
+    assert_eq!(run.told_to(OTHER), [1, 0, 0, 1]);
 }
 
 #[test]
 fn an_overdue_fee_holds_its_account_until_every_fee_reconciliation_and_an_operator() {
     let mut run = Run::new();
+    // A second account, with no fee and so none overdue.
+    let other = orders::Scope::new("V1", "A2").unwrap();
     assert_eq!(run.propose("a", 5, 600), 1);
     run.fee("fee-1", "exec-1", 1, 601);
     run.fee("fee-2", "exec-2", 1, 602);
@@ -843,6 +880,8 @@ fn an_overdue_fee_holds_its_account_until_every_fee_reconciliation_and_an_operat
     run.expire(602 + GRACE_MS);
     // The hold is up: nothing new is sent.
     assert_eq!(run.propose("b", 1, 710), 0);
+    // The other account's resolved fees say nothing of this one's.
+    assert!(run.fees_resolved(&other));
     assert_eq!(
         run.release(Engine::Controls, 711),
         Some(Err(ReleaseError::FeesUnresolved))
@@ -850,7 +889,7 @@ fn an_overdue_fee_holds_its_account_until_every_fee_reconciliation_and_an_operat
 
     // A late fill books its fee and releases nothing, and one fee of two is not enough.
     run.fill(&execution("exec-1", 2, 712), 712);
-    run.composed.reconciled = Some(ms(713));
+    run.composed.reconciled = vec![(account(), ms(713))];
     assert_eq!(run.trading(), TradingState::Halted);
     assert_eq!(
         run.release(Engine::Controls, 714),
@@ -859,13 +898,14 @@ fn an_overdue_fee_holds_its_account_until_every_fee_reconciliation_and_an_operat
     run.fill(&execution("exec-2", 3, 715), 715);
     assert_eq!(run.trading(), TradingState::Halted);
 
-    // A reconciliation older than the hold's last request does not count.
-    run.composed.reconciled = Some(ms(600));
+    // A reconciliation older than the hold's last request does not count, and neither does
+    // another account's.
+    run.composed.reconciled = vec![(account(), ms(600)), (other, ms(716))];
     assert_eq!(
         run.release(Engine::Controls, 716),
         Some(Err(ReleaseError::AccountNotReconciled))
     );
-    run.composed.reconciled = Some(ms(716));
+    run.composed.reconciled = vec![(account(), ms(716))];
     assert_eq!(run.release(Engine::Controls, 717), Some(Ok(())));
     assert_eq!(run.trading(), TradingState::Active);
     assert_eq!(run.told(), [2, 2, 2, 0]);
@@ -890,5 +930,7 @@ fn execution_confirms_an_execution_its_ledger_dropped_without_booking_it_again()
     let input = AccountingInput::Confirmation(confirmation(association.unwrap(), evidence));
     run.step(902, Input::Accounting(input));
     assert_eq!(run.cash(), (dec(693), dec(0)));
+    // The ledger no longer names the order, and the fee still reaches its owner alone.
     assert_eq!(run.told(), [1, 0, 1, 0]);
+    assert_eq!(run.told_to(OTHER), [1, 0, 0, 0]);
 }

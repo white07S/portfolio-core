@@ -1,7 +1,7 @@
 //! What a fee or a cash movement changed, as its subscribers are told. Every total is the book's.
 
 use clock::Timestamp;
-use ids::{EvidenceId, ExecutionId, FeeId, MovementId};
+use ids::{ClientOrderId, EvidenceId, ExecutionId, FeeId, MovementId};
 use orders::Scope;
 use rust_decimal::Decimal;
 
@@ -14,6 +14,9 @@ pub struct FeeChange {
     pub id: FeeId,
     /// The execution the fee is for; booked only when `status` is [`FeeStatus::Applied`].
     pub execution: ExecutionId,
+    /// The order that execution filled, once the fee is applied: the booking or the
+    /// confirmation that applied it named it. `None` while it waits.
+    pub order: Option<ClientOrderId>,
     pub evidence: EvidenceId,
     pub amount: Balance,
     pub status: FeeStatus,

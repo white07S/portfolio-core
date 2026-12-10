@@ -336,7 +336,9 @@ Risk needs no subscription for these: it reads the book, and deducts the waiting
 
 **Strategies.** Subscribe `Engine::Strategy` to `Tag::FeeFact` and `Tag::MovementFact` and
 deliver them as `strategy_engine::Event::Fee`, with `fee_owner` as the owner, and
-`Event::Movement`.
+`Event::Movement`. An applied fee carries the order of the execution that applied it, so its
+owner is known even after the execution ledger has dropped that execution; without an owner it
+reaches no strategy.
 
 **An overdue fee's hold.** From `Engines::apply_hold`, when `overdue_fee_account` names an
 account, place a hold in controls with the emitter of a register control that the portfolio

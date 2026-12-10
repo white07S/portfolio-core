@@ -7,7 +7,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 ## [Unreleased]
 
 - `strategy-engine`: fee and cash-movement facts, `Event::Fee` and `Event::Movement`, delivered
-  only to strategies of the account, an applied fee only to its owner. **Migration:** exhaustive
+  only to strategies of the account, an applied fee only to its owner and to none when the owner
+  is unknown. **Migration:** exhaustive
   matches on `Event` need the two arms.
 - `controls-engine`: the hold of an overdue fee, `Reason::FeeOverdue`, released only by
   `ControlsState::release_overdue_fees` once no fee of the account is overdue and the account has
@@ -19,6 +20,9 @@ no stable API: a minor version may change any public item, and the entry says ho
   the ledger has dropped.
 - `node`: `fee_owner`, `confirmation`, `overdue_fee_account` and `overdue_fees_resolved`; a
   strategy may subscribe to `Tag::FeeFact` and `Tag::MovementFact`.
+- `portfolio`: `FeeChange::order`, the order of the execution that applied the fee.
+  **Migration:** code that builds a `FeeChange` sets it. An earlier version cannot read a fee
+  fact that carries it.
 - `portfolio`: `FeeChange` and `MovementChange` moved here from `portfolio-engine`, which still
   exports them. `orders`: `ExecutionLedger::is_too_old` is public.
 - `portfolio-engine`: a source bound to a book for `confirmation` may be bound for no other kind

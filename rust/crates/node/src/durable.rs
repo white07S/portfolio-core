@@ -66,6 +66,10 @@ pub trait Durable:
 pub struct InputData(#[serde(with = "InputDef")] pub Input);
 
 /// The payload of an output record.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a fact is passed by value: boxing it would allocate in the turn"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputData<C> {

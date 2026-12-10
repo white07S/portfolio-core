@@ -450,6 +450,10 @@ pub enum Fact {
 }
 
 /// Everything a turn can produce. `C` is the execution engine's [`Chain::Command`].
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a fact is passed by value: boxing it would allocate in the turn"
+)]
 #[derive(Debug)]
 pub enum Output<C> {
     Command(C),

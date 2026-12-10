@@ -107,7 +107,7 @@ pub fn fill<O: Output>(
     // The booking succeeded, so the book, its position and its cash currency exist.
     if let Some(change) = change(state, &execution) {
         out.booked(change).map_err(FillError::Output)?;
-        publish_fees(state, &execution.scope, before, now, out)?;
+        publish_fees(state, &execution, before, now, out)?;
     }
     Ok(applied)
 }
@@ -115,17 +115,18 @@ pub fn fill<O: Output>(
 /// The facts of the fees the booking applied, and the timer they leave behind.
 fn publish_fees<O: Output>(
     state: &mut PortfolioState,
-    scope: &Scope,
+    execution: &Execution,
     before: Option<Timestamp>,
     now: Timestamp,
     out: &mut O,
 ) -> Result<(), FillError<O::Error>> {
+    let scope = &execution.scope;
     let Some((index, _)) = state.find_held(scope) else {
         return Ok(());
     };
     // Taken so that the book can be read beside it, and given back with its room.
     let mut applied = std::mem::take(state.scratch());
-    let published = publish(state, scope, &applied, out);
+    let published = publish(state, execution, &applied, out);
     applied.clear();
     *state.scratch() = applied;
     published?;
@@ -135,15 +136,17 @@ fn publish_fees<O: Output>(
 
 fn publish<O: Output>(
     state: &PortfolioState,
-    scope: &Scope,
+    execution: &Execution,
     applied: &[FeeId],
     out: &mut O,
 ) -> Result<(), FillError<O::Error>> {
+    let scope = &execution.scope;
     let (Some(book), Some(revision)) = (state.book(scope), state.revision(scope)) else {
         return Ok(());
     };
     for id in applied {
-        let change = fee_change(book, *id, true, revision).map_err(FillError::Fee)?;
+        let change =
+            fee_change(book, *id, Some(execution.client_order_id), true, revision).map_err(FillError::Fee)?;
         out.fee(change).map_err(FillError::Output)?;
     }
     Ok(())

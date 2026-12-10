@@ -233,6 +233,7 @@ fn fee(id: &str, execution: &str, status: FeeStatus) -> Output {
         scope: scope(),
         id: FeeId::new(id).unwrap(),
         execution: ExecutionId::new(execution).unwrap(),
+        order: None,
         evidence: EvidenceId::new("statement-1").unwrap(),
         amount: Balance::new(Decimal::new(125, 2), usd),
         status,

@@ -194,6 +194,7 @@ pub fn accounting<O: Output>(
         .checked_add(1)
         .ok_or(AccountingError::RevisionExhausted)?;
     let before = held.book.next_fee_deadline();
+    let mut order = None;
     let admitted = match input {
         AccountingInput::Confirmation(confirmation) => {
             let applied = confirm(state, index, confirmation, revision)?;
@@ -202,10 +203,11 @@ pub fn accounting<O: Output>(
                     .refused(refused(AccountingRefusal::NothingWaiting))
                     .map_err(AccountingError::Output);
             }
-            return publish_confirmed(state, index, before, now, out);
+            return publish_confirmed(state, index, confirmation.order, before, now, out);
         }
         AccountingInput::Fee(fee) => {
             let confirmed = ExecutionConfirmation::from_ledger(ledger, fee.scope(), &fee.execution());
+            order = confirmed.as_ref().map(ExecutionConfirmation::order);
             held.book
                 .admit_fee(*fee, now, grace, confirmed.as_ref())
                 .map(|disposition| disposition != FeeDisposition::Duplicate)
@@ -235,7 +237,7 @@ pub fn accounting<O: Output>(
         // Returned above.
         AccountingInput::Confirmation(_) => {}
         AccountingInput::Fee(fee) => {
-            let change = fee_change(&held.book, fee.id(), true, revision)?;
+            let change = fee_change(&held.book, fee.id(), order, true, revision)?;
             out.fee(change).map_err(AccountingError::Output)?;
         }
         AccountingInput::Movement(movement) => {
@@ -280,6 +282,7 @@ fn confirm(
 fn publish_confirmed<O: Output>(
     state: &mut PortfolioState,
     index: u32,
+    order: ClientOrderId,
     before: Option<Timestamp>,
     now: Timestamp,
     out: &mut O,
@@ -288,7 +291,7 @@ fn publish_confirmed<O: Output>(
         .held_and_scratch(index)
         .ok_or(AccountingError::Book(ApplyError::BrokenState))?;
     for id in applied.iter() {
-        let change = fee_change(&held.book, *id, true, held.revision)?;
+        let change = fee_change(&held.book, *id, Some(order), true, held.revision)?;
         out.fee(change).map_err(AccountingError::Output)?;
     }
     applied.clear();
@@ -317,7 +320,7 @@ pub fn fee_timer<O: Output>(
             .ok_or(AccountingError::RevisionExhausted)?;
     }
     for id in expired.iter() {
-        let change = fee_change(&held.book, *id, false, held.revision)?;
+        let change = fee_change(&held.book, *id, None, false, held.revision)?;
         out.fee(change).map_err(AccountingError::Output)?;
     }
     if !expired.is_empty() {
@@ -345,10 +348,11 @@ pub(crate) fn rearm<O: Output>(
     out.fee_timer(book, deadline)
 }
 
-/// The fact of one retained fee; `posted` says whether this change posted it if it is applied.
+/// The fact of one retained fee; `order` is the order of the execution that applied it, `posted` says whether this change posted it if it is applied.
 pub(crate) fn fee_change(
     book: &Book,
     id: FeeId,
+    order: Option<ClientOrderId>,
     posted: bool,
     revision: u64,
 ) -> Result<FeeChange, ApplyError> {
@@ -363,6 +367,7 @@ pub(crate) fn fee_change(
         scope: *fee.scope(),
         id,
         execution: fee.execution(),
+        order,
         evidence: fee.evidence(),
         amount,
         status,
