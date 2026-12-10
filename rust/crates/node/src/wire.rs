@@ -20,7 +20,7 @@ use ids::{
 use journal::RecordSeq;
 use journal::wire::{decimal, source, timestamp};
 use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
-use money::{Currency, Price, Quantity, Size};
+use money::{Currency, Notional, Price, Quantity, Size};
 use orders::{CommandOutcome, Execution, Fill, OrderEvent, RejectCode, Status};
 use portfolio::{
     Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, MovementTotals, ReportedPosition,
@@ -90,6 +90,23 @@ macro_rules! amount {
 amount!(price, Price);
 amount!(quantity, Quantity);
 amount!(size, Size);
+
+/// [`Notional::to_units`] as text, which every JSON reader keeps exact. A decimal cannot hold
+/// every notional.
+pub(crate) mod notional {
+    use super::*;
+
+    pub(crate) fn serialize<S: Serializer>(value: &Notional, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&value.to_units())
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Notional, D::Error> {
+        <&str>::deserialize(deserializer)?
+            .parse()
+            .map(Notional::from_units)
+            .map_err(de::Error::custom)
+    }
+}
 
 pub(crate) mod optional_price {
     use super::*;

@@ -1600,6 +1600,7 @@ dependencies = [
  "orders",
  "portfolio",
  "portfolio-engine",
+ "proptest",
  "risk-engine",
  "rust_decimal",
  "serde",

@@ -19,7 +19,7 @@ use orders::{
 use portfolio_engine::{BookingError, PortfolioState};
 use serde::{Deserialize, Serialize};
 
-use crate::wire::{ExecutionDef, StatusDef, account, optional_price, phase, quantity, size};
+use crate::wire::{ExecutionDef, StatusDef, account, notional, optional_price, phase, quantity, size};
 use crate::{
     Books, Chain, Code, Correlation, ExecutionEmitter, OrderChange, Persist, Reason, ReconciliationResult,
     ReconciliationRow, Restriction, Scope, StateRefused, TurnError, booking_code,
@@ -298,21 +298,6 @@ impl SavedIssued {
     }
 }
 
-/// An `i128` as text, which every JSON reader keeps exact.
-mod units {
-    use serde::{Deserialize, Deserializer, Serializer, de};
-
-    pub(super) fn serialize<S: Serializer>(value: &i128, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(value)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i128, D::Error> {
-        <&str>::deserialize(deserializer)?
-            .parse()
-            .map_err(de::Error::custom)
-    }
-}
-
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SavedKill {
@@ -346,9 +331,8 @@ struct Held {
     status: Status,
     #[serde(with = "size")]
     filled: Size,
-    /// [`Notional::to_units`] as text.
-    #[serde(with = "units")]
-    filled_notional: i128,
+    #[serde(with = "notional")]
+    filled_notional: Notional,
     fill_count: u64,
     unresolved: [Option<CommandId>; MAX_UNRESOLVED],
     contradictions: u64,
@@ -389,7 +373,7 @@ impl From<SavedOrder> for Held {
             phase: order.phase,
             status: order.status,
             filled: order.filled,
-            filled_notional: order.filled_notional.to_units(),
+            filled_notional: order.filled_notional,
             fill_count: order.fill_count,
             unresolved: order.unresolved,
             contradictions: order.contradictions,
@@ -424,7 +408,7 @@ impl Held {
                 phase: self.phase,
                 status: self.status,
                 filled: self.filled,
-                filled_notional: Notional::from_units(self.filled_notional),
+                filled_notional: self.filled_notional,
                 fill_count: self.fill_count,
                 unresolved: self.unresolved,
                 contradictions: self.contradictions,

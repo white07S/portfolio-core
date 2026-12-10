@@ -11,7 +11,7 @@ use risk_engine::{
 use serde::{Deserialize, Serialize};
 
 use crate::saved::{VERSION, form, list, option};
-use crate::wire::{StrategyTagDef, account, currency, price, quantity, size};
+use crate::wire::{StrategyTagDef, account, currency, notional, price, quantity, size};
 use crate::{Persist, StateRefused, StrategyTag};
 
 /// A [`RiskScope`] in the node's saved form of a [`crate::Scope`].
@@ -33,20 +33,6 @@ pub(crate) mod saved_scope {
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<RiskScope, D::Error> {
         Ok(risk_scope(Saved::deserialize(deserializer)?.0))
-    }
-}
-
-mod notional {
-    use money::Notional;
-    use serde::{Deserializer, Serializer, de, ser};
-
-    pub(super) fn serialize<S: Serializer>(value: &Notional, serializer: S) -> Result<S::Ok, S::Error> {
-        let value = value.to_decimal().map_err(ser::Error::custom)?;
-        journal::wire::decimal::serialize(&value, serializer)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Notional, D::Error> {
-        Notional::from_decimal(journal::wire::decimal::deserialize(deserializer)?).map_err(de::Error::custom)
     }
 }
 
