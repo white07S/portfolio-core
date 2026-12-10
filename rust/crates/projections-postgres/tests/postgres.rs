@@ -635,15 +635,16 @@ impl Env {
 
 /// Runs the `audit-verify` command as the auditor and returns its exit status and output.
 fn audit_verify(env: &Env) -> (Option<i32>, String) {
-    let url = std::env::var("PROJECTIONS_TEST_DATABASE_URL").unwrap();
-    let separator = if url.contains('?') { '&' } else { '?' };
-    let url = format!(
-        "{url}{separator}options[search_path]={}&options[role]=projections_test_auditor",
-        env.schema
-    );
+    let mut url: url::Url = std::env::var("PROJECTIONS_TEST_DATABASE_URL")
+        .unwrap()
+        .parse()
+        .unwrap();
+    url.query_pairs_mut()
+        .append_pair("options[search_path]", &env.schema)
+        .append_pair("options[role]", "projections_test_auditor");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_audit-verify"))
         .arg("01".repeat(16))
-        .env("PROJECTIONS_DATABASE_URL", url)
+        .env("PROJECTIONS_DATABASE_URL", url.as_str())
         .output()
         .unwrap();
     (output.status.code(), String::from_utf8(output.stdout).unwrap())
