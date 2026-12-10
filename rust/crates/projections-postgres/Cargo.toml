@@ -22,6 +22,7 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 
 [dev-dependencies]
 schemars = "1"
+cache.workspace = true
 clock.workspace = true
 ids.workspace = true
 money.workspace = true

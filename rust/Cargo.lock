@@ -1878,6 +1878,7 @@ dependencies = [
 name = "projections-postgres"
 version = "0.1.0"
 dependencies = [
+ "cache",
  "clock",
  "contracts",
  "ids",

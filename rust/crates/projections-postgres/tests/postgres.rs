@@ -6,6 +6,8 @@
 )]
 //! Real PostgreSQL tests; see the crate README for the disposable database command.
 
+mod script;
+
 use clock::Timestamp;
 use contracts::{ClientOrderId, ExecutionId, OrderSide};
 use ids::{CommandId, EvidenceId, FeeId, InstrumentId, PrincipalTag};
@@ -629,6 +631,87 @@ impl Env {
         .await
         .unwrap()
     }
+}
+
+/// Runs the `audit-verify` command as the auditor and returns its exit status and output.
+fn audit_verify(env: &Env) -> (Option<i32>, String) {
+    let url = std::env::var("PROJECTIONS_TEST_DATABASE_URL").unwrap();
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let url = format!(
+        "{url}{separator}options[search_path]={}&options[role]=projections_test_auditor",
+        env.schema
+    );
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_audit-verify"))
+        .arg("01".repeat(16))
+        .env("PROJECTIONS_DATABASE_URL", url)
+        .output()
+        .unwrap();
+    (output.status.code(), String::from_utf8(output.stdout).unwrap())
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn the_verify_command_exits_with_the_state_of_the_chain() {
+    let mut env = Env::new("command").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &audited(), 0).await;
+    let mut audit = env
+        .audit("projections_test_auditor", audit_settings(500, 100))
+        .await;
+    audit.catch_up().await.unwrap();
+    let Verification::Intact { head, .. } = audit.verify().await.unwrap() else {
+        panic!("the chain is intact");
+    };
+    let head: String = head.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        audit_verify(&env),
+        (Some(0), format!("intact: 7 rows, head {head}\n"))
+    );
+    env.admin
+        .execute("UPDATE projection_audit SET principal = 9 WHERE position = 3")
+        .await
+        .unwrap();
+    assert_eq!(
+        audit_verify(&env),
+        (Some(1), "broken: the first bad row is position 3\n".to_owned())
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn the_log_of_a_replayed_run_equals_the_live_log() {
+    let live_turns = script::live();
+    let replayed_turns = script::replayed(&live_turns);
+    let mut logs = Vec::new();
+    for (schema, turns, batch) in [
+        ("replay_live", &live_turns, 1),
+        ("replay_again", &replayed_turns, 500),
+    ] {
+        let mut env = Env::new(schema).await;
+        let mut journal = env.journal().await;
+        append(&mut journal, turns, 0).await;
+        env.audit("projections_test_auditor", audit_settings(batch, 100))
+            .await
+            .catch_up()
+            .await
+            .unwrap();
+        logs.push(env.audit_rows().await);
+    }
+    let kinds: std::collections::BTreeSet<&str> =
+        logs[0].iter().map(|row| row.split('|').nth(2).unwrap()).collect();
+    let every_kind = [
+        "approval",
+        "approval_disposition",
+        "control_decision",
+        "control_finding",
+        "hold",
+        "manifest",
+        "notice",
+        "operator_command",
+    ];
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), every_kind);
+    // Rows and hashes alike.
+    assert_eq!(logs[1], logs[0]);
 }
 
 fn without_hashes(rows: &[String]) -> Vec<&str> {

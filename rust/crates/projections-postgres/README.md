@@ -146,4 +146,5 @@ PROJECTIONS_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres 
 They cover the current-state tables, a rebuild equal to the incremental result, a record applied
 twice, a failed batch leaving neither rows nor cursor, an unknown schema version and a role without
 schema rights. For the audit log they cover the listed kinds, a rebuild with identical hashes, a
-changed, removed or swapped row, and the findings.
+changed, removed or swapped row, the findings, the `audit-verify` command on an intact and a
+damaged log, and a replayed run whose log equals the live one.
