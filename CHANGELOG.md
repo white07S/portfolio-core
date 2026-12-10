@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `backtest`: the report. `report` reads a run's journal and writes `orders.csv`, `fills.csv`,
+  `book.csv` and `summary.json`, with its schema ([how](rust/crates/backtest/README.md#the-report)).
+  It replays the journal, so it takes the run's setup, strategies and build, and is a library
+  call with no setting. **Migration:** none.
 - `backtest`: a run's dispatch is guarded as in live, by `Production::dispatch_guard`
   ([how](rust/crates/backtest/README.md#a-run)). A command the guard holds is closed as never
   sent; before, the driver sent it. **Migration:** a run in which nothing is held writes the same

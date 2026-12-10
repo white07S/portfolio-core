@@ -14,8 +14,8 @@
 use std::path::Path;
 
 use backtest::{
-    Backtest, DriverError, Finished, NodeSetup, ReplayRefused, RunManifest, RunSettings, Verify, VerifyError,
-    read_recording, run,
+    Backtest, DriverError, Finished, NodeSetup, ReplayRefused, Report, ReportError, RunManifest, RunSettings,
+    Verify, VerifyError, read_recording, report, run,
 };
 use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
@@ -462,4 +462,168 @@ fn a_command_held_in_a_run_is_closed_as_never_sent_and_the_journal_verifies() {
         views.execution.get().order(&id).unwrap().order().status()
     });
     assert_eq!(second, OrderStatus::NeverSent);
+}
+
+fn reported(setup: &NodeSetup, journal: &mut MemoryStore) -> Result<Report, ReportError> {
+    block_on(report(
+        journal,
+        Verify {
+            node: setup,
+            strategies: || vec![(StrategyTag(1), Scripted)],
+            detectors: &[],
+            runtime: &runtime(),
+            strategy_id: id(),
+            build_id: id(),
+        },
+    ))
+}
+
+/// The files of a report, by name.
+fn files_of(report: &Report) -> [(&'static str, String); 4] {
+    let directory = tempfile::tempdir().unwrap();
+    report.write(&directory.path().join("report")).unwrap();
+    ["orders.csv", "fills.csv", "book.csv", "summary.json"].map(|name| {
+        let written = std::fs::read_to_string(directory.path().join("report").join(name)).unwrap();
+        (name, written)
+    })
+}
+
+/// The run of `tests/fixtures/run`, by hand: one bought at the ask of 10.02 and sold at the bid
+/// of 10.50, each with a fee of 0.01, and one order at 9 that rests until its deadline. Equity
+/// at the midpoint falls furthest from the opening 1000 while the one bought is held at 10.00:
+/// 1000 - 10.02 - 0.01 + 10.00 = 999.97.
+#[test]
+fn the_report_of_a_run_holds_the_hand_checked_figures() {
+    let setup = setup();
+    let mut journal = written(&setup, store(&setup)).unwrap().journal;
+    let before = bytes_of(&mut journal);
+    let files = files_of(&reported(&setup, &mut journal).unwrap());
+    assert_eq!(bytes_of(&mut journal), before);
+    for (name, written) in &files {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden/report")
+            .join(name);
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(&path, written).unwrap();
+        }
+        assert_eq!(*written, std::fs::read_to_string(path).unwrap(), "{name}");
+    }
+    let summary: serde_json::Value = serde_json::from_str(&files[3].1).unwrap();
+    assert_eq!(summary["orders"], json!({"cancelled": 1, "filled": 2}));
+    assert_eq!(summary["refusals"], json!({}));
+    assert_eq!(
+        summary["currencies"],
+        json!([{
+            "currency": "USD", "opening_cash": "1000", "ending_cash": "1000.46",
+            "filled_quantity": {"buy": "1", "sell": "1"},
+            "filled_notional": {"buy": "10.02", "sell": "10.5"},
+            "turnover": "20.52", "fees": "0.02", "realized_profit": "0.48",
+            "unrealized_profit": "0", "ending_equity": "1000.46", "valued_at": null,
+            "valuation_basis": null, "max_drawdown": "0.03"
+        }])
+    );
+}
+
+#[test]
+fn a_refused_order_is_reported_with_its_code() {
+    let setup = setup();
+    let recording =
+        read_recording(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run")).unwrap();
+    // The first send's unknown outcome halts the account before the second is sent.
+    let script = Script::new().on(Match::Place(1), Action::Unknown { applied: false });
+    let mut journal = block_on(run(Backtest {
+        recording: &recording,
+        node: &setup,
+        settings: &run_settings(),
+        script,
+        strategies: vec![(StrategyTag(1), Pair)],
+        detectors: &[],
+        journal: store(&setup),
+        runtime: runtime(),
+        strategy_id: id(),
+        build_id: id(),
+    }))
+    .unwrap()
+    .journal;
+    let report = block_on(report(
+        &mut journal,
+        Verify {
+            node: &setup,
+            strategies: || vec![(StrategyTag(1), Pair)],
+            detectors: &[],
+            runtime: &runtime(),
+            strategy_id: id(),
+            build_id: id(),
+        },
+    ))
+    .unwrap();
+    let files = files_of(&report);
+    let second = files[0]
+        .1
+        .lines()
+        .find(|line| line.starts_with("second,"))
+        .unwrap();
+    assert!(
+        second.contains(",never_sent,") && second.contains(",trading_halted,"),
+        "{second}"
+    );
+    let summary: serde_json::Value = serde_json::from_str(&files[3].1).unwrap();
+    assert_eq!(summary["refusals"]["trading_halted"], json!(1));
+}
+
+#[test]
+fn a_journal_of_another_setup_is_not_reported() {
+    let setup = setup();
+    let mut journal = written(&setup, store(&setup)).unwrap().journal;
+    let mut other = setup.clone();
+    other.settings.audit_monitor = Some(9);
+    let refused = reported(&other, &mut journal).unwrap_err();
+    assert!(matches!(refused, ReportError::ReplaySetup(_)), "{refused}");
+}
+
+/// The run of `tests/fixtures/tie` buys one at 10.02 and holds it; the last midpoint is 10.12.
+#[test]
+fn an_open_position_is_valued_at_the_last_usable_reference() {
+    let setup = setup();
+    let mut journal = written_from("tie", &run_settings(), &setup, store(&setup))
+        .unwrap()
+        .journal;
+    let files = files_of(&reported(&setup, &mut journal).unwrap());
+    let summary: serde_json::Value = serde_json::from_str(&files[3].1).unwrap();
+    let usd = &summary["currencies"][0];
+    assert_eq!(usd["unrealized_profit"], json!("0.1"));
+    assert_eq!(usd["ending_equity"], json!("1000.09"));
+    assert_eq!(usd["valued_at"], json!(4 * SECOND));
+    assert_eq!(usd["valuation_basis"], json!("midpoint"));
+}
+
+#[test]
+fn a_venues_rejection_and_a_refusal_with_no_order_are_counted_apart() {
+    let setup = setup();
+    let recording =
+        read_recording(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run")).unwrap();
+    // With the buy rejected there is nothing to sell, which risk refuses.
+    let script = Script::new().on(Match::Place(1), Action::Reject(contracts::RejectCode::Other));
+    let mut journal = block_on(run(Backtest {
+        recording: &recording,
+        node: &setup,
+        settings: &run_settings(),
+        script,
+        strategies: vec![(StrategyTag(1), Scripted)],
+        detectors: &[],
+        journal: store(&setup),
+        runtime: runtime(),
+        strategy_id: id(),
+        build_id: id(),
+    }))
+    .unwrap()
+    .journal;
+    let files = files_of(&reported(&setup, &mut journal).unwrap());
+    let summary: serde_json::Value = serde_json::from_str(&files[3].1).unwrap();
+    assert_eq!(summary["venue_rejections"], json!({"other": 1}));
+    assert_eq!(summary["refusals"], json!({"risk_refused": 1}));
+    // No order came of what risk refused.
+    assert_eq!(summary["orders"], json!({"cancelled": 1, "rejected": 1}));
+    let buy = files[0].1.lines().find(|line| line.starts_with("buy,")).unwrap();
+    assert!(buy.contains(",rejected,26,other,"), "{buy}");
 }

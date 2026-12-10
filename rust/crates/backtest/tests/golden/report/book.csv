@@ -1,0 +1,5 @@
+turn,time,currency,instrument,position,cash,reference_price,valuation_basis,equity
+31,3001000000,USD,ACME,1,989.98,10.01,midpoint,999.99
+34,3001000000,USD,ACME,1,989.97,10.01,midpoint,999.98
+65,5001000000,USD,,,1000.47,,,1000.47
+68,5001000000,USD,,,1000.46,,,1000.46

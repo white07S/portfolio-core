@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Summary",
+  "description": "`summary.json`. Every amount is an exact decimal as a string.",
+  "type": "object",
+  "properties": {
+    "currencies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CurrencySummary"
+      }
+    },
+    "orders": {
+      "description": "Orders by their last status.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      }
+    },
+    "refusals": {
+      "description": "The node's refusals by code, whether or not an order came of what was refused.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      }
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "turns": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "venue_rejections": {
+      "description": "Orders the venue rejected, by its code.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "turns",
+    "orders",
+    "refusals",
+    "venue_rejections",
+    "currencies"
+  ],
+  "$defs": {
+    "CurrencySummary": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "ending_cash": {
+          "type": "string"
+        },
+        "ending_equity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fees": {
+          "type": "string"
+        },
+        "filled_notional": {
+          "$ref": "#/$defs/Sides"
+        },
+        "filled_quantity": {
+          "$ref": "#/$defs/Sides"
+        },
+        "max_drawdown": {
+          "type": "string"
+        },
+        "opening_cash": {
+          "type": "string"
+        },
+        "realized_profit": {
+          "type": "string"
+        },
+        "turnover": {
+          "description": "Notional bought and sold together.",
+          "type": "string"
+        },
+        "unrealized_profit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valuation_basis": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valued_at": {
+          "description": "The time of the reference price that values the open position; null when flat.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "currency",
+        "opening_cash",
+        "ending_cash",
+        "filled_quantity",
+        "filled_notional",
+        "turnover",
+        "fees",
+        "realized_profit",
+        "max_drawdown"
+      ]
+    },
+    "Sides": {
+      "type": "object",
+      "properties": {
+        "buy": {
+          "type": "string"
+        },
+        "sell": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "buy",
+        "sell"
+      ]
+    }
+  }
+}

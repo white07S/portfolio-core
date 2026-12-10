@@ -317,6 +317,19 @@ impl NodeSetup {
         section(&self.settings.portfolio, "portfolio")
     }
 
+    /// The one book of a run and its venue and account.
+    pub(crate) fn book(&self) -> Result<(orders::Scope, portfolio_engine::BookSettings), SetupError> {
+        let [book]: [_; 1] = self
+            .portfolio()?
+            .books
+            .try_into()
+            .map_err(|_| "a run has exactly one book")
+            .setting("portfolio.books")?;
+        let scope =
+            orders::Scope::new(book.venue.as_str(), book.account.as_str()).setting("portfolio.books")?;
+        Ok((scope, book))
+    }
+
     fn policies(&self) -> Result<(risk_engine::Config, Policies), SetupError> {
         let risk: risk_engine::Settings = section(&self.settings.risk, "risk")?;
         Ok((risk.config().setting("risk")?, risk.policies().setting("risk")?))

@@ -1,6 +1,6 @@
 [package]
 name = "backtest"
-description = "Reads a recorded market-data history and runs it through a node and a simulated venue, writing a journal."
+description = "Reads a recorded market-data history and runs it through a node and a simulated venue, writing a journal, and reports on it."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -33,6 +33,7 @@ thiserror.workspace = true
 timers.workspace = true
 
 [dev-dependencies]
+schemars = "1"
 tempfile.workspace = true
 
 [lints]

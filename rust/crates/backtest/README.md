@@ -2,9 +2,10 @@
 
 Reads a recorded market-data history from files, refusing before any run starts what it
 cannot place unambiguously, and runs it through a node and a simulated venue, writing the node's
-journal, which it can then check by replaying it. The report is not built yet. There is no
-command-line tool: it and its `--verify` flag are built with the first example strategy, which
-gives it something to run. Until then [the self-check](#the-self-check) is a library call.
+journal, which it can then check by replaying it and [report on](#the-report). There is no
+command-line tool: it, its `--verify` flag and its `report` command are built with the first
+example strategy, which gives it something to run. Until then [the self-check](#the-self-check)
+and [the report](#the-report) are library calls.
 
 ```rust,no_run
 let recording = backtest::read_recording(std::path::Path::new("history"))?;
@@ -145,6 +146,75 @@ finished
 
 The same recording, setup, settings, strategies and build also write the same journal, byte
 for byte.
+
+## The report
+
+`report` reads a run's journal, from its first turn to its committed end, and nothing else of
+the run; `Report::write` writes four files into the directory you name, replacing files of the
+same names:
+
+```rust,ignore
+let made = backtest::report(&mut journal, Verify {
+    node: &setup,
+    strategies: || vec![(StrategyTag(1), strategy())],
+    detectors: &[],
+    runtime: &runtime,
+    strategy_id,
+    build_id,
+})
+.await?;
+made.write(std::path::Path::new("report"))?;
+```
+
+The journal is replayed turn by turn on a node composed as in [the self-check](#the-self-check),
+so it takes the run's setup, strategies and build, and a journal that does not replay is refused.
+Orders, positions, cash and reference prices are the replayed node's own; the report computes no
+engine rule again. The journal is only read, and the report has no setting.
+
+Amounts are exact decimal text, trailing zeros dropped. A turn is the journal's turn number and a
+time is nanoseconds since the Unix epoch. An empty CSV cell means there is no such value. Every
+file has its header row, even with no rows.
+
+`orders.csv` has one row per order the node recorded, in the order they appeared:
+
+| Column | Meaning |
+|---|---|
+| `client_order_id`, `command_id` | The order's id, and that of the command that placed it; empty if none was issued. |
+| `venue`, `account`, `instrument`, `side`, `limit`, `quantity` | The order's terms at the end of the turn in which it first appeared. |
+| `filled` | The quantity filled after the last change. |
+| `first_status`, `first_turn`, `last_status`, `last_turn` | `waiting_for_approval`, `pending_new`, `working`, `partially_filled`, `filled`, `cancelled`, `rejected` or `never_sent`, and the turn that made it so. |
+| `refusal_code` | The venue's reject code, or the node's code for an order it closed as `never_sent` or `rejected`. |
+| `changes` | Every status change as `turn:status`, joined by `;`. |
+
+`fills.csv` has one row per booked execution: `execution_id`, `client_order_id`, `instrument`,
+`side`, `quantity`, `price`, `notional`, `currency`, `fee` (the fees applied to it, empty if none
+was), `turn` and `time`.
+
+`book.csv` has, after each turn that changed the book, one row for each currency of its cash:
+`turn`, `time`, `currency`, `instrument` and `position` (empty when flat), `cash`,
+`reference_price`, `valuation_basis` and `equity`. Equity is the cash plus the position at the
+instrument's reference price by the data engine's eligibility rules at that time;
+`valuation_basis` is the configured reference field (`midpoint`, `trade_price` or `bar_close`).
+With a position and no eligible price, `reference_price` and `equity` are empty: there is no
+fallback.
+
+`summary.json` is described by [`summary.schema.json`](summary.schema.json). `schema_version`
+is `1` and covers the CSV columns too. It holds the number of `turns`, `orders` by last status,
+`refusals` (every refusal of the node by code, also of an order that was never recorded),
+`venue_rejections` by the venue's code, and for each currency, with no conversion between them:
+
+| Figure | Meaning |
+|---|---|
+| `opening_cash`, `ending_cash` | The book's cash before the first turn and after the last. |
+| `filled_quantity`, `filled_notional` | Bought (`buy`) and sold (`sell`). |
+| `turnover` | The notional bought and sold together. It is an amount, not a ratio. |
+| `fees` | The fees applied to the book. |
+| `realized_profit` | Before fees, as the book keeps it. |
+| `unrealized_profit`, `ending_equity` | The final book at the latest eligible reference price of the run; null with a position that never had one. |
+| `valued_at`, `valuation_basis` | The time and basis of that price; null when flat. |
+| `max_drawdown` | The largest fall of equity from its highest so far, starting at the opening cash, over every turn at which equity is known, not only those in `book.csv`. |
+
+No figure needs floating point, so there is no Sharpe figure or other ratio.
 
 ## Configuration
 

@@ -179,6 +179,7 @@ dependencies = [
  "portfolio-engine",
  "risk-engine",
  "rust_decimal",
+ "schemars",
  "serde",
  "serde_json",
  "sim-venue",

@@ -462,11 +462,7 @@ fn venue(
     node: &NodeSetup,
     settings: &RunSettings,
 ) -> Result<(SimVenue, orders::Scope, Vec<Balance>), SetupError> {
-    let portfolio = node.portfolio()?;
-    let [book] = portfolio.books.as_slice() else {
-        return Err("a run has exactly one book").setting("portfolio.books");
-    };
-    let scope = orders::Scope::new(book.venue.as_str(), book.account.as_str()).setting("portfolio.books")?;
+    let (scope, book) = node.book()?;
     let cash = book
         .opening_cash
         .iter()
@@ -507,22 +503,36 @@ fn venue(
     Ok((SimVenue::new(config), scope, cash))
 }
 
-/// Refuses a journal that records another setup than the one that is about to write it.
-async fn check_manifest<J: Journal>(
+/// The manifest a journal was created with.
+pub(crate) async fn recorded_manifest<J: Journal>(
     journal: &mut J,
-    config: &node_runtime::Config,
-    expected: &RunManifest,
-) -> Result<(), DriverError> {
-    let mut stored = vec![0; config.limits.manifest_bytes()];
+    limits: Limits,
+) -> Result<RunManifest, ManifestError> {
+    let mut stored = vec![0; limits.manifest_bytes()];
     let len = journal.manifest(&mut stored).await?;
     let document = stored.get(..len).ok_or(StoreError::Corrupt)?;
-    let recorded: RunManifest = Codec::new(config.limits)
+    Codec::new(limits)
         .decode_manifest(document)
-        .map_err(DriverError::ReadManifest)?;
-    if recorded == *expected {
-        Ok(())
-    } else {
-        Err(DriverError::Manifest)
+        .map_err(ManifestError::Decode)
+}
+
+pub(crate) enum ManifestError {
+    Store(StoreError),
+    Decode(CodecError),
+}
+
+impl From<StoreError> for ManifestError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<ManifestError> for DriverError {
+    fn from(error: ManifestError) -> Self {
+        match error {
+            ManifestError::Store(error) => Self::Store(error),
+            ManifestError::Decode(error) => Self::ReadManifest(error),
+        }
     }
 }
 
@@ -600,7 +610,11 @@ where
     let calendar = node.calendar.calendar()?;
     let (composed, chain) = node.compose(strategies, detectors)?;
     let manifest = node.manifest(runtime.stream, runtime.manifest, strategy_id, build_id);
-    check_manifest(&mut journal, &runtime, &manifest).await?;
+    // Refused before the first turn: the journal records another setup than the one about to
+    // write it.
+    if recorded_manifest(&mut journal, runtime.limits).await? != manifest {
+        return Err(DriverError::Manifest);
+    }
 
     let clock = Time(Rc::new(RefCell::new(SimulatedClock::new(start))));
     let mut orders = SimOrders::new(venue, start);
