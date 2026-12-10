@@ -122,6 +122,8 @@ jobs:
       OUTBOX_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
       PROJECTIONS_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
       OUTBOX_TEST_NATS_URL: 127.0.0.1:4222
+      ACCEPTANCE_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+      ACCEPTANCE_TEST_NATS_URL: nats://127.0.0.1:4222
     services:
       postgres:
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
@@ -145,5 +147,5 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-      - name: Database tests (journal-postgres, outbox, projections-postgres)
-        run: cargo test -p journal-postgres -p outbox -p projections-postgres --locked -- --ignored --test-threads=1
+      - name: Database tests (journal-postgres, outbox, projections-postgres, adapter-acceptance)
+        run: cargo test -p journal-postgres -p outbox -p projections-postgres -p adapter-acceptance --locked -- --ignored --test-threads=1
