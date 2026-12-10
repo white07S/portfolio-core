@@ -1,5 +1,9 @@
 #![doc = include_str!("../README.md")]
 
+// The fixtures the integration tests share name this crate as they do.
+#[cfg(test)]
+extern crate self as backtest;
+
 mod events;
 mod header;
 mod read;

@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `backtest`: a run's dispatch is guarded as in live, by `Production::dispatch_guard`
+  ([how](rust/crates/backtest/README.md#a-run)). A command the guard holds is closed as never
+  sent; before, the driver sent it. **Migration:** a run in which nothing is held writes the same
+  journal; the outputs of one in which a command is held may change, so renew what you expect of
+  it.
 - `backtest`: the self-check. `Finished::verify` replays the journal a run wrote from genesis
   and from a snapshot and requires the recorded outputs and the run's final state, which
   `Finished::state` now holds ([how](rust/crates/backtest/README.md#the-self-check)).
