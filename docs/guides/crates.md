@@ -48,8 +48,9 @@ The event loop, its state and its journal (the ordered record of what came in an
 decided).
 
 - `node`: the node itself: its fixed set of message types and errors, its state, and the turn
-  (the handling of one input), with the six engines wired in a chain that controls checks both
-  before the strategy is asked and again before an order leaves ([API and examples](../../rust/crates/node/README.md));
+  (the handling of one input), with the six engines wired in a chain; the strategy is told only of
+  node and strategy holds, and the checks of controls run when an order is cleared and again before
+  it leaves ([API and examples](../../rust/crates/node/README.md));
 - `node-runtime`: runs the node: a bounded queue of inputs, one turn at a time, and the new state and
   outputs released only after the journal has stored the turn; sends committed order commands
   after a last check; replays recorded inputs and compares outputs and state ([API and examples](../../rust/crates/node-runtime/README.md));
