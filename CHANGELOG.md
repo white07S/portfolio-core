@@ -6,6 +6,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `adapter-acceptance`: the production chain and its guard are tested with the shipped orders
+  client against the fake connector. No library change, nothing to migrate.
 - `ibkr-mapping`: a pacing limit with a `max` of zero used to admit every request and keep a
   history that grew without end; a `per` of zero held nothing back either. `Pacer::new` now
   refuses both with `pacing::InvalidLimit`, which names the limit. `Limit` is now comparable. An

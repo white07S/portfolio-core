@@ -6,6 +6,7 @@ version = 4
 name = "adapter-acceptance"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
  "approval-http",
  "async-nats",
  "base64 0.22.1",
