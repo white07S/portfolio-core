@@ -7,6 +7,12 @@ written. The example manifest is one JSON object holding an example of every opt
 in `SECTIONS` has a schema whose properties are manifest sections, which are keys of their own.
 Every section must satisfy its schema, every option must appear in it, and every option needs a
 description in its schema, at the key or at the definition the key refers to.
+
+The published documents are checked too. A JSON block is an example of settings: its keys are
+manifest sections or, in the README of a crate with a schema, keys of that crate's section. The
+keys it writes replace those of the manifest's section, which must then satisfy the schema.
+`NOT_SETTINGS` names the blocks that show another format. No table may list an option, as nothing
+would keep it equal to the schema.
 """
 
 import json
@@ -14,11 +20,18 @@ from pathlib import Path
 import sys
 
 from jsonschema import Draft202012Validator
+from markdown_it import MarkdownIt
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "docs/guides/example-manifest.json"
 # Crates whose schema names the manifest sections itself.
 SECTIONS = {"connector-client"}
+DOCUMENTS = ("README.md", "CHANGELOG.md", "docs/**/*.md", "rust/crates/*/README.md")
+# {document: a key only its blocks of another format have}
+NOT_SETTINGS = {
+    "rust/crates/approval-http/README.md": "request_id",  # the body of an approval request
+    "rust/crates/backtest/README.md": "sources",  # the manifest of a data set
+}
 
 
 def resolve(schema, root):
@@ -91,21 +104,78 @@ def present(value, parts):
     return isinstance(below, list) and any(present(item, rest) for item in below)
 
 
+def errors(manifest, name, schema, written):
+    """Where the section `name`, with `written` in place of its keys, does not satisfy its schema."""
+    if name:
+        section = manifest.get(name, {}) | written
+    else:
+        section = {key: manifest[key] for key in schema["properties"] if key in manifest} | written
+    for error in Draft202012Validator(schema).iter_errors(section):
+        at = ".".join(map(str, [*([name] if name else []), *error.absolute_path]))
+        yield f"{at}: {error.message}"
+
+
+def example_problems(path, text, manifest, schemas):
+    """What is wrong with a JSON block that stands for settings in the document at `path`."""
+    parts = path.split("/")
+    own = prefix(parts[2]) if parts[:2] == ["rust", "crates"] else None
+    # A block may show one member of an object, without the braces.
+    if text.lstrip().startswith('"'):
+        text = "{" + text + "}"
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as error:
+        return [f"not JSON: {error}"]
+    if not isinstance(value, dict):
+        return ["not an object"]
+    if NOT_SETTINGS.get(path) in value:
+        return []
+    sections = {key: name for name, schema in schemas.items()
+                for key in ([name] if name else schema["properties"])}
+    if own and own in schemas and not value.keys() <= sections.keys():
+        value = {own: value}
+    problems, written = [], {}
+    for key, below in value.items():
+        if key not in sections:
+            problems.append(f"{key}: no schema has this section")
+        elif sections[key] == "":
+            written.setdefault("", {})[key] = below
+        elif isinstance(below, dict):
+            written[key] = below
+        else:
+            problems.append(f"{key}: not an object")
+    for name, keys in written.items():
+        problems += errors(manifest, name, schemas[name], keys)
+    return problems
+
+
+def document_problems(path, text, manifest, schemas):
+    """The settings examples that do not satisfy their schema, and the tables of options."""
+    # A name without a dot, such as `session`, is also an ordinary word of the documents.
+    known = {option for name, schema in schemas.items() for option in options(schema, name)
+             if "." in option}
+    tokens = MarkdownIt("commonmark").enable("table").parse(text)
+    problems = []
+    for index, token in enumerate(tokens):
+        if token.type == "fence" and token.info.split(",")[0].strip() == "json":
+            problems += [f"{path}:{token.map[0] + 1}: {problem}" for problem in
+                         example_problems(path, token.content, manifest, schemas)]
+        elif token.type == "tr_open":
+            first = tokens[index + 2]  # the inline token of the row's first cell
+            problems += [f"{path}:{token.map[0] + 1}: {child.content}: a table of options; "
+                         "link its schema instead" for child in first.children or []
+                         if child.type == "code_inline" and child.content in known]
+    return problems
+
+
 def differences(manifest, schemas):
     """What disagrees between the manifest and {prefix: schema}."""
     problems, known = [], set()
     for name, schema in sorted(schemas.items()):
-        if name:
-            keys = {name}
-            section = manifest.get(name)
-        else:
-            keys = set(schema["properties"])
-            section = {key: manifest[key] for key in keys if key in manifest}
+        keys = {name} if name else set(schema["properties"])
         known |= keys
-        if section is not None:
-            for error in Draft202012Validator(schema).iter_errors(section):
-                at = ".".join(map(str, [*([name] if name else []), *error.absolute_path]))
-                problems.append(f"{at}: {error.message}")
+        if keys & set(manifest):
+            problems += errors(manifest, name, schema, {})
         for option, (_, _, value) in options(schema, name).items():
             if not present(manifest, option.split(".")):
                 problems.append(f"{option}: no example in the manifest")
@@ -122,12 +192,16 @@ def main():
     }
     if not schemas:
         raise ValueError("no configuration schema found")
-    problems = differences(json.loads((ROOT / MANIFEST).read_text()), schemas)
+    manifest = json.loads((ROOT / MANIFEST).read_text())
+    problems = differences(manifest, schemas)
+    for path in sorted(path for pattern in DOCUMENTS for path in ROOT.glob(pattern)):
+        problems += document_problems(path.relative_to(ROOT).as_posix(), path.read_text(),
+                                      manifest, schemas)
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
         sys.exit(1)
-    print("The example manifest agrees with the schemas.")
+    print("The example manifest and the documents agree with the schemas.")
 
 
 if __name__ == "__main__":

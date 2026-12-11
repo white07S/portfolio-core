@@ -10,7 +10,9 @@ no stable API: a minor version may change any public item, and the entry says ho
   `config-schema.json`, and the documentation site's settings pages show them from there. The
   README's tables of options are gone; an example of every setting is in
   [`docs/guides/example-manifest.json`](docs/guides/example-manifest.json), which CI validates
-  against the schemas. **Migration:** none; documentation and checks only.
+  against the schemas together with the settings examples in the documents. The option tables of
+  `docs/architecture.md` are replaced by links to the schemas. **Migration:** none;
+  documentation and checks only.
 - Every setting in the `config-schema.json` files has a description with its meaning, unit and
   effect, and the configuration reference check fails for a setting without one.
   **Migration:** none; types, defaults and bounds are unchanged.

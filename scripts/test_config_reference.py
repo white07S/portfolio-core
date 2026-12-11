@@ -1,6 +1,6 @@
 import unittest
 
-from check_config_reference import differences, options
+from check_config_reference import differences, document_problems, options
 
 SCHEMA = {
     "type": "object",
@@ -97,6 +97,39 @@ class ConfigReference(unittest.TestCase):
                 else:
                     self.assertEqual(problems, [])
                     self.assertEqual(options(schema, "data")["data.kind"][2]["description"], expected)
+
+    def documented(self, markdown, path="README.md"):
+        manifest = {"data": stream(kind="a", skew=5)}
+        return document_problems(path, markdown, manifest, {"data": SCHEMA})
+
+    def test_a_documents_json_blocks_must_satisfy_the_schema(self):
+        for path, block in [
+            ("docs/a.md", '{"data": {"streams": [{"kind": "b"}]}}'),
+            ("rust/crates/data-engine/README.md", '{"streams": [{"kind": "b"}]}'),
+            ("rust/crates/data-engine/README.md", '"streams": [{"kind": "b"}]'),
+        ]:
+            with self.subTest(block=block):
+                self.assertEqual(self.documented(f"```json\n{block}\n```\n", path), [])
+                wrong = block.replace('"b"', '"c"')
+                problems = self.documented(f"```json\n{wrong}\n```\n", path)
+                self.assertEqual(len(problems), 1)
+                self.assertIn(f"{path}:1: data.streams.0.kind: ", problems[0])
+
+    def test_a_json_block_that_is_not_an_example_of_settings_is_reported(self):
+        for block in ('{"dta": {}}', '{"data": 1}', "[1]", "{"):
+            with self.subTest(block=block):
+                self.assertEqual(len(self.documented(f"```json\n{block}\n```\n")), 1)
+
+    def test_a_block_of_another_format_is_named_by_document_and_key(self):
+        block = '```json\n{"version": 1, "request_id": "r"}\n```\n'
+        self.assertEqual(self.documented(block, "rust/crates/approval-http/README.md"), [])
+        self.assertTrue(self.documented(block))
+
+    def test_a_table_of_options_is_reported(self):
+        table = "| Option | Default |\n|---|---|\n| `data.streams[].skew` | `0` |\n"
+        self.assertEqual(self.documented(table), [
+            "README.md:3: data.streams[].skew: a table of options; link its schema instead"])
+        self.assertEqual(self.documented("| Rule | Check |\n|---|---|\n| `data` | x |\n"), [])
 
 
 if __name__ == "__main__":

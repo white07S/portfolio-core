@@ -373,7 +373,8 @@ The settings below are read with serde, and unknown keys are refused. Each crate
 `config-schema.json`, gives every setting's type, default, bounds and meaning; the documentation
 site shows each schema as a settings page. [`docs/guides/example-manifest.json`](docs/guides/example-manifest.json) has an example of
 every setting, one section per key. Each section is an example on its own: together they are not
-the setup of one node. CI validates the sections against the schemas.
+the setup of one node. CI validates the sections, and the settings examples in the documents,
+against the schemas.
 
 **data-engine** takes `DataConfig`: the [`data` settings](rust/crates/data-engine/config-schema.json),
 the instrument definitions of each revision and the resolved `timers::Calendar` whose

@@ -1619,60 +1619,17 @@ venue/accounting facts run through phases 2–4 in their current turn.
 
 ### Engine configuration reference
 
-These are the initial schema requirements, not implemented settings. All are in the immutable
-node manifest. Startup rejects unknown keys, duplicate ids, invalid scopes, missing coverage,
-nonpositive capacities/durations and contradictory settings. Amounts use exact base types,
-durations integer nanoseconds, tags fixed-size validated ids. Optional lists default to empty
-only where shown; empty does not bypass a mandatory control. No trading limits are guessed.
-
-| Option | Type and meaning | Default |
-|---|---|---|
-| `data.streams` | Nonempty list: source tag, instrument/revision, event kind/bar interval, continuity mode (`Native` or `IngressCounter`), initial generation and baseline sequence; ingress mode asserts only adapter-to-node continuity and is eligible for references | Required |
-| `data.streams[].session` | Calendar version and session id binding for freshness; bars also bind an expected-interval schedule in the same calendar | Required |
-| `data.streams[].max_age` | Positive duration; exclusive event-time age bound for quotes/trades while open; inactive while closed, not applicable to bars | Required for quotes/trades; refused for bars |
-| `data.streams[].bar_grace` | Nonnegative duration after each expected close; at the deadline a missing expected bar is a gap; no elapsed-age expiry for bars | Required for bars; refused for quotes/trades |
-| `data.streams[].max_clock_skew` | Nonnegative duration; maximum future skew accepted with a flag | `0` |
-| `data.streams[].bounds` | Inclusive price interval and maximum quantity/volume; must fit the instrument's representation | Required |
-| `data.references` | Map instrument → one configured quote/trade/bar stream and field (two-sided quote midpoint, trade price or bar close); midpoint must be exactly representable in `Price`, without a tick-grid requirement, or is unusable | Required for every risk-valued instrument |
-| `data.capacity` | Positive counts for instruments, revisions and streams/latest values | Required |
-| `strategy.registrations` | List of tag, implementation/version, permitted account/instruments, data/account-fact subscriptions, immutable implementation parameters and state schema version | Required; explicit empty list permits observation-only operation |
-| `strategy.capacity` | Per-strategy positive state bytes/entries, pending disposition entries, owned timers and maximum emissions per callback; includes copy/restore storage and one notification timer | Required for each registration |
-| `risk.policies` | Nonempty list of rule id, scope and covered account/instrument universe; every active pair has baseline coverage | Required for trading |
-| `risk.policies[].allowed_order_types` | Set of supported order kinds, initially only `Limit`; empty denies all orders | Required |
-| `risk.policies[].allowed_phases` | Set of `Continuous`/`ClosingAuction`; empty denies all orders; both still require a limit price | Required |
-| `risk.policies[].position_rule` | `LongOnly` or `LongShort`; borrowing remains forbidden in the initial model | Required |
-| `risk.policies[].max_position` | Nonnegative absolute quantity per instrument | Required |
-| `risk.policies[].max_order_quantity`, `max_order_notional` | Nonnegative per-instrument quantity and per-currency absolute notional caps | Required |
-| `risk.policies[].period` | Positive window duration and nonnegative quantity-per-instrument/notional-per-currency caps | Required |
-| `risk.policies[].collar_distance` | Nonnegative absolute price distance per instrument/reference | Required |
-| `risk.policies[].rate` | Positive window duration and nonnegative maximum admission count | Required |
-| `risk.policies[].max_exposure` | Nonnegative worst-position quantity per instrument and gross notional per currency | Required |
-| `risk.capacity` | Positive reservations, attributed positions and rolling usage entries per scope/window; full unexpired history cannot be evicted | Required |
-| `controls.register` | Complete mandatory-control/risk-rule records with owner, trigger, evidence schema and last-test evidence; additional detectors with thresholds | Required |
-| `controls.detectors` | Static registrations: id, implementation/version, scopes, typed fact subscriptions, owned timer cadence, immutable parameters, state schema version, restriction and release rule | `[]`; mandatory detectors still run |
-| `controls.detectors[].capacity` | Positive state entries/bytes, pending comparisons, owned timers and maximum findings per callback; includes copy/restore storage | Required for every registration |
-| `controls.detectors[].price_comparison` | Built-in parameters: two distinct source stream ids, same instrument/field/bar interval, nonnegative exact price-distance threshold and nonnegative comparison grace from expected close; missing usable values also find | Required for the cross-source implementation; refused for others |
-| `controls.approval_policy` | Scoped `EachOrder`, `EachActivation` or `None` | `EachOrder` |
-| `controls.approval_ttl` | Positive duration for order requests/activation grants | Required when approval is enabled |
-| `controls.principals` | Authenticated principal tags → scopes and roles (approve order, activate, release hold, halt/cancel, attest accounting evidence); no unauthenticated fallback | Required, including recovery release authority |
-| `controls.timer_lateness` | Nonnegative allowed lateness for mandatory control timers; excess requests halt | Required |
-| `controls.capacity` | Positive findings, ordinary holds, approval requests and detector state; kernel reserve is additional | Required |
-| `execution.scopes` | List of venue/account scopes and associated registered strategies/instruments | Required |
-| `execution.phase_calendars` | Per listing/session occurrence: supported phase enum, calendar version, execution/entry intervals and venue submission cut-off; consumes the existing calendar component with phase extensions | Required for every enabled phase; unsupported/missing coverage refuses |
-| `execution.id_namespace` | Validated deterministic id namespace compatible with the port's maximum id lengths | Required |
-| `execution.command_ttl` | Positive maximum command lifetime; intent deadline may shorten it | Required |
-| `execution.reconcile_interval`, `reconcile_timeout` | Positive durations for periodic reconciliation and incomplete-report/query timeout | Required |
-| `execution.capacity` | Positive orders, command records, staged commands, report rows and rows/cancels per continuation turn | Required |
-| `execution.ledger` | Required existing ledger capacity and positive retention horizon | Required |
-| `execution.closed_order_retention` | Duration for which a closed order is kept after the partition last took anything about it; at least `execution.ledger.retention` | `execution.ledger.retention` |
-| `portfolio.books` | Scope, explicit opening cash, initial fill/fee/movement replay history and existing `Limits` (positions, lots per position, currencies) | Required; empty cash/history must be explicit |
-| `portfolio.accounting_sources` | Bound input source tags and permitted scopes/kinds for fee/movement evidence; adjustment principal roles are checked through `controls.principals` | Required for each book; no unauthenticated input |
-| `portfolio.accounting_capacity` | Positive retained fee/movement identity records per book, with canonical contents and category totals; no automatic eviction | Required |
-| `portfolio.waiting_fee_capacity` | Positive waiting/overdue entries per book; bounded by accounting identity capacity and sized with both state banks, comparison views and turn work/output budgets; one owned deadline timer per book | Required |
-| `portfolio.fee_execution_grace` | Positive duration from first committed fee admission's recorded `now`; at the deadline an unresolved execution produces an account halt finding; duplicates/restarts never extend it | Required |
-| `portfolio.report_max_age` | Positive duration measured from authoritative report cutoff | Required |
-| `portfolio.capacity` | Positive report rows, frozen comparison-view capacity and comparisons per continuation turn | Required |
-| `portfolio.foreign_policy` | Registered evidence-based classification hook, subject to existing `ForeignPolicy` restrictions | Every unknown execution is `Foreign` |
+Each engine's settings, with their types, defaults, bounds and meanings, are in its
+configuration schema: [`data-engine`](../rust/crates/data-engine/config-schema.json),
+[`strategy-engine`](../rust/crates/strategy-engine/config-schema.json),
+[`risk-engine`](../rust/crates/risk-engine/config-schema.json),
+[`controls-engine`](../rust/crates/controls-engine/config-schema.json),
+[`execution-engine`](../rust/crates/execution-engine/config-schema.json),
+[`portfolio-engine`](../rust/crates/portfolio-engine/config-schema.json). All are in the
+immutable node manifest. Startup rejects unknown keys, duplicate ids, invalid scopes, missing
+coverage, nonpositive capacities/durations and contradictory settings. Amounts use exact base
+types, durations integer nanoseconds, tags fixed-size validated ids. An empty list does not
+bypass a mandatory control. No trading limits are guessed.
 
 The configuration also supplies the existing Node capacities, calendar coverage and scheduler
 settings; this section does not introduce alternatives to them. Validate cross-capacity bounds
@@ -2135,15 +2092,9 @@ request. No read result is delivered to the node unless it passes the connector'
 validation and the data engine's validators; a bad record is a refusal in the journal, not a
 log line.
 
-**Configuration.**
-
-| Option | Meaning | Default |
-|---|---|---|
-| `data_client.endpoint` | Connector data interface address | Required |
-| `data_client.auth` | How the client authenticates ([Security](#security-of-each-link)) | Required |
-| `data_client.streams` | Per stream: source tag, instrument, bar interval, schedule | Required |
-| `data_client.request_timeout` | Positive duration bounding one call | Required |
-| `data_client.retry` | Maximum attempts and backoff bounds for a read | 3 attempts, 1 s to 30 s |
+**Configuration.** The `data_client` settings are in the
+[`connector-client`](../rust/crates/connector-client/config-schema.json) schema; how the client
+authenticates is under [Security](#security-of-each-link).
 
 **Contract tests.** Against a fake connector built from `connector-wire`: a bar round trip with
 exact decimals (never floats), a `busy` answer honoured, a timeout reported as one fault, a
@@ -2198,16 +2149,10 @@ and a fake connector, and a connector author can run the same checks:
 - the connector never changes an order unless it was started with read-write access
   (`venue-access`): in read-only mode its write routes do not exist.
 
-**Configuration.**
-
-| Option | Meaning | Default |
-|---|---|---|
-| `orders_client.endpoint` | Connector order interface address | Required |
-| `orders_client.auth` | As above | Required |
-| `orders_client.send_timeout` | Positive duration for a place, modify or cancel call | Required |
-| `orders_client.query_timeout` | Positive duration for a query | Required |
-| `orders_client.access` | Expected `read_only` or `read_write`; checked against what the connector reports at start-up and refused on mismatch | Required |
-| `orders_client.behaviour` | The declared `Behaviour` of this venue, copied into the manifest as the proof's setting | Required |
+**Configuration.** The `orders_client` settings are in the
+[`connector-client`](../rust/crates/connector-client/config-schema.json) schema. The expected
+access is checked against what the connector reports at start-up and refused on mismatch; the
+venue's declared `Behaviour` is copied into the manifest as the proof's setting.
 
 **Contract tests.** The venue contract suite of the proof (ids, fill sums, limit price, cancel,
 refusal, unknown-outcome and reconciliation) run against `connector-client` talking to an
@@ -2242,15 +2187,10 @@ the portfolio and execution engines see a late fill the same way they see a norm
 guess what was missed. If the message broker is down, the node does not trade (no facts can
 return), and commands already in flight remain `Unknown` until a query or a fact resolves them.
 
-**Configuration.**
-
-| Option | Meaning | Default |
-|---|---|---|
-| `facts.urls`, `facts.stream`, `facts.consumer` | Broker address, stream and durable consumer name | Required |
-| `facts.publishers` | Publisher identity → source tag; an unlisted publisher is parked | Required |
-| `facts.max_deliveries` | Failed attempts before a delivery is parked | 5 |
-| `facts.ack_wait` | Positive duration before an unacknowledged delivery returns | Required |
-| `session.endpoint`, `session.heartbeat`, `session.timeout` | Per the existing session configuration | Required |
+**Configuration.** The `facts` settings are in the
+[`facts-nats`](../rust/crates/facts-nats/config-schema.json) schema and the `session` settings
+in the [`connector-client`](../rust/crates/connector-client/config-schema.json) schema. A
+publisher that is not listed is parked.
 
 **Contract tests.** The `Inbound` contract of the bridge against `facts-nats` with an
 in-process test broker: redelivery after a crash between commit and acknowledgement, an
@@ -2275,15 +2215,11 @@ unaffected and the lag is a metric. Nothing reads a projection to make a trading
 harmless because every row is keyed by the record's stream position. A schema it does not
 recognise stops the projector with a coded error rather than skipping records.
 
-**Configuration.**
-
-| Option | Meaning | Default |
-|---|---|---|
-| `store.url` | Connection settings; a secret is read from a file or the process environment, never printed | Required |
-| `store.pool` | Positive maximum connections | 4 |
-| `store.statement_timeout` | Positive duration bounding any statement | Required |
-| `projections.enabled` | Whether the projector runs | `false` |
-| `projections.batch` | Positive maximum records applied in one transaction; a turn is never split, so a turn with more records is applied alone in its own transaction | 500 |
+**Configuration.** The projector's settings are in the
+[`projections-postgres`](../rust/crates/projections-postgres/config-schema.json) schema. The
+store's connection secret is read from a file or the process environment, never printed. A turn
+is never split, so a turn with more records than a batch is applied alone in its own
+transaction.
 
 **Migrations** are explicit, versioned and applied by a separate command run by an owner role;
 the node's role cannot alter schema. The node refuses to start against a schema version it does
@@ -2315,15 +2251,10 @@ twice.
 by their own deadline; nothing is released by default. An accepted request that cannot be
 published is answered with an error, never "ok".
 
-**Configuration.**
-
-| Option | Meaning | Default |
-|---|---|---|
-| `notify.url`, `notify.timeout` | Destination and per-post timeout | Required |
-| `notify.min_severity` | Lowest severity posted | `warning` |
-| `approval.listen` | Address of the endpoint | `127.0.0.1` and a port; required |
-| `approval.principals` | Credential → principal tag and scopes; the node's `controls.principals` still decides rights | Required |
-| `approval.max_age` | Longest accepted age of a signed request | 60 s |
+**Configuration.** The `notify` settings are in the
+[`notify-http`](../rust/crates/notify-http/config-schema.json) schema and the `approval`
+settings in the [`approval-http`](../rust/crates/approval-http/config-schema.json) schema. The
+node's `controls.principals` still decides an approver's rights.
 
 **Contract tests.** Notices: stable id on repeat, destination failure not stalling the turn,
 payload field allow-list. Approvals: unauthenticated, expired, replayed and wrong-scope
