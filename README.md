@@ -1,98 +1,17 @@
 # portfolio-core
 
 A framework in Rust for building a **trading node**: one process that takes in market data, runs
-your strategy, checks its orders against risk limits and controls, sends them to a venue and keeps
-the books. The same node is meant to run in replay, paper, shadow and live, differing only in
-adapters and configuration.
+your strategy (the code that decides what to trade), checks its orders against risk limits and
+controls, sends them to a venue (the exchange or broker that takes orders) and keeps the books.
+The same node is meant to run on recorded data (replay), in practice runs (paper and shadow)
+and for real (live), differing only in adapters (the code that connects it to outside systems)
+and configuration.
 
-The node is being built. What you can use today are its first building blocks:
+It is a set of libraries, not a ready-made trading program. The strategies it ships are examples,
+and the crates are not on crates.io.
 
-- `cache`: generic state banks with bounded restoration and borrowed partition read/write
-  handles ([API and examples](rust/crates/cache/README.md));
-- `timers`: a bounded heap of one-shot timers with generations and suspension, driven by the
-  time you pass in, and validated trading calendars that you supply ([API and examples](rust/crates/timers/README.md));
-- `journal`: versioned durable records, turn framing, manifests and snapshots with a bounded
-  JSON codec, the storage port and an in-memory store ([API and examples](rust/crates/journal/README.md));
-- `node`: the node's closed message sets, fixed-size errors, composed state and restricted
-  engine emitters, and the turn with both controls barriers ([API and examples](rust/crates/node/README.md));
-- `node-runtime`: the commit runner: bounded ingress, one pending turn, and state installed and
-  outputs released only after the journal commit; recorded-input replay with output and state
-  equivalence checks ([API and examples](rust/crates/node-runtime/README.md));
-- `money`: exact fixed-point prices and quantities, decimal cash, and checked arithmetic;
-- `instruments`: venue tick, lot and minimum-notional rules, plus the immutable startup set
-  ([API and examples](rust/crates/instruments/README.md));
-- `clock`: nanosecond UTC timestamps and real or simulated clocks without an async runtime
-  ([API and examples](rust/crates/clock/README.md));
-- `bus`: a fixed-capacity message queue and frozen subscription sets
-  ([API and examples](rust/crates/bus/README.md));
-- `session`: a FIX-style session (logon, heartbeats, sequence and sending-time checks, logout)
-  as a pure state machine;
-- `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
-  processes on one machine;
-- `ids`: fixed-size identifiers, one type per kind, that never allocate;
-- `data-engine`: market-data admission: validators in a fixed order, a bounded cache of the latest
-  observations, calendar-aware freshness, recovery and eligible reference prices ([API and rules](rust/crates/data-engine/README.md));
-- `strategy-engine`: restricted strategy callbacks: a bounded state per registered strategy, owned
-  timers and a coded emitter that refuses what a strategy may not ask for
-  ([API and rules](rust/crates/strategy-engine/README.md));
-- `controls-engine`: the control register (validated at start, with test evidence), scoped holds
-  with their release rules and prerequisites, read-only finding-only detectors, the mandatory
-  checks at both barriers and the evidence of each decision;
-- `portfolio-engine`: one bounded book per venue account in the node's state, booked through the
-  one fill path, with the accounting fact of each booked fill
-  ([API and rules](rust/crates/portfolio-engine/README.md));
-- `execution-engine`: each order's life in the node's state, opaque place and cancel commands
-  with stable ids and deadlines, the one fill path, delivery outcomes, venue queries, order
-  reports and the retry decision; nothing is sent yet
-  ([API and rules](rust/crates/execution-engine/README.md));
-- `market-data`: fixed-size bar, quote and trade events with a common typed header
-  ([API and examples](rust/crates/market-data/README.md));
-- `contracts`: the event envelope, its version rule and the first events, including the order
-  commands and execution events;
-- `orders`: typed order commands, each naming its execution phase and session occurrence, and a
-  deterministic order lifecycle with no I/O, including the local states of an order that waits
-  for approval or was never sent;
-  `ExecutionLedger::copy_from` copies or restores retained executions and recorded time into
-  reserved storage without allocating. Construct both ledgers with the same capacity and
-  retention horizon; journal replay uses the separate, allocating `restore` method;
-- `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
-  reconciliation ([API and examples](rust/crates/portfolio/README.md));
-- `projections-postgres`: rebuildable read-side tables of positions, orders, executions, fees
-  and holds, a hash-chained audit log with its check command and the monitor that holds trading
-  while it is unhealthy, and the projectors that fill them
-  from the journal ([tables and roles](rust/crates/projections-postgres/README.md));
-- `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
-  delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](rust/crates/journal-postgres/README.md));
-- `facts-nats`: a connector's facts from NATS JetStream into the node's inbox bridge, each bound
-  to its publisher, with what cannot be applied parked ([rules and setup](rust/crates/facts-nats/README.md));
-- `approval-http`: the approvals port over HTTP: signed, expiring operator requests become
-  approval envelopes on the message broker ([request and security](rust/crates/approval-http/README.md));
-- `inbox`: transactional receipts, duplicate/conflict outcomes, commit-before-acknowledge
-  sequencing and poison parking hooks ([API and examples](rust/crates/inbox/README.md));
-- `outbox`: events written with your state and relayed to a broker afterwards
-  ([API and examples](rust/crates/outbox/README.md));
-- `venue-access`: read-only and read-write connection modes with a startup agreement check.
-- `venue-contract`: the contract suite a venue adapter runs in its own tests: a `VenueHarness` to
-  implement, a declared `Behaviour`, and checks for ids, fills, limit prices, cancel and refusal
-  ([API and example](rust/crates/venue-contract/README.md));
-- `connector-wire`: the message types of a broker connector's HTTP interfaces (orders,
-  read-only execution and market data), with exact decimals, `deny_unknown_fields` and a version
-  path;
-- `connector-client`: the orders port over HTTP to a broker connector, with the result mapping
-  that decides what is unknown, a liveness link that reports a lost connector session as a
-  fact, and a fake connector for tests
-  ([contract](rust/crates/connector-client/README.md));
-- `closes-file`: daily closes read from a CSV file as a second, reference-only bar source for the
-  price comparison; it never supplies a valuation, risk or order price
-  ([file format and rules](rust/crates/closes-file/README.md));
-- `ibkr-mapping`: pure mapping from Interactive Brokers records to the connector wire types:
-  decimals, request pacing, trading hours and history windows, with made-up fixtures; no I/O;
-- `sim-venue`: a simulated venue's matching core for tests and backtests: quote and bar fill
-  rules, partial fills, closing auctions and deadlines ([rules](rust/crates/sim-venue/README.md));
-- `example-strategies`: a moving-average crossover on bars and a mean reversion on the quote
-  midpoint, each with a made-up configuration, and the tool that backtests them: from `rust/`,
-  `cargo run -p example-strategies -- run <recording> <settings> <journal> --verify`
-  ([strategies, settings and tool](rust/crates/example-strategies/README.md)).
+Status: the node is being built, and there is no stable API before 1.0. [The crates](docs/guides/crates.md)
+lists what you can use today.
 
 Nothing here depends on a particular broker, account, host or deployment: what differs between
 programs comes in through constructors, configuration and interfaces.
@@ -219,59 +138,19 @@ that loses its answer, asked about, filled over the broker, noticed and written 
 
 ## How it works
 
-The design of the node (its engines, ports, trading state, journal and base types) is in
-[`docs/architecture.md`](docs/architecture.md). Events pass through a fixed chain, and only what
-clears both checks reaches the venue:
+Events pass through a fixed chain of engines, the parts of the node that each make one kind of
+decision. The data engine admits market data, the strategy says what it wants, risk checks it
+against limits, controls checks that it is permitted, execution follows each order and portfolio
+keeps the books. Only what clears both checks reaches the venue:
 
 ```mermaid
 flowchart LR
   data --> strategy --> risk --> controls --> execution --> portfolio
 ```
 
-None of that chain is released yet. The building blocks fit into a program of your own like this:
-
-```mermaid
-flowchart LR
-  program["your program"]
-  program --- money["money<br/>values: Price, Quantity, Size, Notional, Money"]
-  program --- instruments["instruments<br/>rules: InstrumentSpec, TickTable; InstrumentSet loaded at startup"]
-  program --- clock["clock<br/>time: Timestamp, Clock, RealClock, SimulatedClock"]
-  program --- access["venue-access<br/>access: ReadOnly by default; check the venue before constructing operations"]
-  program --- session["session<br/>decisions: (session, event with the time) -> (session, actions)"]
-  uds["session-uds<br/>I/O: socket, codec, deadlines, reconnect; feeds events, performs actions"] --> session
-```
-
-**money.** `Price`, `Quantity` and `Size` are fixed-point counts of 10⁻⁹; `Notional` is a
-128-bit count of 10⁻¹⁸. `Money` and cash use `rust_decimal::Decimal`. No float holds an amount
-(clippy denies `f32` and `f64` in the workspace). A `Currency` is a code and a scale chosen by
-the program; `Money` carries its currency, and adding two currencies is an error. Arithmetic
-is exact: a result that would need rounding is refused with a `MoneyError`. Explicit rounding
-uses `round_to_step` or `Money::settle`, each with a `Rounding` mode. Keep totals unrounded and
-settle once. `Price::from_decimal` and `Quantity::from_decimal` check representation only.
-Prices range from −9 223 372 036.854775807 to +9 223 372 036.854775807; quantities are strictly
-positive and `Size` allows zero. Conversion refuses excess precision or range without rounding.
-`notional(price, quantity)` is infallible; call its fallible `to_decimal()` at the cash or
-settlement boundary. All four value types convert to decimal text without trailing zeros.
-
-**instruments.** `InstrumentSpec` holds the tick, lot, minimum notional, settlement currency and
-price-sign rule. Construct grid-checked values with `spec.price(decimal)` and
-`spec.quantity(decimal)`; `TickTable` holds an independent tiered price grid. `spec.round_price`
-and `TickTable::round` require an explicit `Rounding` mode. `Instrument` groups an id and these
-rules; `InstrumentSet` loads them at startup, refuses duplicate ids and returns borrowed entries
-without allocating. `InstrumentError` owns rule failures and wraps numeric errors as
-`Value(MoneyError)`.
-
-**session.** The state machine does no I/O and reads no clock. Every `Event` carries the current
-time, and `step` returns the next session and a list of `Action`s: messages to send, events to
-record, and whether to disconnect. Every phase change is reported as an event, so the phase can
-be rebuilt from the records. Because time is an argument, a test can drive an hour of heartbeats
-in microseconds. The protocol and its limits are in the
-[`session` README](rust/crates/session/README.md).
-
-**session-uds.** The transport owns everything with side effects: the socket and its directory
-checks, the peer's uid, the JSON codec, deadlines, reconnects and shutdown. It gets timestamps
-through `clock::Clock` (a `RealClock` by default). It turns bytes and time into `session` events
-and performs the actions `step` returns. Another transport can drive `session` the same way.
+None of that chain is released yet. [How it works](docs/guides/how-it-works.md) shows how the
+building blocks fit into a program of your own, and the
+[architecture](docs/architecture.md) describes the design of the node.
 
 ## Configuration
 
@@ -426,38 +305,25 @@ implementations; the settings only register them.
 
 ## Deployment
 
-These are libraries: there is nothing to deploy. A program depends on them at a pinned release,
-by release tag or by `rev` as in the quick start, and commits its `Cargo.lock`. The minimum supported
-Rust version is 1.97 (edition 2024); `rust/rust-toolchain.toml` pins the toolchain this
-repository is built and tested with. `session-uds` needs a Unix platform and Tokio.
+These are libraries: there is nothing to deploy. Your program depends on them at a pinned
+release. [Deployment](docs/guides/deployment.md) says how to pin them and what they need.
+
+## Extending
+
+You add your own strategy, checks and connections to outside systems by implementing the
+project's Rust traits (interfaces): for example `Strategy`, `Detector`, `OrdersPort` and the
+journal's storage port. [Extending](docs/guides/extending.md) lists the extension points.
+
+## Versioning
+
+Releases have semantic version numbers (`major.minor.patch`). Until 1.0 a minor version may
+change any public item, and the [changelog](CHANGELOG.md) says how. See
+[Stability](docs/guides/stability.md) and the [Roadmap](docs/guides/roadmap.md).
 
 ## Contributing
 
-How to build, test and propose a change is in [`CONTRIBUTING.md`](CONTRIBUTING.md). CI also
-fails, on pull requests and on `main`, when git tracks build output (anything inside a folder
-named `target*` or `node_modules`, or an `*.o`, `*.rlib` or `*.rmeta` file) or a file larger
-than 5 MB. It names the paths; run `just tracked-files` to run the check and its tests
-locally.
-
-## Stability
-
-Until 1.0 there is no stable API: a minor version may change any public item, and the
-changelog says how. The public API is what the generated documentation shows. `rust_decimal`'s
-`Decimal` appears in public signatures, so its major version is part of this crate's.
-
-## Roadmap
-
-| Release | Adds | State |
-|---|---|---|
-| v0.1.0 | `money`, `session`, `session-uds` | released |
-| v0.2.0 | `ids`, `contracts`, `orders`, `portfolio`, `outbox`, `venue-access`; the [base types](docs/architecture.md#base-types) and the CI checks of the decision turn | in progress |
-| later | the node: clock, bus, cache, journal | planned |
-| later | the engines: data, strategy, risk, controls, execution, portfolio | planned |
-| later | proof: a simulated venue, replay and backtests, example strategies | planned |
-| later | adapters: IBKR, a connector link, a Postgres store, notices, approvals, an audit log | planned |
-
-The later steps come in this order; their version numbers are not assigned yet. Details are in
-[Order of work](docs/architecture.md#order-of-work).
+[Contributing](docs/guides/contributing.md) says how to build, test and propose a change, and
+what CI refuses.
 
 ## Licence
 

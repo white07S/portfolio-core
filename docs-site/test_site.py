@@ -37,6 +37,34 @@ class Pages(unittest.TestCase):
                 self.site.link("docs/a.md", href)
 
 
+    def test_a_guide_is_the_page_of_the_section_it_expands(self):
+        root = generate.ROOT
+        (root / "docs/guides").mkdir()
+        (root / "R.md").write_text(
+            "# R\n\n[all](docs/guides/list.md)\n\n## Run\n\n[more](docs/guides/run.md)\n\n"
+            "## Keep\n\n[run](#run)\n")
+        (root / "docs/guides/run.md").write_text("# Run\n\nThe long text.\n")
+        (root / "docs/guides/list.md").write_text("# List\n\n[back](../../R.md#run)\n")
+        site = generate.Site()
+        files = site.split("R.md", "index", str, guides="docs/guides")
+        self.assertEqual(files, ["list", "run", "keep"])
+        self.assertEqual([page.source for page in site.pages],
+                         ["R.md", "docs/guides/list.md", "docs/guides/run.md", "R.md"])
+        _, listed, _, kept = (site.render(page) for page in site.pages)
+        self.assertIn("[back](/run/)", listed)
+        self.assertIn("[run](/run/)", kept)
+
+    def test_a_dead_link_in_a_section_without_a_page_is_refused(self):
+        root = generate.ROOT
+        (root / "docs/guides").mkdir()
+        (root / "R.md").write_text("# R\n\n## Run\n\n[more](docs/guides/run.md) [x](gone.md)\n")
+        (root / "docs/guides/run.md").write_text("# Run\n")
+        site = generate.Site()
+        site.split("R.md", "index", str, guides="docs/guides")
+        with self.assertRaises(ValueError):
+            site.check_summaries()
+
+
 class SettingsPage(unittest.TestCase):
     def test_each_row_takes_type_default_bounds_and_meaning_from_the_schema(self):
         schema = {
