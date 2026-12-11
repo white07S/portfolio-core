@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Docs: the architecture document's overview, order of work and crate sketch describe what is on
+  main, with its limits (no state migration between manifests, no shipped operator adapter) and a
+  "Not built yet" list. The `node` and `node-runtime` READMEs are corrected on releasing the fault
+  hold and on `Stop`.
 - `node`, `data-engine`: the data engine's hold for a stale quote or trade is now released by
   condition, by the next eligible observation or by the session closing, and the release is
   journalled in the turn that caused it. The register's reference data control owns that hold, so
