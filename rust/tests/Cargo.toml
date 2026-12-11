@@ -1,6 +1,6 @@
 [package]
 name = "adapter-acceptance"
-description = "One end-to-end run of the node over its adapters, against a fake connector, NATS and PostgreSQL."
+description = "End-to-end runs of the node over its adapters, against a fake connector."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,12 @@ path = "lib.rs"
 name = "adapters"
 path = "adapters.rs"
 
+[[test]]
+name = "production"
+path = "production.rs"
+
 [dev-dependencies]
+allocation-counter.workspace = true
 approval-http = { path = "../crates/approval-http" }
 async-nats = "0.53"
 base64 = "0.22"

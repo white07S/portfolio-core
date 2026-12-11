@@ -6,6 +6,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `adapter-acceptance`: the production chain and its guard are tested with the shipped orders
+  client against the fake connector. No library change, nothing to migrate.
 - Docs: the architecture document's Node section describes what is on main instead of the plan,
   limits included: no input retries a turn that was not applied, orders cannot be modified,
   shutdown sends no order command, a stuck publication places no hold, and no snapshot is taken

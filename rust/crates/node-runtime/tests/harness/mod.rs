@@ -256,9 +256,9 @@ pub(crate) fn store() -> MemoryStore {
     MemoryStore::new(Codec::new(limits()), &manifest(), capacity).unwrap()
 }
 
-pub(crate) type Sending = Dispatcher<CommandData, Released, Port, ProductionGuard>;
+pub(crate) type Sending<P> = Dispatcher<CommandData, Released, P, ProductionGuard>;
 
-pub(crate) type Subject = Runner<ProductionChain, Faulty, MemoryStore, Wound, Sending>;
+pub(crate) type Subject<P> = Runner<ProductionChain, Faulty, MemoryStore, Wound, Sending<P>>;
 
 /// The engine whose call [`Faulty`] makes fail.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -369,9 +369,9 @@ impl Engines<ProductionChain> for Faulty {
     }
 }
 
-/// A running node, its clock and its feed.
-pub(crate) struct Process {
-    pub(crate) runner: Subject,
+/// A running node, its clock and its feed, sending through `P`.
+pub(crate) struct Process<P = Port> {
+    pub(crate) runner: Subject<P>,
     pub(crate) clock: Wound,
     pub(crate) feed: Feed,
     pub(crate) quotes: u64,
@@ -402,24 +402,43 @@ impl Process {
         at: i64,
         faults: Faults,
     ) -> Self {
-        let clock = Wound(Rc::new(Cell::new(at)));
-        let released = Released(Vec::with_capacity(4096));
-        let capacity = NonZeroUsize::new(8).unwrap();
-        let guard = chain.dispatch_guard();
-        let released = Dispatcher::try_new(released, Port::default(), guard, ORDERS, capacity).unwrap();
-        let chain = Faulty { chain, faults };
-        let runner = Runner::try_new(node, chain, journal, clock.clone(), released, config()).unwrap();
-        Self {
-            runner,
-            clock,
-            feed: Feed::default(),
-            quotes: 0,
-            setup: Setup::default(),
-            faults,
-            failed: 0,
-            turns: 0,
-            snapshot_after: None,
+        Self::wired(node, chain, journal, at, faults, Port::default())
+    }
+
+    /// Started, reconciled and released by the operator.
+    pub(crate) fn active() -> Self {
+        Self::activated(Setup::default())
+    }
+
+    pub(crate) fn activated(setup: Setup) -> Self {
+        let mut process = Self::new(setup);
+        process.activate();
+        process
+    }
+
+    /// Three working orders and a kill of the node, up to the first cancel of its sweep.
+    pub(crate) fn in_a_sweep() -> Self {
+        let mut process = Self::active();
+        for at in [200, 201, 202] {
+            assert_eq!(commands(&process.quote(at, BUY_NOW)), 1);
         }
+        let kill = OperatorCommand::Kill { scope: Scope::Node };
+        // What is due by then runs first.
+        process.clock.0.set(300);
+        process.drain();
+        process.push(300, <Process>::operator(kill, "kill-1"));
+        assert_eq!(commands(&process.turn().unwrap()), 0);
+        // The runner asks for the sweep by itself.
+        assert_eq!(commands(&process.turn().unwrap()), 1);
+        process
+    }
+
+    pub(crate) fn operator(command: OperatorCommand, id: &str) -> Input {
+        Input::Operator(OperatorInput {
+            command_id: CommandId::new(id).unwrap(),
+            principal: OPERATOR,
+            command,
+        })
     }
 
     pub(crate) fn new(setup: Setup) -> Self {
@@ -449,6 +468,44 @@ impl Process {
         next.quotes = self.quotes;
         next.setup = self.setup;
         next
+    }
+}
+
+impl<P: OrdersPort<CommandData>> Process<P> {
+    fn wired(
+        node: Node<ProductionChain>,
+        chain: Production<Quoted>,
+        journal: MemoryStore,
+        at: i64,
+        faults: Faults,
+        port: P,
+    ) -> Self {
+        let clock = Wound(Rc::new(Cell::new(at)));
+        let released = Released(Vec::with_capacity(4096));
+        let capacity = NonZeroUsize::new(8).unwrap();
+        let guard = chain.dispatch_guard();
+        let released = Dispatcher::try_new(released, port, guard, ORDERS, capacity).unwrap();
+        let chain = Faulty { chain, faults };
+        let runner = Runner::try_new(node, chain, journal, clock.clone(), released, config()).unwrap();
+        Self {
+            runner,
+            clock,
+            feed: Feed::default(),
+            quotes: 0,
+            setup: Setup::default(),
+            faults,
+            failed: 0,
+            turns: 0,
+            snapshot_after: None,
+        }
+    }
+
+    /// A new node on `port`, not yet started.
+    pub(crate) fn with_port(setup: Setup, port: P) -> Self {
+        let (node, chain) = compose(setup, None, Quoted);
+        let mut process = Self::wired(node, chain, store(), 100, &[], port);
+        process.setup = setup;
+        process
     }
 
     /// One turn, which must be applied if there is one and no turn is to be failed. What it
@@ -514,14 +571,6 @@ impl Process {
         self.step(at, input)
     }
 
-    pub(crate) fn operator(command: OperatorCommand, id: &str) -> Input {
-        Input::Operator(OperatorInput {
-            command_id: CommandId::new(id).unwrap(),
-            principal: OPERATOR,
-            command,
-        })
-    }
-
     pub(crate) fn report(&mut self, scope: orders::Scope, id: &str, at: i64) {
         self.report_with(scope, id, at, None);
     }
@@ -534,7 +583,7 @@ impl Process {
         open: Option<ReconciliationRow>,
     ) {
         let request_id = CommandId::new(id).unwrap();
-        self.step(at, Self::operator(OperatorCommand::Reconcile { scope }, id));
+        self.step(at, <Process>::operator(OperatorCommand::Reconcile { scope }, id));
         let cash = ReconciliationRow::Cash(Balance::new(Decimal::from(1_000), usd()));
         let rows: Vec<_> = open.into_iter().chain([cash]).collect();
         let count = rows.len() as u64;
@@ -554,17 +603,6 @@ impl Process {
             complete: node::Completeness::ALL,
         };
         self.step(at, Input::Venue(end));
-    }
-
-    /// Started, reconciled and released by the operator.
-    pub(crate) fn active() -> Self {
-        Self::activated(Setup::default())
-    }
-
-    pub(crate) fn activated(setup: Setup) -> Self {
-        let mut process = Self::new(setup);
-        process.activate();
-        process
     }
 
     /// Start, reconcile and release the start-up hold of a new process.
@@ -594,25 +632,8 @@ impl Process {
             scope: Scope::Node,
             reason: Reason::Startup,
         };
-        process.step(112, Self::operator(release, "release-1"));
+        process.step(112, <Process>::operator(release, "release-1"));
         assert_eq!(process.trading(), TradingState::Active);
-    }
-
-    /// Three working orders and a kill of the node, up to the first cancel of its sweep.
-    pub(crate) fn in_a_sweep() -> Self {
-        let mut process = Self::active();
-        for at in [200, 201, 202] {
-            assert_eq!(commands(&process.quote(at, BUY_NOW)), 1);
-        }
-        let kill = OperatorCommand::Kill { scope: Scope::Node };
-        // What is due by then runs first.
-        process.clock.0.set(300);
-        process.drain();
-        process.push(300, Self::operator(kill, "kill-1"));
-        assert_eq!(commands(&process.turn().unwrap()), 0);
-        // The runner asks for the sweep by itself.
-        assert_eq!(commands(&process.turn().unwrap()), 1);
-        process
     }
 
     pub(crate) fn trading(&self) -> TradingState {
@@ -670,12 +691,14 @@ pub(crate) fn filled_of(name: &str, order: &str, execution: &str, at: i64) -> In
 }
 
 impl Process {
-    pub(crate) fn dispatch(&mut self) -> Dispatched {
-        run(self.runner.dispatch()).unwrap()
-    }
-
     pub(crate) fn sent(&mut self) -> usize {
         self.runner.release_mut().port_mut().sent.len()
+    }
+}
+
+impl<P: OrdersPort<CommandData>> Process<P> {
+    pub(crate) fn dispatch(&mut self) -> Dispatched {
+        run(self.runner.dispatch()).unwrap()
     }
 
     pub(crate) fn status(&self, id: &str) -> Option<Status> {
@@ -724,7 +747,7 @@ impl Process {
             scope: Scope::Node,
             reason: Reason::Startup,
         };
-        self.step(at + 3, Self::operator(release, "release-2"));
+        self.step(at + 3, <Process>::operator(release, "release-2"));
     }
 
     pub(crate) fn reservations(&self) -> usize {

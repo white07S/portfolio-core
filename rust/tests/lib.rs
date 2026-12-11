@@ -1,1 +1,1 @@
-//! Holds no code: the package exists for `adapters.rs`, the end-to-end run of the adapters.
+//! Holds no code: the package exists for its end-to-end tests, `adapters.rs` and `production.rs`.

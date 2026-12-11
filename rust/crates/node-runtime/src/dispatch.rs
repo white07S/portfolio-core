@@ -22,7 +22,7 @@ use crate::{Release, Runner, SetupError};
 /// The committed dispatch capability: one command of a committed turn that the guard has just
 /// found eligible. Only the runtime makes it, and the port takes it by value.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// let forged = node_runtime::Dispatch {
 ///     record: journal::RecordSeq::FIRST,
 ///     command: 1,
