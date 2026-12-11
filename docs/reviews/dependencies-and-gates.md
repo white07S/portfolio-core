@@ -19,10 +19,12 @@ cargo-deny 0.20.2. Nothing under `rust/` was changed.
 | [F8](#f8) | note | A proof does not say which risk or controls state issued it | document it, or tie proofs to a node |
 | [F9](#f9) | note | The guard's verdict does not expire if a port keeps the `Dispatch` | state the port's duty in its contract |
 | [F10](#f10) | note | The production chain does not run the first barrier's checks before the strategy | correct the description, or run them |
+| [F11](#f11) | note | Cancel commands reach the venue with neither the risk nor the controls proof, as the architecture document intends | decide whether the gate requirement covers cancels |
 
 **Result.** No dependency edge on this commit breaks the direction the policy enforces, and the
 production chain has no path found that sends a place command without the risk check, controls'
-clearance and recheck, and the dispatch guard. The gaps are in how far those guarantees reach (F1, F2)
+clearance and recheck, and the dispatch guard. Not every order command passes them: a cancel
+passes the dispatch guard only ([F11](#f11)). The gaps are in how far those guarantees reach (F1, F2)
 and in what keeps them true (F3, F5, F6).
 
 "Blocks v0.2.0" means that releasing as things stand would publish a safety statement that is not
@@ -126,8 +128,7 @@ crates are fixed with each signature (647), so extra value crates are not differ
 | dispatch guard | `ProductionGuard` (`node/src/production/guard.rs:144`) | latch, deadline, unchanged order, reservation, rule and data and book revisions, holds, session, reference, approval |
 | send | `OrdersPort::send` | takes a `Dispatch`, which only the runtime constructs |
 
-Cancels need neither proof (architecture.md:136): they come from `ExecutionState` for an order it
-already holds (`state.rs:687` and the kill sweep), and the guard checks identity and deadline.
+A cancel does not take this path: it needs neither proof ([F11](#f11)).
 
 ### Every public way to obtain each witness
 
@@ -170,10 +171,18 @@ library; the connector's wire types are public. That is outside what the library
 - **Condition:** `Chain`, `Durable`, `Engines` and `DispatchGuard` are public traits with no
   restriction on the command type or the guard. `OrdersClient` implements `OrdersPort<C>` for
   every `C: Into<orders::Command>`, and `CommandData` is freely constructible.
-- **Evidence:** a temporary test defined a chain with `Command = CommandData`, `()` for both proof
-  types and a guard that always answers `Eligible`, and required `OrdersPort<_>` of
-  `OrdersClient` and `DispatchGuard<_>` of the guard. It compiled and passed. The repository's own
-  adapters run already uses its own chain and its own guard (`rust/tests/adapters/program.rs:46`).
+- **Declarations:** the traits a program may implement are `Chain`
+  (`node/src/message.rs:36`), `Durable` (`node/src/durable.rs:45`), `Engines`
+  (`node/src/turn.rs:59`) and `DispatchGuard` (`node/src/dispatch.rs:21`); none is sealed.
+  `OrdersClient` implements `OrdersPort<C>` for every `C: Clone + Into<orders::Command>`
+  (`connector-client/src/orders_client.rs:159`), and `CommandData`, a public enum with public
+  fields (`node/src/execution.rs:172`), is one (`:218`).
+- **Evidence:** the [probe](#probe-for-f1) composes the real `Runner`, `Dispatcher` and
+  `OrdersClient` with its own chain (`Command = CommandData`, `()` for both proof types), engines
+  that emit a hand-written place command, and a guard that always answers `Eligible`. It passes:
+  the fake connector accepts an order for 1,000,000 units that no risk or controls check has
+  seen. Separately, the repository's own adapters run already uses its own chain and guard
+  (`rust/tests/adapters/program.rs:46`).
 - **Scenario:** a user composes their own chain or guard, trusts the sentence above, and sends
   orders that no risk or controls check has seen.
 - **Proposed item:** say in the architecture document and the `node`, `node-runtime` and
@@ -299,8 +308,405 @@ however, be told trading is open while the session or reconciliation will refuse
 [#251](https://github.com/white07S/portfolio-core/issues/251), or give the strategy the per-phase
 permission.
 
+### F11
+
+**note, confirmed (read).** Cancel commands bypass the risk and controls proofs.
+
+- **Conflict:** the question this audit answers is whether every path that can send an order
+  command passes the risk engine, the controls and the dispatch guard. For cancels it does not,
+  and architecture.md:135-136 says they need neither proof.
+- **Evidence:** a strategy's cancel intent is passed by risk and cleared by controls without a
+  check (`node/src/production/trading.rs:253`, `node/src/production/controls.rs:370`); an
+  operator's cancel goes straight to execution (`trading.rs:335`). `ExecutionState::cancel`
+  (`execution-engine/src/state.rs:630`) takes no proof, and the second barrier skips cancels
+  (`node/src/turn.rs:908`). The guard checks that execution holds the command unsent and that
+  its deadline has not passed (`node/src/production/guard.rs:118`), not the stop latch or a
+  hold. The test `a_cancel_goes_under_a_halt_and_with_a_stale_reference`
+  (`backtest/src/run/tests.rs:255`) sends one under a node halt.
+- **Scenario:** none that adds exposure: a cancel can only name an order that execution holds,
+  and a strategy only its own (`state.rs:637`). A reader who takes "every order command passes
+  risk and controls" literally is wrong about cancels, including during a halt.
+- **Proposed item:** the owner decides. Keeping the exemption (recommended, so that exposure can
+  always be withdrawn), state the requirement as "every command that can add exposure". Covering
+  cancels would change the design and architecture.md.
+
 ## Left as they are
 
 - `CommandData` stays freely constructible: it is the journal's record and must deserialize.
 - The generic node stays generic: tests and users' own chains depend on it.
 - No new crate or layer is proposed; F5 is a stricter policy over the same crates.
+
+## Probe for F1
+
+On the subject commit, in a throwaway copy: save the source below as
+`rust/crates/connector-client/tests/probe_unchecked.rs`, add `cache.workspace = true` under
+`[dev-dependencies]` in `rust/crates/connector-client/Cargo.toml`, and run in `rust/`:
+
+```sh
+cargo test -p connector-client --test probe_unchecked
+```
+
+Output: `test an_unchecked_order_reaches_the_connector ... ok`, `1 passed; 0 failed`.
+
+<details>
+<summary>probe_unchecked.rs</summary>
+
+```rust
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects,
+    reason = "a probe"
+)]
+#![allow(
+    clippy::result_large_err,
+    reason = "the trait returns a fixed-size turn error"
+)]
+
+use std::cell::Cell;
+use std::convert::Infallible;
+use std::num::NonZeroUsize;
+use std::os::unix::fs::PermissionsExt as _;
+use std::rc::Rc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use cache::{Read, Write};
+use clock::{Clock, Timestamp};
+use connector_client::fake::FakeConnector;
+use connector_client::*;
+use contracts::OrderSide;
+use ids::{ClientOrderId, CommandId, ExecutionPhase, InstrumentId, PhaseId, SessionId};
+use journal::{
+    BuildId, Capacity, Codec, Destination, Limits, Manifest, ManifestData, ManifestId, MemoryStore, StreamId,
+};
+use money::Quantity;
+use node::*;
+use node_runtime::*;
+use rust_decimal::Decimal;
+use tempfile::TempDir;
+use venue_access::Access;
+
+const TOKEN: &str = "made-up-token";
+
+struct Files {
+    _dir: TempDir,
+    token: String,
+}
+
+fn token_file(token: &str, mode: u32) -> Files {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("token");
+    std::fs::write(&path, format!("{token}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    Files {
+        token: path.to_str().unwrap().to_owned(),
+        _dir: dir,
+    }
+}
+
+fn settings(endpoint: &str, files: &Files) -> OrdersClientSettings {
+    OrdersClientSettings {
+        endpoint: endpoint.to_owned(),
+        auth: Auth {
+            token_file: files.token.clone(),
+        },
+        send_timeout: 2000,
+        access: AccessSetting::ReadWrite,
+        query_timeout: 2000,
+        query_endpoint: None,
+        query_retry: RetrySettings::default(),
+        behaviour: BehaviourSetting {
+            duplicate_send: DuplicateSendSetting::Idempotent,
+            absence_is_final: false,
+        },
+    }
+}
+
+const VENUE: &str = "example-venue";
+
+fn listed(venue: &str, behaviour: BehaviourSetting) -> ListedVenue {
+    ListedVenue {
+        venue: venue.to_owned(),
+        behaviour,
+    }
+}
+
+/// Starts a client of a manifest whose `execution.venues` repeats its behaviour.
+async fn connect(settings: &OrdersClientSettings) -> Result<OrdersClient, ConnectError> {
+    OrdersClient::connect(settings, VENUE, &[listed(VENUE, settings.behaviour)]).await
+}
+
+const STREAM: StreamId = StreamId::new([1; 16]);
+const MANIFEST: ManifestId = ManifestId::new([2; 16]);
+const OWN: SourceTag = SourceTag::new(0);
+const FEED: SourceTag = SourceTag::new(7);
+const ORDERS: Destination = Destination(9);
+
+struct Number(u32);
+impl cache::State for Number {
+    type Config = ();
+    type Error = Infallible;
+    fn try_new((): &()) -> Result<Self, Infallible> {
+        Ok(Self(0))
+    }
+    fn copy_from(&mut self, source: &Self) {
+        self.0 = source.0;
+    }
+}
+impl ControlsState for Number {
+    fn apply_fault_hold(&mut self, code: Code, _: Timestamp) -> HoldChange {
+        HoldChange {
+            hold: HoldRequest::fault(code),
+            placed: true,
+            state: TradingState::Halted,
+        }
+    }
+    fn fault_hold(&self) -> Option<Code> {
+        None
+    }
+}
+impl Persist for Number {
+    type Data = u32;
+    fn empty_data(&self) -> u32 {
+        0
+    }
+    fn save(&self, data: &mut u32) {
+        *data = self.0;
+    }
+    fn restore(&mut self, data: &u32) -> Result<(), StateRefused> {
+        self.0 = *data;
+        Ok(())
+    }
+}
+
+/// A command is the public `CommandData`, and both proofs are `()`.
+struct Test;
+impl Chain for Test {
+    type Intent = ();
+    type Passed = ();
+    type Cleared = ();
+    type Command = CommandData;
+    fn is_cancel(_: &CommandData) -> bool {
+        false
+    }
+    fn command_id(command: &CommandData) -> CommandId {
+        *orders::Command::from(command.clone()).command_id()
+    }
+}
+impl Partitions for Test {
+    type Data = Number;
+    type Strategy = Number;
+    type Risk = Number;
+    type Controls = Number;
+    type Execution = Number;
+    type Portfolio = Number;
+}
+impl Durable for Test {
+    type CommandData = CommandData;
+    fn command_data(command: &CommandData) -> CommandData {
+        command.clone()
+    }
+}
+
+/// An operator input makes execution emit one command that no engine checked.
+struct Commanding;
+#[rustfmt::skip]
+impl Engines<Test> for Commanding {
+    fn execution(&mut self, received: &ReceivedInput, _: Event<'_>, mut state: Write<'_, Number>,
+        _: ExecutionViews<'_, Test>, mut out: ExecutionEmitter<'_, Test>) -> Result<(), TurnError> {
+        if let Input::Operator(_) = received.input {
+            state.get_mut().0 += 1;
+            out.command(unchecked(state.get_mut().0)).unwrap();
+        }
+        Ok(())
+    }
+    fn check(&mut self, _: &ReceivedInput, (): (), _: Write<'_, Number>, _: RiskViews<'_, Test>,
+        _: RiskEmitter<'_, Test>) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn clear(&mut self, _: &ReceivedInput, (): (), _: Write<'_, Number>, _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn place(&mut self, _: &ReceivedInput, (): (), _: Write<'_, Number>, _: ExecutionViews<'_, Test>,
+        _: ExecutionEmitter<'_, Test>) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn apply_hold(&mut self, _: &ReceivedInput, _: HoldRequest, _: Write<'_, Number>,
+        _: ControlsViews<'_, Test>, _: ControlsEmitter<'_, Test>) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn preventative(&mut self, _: &ReceivedInput, _: Write<'_, Number>, _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>) -> Result<(), TurnError> {
+        Ok(())
+    }
+    fn permit(&mut self, _: &ReceivedInput, _: &CommandData, _: Read<'_, Number>, _: ControlsViews<'_, Test>,
+        _: ControlsEmitter<'_, Test>) -> Result<Verdict, TurnError> {
+        Ok(Verdict::Permit)
+    }
+}
+
+/// A clock that moves only when a test moves it.
+#[derive(Clone)]
+struct Manual(Rc<Cell<i64>>);
+impl Manual {
+    fn new() -> Self {
+        Self(Rc::new(Cell::new(100)))
+    }
+}
+impl Clock for Manual {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_nanos(self.0.get())
+    }
+}
+
+struct Ignore;
+impl Release<CommandData> for Ignore {
+    fn destination(&self, _: &OutputData<CommandData>) -> Option<Destination> {
+        None
+    }
+    fn release(&mut self, _: &DurableTurn<CommandData>) {}
+}
+
+struct Guard;
+impl DispatchGuard<Test> for Guard {
+    fn check(&self, _: &CommandData, _: Views<'_, Test>, _: Timestamp, _: bool) -> Eligibility {
+        Eligibility::Eligible
+    }
+}
+
+struct Feed(Option<External>);
+impl Arrivals for Feed {
+    fn poll_input(&mut self, _: &mut Context<'_>) -> Poll<External> {
+        self.0.take().map_or(Poll::Pending, Poll::Ready)
+    }
+    fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
+        Poll::Pending
+    }
+}
+
+/// One operator input, on which `Commanding` emits its command.
+fn order() -> Feed {
+    let input = Input::Operator(OperatorInput {
+        command_id: CommandId::new("operator-1").unwrap(),
+        principal: PrincipalTag(1),
+        command: OperatorCommand::Halt { scope: Scope::Node },
+    });
+    Feed(Some(External::new(FEED, None, input).unwrap()))
+}
+
+type Subject =
+    Runner<Test, Commanding, MemoryStore, Manual, Dispatcher<CommandData, Ignore, OrdersClient, Guard>>;
+
+fn limits() -> Limits {
+    Limits::new(4, 1024, 4096).unwrap()
+}
+
+fn manifest() -> Manifest<u32, (), (), (), ()> {
+    let id = BuildId::new("example").unwrap();
+    let data = ManifestData {
+        configuration: 1,
+        definitions: (),
+        calendar: (),
+        initial_balances: (),
+        strategy_id: id,
+        build_id: id,
+        initial_counters: (),
+    };
+    Manifest::new(STREAM, MANIFEST, data)
+}
+
+fn memory() -> MemoryStore {
+    let capacity = Capacity {
+        turns: 16,
+        bytes: 64 * 1024,
+        obligations: 64,
+    };
+    MemoryStore::new(Codec::new(limits()), &manifest(), capacity).unwrap()
+}
+
+fn node() -> Node<Test> {
+    let mut subscriptions = Subscriptions::new();
+    for tag in [Tag::OperatorInput, Tag::LifecycleInput] {
+        subscriptions.subscribe(tag, Engine::Execution).unwrap();
+    }
+    Node::try_new(NodeConfig {
+        messages: 8,
+        outputs: 4,
+        timer_burst_limit: None,
+        timer_late_after: Duration::from_secs(1),
+        subscriptions,
+        state: StateConfig {
+            timers: 1,
+            calendars: [].into(),
+            data: (),
+            strategy: (),
+            risk: (),
+            controls: (),
+            execution: (),
+            portfolio: (),
+        },
+    })
+    .unwrap()
+}
+
+fn config() -> Config {
+    Config {
+        stream: STREAM,
+        manifest: MANIFEST,
+        source: OWN,
+        limits: limits(),
+        ingress: NonZeroUsize::new(2).unwrap(),
+    }
+}
+
+fn runner_over(port: OrdersClient) -> Subject {
+    let capacity = NonZeroUsize::new(4).unwrap();
+    let dispatcher = Dispatcher::try_new(Ignore, port, Guard, ORDERS, capacity).unwrap();
+    Runner::try_new(node(), Commanding, memory(), Manual::new(), dispatcher, config()).unwrap()
+}
+
+/// An order no engine has checked.
+fn unchecked(n: u32) -> CommandData {
+    CommandData::Place {
+        command_id: CommandId::new(format!("cmd-{n}")).unwrap(),
+        client_order_id: ClientOrderId::new(format!("ord-{n}")).unwrap(),
+        scope: orders::Scope::new(VENUE, "ACC-0001").unwrap(),
+        instrument: InstrumentId::new("EXAMPLE").unwrap(),
+        side: OrderSide::Buy,
+        quantity: Quantity::from_decimal(Decimal::new(1_000_000, 0)).unwrap(),
+        limit_price: None,
+        phase: PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::Continuous,
+        },
+        deadline_ms: i64::MAX,
+    }
+}
+
+#[tokio::test]
+async fn an_unchecked_order_reaches_the_connector() {
+    let connector = FakeConnector::start(Access::ReadWrite, TOKEN).await.unwrap();
+    let files = token_file(TOKEN, 0o600);
+    let client = connect(&settings(connector.endpoint(), &files)).await.unwrap();
+    let mut runner = runner_over(client);
+    for mut feed in [Feed(None), order()] {
+        let turned = runner.turn(&mut feed).await;
+        assert!(matches!(turned, Ok(Turned::Committed { .. })), "{turned:?}");
+    }
+    let sent = runner.dispatch().await.unwrap();
+    assert!(matches!(sent, Dispatched::Sent { .. }), "{sent:?}");
+    for _ in 0..200 {
+        if connector.writes().await > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    println!("{:?}", connector.accepted().await);
+    assert_eq!(connector.accepted().await.len(), 1);
+}
+```
+
+</details>
