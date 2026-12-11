@@ -511,8 +511,7 @@
         "approve_order",
         "activate",
         "release_hold",
-        "halt_cancel",
-        "attest_accounting"
+        "halt_cancel"
       ]
     },
     "ScopeKind": {

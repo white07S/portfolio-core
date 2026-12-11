@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use cache::State as _;
 use cache::{Read, Write};
-use chain::common::{self, APPROVER, OPERATOR, account, instrument};
+use chain::common::{self, APPROVER, DESK, ELSEWHERE, HALTER, OPERATOR, account, instrument};
 use chain::market::{CONTINUOUS, ns};
 use chain::{
     GRACE_MS, MONITOR, Setup, compose, controls_config, data, ms, policies, risk_config, state_config, usd,
@@ -40,9 +40,9 @@ use node::{
     Completeness, ControlsEmitter, ControlsViews, DataEmitter, DataViews, DispatchGuard as _, Eligibility,
     Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input,
     LifecycleInput, MarketData, Node, OperatorCommand, OperatorInput, OrderChange, OutputData, Passed,
-    Persist, PortfolioEmitter, PortfolioViews, Production, ProductionChain, ProductionError, Reason,
-    ReceivedInput, ReconciliationRow, RiskEmitter, RiskViews, Scope, Selection, StrategyEmitter,
-    StrategyViews, TurnError, VenueFact, Verdict, Views, decode_snapshot,
+    Persist, PortfolioEmitter, PortfolioViews, PrincipalTag, Production, ProductionChain, ProductionError,
+    Reason, ReceivedInput, ReconciliationRow, RequiredRole, RiskEmitter, RiskViews, Scope, Selection,
+    StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict, Views, decode_snapshot,
 };
 use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{Balance, ExecutionFee, ReportedPosition};
@@ -749,7 +749,8 @@ fn decisions(outputs: &Outputs) -> Vec<DecisionCode> {
             | Fact::Unplaced { .. }
             | Fact::VenueQuery(_)
             | Fact::ReportPending { .. }
-            | Fact::Sweep { .. } => None,
+            | Fact::Sweep { .. }
+            | Fact::OperatorRefused { .. } => None,
         })
         .collect()
 }
@@ -2192,4 +2193,131 @@ fn a_restart_keeps_the_hold_and_forgets_the_reconnect() {
         &session.release(&mut run, 301),
         DecisionCode::ReleaseSessionNotRestored,
     );
+}
+
+/// One command of `principal`, and the record of its refusal if there is one.
+fn command_by(
+    run: &mut Run,
+    principal: PrincipalTag,
+    command: OperatorCommand,
+    now: i64,
+) -> (Outputs, Option<RequiredRole>) {
+    let command_id = CommandId::new(format!("by-{now}")).unwrap();
+    let input = OperatorInput {
+        command_id,
+        principal,
+        command,
+    };
+    let outputs = run.step(now, Input::Operator(input));
+    let refusals: Vec<RequiredRole> = facts(&outputs)
+        .filter_map(|fact| {
+            let Fact::OperatorRefused { missing, .. } = fact else {
+                return None;
+            };
+            let record = Fact::OperatorRefused {
+                command_id,
+                principal,
+                command,
+                missing: *missing,
+            };
+            assert_eq!(fact, &record);
+            Some(*missing)
+        })
+        .collect();
+    assert!(refusals.len() <= 1, "{outputs:?}");
+    (outputs, refusals.first().copied())
+}
+
+#[test]
+fn a_cancel_needs_the_halt_and_cancel_role_in_its_orders_scope() {
+    let mut run = Run::active();
+    run.propose("a", 1, 200);
+    let cancel = |id| OperatorCommand::Cancel {
+        client_order_id: ClientOrderId::new(id).unwrap(),
+    };
+    let before = run.status("a");
+    // No role at all, the wrong role in scope, the role elsewhere, and nobody.
+    for (principal, now) in [
+        (APPROVER, 201),
+        (DESK, 202),
+        (ELSEWHERE, 203),
+        (PrincipalTag(99), 204),
+    ] {
+        let (outputs, refused) = command_by(&mut run, principal, cancel("a"), now);
+        assert_eq!(refused, Some(RequiredRole::HaltCancel), "{principal:?}");
+        assert!(commands(&outputs).is_empty(), "{principal:?}");
+        assert_eq!(run.status("a"), before);
+    }
+    // An order nobody knows is in no narrower scope than the node.
+    let (_, refused) = command_by(&mut run, HALTER, cancel("unknown"), 205);
+    assert_eq!(refused, Some(RequiredRole::HaltCancel));
+
+    let (outputs, refused) = command_by(&mut run, HALTER, cancel("a"), 206);
+    assert_eq!(refused, None);
+    assert!(matches!(commands(&outputs)[..], [CommandData::Cancel { .. }]));
+}
+
+#[test]
+fn a_reconciliation_needs_a_release_or_halt_role_at_its_account() {
+    let mut run = Run::active();
+    let reconcile = |scope| OperatorCommand::Reconcile { scope };
+    let asked = |outputs: &Outputs| facts(outputs).any(|fact| matches!(fact, Fact::VenueQuery(_)));
+    for (principal, now) in [(APPROVER, 201), (DESK, 202), (HALTER, 203), (ELSEWHERE, 204)] {
+        let (outputs, refused) = command_by(&mut run, principal, reconcile(account()), now);
+        assert_eq!(
+            refused,
+            Some(RequiredRole::ReleaseHoldOrHaltCancel),
+            "{principal:?}"
+        );
+        assert!(!asked(&outputs), "{principal:?}: {outputs:?}");
+    }
+    for (principal, scope, now) in [(ELSEWHERE, other_account(), 205), (OPERATOR, account(), 206)] {
+        let (outputs, refused) = command_by(&mut run, principal, reconcile(scope), now);
+        assert_eq!(refused, None, "{principal:?}");
+        assert!(asked(&outputs), "{principal:?}: {outputs:?}");
+    }
+}
+
+#[test]
+fn halts_kills_and_releases_record_the_role_that_was_missing() {
+    let mut run = Run::active();
+    let acme = Scope::Instrument(instrument("ACME"));
+    let halt = |scope| OperatorCommand::Halt { scope };
+    let kill = |scope| OperatorCommand::Kill { scope };
+    let release = |scope| OperatorCommand::ReleaseHold {
+        source: Engine::Controls,
+        scope,
+        reason: Reason::Operator,
+    };
+    let held = |run: &Run| {
+        run.node.read(|state| {
+            let controls = state.get().views().controls;
+            controls.get().holds().count()
+        })
+    };
+    let none = held(&run);
+    let refusals = [
+        (DESK, halt(acme), RequiredRole::HaltCancel),
+        (HALTER, halt(Scope::Node), RequiredRole::HaltCancel),
+        (DESK, kill(acme), RequiredRole::HaltCancel),
+        (HALTER, kill(Scope::Node), RequiredRole::HaltCancel),
+    ];
+    for ((principal, command, missing), now) in refusals.into_iter().zip(201..) {
+        let (_, refused) = command_by(&mut run, principal, command, now);
+        assert_eq!(refused, Some(missing), "{principal:?} {command:?}");
+        assert_eq!(held(&run), none);
+    }
+
+    assert_eq!(command_by(&mut run, HALTER, kill(acme), 210).1, None);
+    assert_eq!(command_by(&mut run, HALTER, halt(acme), 211).1, None);
+    assert_eq!(held(&run), none + 2);
+
+    // The halt's release: the role elsewhere, no release role, then the release role in scope.
+    for (principal, scope, now) in [(HALTER, acme, 212), (DESK, Scope::Node, 213)] {
+        let (_, refused) = command_by(&mut run, principal, release(scope), now);
+        assert_eq!(refused, Some(RequiredRole::ReleaseHold), "{principal:?}");
+        assert_eq!(held(&run), none + 2);
+    }
+    assert_eq!(command_by(&mut run, DESK, release(acme), 214).1, None);
+    assert_eq!(held(&run), none + 1);
 }

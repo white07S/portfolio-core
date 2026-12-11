@@ -9,11 +9,12 @@ use portfolio_engine::PortfolioState;
 use risk_engine::{Denial, Owner, Refusal, RiskState, View};
 use strategy_engine::{Intent, Proposal};
 
+use super::controls::missing_role;
 use super::{Cleared, Passed, Production, ProductionChain, definition, failed, with_books};
 use crate::{
     ApprovalFact, Code, Correlation, DataEmitter, DataFact, Event, ExecutionEmitter, Fact, Input,
-    LifecycleInput, MarketData, OperatorCommand, OperatorInput, PortfolioEmitter, Reason, ReceivedInput,
-    Restriction, RiskEmitter, RiskViews, Scope, TurnError, VenueFact, account_end, account_row, data_timer,
+    LifecycleInput, MarketData, OperatorCommand, PortfolioEmitter, Reason, ReceivedInput, Restriction,
+    RiskEmitter, RiskViews, Scope, TurnError, VenueFact, account_end, account_row, data_timer,
     execution_code, killed_scope, portfolio_timer_book, report_row, report_timer_book, requested_report,
 };
 
@@ -154,7 +155,8 @@ impl<S> Production<S> {
             | Fact::ApprovalRecheckFailed { .. }
             | Fact::VenueQuery(_)
             | Fact::ReportPending { .. }
-            | Fact::Sweep { .. } => {}
+            | Fact::Sweep { .. }
+            | Fact::OperatorRefused { .. } => {}
         }
         Ok(())
     }
@@ -325,17 +327,16 @@ pub(super) fn execution(
     received: &ReceivedInput,
     event: Event<'_>,
     mut state: Write<'_, ExecutionState>,
+    controls: &controls_engine::ControlsState,
     mut out: ExecutionEmitter<'_, ProductionChain>,
 ) -> Result<(), TurnError> {
     let (state, now) = (state.get_mut(), received.now);
     match event {
-        Event::Input(Input::Operator(OperatorInput {
-            command_id, command, ..
-        })) => match command {
-            OperatorCommand::Cancel { client_order_id } => {
-                state.cancel(*client_order_id, None, now, &mut out)
-            }
-            OperatorCommand::Reconcile { scope } => state.reconcile(*command_id, *scope, now, &mut out),
+        Event::Input(Input::Operator(input)) => match input.command {
+            // Controls has journalled the refusal.
+            _ if missing_role(*input, controls, state).is_some() => Ok(()),
+            OperatorCommand::Cancel { client_order_id } => state.cancel(client_order_id, None, now, &mut out),
+            OperatorCommand::Reconcile { scope } => state.reconcile(input.command_id, scope, now, &mut out),
             OperatorCommand::Halt { .. }
             | OperatorCommand::Kill { .. }
             | OperatorCommand::ReleaseHold { .. } => Ok(()),

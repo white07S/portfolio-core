@@ -534,10 +534,10 @@ impl<S: Strategy> Engines<ProductionChain> for Production<S> {
         received: &ReceivedInput,
         event: Event<'_>,
         state: Write<'_, ExecutionState>,
-        _: ExecutionViews<'_, ProductionChain>,
+        views: ExecutionViews<'_, ProductionChain>,
         out: ExecutionEmitter<'_, ProductionChain>,
     ) -> Result<(), TurnError> {
-        trading::execution(received, event, state, out)
+        trading::execution(received, event, state, views.controls.get(), out)
     }
 
     fn fill(

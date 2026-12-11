@@ -37,6 +37,10 @@ pub const ME: StrategyTag = StrategyTag(1);
 pub const OPERATOR: PrincipalTag = PrincipalTag(1);
 pub const DESK: PrincipalTag = PrincipalTag(2);
 pub const APPROVER: PrincipalTag = PrincipalTag(3);
+/// May halt and cancel for the instrument ACME only.
+pub const HALTER: PrincipalTag = PrincipalTag(4);
+/// May halt and cancel for the account A2 only.
+pub const ELSEWHERE: PrincipalTag = PrincipalTag(5);
 
 pub fn at(secs: i64) -> Timestamp {
     Timestamp::from_unix_nanos(secs * 1_000_000_000)
@@ -131,6 +135,16 @@ pub fn principals() -> Principals {
             tag: APPROVER,
             scopes: vec![RiskScope::Node],
             roles: vec![Role::ApproveOrder, Role::Activate],
+        },
+        Principal {
+            tag: HALTER,
+            scopes: vec![RiskScope::Instrument(instrument("ACME"))],
+            roles: vec![Role::HaltCancel],
+        },
+        Principal {
+            tag: ELSEWHERE,
+            scopes: vec![RiskScope::Account(Scope::new("V1", "A2").unwrap())],
+            roles: vec![Role::HaltCancel],
         },
     ])
     .unwrap()

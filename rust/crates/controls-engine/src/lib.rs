@@ -53,6 +53,12 @@
 //! restores its own banks uses [`ControlsState::load`], which keeps the partition's identity and
 //! with it the emitters its configuration issued.
 //!
+//! # Operator commands
+//!
+//! Each needs a role of its principal at its scope: a halt and a kill the halt-and-cancel role, a
+//! release the release role. A cancel and a reconciliation are carried out by another engine, so
+//! its composition asks [`ControlsState::operator_may`] first.
+//!
 //! # Orders
 //!
 //! [`ControlsState::decide`] reads a [`risk_engine::PassedOrder`] against the holds: a halt
@@ -199,7 +205,7 @@ pub use hold::{
     ChangeKind, CountersExhausted, Emitter, Emitters, Hold, HoldChange, HoldId, HoldKey, HoldRequest,
     HoldsSnapshot, InvalidSnapshot, Reason, ReleaseRule, Released, Restriction, Source, TradingState,
 };
-pub use principals::{InvalidPrincipals, Principal, Principals, Role};
+pub use principals::{InvalidPrincipals, Principal, Principals, RequiredRole, Role};
 pub use register::{
     Control, ControlId, ControlType, Enforcer, EvidenceSchema, InvalidRegister, LastTest, Mandatory,
     Register, Trigger,

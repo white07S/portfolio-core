@@ -157,6 +157,9 @@ What it does in a turn:
   way and no other; a command that names no hold is rejected. `Engine::Controls` names
   operators' holds, kills and what controls places for the engines and its detectors. Controls
   decides each release with its own evidence.
+- **Operator roles.** Every operator command needs a role in its scope
+  ([the list](../../../docs/architecture.md#controls-permission-procedure-and-evidence)). Without
+  it the node publishes `Fact::OperatorRefused` and does nothing else the command asked for.
 - **Reconciliation** for the start-up hold and the fault hold: every account's books agree with
   a report whose cutoff is after the hold was last placed, and no order's outcome is unknown (a
   place not yet answered, or a command of unknown outcome). A report restored by a restart, or

@@ -111,6 +111,16 @@ impl Entry {
 
 type Turn = journal::Turn<InputData, OutputData<serde_json::Value>>;
 
+fn command_scope(command: OperatorCommand) -> Option<Scope> {
+    match command {
+        OperatorCommand::Halt { scope }
+        | OperatorCommand::Kill { scope }
+        | OperatorCommand::ReleaseHold { scope, .. } => Some(scope),
+        OperatorCommand::Reconcile { scope } => Some(Scope::Account(scope)),
+        OperatorCommand::Cancel { .. } => None,
+    }
+}
+
 /// The rows of one turn, in journal order. `manifest` is the manifest of the row last written
 /// for one, and is moved on when this turn runs under another.
 pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<Entry>, serde_json::Error> {
@@ -125,13 +135,7 @@ pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<
         Input::Operator(operator) => (
             Some(AuditKind::OperatorCommand),
             Some(operator.principal),
-            match operator.command {
-                OperatorCommand::Halt { scope }
-                | OperatorCommand::Kill { scope }
-                | OperatorCommand::ReleaseHold { scope, .. } => Some(scope),
-                OperatorCommand::Reconcile { scope } => Some(Scope::Account(scope)),
-                OperatorCommand::Cancel { .. } => None,
-            },
+            command_scope(operator.command),
         ),
         Input::Market(_) | Input::Venue(_) | Input::Timer(_) | Input::Lifecycle(_) | Input::Accounting(_) => {
             (None, None, None)
@@ -172,6 +176,10 @@ pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<
             OutputData::Fact(Fact::Hold(change)) => (AuditKind::Hold, Some(change.hold.scope)),
             OutputData::Fact(Fact::Approval(fact)) => (AuditKind::ApprovalDisposition, Some(fact.scope)),
             OutputData::Fact(Fact::ApprovalRecheckFailed { .. }) => (AuditKind::ApprovalDisposition, None),
+            // A cancel names its order, not a scope.
+            OutputData::Fact(Fact::OperatorRefused { command, .. }) => {
+                (AuditKind::ControlDecision, command_scope(*command))
+            }
             OutputData::Fact(Fact::Finding(finding)) => (AuditKind::ControlFinding, Some(finding.scope)),
             OutputData::Fact(Fact::Evidence(evidence)) if evidence.kind != node::EvidenceKind::Pass => {
                 (AuditKind::ControlDecision, Some(evidence.scope))

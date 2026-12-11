@@ -280,7 +280,6 @@ pub enum RoleSetting {
     Activate,
     ReleaseHold,
     HaltCancel,
-    AttestAccounting,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -439,7 +438,6 @@ impl PrincipalSettings {
                     RoleSetting::Activate => Role::Activate,
                     RoleSetting::ReleaseHold => Role::ReleaseHold,
                     RoleSetting::HaltCancel => Role::HaltCancel,
-                    RoleSetting::AttestAccounting => Role::AttestAccounting,
                 })
                 .collect(),
         })

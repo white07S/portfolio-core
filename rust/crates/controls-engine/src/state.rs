@@ -19,7 +19,7 @@ use crate::hold::{
     CountersExhausted, Emitter, Emitters, FAULT, GAP, Hold, HoldChange, HoldId, HoldKey, HoldRequest, Holds,
     HoldsSnapshot, InvalidSnapshot, Reason, ReleaseRule, Restriction, SESSION, STARTUP, Source, TradingState,
 };
-use crate::principals::{Principals, Role};
+use crate::principals::{Principals, RequiredRole, Role};
 use crate::register::{ControlId, Mandatory, Register};
 use crate::watch::DetectorSlot;
 
@@ -632,6 +632,21 @@ impl ControlsState {
             return Err(PlaceError::ReleaseRule);
         }
         self.holds.place(request, now)
+    }
+
+    /// Whether `principal` holds what `required` asks for at one of `scopes`.
+    #[must_use]
+    pub fn operator_may(
+        &self,
+        principal: PrincipalTag,
+        required: RequiredRole,
+        scopes: &[RiskScope],
+    ) -> bool {
+        required.any_of().iter().any(|role| {
+            scopes
+                .iter()
+                .any(|scope| self.principals.allows(principal, *role, *scope))
+        })
     }
 
     /// An operator's hold at `scope`, released only by an operator. The principal needs the

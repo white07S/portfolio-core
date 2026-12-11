@@ -12,8 +12,8 @@ mod common;
 use cache::{Banks, State};
 use clock::Timestamp;
 use common::{
-    DESK, OPERATOR, account, at, config, config_with_control, emitters, instrument, owner, passes, ready,
-    request, risk, running, snap, startup_id, ten,
+    APPROVER, DESK, HALTER, OPERATOR, account, at, config, config_with_control, emitters, instrument, owner,
+    passes, ready, request, risk, running, snap, startup_id, ten,
 };
 use contracts::OrderSide;
 use controls_engine::{
@@ -1494,4 +1494,27 @@ fn a_start_places_the_startup_hold_again_and_forgets_its_prerequisites() {
     assert_eq!(change.hold.key.reason(), Reason::Startup);
     let refused = state.release_by_operator(change.hold.id, common::OPERATOR, common::at(6));
     assert!(matches!(refused.result, Err(ReleaseError::StartupNotReady(_))));
+}
+
+#[test]
+fn an_operators_command_needs_one_of_its_roles_at_one_of_its_scopes() {
+    use controls_engine::RequiredRole::{HaltCancel, ReleaseHold, ReleaseHoldOrHaltCancel};
+    let state = ControlsState::new(&config(2)).unwrap().0;
+    let node = RiskScope::Node;
+    let acme = acme();
+    let may = |tag, required, scopes: &[RiskScope]| state.operator_may(tag, required, scopes);
+
+    for required in [HaltCancel, ReleaseHold, ReleaseHoldOrHaltCancel] {
+        assert!(may(OPERATOR, required, &[node]), "{required:?}");
+        assert!(!may(APPROVER, required, &[node]), "{required:?}");
+        assert!(!may(PrincipalTag(99), required, &[node]), "{required:?}");
+    }
+    // Either role of the two is enough, in scope only.
+    assert!(may(DESK, ReleaseHoldOrHaltCancel, &[acme]));
+    assert!(may(HALTER, ReleaseHoldOrHaltCancel, &[acme]));
+    assert!(!may(DESK, HaltCancel, &[acme]));
+    assert!(!may(HALTER, ReleaseHold, &[acme]));
+    assert!(!may(HALTER, ReleaseHoldOrHaltCancel, &[node]));
+    // One scope of several is enough.
+    assert!(may(HALTER, HaltCancel, &[node, acme]));
 }

@@ -511,7 +511,8 @@ fn breach_cause(fact: &Fact) -> Option<BreachCause> {
         | Fact::Unplaced { .. }
         | Fact::VenueQuery(_)
         | Fact::ReportPending { .. }
-        | Fact::Sweep { .. } => None,
+        | Fact::Sweep { .. }
+        | Fact::OperatorRefused { .. } => None,
     }
 }
 

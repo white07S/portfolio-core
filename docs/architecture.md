@@ -1191,6 +1191,24 @@ Activation may be approved for the current held epoch before release; it grants 
 while that hold remains. Release preserves that epoch; another restrictive change increments it
 and invalidates the grant. This avoids requiring active trading in order to approve activation.
 
+Each operator command needs a role of its principal in the command's scope. A principal scoped to
+the node is in every scope.
+
+| Operator command | Role | Scope it must be held in |
+|---|---|---|
+| `Halt` | halt and cancel | the scope it names |
+| `Kill` | halt and cancel | the scope it names |
+| `ReleaseHold` | release hold | the scope of the hold it names |
+| `Cancel` | halt and cancel | the order's account, strategy or instrument; the node for an order that is not known |
+| `Reconcile` | release hold, or halt and cancel | the account it names |
+
+A command without its role changes nothing and sends nothing. The refusal is journalled as
+`OperatorRefused` with the command id, the principal's tag, the command and the missing role
+(`release_hold_or_halt_cancel` for a reconciliation), and the audit log holds it as a control
+decision. Approval decisions need the approve order role, or the activate role for an activation.
+There is no role for attesting accounting evidence: nothing attests it, as accounting inputs are
+accepted by their source's permission and carry no principal.
+
 For `EachOrder`, risk reserves first, controls stores an approval request and consumes the
 ephemeral passed proof; execution records `WaitingForApproval` as a local lifecycle state.
 There is no cleared order and no outbound order command. This requires an additive lifecycle

@@ -7,7 +7,9 @@
 
 use clock::Timestamp;
 use contracts::OrderSide;
-use controls_engine::{ApprovalStatus, ApprovalTerms, BarField, Comparison, DecisionCode, EvidenceKind};
+use controls_engine::{
+    ApprovalStatus, ApprovalTerms, BarField, Comparison, DecisionCode, EvidenceKind, RequiredRole,
+};
 use data_engine::{
     Admitted, BarInterval, Continuity, Defects, Freshness, MissingRange, Observation, QualityChange,
     Recovered, Refusal, Rejection, StreamKey, StreamKind, Value,
@@ -783,6 +785,14 @@ enum OperatorCommandDef {
         #[serde(with = "ReasonDef")]
         reason: Reason,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "RequiredRole", rename_all = "snake_case")]
+enum RequiredRoleDef {
+    HaltCancel,
+    ReleaseHold,
+    ReleaseHoldOrHaltCancel,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1842,6 +1852,15 @@ pub(crate) enum FactDef {
     TimerScheduled(#[serde(with = "TimerFiredDef")] TimerFired),
     TimerCancelled(#[serde(with = "TimerFiredDef")] TimerFired),
     Hold(#[serde(with = "HoldChangeDef")] HoldChange),
+    OperatorRefused {
+        command_id: CommandId,
+        #[serde(with = "PrincipalTagDef")]
+        principal: PrincipalTag,
+        #[serde(with = "OperatorCommandDef")]
+        command: OperatorCommand,
+        #[serde(with = "RequiredRoleDef")]
+        missing: RequiredRole,
+    },
     Command {
         command_id: CommandId,
         #[serde(with = "CommandResultDef")]

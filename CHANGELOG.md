@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `controls-engine`, `node`: every operator command is refused unless its principal holds the
+  role for it in the command's scope. Before, a cancel and a reconciliation ran for any
+  principal. A refusal is journalled as the new `Fact::OperatorRefused`, with the principal, the
+  command and the missing `RequiredRole`, and the audit log records it. `Role::AttestAccounting`
+  is removed: nothing checked it.
+  **Migration:** give `halt_cancel` to whoever cancels orders, and `release_hold` or
+  `halt_cancel` to whoever asks for reconciliations. Remove `attest_accounting` from
+  `controls.principals`; settings that still name it are refused. Add an `OperatorRefused` arm
+  where you match `Fact`, and subscribe to `Tag::OperatorRefusedFact` to hear of it. A journal
+  holding a cancel or reconciliation without these roles does not replay to the same outputs.
 - `connector-client`, `facts-nats`, `closes-file`, `node-runtime`: a producer task that ends no
   longer leaves a healthy reading standing. The liveness client reports the session down once. A
   data stream or closes file task that ends, a stream that has asked for every expected bar

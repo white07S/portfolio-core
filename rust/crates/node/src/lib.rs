@@ -36,7 +36,7 @@ pub use controls::{
     AUDIT_LOG_VENUE, BreachHold, ControlsStateSnapshot, StandingLimits, approval_decision, audit_log_health,
     breach_hold, controls_timer_owner, killed_scope, risk_scope, submit_code,
 };
-pub use controls_engine::{ApprovalStatus, ApprovalTerms, DecisionCode, EvidenceKind};
+pub use controls_engine::{ApprovalStatus, ApprovalTerms, DecisionCode, EvidenceKind, RequiredRole};
 pub use data::{DataSnapshot, hold_code};
 pub use dispatch::{DispatchGuard, Eligibility};
 pub use durable::{

@@ -17,9 +17,9 @@ use crate::controls::scope;
 
 use crate::{
     ApprovalFact, BreachCause, Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding,
-    HoldChange, HoldRequest, Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OrderChange,
-    Reason, ReconciliationResult, Restriction, Scope, Severity, TimerRequest, TurnError, controls_timer,
-    data_timer, portfolio_timer, report_timer_id, strategy_timer,
+    HoldChange, HoldRequest, Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OperatorInput,
+    OrderChange, Reason, ReconciliationResult, RequiredRole, Restriction, Scope, Severity, TimerRequest,
+    TurnError, controls_timer, data_timer, portfolio_timer, report_timer_id, strategy_timer,
 };
 
 /// Where emitters write.
@@ -341,6 +341,16 @@ impl<C: Chain> ControlsEmitter<'_, C> {
 
     pub fn evidence(&mut self, record: Evidence) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::Evidence(record)))
+    }
+
+    /// The record of an operator's command refused for want of a role.
+    pub fn operator_refused(&mut self, input: OperatorInput, missing: RequiredRole) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::OperatorRefused {
+            command_id: input.command_id,
+            principal: input.principal,
+            command: input.command,
+            missing,
+        }))
     }
 
     pub fn cleared(&mut self, order: C::Cleared) -> Result<(), QueueFull> {

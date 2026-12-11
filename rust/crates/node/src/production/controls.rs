@@ -21,8 +21,8 @@ use crate::controls::{change, evidence_fact, fault_number};
 use crate::{
     AUDIT_LOG_VENUE, BookAccounting, Code, ControlsEmitter, ControlsViews, Correlation, DataFact, Engine,
     Event, Fact, HoldRequest, Input, LifecycleInput, OperatorCommand, OperatorInput, Reason, ReceivedInput,
-    Restriction, StandingLimits, TurnError, VenueFact, Verdict, approval_decision, audit_log_health,
-    breach_hold, controls_timer_owner, overdue_fee_account, risk_scope, submit_code,
+    RequiredRole, Restriction, StandingLimits, TurnError, VenueFact, Verdict, approval_decision,
+    audit_log_health, breach_hold, controls_timer_owner, overdue_fee_account, risk_scope, submit_code,
 };
 
 type Out<'a> = ControlsEmitter<'a, ProductionChain>;
@@ -95,6 +95,40 @@ fn orders_agree(
             books.is_some_and(|books| books.request_id == orders.request_id) && since_then(orders)
         })
     })
+}
+
+/// What `input`'s command asks of its principal, if the principal does not have it in the
+/// command's scope. A cancel's scope is its order's account, strategy or instrument; of an order
+/// that is not known, only the node.
+pub(super) fn missing_role(
+    input: OperatorInput,
+    controls: &controls_engine::ControlsState,
+    execution: &ExecutionState,
+) -> Option<RequiredRole> {
+    let may = |required, scopes: &[RiskScope]| {
+        (!controls.operator_may(input.principal, required, scopes)).then_some(required)
+    };
+    match input.command {
+        OperatorCommand::Halt { scope } | OperatorCommand::Kill { scope } => {
+            may(RequiredRole::HaltCancel, &[risk_scope(scope)])
+        }
+        OperatorCommand::ReleaseHold { scope, .. } => may(RequiredRole::ReleaseHold, &[risk_scope(scope)]),
+        OperatorCommand::Reconcile { scope } => may(
+            RequiredRole::ReleaseHoldOrHaltCancel,
+            &[RiskScope::Account(scope)],
+        ),
+        OperatorCommand::Cancel { client_order_id } => match execution.order(&client_order_id) {
+            Some(tracked) => may(
+                RequiredRole::HaltCancel,
+                &[
+                    RiskScope::Account(tracked.order().scope()),
+                    RiskScope::Strategy(tracked.clearance().strategy),
+                    RiskScope::Instrument(tracked.order().instrument()),
+                ],
+            ),
+            None => may(RequiredRole::HaltCancel, &[RiskScope::Node]),
+        },
+    }
 }
 
 /// Whether what a failed turn lost at `since` is made good: every account's books and orders
@@ -251,7 +285,8 @@ impl<S: Strategy> Production<S> {
             | Fact::Approval(_)
             | Fact::VenueQuery(_)
             | Fact::ReportPending { .. }
-            | Fact::Sweep { .. } => Ok(()),
+            | Fact::Sweep { .. }
+            | Fact::OperatorRefused { .. } => Ok(()),
         }
     }
 
@@ -263,6 +298,9 @@ impl<S: Strategy> Production<S> {
         views: &ControlsViews<'_, ProductionChain>,
         out: &mut Out<'_>,
     ) -> Result<(), TurnError> {
+        if let Some(missing) = missing_role(input, state, views.execution.get()) {
+            out.operator_refused(input, missing).map_err(full)?;
+        }
         match input.command {
             OperatorCommand::Halt { scope } => {
                 match state.place_by_operator(risk_scope(scope), HoldRestriction::Halt, input.principal, now)

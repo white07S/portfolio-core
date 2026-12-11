@@ -4,7 +4,7 @@ use controls_engine::{ApprovalStatus, ApprovalTerms};
 use std::fmt::Debug;
 
 use clock::Timestamp;
-use controls_engine::{DecisionCode, EvidenceKind};
+use controls_engine::{DecisionCode, EvidenceKind, RequiredRole};
 use data_engine::{Admitted, Observation, QualityChange, Recovered, Rejection};
 use execution_engine::Query;
 use ids::PhaseId;
@@ -492,6 +492,13 @@ pub enum Fact {
     TimerScheduled(TimerFired),
     TimerCancelled(TimerFired),
     Hold(HoldChange),
+    /// An operator's command was refused: its principal lacks the role for it in its scope.
+    OperatorRefused {
+        command_id: CommandId,
+        principal: PrincipalTag,
+        command: OperatorCommand,
+        missing: RequiredRole,
+    },
     Command {
         command_id: CommandId,
         result: CommandResult,

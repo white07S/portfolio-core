@@ -8,7 +8,25 @@ pub enum Role {
     Activate,
     ReleaseHold,
     HaltCancel,
-    AttestAccounting,
+}
+
+/// What an operator's command asks of its principal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequiredRole {
+    HaltCancel,
+    ReleaseHold,
+    ReleaseHoldOrHaltCancel,
+}
+
+impl RequiredRole {
+    /// The roles of which one is enough.
+    pub(crate) fn any_of(self) -> &'static [Role] {
+        match self {
+            Self::HaltCancel => &[Role::HaltCancel],
+            Self::ReleaseHold => &[Role::ReleaseHold],
+            Self::ReleaseHoldOrHaltCancel => &[Role::ReleaseHold, Role::HaltCancel],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
