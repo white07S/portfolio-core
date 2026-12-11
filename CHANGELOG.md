@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node`, `data-engine`: a data hold for a stale quote or trade or for a missed bar is now
+  released by condition, by the next eligible observation or, for a stale quote or trade, by the
+  session closing. The release is journalled in the turn that caused it. Holds for a gap, a
+  conflict, a time defect or an uncovered calendar are released by an operator as before. A missed
+  bar has its own `Code::MissingBar` (`missing_bar`) instead of `ingress_gap`, and
+  `DataState::condition_cleared` is new.
+  **Migration:** add a `MissingBar` arm where you match `Code`. An operator's `ReleaseHold` of a
+  stale data or missed bar hold is now refused: the hold ends by itself, and a missed bar's once
+  its stream is recovered. A journal holding such a hold does not replay to the same outputs.
 - `node`, `controls-engine`: a failed timer turn no longer leaves the node halted for the life of
   its journal. A reconciliation asked for after the failure that agrees arms the suspended timers
   again from the current time, each published as the new `Fact::TimerRearmed`, and the fault hold

@@ -156,6 +156,10 @@ What it does in a turn:
   way and no other; a command that names no hold is rejected. `Engine::Controls` names
   operators' holds, kills and what controls places for the engines and its detectors. Controls
   decides each release with its own evidence.
+- **Data holds.** A hold for a stale quote or trade (`Code::StaleData`) or a missed bar
+  (`Code::MissingBar`) is released by controls itself once the data no longer shows its cause, and
+  `ReleaseHold` is refused for it. Every other data hold is an operator's. See
+  [the causes](../../../docs/architecture.md#controls-permission-procedure-and-evidence).
 - **Operator roles.** Every operator command needs a role in its scope
   ([the list](../../../docs/architecture.md#controls-permission-procedure-and-evidence)). Without
   it the node publishes `Fact::OperatorRefused` and does nothing else the command asked for.
@@ -457,7 +461,8 @@ engine receives (subscribe it to `Tag::TimerInput`), and once at start, for
 `LifecycleInput::Start` (subscribe it to `Tag::LifecycleInput`): until then a stream that never
 delivers arms no timer. It publishes
 `DataFact::Quality` for closure, expiry, a missed bar or an uncovered time, and asks for holds
-with `Code::StaleData`, `Code::CalendarUnavailable` or `Code::IngressGap`. The snapshot keeps
+with `Code::StaleData`, `Code::MissingBar`, `Code::CalendarUnavailable` or `Code::IngressGap`.
+The snapshot keeps
 each stream's last verdict and the armed deadline.
 
 ## Booking fills

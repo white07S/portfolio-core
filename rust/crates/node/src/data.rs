@@ -21,7 +21,8 @@ use crate::{
 #[must_use]
 pub fn hold_code(cause: Cause) -> Code {
     match cause {
-        Cause::Gap | Cause::MissingBar | Cause::Refused(Refusal::OutOfOrder) => Code::IngressGap,
+        Cause::Gap | Cause::Refused(Refusal::OutOfOrder) => Code::IngressGap,
+        Cause::MissingBar => Code::MissingBar,
         Cause::Stale => Code::StaleData,
         Cause::CalendarUnavailable => Code::CalendarUnavailable,
         Cause::Refused(Refusal::UnknownInstrument) => Code::UnknownInstrument,
@@ -42,6 +43,11 @@ pub fn hold_code(cause: Cause) -> Code {
         ) => Code::InvalidInput,
     }
 }
+
+/// The data causes whose hold ends when its condition clears, as
+/// [`DataState::condition_cleared`] judges it. A hold of any other data cause is an operator's
+/// to release.
+pub(crate) const CONDITION_CAUSES: [Cause; 2] = [Cause::Stale, Cause::MissingBar];
 
 impl<C: Chain> Output for DataEmitter<'_, C> {
     type Error = QueueFull;

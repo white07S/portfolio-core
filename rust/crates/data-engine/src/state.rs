@@ -13,7 +13,8 @@ use crate::admit::{represented, skew};
 use crate::fresh::{evaluate, expected, next_change, overtaken_due};
 use crate::settings::{FreshnessRule, StreamRule, Tables};
 use crate::{
-    Continuity, DataConfig, Defects, Freshness, MissingRange, Observation, SettingsError, StreamKey, Value,
+    Cause, Continuity, DataConfig, Defects, Freshness, MissingRange, Observation, SettingsError, StreamKey,
+    Value,
 };
 
 /// The defects that stay with a stream until a recovery.
@@ -260,6 +261,39 @@ impl DataState {
         let index = self.tables.stream(key)?;
         let (rule, entry) = self.tables.streams.get(index).zip(self.entries.get(index))?;
         Some(evaluate(rule, &self.tables.calendar, entry, now))
+    }
+
+    /// Whether no stream of `instrument` still shows at `now` what a hold for `cause` was asked
+    /// for. Only the freshness causes end so: [`Cause::Stale`], judged over the quote and trade
+    /// streams, and [`Cause::MissingBar`], over the bar streams. For any other cause it is false.
+    ///
+    /// Each of those streams must have a current observation without a defect, or a closed
+    /// session, where its age is not judged, or nothing due yet. A stream that missed a bar
+    /// stays missed until a recovery.
+    #[must_use]
+    pub fn condition_cleared(&self, instrument: &InstrumentId, cause: Cause, now: Timestamp) -> bool {
+        let bars = match cause {
+            Cause::Stale => false,
+            Cause::MissingBar => true,
+            Cause::Refused(_) | Cause::Gap | Cause::CalendarUnavailable => return false,
+        };
+        let tables = &self.tables;
+        tables
+            .streams
+            .iter()
+            .zip(&self.entries)
+            .filter(|(rule, _)| {
+                rule.key.instrument == *instrument
+                    && matches!(rule.freshness, FreshnessRule::Bars { .. }) == bars
+            })
+            .all(|(rule, entry)| {
+                !entry.defects.contains(Defects::MISSING_BAR)
+                    && match evaluate(rule, &tables.calendar, entry, now) {
+                        Freshness::Closed | Freshness::NoData => true,
+                        Freshness::Current => entry.defects.is_empty() && !overtaken_due(rule, entry, now),
+                        Freshness::Stale | Freshness::Unknown => false,
+                    }
+            })
     }
 
     /// The instrument's reference price, if its observation is eligible and current at `now`

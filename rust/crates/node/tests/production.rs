@@ -2578,3 +2578,153 @@ fn halts_kills_and_releases_record_the_role_that_was_missing() {
     assert_eq!(command_by(&mut run, DESK, release(acme), 214).1, None);
     assert_eq!(held(&run), none + 1);
 }
+
+impl Run {
+    /// The trading state at ACME.
+    fn instrument_trading(&self) -> TradingState {
+        self.node.read(|state| {
+            let controls = state.get().views().controls;
+            controls.get().state_at(RiskScope::Instrument(instrument("ACME")))
+        })
+    }
+
+    /// No input arrives until `now`: every timer due by then fires on time.
+    fn silent_until(&mut self, now: i64) -> Outputs {
+        let mut outputs = Outputs::new();
+        while let Selection::Timer(fired) = self.node.select(ms(now), false) {
+            let due = (fired.scheduled_at.unix_nanos() + 999_999) / 1_000_000;
+            outputs.extend(self.step(due, Input::Timer(fired)));
+        }
+        outputs
+    }
+
+    /// The next bar of ACME from `source`, closing at `close`.
+    fn bar(&mut self, source: u16, sequence: u64, close: i64) -> Outputs {
+        self.step_from(
+            SourceTag::new(source),
+            close,
+            Input::Market(MarketData::Observation(bar(source, 1, sequence, close))),
+        )
+    }
+}
+
+fn bar(source: u16, generation: u32, sequence: u64, close: i64) -> data_engine::Observation {
+    let at = close * 1_000_000;
+    let price = data::price("10");
+    let bar = market_data::Bar::new(
+        data::header(source, at, at),
+        data::at((close - chain::BAR_MS) * 1_000_000),
+        price,
+        price,
+        price,
+        price,
+        money::Size::ZERO,
+    );
+    let value = data_engine::Value::Bar(bar, data_engine::BarInterval(1));
+    data::record(value, generation, sequence)
+}
+
+/// Quotes that age out after 300 ms, in the calendar that closes from 3000 to 6000.
+fn short_lived() -> Setup {
+    Setup {
+        sessions: true,
+        quote_max_age_ms: Some(300),
+        ..Setup::default()
+    }
+}
+
+fn released_by_condition(outputs: &Outputs) -> bool {
+    decisions(outputs).contains(&DecisionCode::HoldReleased)
+}
+
+#[test]
+fn a_stale_quote_halts_its_instrument_and_the_next_eligible_quote_clears_it() {
+    let mut run = Run::activated(short_lived());
+    run.silent_until(500);
+    assert_eq!(run.instrument_trading(), TradingState::Halted);
+
+    // The release is in the turn of the quote that caused it.
+    let cleared = run.quote(600);
+    assert!(released_by_condition(&cleared), "{cleared:?}");
+    assert!(
+        facts(&cleared).any(|fact| matches!(fact, Fact::Data(node::DataFact::Admitted(_)))),
+        "{cleared:?}"
+    );
+    assert_eq!(run.instrument_trading(), TradingState::Active);
+    run.assert_restarts_alike();
+}
+
+#[test]
+fn a_closed_session_clears_a_stale_hold_and_reopening_judges_the_age_again() {
+    let mut run = Run::activated(short_lived());
+    run.silent_until(500);
+    assert_eq!(run.instrument_trading(), TradingState::Halted);
+
+    let closing = run.silent_until(3_000);
+    assert!(released_by_condition(&closing), "{closing:?}");
+    assert_eq!(run.instrument_trading(), TradingState::Active);
+
+    run.silent_until(6_000);
+    assert_eq!(run.instrument_trading(), TradingState::Halted);
+    run.quote(6_100);
+    assert_eq!(run.instrument_trading(), TradingState::Active);
+    run.assert_restarts_alike();
+}
+
+#[test]
+fn a_gap_or_a_conflict_hold_outlasts_good_quotes_and_a_closed_session() {
+    for conflict in [false, true] {
+        let mut run = Run::activated(short_lived());
+        if conflict {
+            // The last accepted sequence again, with another price.
+            let other = data::quote(run.quotes, 200 * 1_000_000, "11", "11");
+            run.step(200, Input::Market(MarketData::Observation(other)));
+        } else {
+            run.quotes += 5;
+            run.quote(200);
+        }
+        assert_eq!(run.instrument_trading(), TradingState::Halted);
+        let held = run.holds();
+
+        let next = run.quote(300);
+        assert!(!released_by_condition(&next), "{next:?}");
+        assert_eq!(run.holds(), held, "conflict: {conflict}");
+        run.silent_until(3_000);
+        assert_eq!(run.holds(), held, "conflict: {conflict}");
+        assert_eq!(run.instrument_trading(), TradingState::Halted);
+        run.assert_restarts_alike();
+    }
+}
+
+#[test]
+fn a_late_bar_hold_outlasts_later_bars_and_clears_on_a_recovered_stream() {
+    let setup = Setup {
+        sessions: true,
+        bars: true,
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    let [first, second] = chain::BARS;
+    run.bar(first, 1, 500);
+    run.bar(second, 1, 500);
+    run.bar(second, 2, 1_000);
+    run.silent_until(1_000 + chain::BAR_GRACE_MS);
+    assert_eq!(run.instrument_trading(), TradingState::Halted);
+
+    // The late bar and the one after it do not erase the miss.
+    run.bar(first, 2, 1_000);
+    run.bar(first, 3, 1_500);
+    run.bar(second, 3, 1_500);
+    assert_eq!(run.instrument_trading(), TradingState::Halted);
+
+    let baseline = bar(first, 2, 1, 2_000);
+    run.bar(second, 4, 2_000);
+    let recovered = run.step_from(
+        SourceTag::new(first),
+        2_000,
+        Input::Market(MarketData::Recovery(baseline)),
+    );
+    assert!(released_by_condition(&recovered), "{recovered:?}");
+    assert_eq!(run.instrument_trading(), TradingState::Active);
+    run.assert_restarts_alike();
+}

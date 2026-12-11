@@ -1163,6 +1163,26 @@ hold request defaults to operator release. The start-up hold is node-scoped, hal
 operator-released only after complete order/position/cash reconciliation, usable data/session
 state and the configured activation approval.
 
+Each cause for which the data engine asks for a hold has one release rule. A hold released by
+condition cannot be released by an operator.
+
+| Data cause | Hold's code | Release |
+|---|---|---|
+| A quote or trade is stale | `StaleData` | By condition: every quote and trade stream of the instrument has a current observation without a defect, or its session is closed, or it has no observation |
+| A bar stream missed an expected bar | `MissingBar` | By condition: no bar stream of the instrument is stale or carries the miss, and each latest bar is without a defect. The miss stays with its stream until a recovery, so a late or later bar alone does not clear it |
+| A sequence gap, or a lower sequence or other generation | `IngressGap` | Operator |
+| The same sequence with other contents | `DuplicateConflict` | Operator |
+| A time defect: an event time before the latest, or beyond the allowed skew | `InvalidInput` | Operator |
+| The calendar does not cover the time | `CalendarUnavailable` | Operator |
+| An unknown source, stream, instrument or revision | `InvalidInput`, `UnknownInstrument` | Operator |
+
+A release by condition is decided when controls hears of an admitted observation or of a change
+of a stream's quality, from the data as that turn leaves it. It is a journalled release in the
+turn of that observation or reevaluation, with its evidence. It needs a reading of the clock
+strictly after the hold was last asked for. Risk's halt of an instrument it cannot value also
+carries `StaleData` and is an operator's to release; where it and the data hold meet on one
+instrument they are one hold, released by an operator.
+
 For the start-up hold and the fault hold, reconciliation means, for every account: the books
 agree with a report whose cutoff is after the hold was last placed, execution's own comparison
 of its latest order report ended complete and agreeing with such a cutoff, both on the same report
