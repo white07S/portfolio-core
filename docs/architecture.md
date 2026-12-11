@@ -869,10 +869,12 @@ Where each part of the node lives. Test paths are relative to `rust/crates`. The
 ## Engines
 
 The six engines are crates of this repository, composed into a node by `node`'s production
-chain. This section states their contracts; each leaves the [Node](#node) turn, commit, message
-budget and rollback rules intact. Adding a type or code to the node's closed messages and the
-journal takes an explicit versioned mapping, not an arbitrary payload field. The parts on
-execution, portfolio and turn order further down are still written as the design.
+chain. The chain trades at one venue (`TooManyVenues` otherwise) and holds at most 16 books
+(`MAX_PRODUCTION_BOOKS`, `TooManyBooks` otherwise). This section states the engines' contracts;
+each leaves the [Node](#node) turn, commit, message budget and rollback rules intact. Adding a
+type or code to the node's closed messages and the journal takes an explicit versioned mapping,
+not an arbitrary payload field. The parts on execution, portfolio and turn order further down are
+still written as the design.
 
 The engine crates keep authority separate: their private proof constructors and partition
 writes must not be available to a strategy or adapter. They are synchronous decision code in
@@ -982,12 +984,14 @@ For bars, the latest expected close whose grace deadline has been reached must h
 a newer completed expected bar can become the reference during its grace window. Until that
 deadline the preceding expected bar remains current. No expected bar yet means unknown, not
 an invented reference. At `now >= close + bar_grace`, an absent bar is the defect `MISSING_BAR`, a
-gap with a hold, even if it arrives later. Three rules follow from this and halt the instrument
-until an operator releases the hold. A stream owes every expected bar of its schedule, also those
-before its first one, so a stream that starts part-way through the calendar's coverage reports a
-miss at its first check; start it with a recovery. A bar that a later one overtakes can no longer
-be admitted, and is missed at its deadline. A bar whose open and close time are not an expected
-bar is refused as `UnexpectedBar`. Eligibility uses admitted observations; at an
+gap with a hold, even if it arrives later. Two rules follow from this, and under either the
+instrument stays halted until an operator releases the hold. A stream owes every expected bar of
+its schedule, also those before its first one, so a stream that starts part-way through the
+calendar's coverage reports a miss at its first check; start it with a recovery. A bar that a
+later one overtakes can no longer be admitted, and is missed at its deadline. A bar whose open
+and close time are not an expected bar is refused as `UnexpectedBar`. That refusal requests no
+hold and the preceding bar stays current; a hold follows only if the expected bar misses its
+deadline. Eligibility uses admitted observations; at an
 equal timestamp the Node's recorded input/timer ordering decides whether the bar is present.
 A late arrival can support explicit gap recovery but cannot erase the recorded miss. Bar freshness does not
 age through a night, weekend or holiday: the previous session's daily close remains current
