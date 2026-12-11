@@ -9,7 +9,7 @@ use controls_engine::{
     Reason as HoldReason, ReleaseDecision, ReleaseRule, Restriction as HoldRestriction, RunResult,
     StartupPrerequisite, SubmitError, WatchError,
 };
-use data_engine::DataState;
+use data_engine::{Cause, DataState};
 use execution_engine::{Command, ExecutionState, Issued, ReportAgreement, SendState, Tracked};
 use ids::InstrumentId;
 use orders::Status;
@@ -20,7 +20,7 @@ use strategy_engine::Strategy;
 use super::trading::full;
 use super::{Cleared, Passed, Production, ProductionChain, command_ttl, failed, with_books};
 use crate::controls::{change, evidence_fact, fault_number};
-use crate::data::{CONDITION_CAUSES, hold_code};
+use crate::data::hold_code;
 use crate::{
     AUDIT_LOG_VENUE, BookAccounting, Code, ControlsEmitter, ControlsViews, Correlation, DataFact, Engine,
     Event, Fact, HoldRequest, Input, LifecycleInput, OperatorCommand, OperatorInput, Reason, ReceivedInput,
@@ -45,6 +45,11 @@ fn submitting<E: std::error::Error>(error: SubmitError<E>) -> TurnError {
         SubmitError::Full | SubmitError::Output(_) => Code::CapacityReached,
         SubmitError::Refused(_) => Code::InvariantViolation,
     })
+}
+
+/// The reason under which the stale data hold is kept.
+fn stale_reason() -> HoldReason {
+    HoldReason::Finding(fault_number(hold_code(Cause::Stale)))
 }
 
 /// `hold` as the node's [`Fact::Hold`] names it.
@@ -259,11 +264,11 @@ impl<S: Strategy> Production<S> {
             Fact::Data(DataFact::Admitted(admitted)) => {
                 see(state, Seen::Data(admitted), out)?;
                 let instrument = admitted.observation.value.header().instrument;
-                self.clear_data_holds(instrument, now, state, data, out)
+                self.clear_stale_hold(instrument, now, state, data, out)
             }
             Fact::Data(DataFact::Quality(quality)) => {
                 see(state, Seen::Quality(quality), out)?;
-                self.clear_data_holds(quality.stream.instrument, now, state, data, out)
+                self.clear_stale_hold(quality.stream.instrument, now, state, data, out)
             }
             Fact::Portfolio(booked) => see(state, Seen::Accounting(booked), out),
             Fact::Order(changed) => {
@@ -335,11 +340,11 @@ impl<S: Strategy> Production<S> {
         }
     }
 
-    /// Release the data holds of `instrument` whose condition the data, as the turn has it, no
-    /// longer shows: an eligible observation or a closed session ends it. The release is in the
-    /// turn of the observation or reevaluation that caused it. A hold asked for at this very
-    /// reading of the clock waits for a later one.
-    fn clear_data_holds(
+    /// Release the stale data hold of `instrument` if the data, as the turn has it, no longer
+    /// shows a stale quote or trade: an eligible observation or a closed session ends it. The
+    /// release is in the turn of the observation or reevaluation that caused it. A hold asked for
+    /// at this very reading of the clock waits for a later one.
+    fn clear_stale_hold(
         &self,
         instrument: InstrumentId,
         now: Timestamp,
@@ -347,32 +352,30 @@ impl<S: Strategy> Production<S> {
         data: &DataState,
         out: &mut Out<'_>,
     ) -> Result<(), TurnError> {
-        for cause in CONDITION_CAUSES {
-            let reason = HoldReason::Finding(fault_number(hold_code(cause)));
-            let key = HoldKey::new(self.holds.source(), RiskScope::Instrument(instrument), reason);
-            let Some(id) = state
-                .holds()
-                .find(|hold| {
-                    hold.key == key && hold.release == ReleaseRule::Condition && hold.updated_at < now
-                })
-                .map(|hold| hold.id)
-            else {
-                continue;
-            };
-            if !data.condition_cleared(&instrument, cause, now) {
-                continue;
-            }
-            let run = LastRun {
-                at: Some(now),
-                result: Some(RunResult::Pass),
-                finding: None,
-            };
-            if !state.record_run(&self.holds, run) {
-                return Err(failed(Code::InvariantViolation));
-            }
-            released(state.release_condition(&self.holds, id, now), out)?;
+        let key = HoldKey::new(
+            self.data_holds.source(),
+            RiskScope::Instrument(instrument),
+            stale_reason(),
+        );
+        let Some(id) = state
+            .holds()
+            .find(|hold| hold.key == key && hold.updated_at < now)
+            .map(|hold| hold.id)
+        else {
+            return Ok(());
+        };
+        if !data.stale_cleared(&instrument, now) {
+            return Ok(());
         }
-        Ok(())
+        let run = LastRun {
+            at: Some(now),
+            result: Some(RunResult::Pass),
+            finding: None,
+        };
+        if !state.record_run(&self.data_holds, run) {
+            return Err(failed(Code::InvariantViolation));
+        }
+        released(state.release_condition(&self.data_holds, id, now), out)
     }
 
     fn operator(
@@ -634,20 +637,16 @@ impl<S: Strategy> Production<S> {
             let request = ask(emitter, breach.scope, HoldReason::Breach, operator);
             state.place(emitter, request, now).map_err(full_table)?
         } else {
-            let (emitter, reason) = match (request.source, request.reason) {
-                (Engine::Strategy, _) => (&self.strategy_holds, HoldReason::Strategy),
-                _ if overdue_fee_account(request).is_some() => (&self.holds, HoldReason::FeeOverdue),
-                (_, Reason::Fault(code)) => (&self.holds, HoldReason::Finding(fault_number(code))),
+            let (emitter, reason, release) = match (request.source, request.reason) {
+                (Engine::Strategy, _) => (&self.strategy_holds, HoldReason::Strategy, operator),
+                _ if overdue_fee_account(request).is_some() => {
+                    (&self.holds, HoldReason::FeeOverdue, operator)
+                }
+                (Engine::Data, Reason::Fault(code)) if code == hold_code(Cause::Stale) => {
+                    (&self.data_holds, stale_reason(), ReleaseRule::Condition)
+                }
+                (_, Reason::Fault(code)) => (&self.holds, HoldReason::Finding(fault_number(code)), operator),
                 _ => return Err(failed(Code::InvariantViolation)),
-            };
-            let by_condition = request.source == Engine::Data
-                && CONDITION_CAUSES
-                    .iter()
-                    .any(|cause| request.reason == Reason::Fault(hold_code(*cause)));
-            let release = if by_condition {
-                ReleaseRule::Condition
-            } else {
-                operator
             };
             let request = ask(emitter, scope, reason, release);
             state.place(emitter, request, now).map_err(full_table)?

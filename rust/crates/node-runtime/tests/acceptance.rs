@@ -67,13 +67,13 @@ fn decided(outputs: &Outputs, code: DecisionCode) -> bool {
     facts(outputs).any(|fact| matches!(fact, Fact::Evidence(evidence) if evidence.decision == code))
 }
 
-/// Whether data asked controls to halt ACME for missing records, under `code`.
-fn asked_for_a_halt(outputs: &Outputs, code: Code) -> bool {
+/// Whether data asked controls to halt ACME for missing records.
+fn asked_for_a_gap_halt(outputs: &Outputs) -> bool {
     outputs.iter().any(|output| {
         matches!(output, OutputData::HoldRequest(request)
             if request.source == Engine::Data
                 && request.scope == Scope::Instrument(instrument("ACME"))
-                && request.reason == Reason::Fault(code))
+                && request.reason == Reason::Fault(Code::IngressGap))
     })
 }
 
@@ -158,7 +158,7 @@ fn gapped() -> Process {
     // One number of the ingress counter never arrives.
     process.quotes += 1;
     let gapped = process.quote(210, BUY_NOW);
-    assert!(asked_for_a_halt(&gapped, Code::IngressGap), "{gapped:?}");
+    assert!(asked_for_a_gap_halt(&gapped), "{gapped:?}");
     assert_eq!(commands(&gapped), 0);
     assert_eq!(process.trading_of("ACME"), TradingState::Halted);
     process.snapshot();
@@ -201,7 +201,7 @@ fn over_the_weekend() -> Process {
     process.pass(6_500 + BAR_GRACE_MS - 1);
     assert!(process.holds().is_empty(), "{:?}", process.holds());
     let missed = process.pass(6_500 + BAR_GRACE_MS);
-    assert!(asked_for_a_halt(&missed, Code::MissingBar), "{missed:?}");
+    assert!(asked_for_a_gap_halt(&missed), "{missed:?}");
     assert_eq!(process.trading_of("ACME"), TradingState::Halted);
     process
 }

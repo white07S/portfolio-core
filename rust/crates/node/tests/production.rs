@@ -2697,7 +2697,7 @@ fn a_gap_or_a_conflict_hold_outlasts_good_quotes_and_a_closed_session() {
 }
 
 #[test]
-fn a_late_bar_hold_outlasts_later_bars_and_clears_on_a_recovered_stream() {
+fn a_missed_bar_hold_outlasts_later_bars_a_recovery_and_a_close_until_an_operator_releases_it() {
     let setup = Setup {
         sessions: true,
         bars: true,
@@ -2708,23 +2708,40 @@ fn a_late_bar_hold_outlasts_later_bars_and_clears_on_a_recovered_stream() {
     run.bar(first, 1, 500);
     run.bar(second, 1, 500);
     run.bar(second, 2, 1_000);
-    run.silent_until(1_000 + chain::BAR_GRACE_MS);
+    let missed = run.silent_until(1_000 + chain::BAR_GRACE_MS);
     assert_eq!(run.instrument_trading(), TradingState::Halted);
+    let held = run.holds();
+    let named = facts(&missed)
+        .find_map(|fact| {
+            if let Fact::Hold(change) = fact {
+                return Some(change.hold);
+            }
+            None
+        })
+        .unwrap();
 
-    // The late bar and the one after it do not erase the miss.
+    // The late bar, the one after it and a recovery release nothing.
     run.bar(first, 2, 1_000);
     run.bar(first, 3, 1_500);
     run.bar(second, 3, 1_500);
-    assert_eq!(run.instrument_trading(), TradingState::Halted);
-
-    let baseline = bar(first, 2, 1, 2_000);
     run.bar(second, 4, 2_000);
     let recovered = run.step_from(
         SourceTag::new(first),
         2_000,
-        Input::Market(MarketData::Recovery(baseline)),
+        Input::Market(MarketData::Recovery(bar(first, 2, 1, 2_000))),
     );
-    assert!(released_by_condition(&recovered), "{recovered:?}");
+    assert!(!released_by_condition(&recovered), "{recovered:?}");
+    assert_eq!(run.holds(), held);
+    let closing = run.silent_until(3_000);
+    assert!(!released_by_condition(&closing), "{closing:?}");
+    assert_eq!(run.instrument_trading(), TradingState::Halted);
+
+    let release = OperatorCommand::ReleaseHold {
+        source: named.source,
+        scope: named.scope,
+        reason: named.reason,
+    };
+    assert_eq!(command_by(&mut run, DESK, release, 3_100).1, None);
     assert_eq!(run.instrument_trading(), TradingState::Active);
     run.assert_restarts_alike();
 }

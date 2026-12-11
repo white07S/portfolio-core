@@ -80,13 +80,11 @@ pub enum Code {
     RiskState,
     /// What a committed command was cleared on has changed since.
     StaleClearance,
-    /// A bar stream missed an expected bar.
-    MissingBar,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 43] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -130,7 +128,6 @@ impl Code {
         Self::RiskRefused,
         Self::StaleClearance,
         Self::RiskState,
-        Self::MissingBar,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -180,7 +177,6 @@ impl Code {
             Self::RiskRefused => "risk_refused",
             Self::RiskState => "risk_state",
             Self::StaleClearance => "stale_clearance",
-            Self::MissingBar => "missing_bar",
         }
     }
 }

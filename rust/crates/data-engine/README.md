@@ -53,9 +53,8 @@ holiday. Each verdict is a `Freshness`:
 Closure alone is neither stale nor a defect, and asks for no hold; at reopening the age is
 computed again. A quote or trade stream gives no reference while closed, a bar stream does.
 `Stale` quotes and trades, `Unknown` and a missed bar each ask for a hold (`Cause::Stale`,
-`Cause::CalendarUnavailable`, `Cause::MissingBar`). `DataState::condition_cleared` says whether
-an instrument's streams still show a `Stale` or `MissingBar` cause; only these two end by
-themselves.
+`Cause::CalendarUnavailable`, `Cause::MissingBar`). Only `Cause::Stale` ends by itself:
+`DataState::stale_cleared` says whether an instrument's quote and trade streams still show it.
 
 An expected bar is the calendar's interval: the same open and close time. Any other bar is
 refused, so it never replaces an expected one. A stream owes every expected bar of its schedule,

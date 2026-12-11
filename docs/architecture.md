@@ -1169,7 +1169,7 @@ condition cannot be released by an operator.
 | Data cause | Hold's code | Release |
 |---|---|---|
 | A quote or trade is stale | `StaleData` | By condition: every quote and trade stream of the instrument has a current observation without a defect, or its session is closed, or it has no observation |
-| A bar stream missed an expected bar | `MissingBar` | By condition: no bar stream of the instrument is stale or carries the miss, and each latest bar is without a defect. The miss stays with its stream until a recovery, so a late or later bar alone does not clear it |
+| A bar stream missed an expected bar: a gap | `IngressGap` | Operator |
 | A sequence gap, or a lower sequence or other generation | `IngressGap` | Operator |
 | The same sequence with other contents | `DuplicateConflict` | Operator |
 | A time defect: an event time before the latest, or beyond the allowed skew | `InvalidInput` | Operator |
@@ -1179,9 +1179,12 @@ condition cannot be released by an operator.
 A release by condition is decided when controls hears of an admitted observation or of a change
 of a stream's quality, from the data as that turn leaves it. It is a journalled release in the
 turn of that observation or reevaluation, with its evidence. It needs a reading of the clock
-strictly after the hold was last asked for. Risk's halt of an instrument it cannot value also
-carries `StaleData` and is an operator's to release; where it and the data hold meet on one
-instrument they are one hold, released by an operator.
+strictly after the hold was last asked for: an observation at the same reading releases nothing,
+and the next observation, quality change or close does.
+
+The stale data hold belongs to the register's reference data control. Risk's halt of an
+instrument it cannot value also carries `StaleData`, belongs to the holds control and is an
+operator's to release. They are two holds: each ends by its own rule while the other stands.
 
 For the start-up hold and the fault hold, reconciliation means, for every account: the books
 agree with a report whose cutoff is after the hold was last placed, execution's own comparison

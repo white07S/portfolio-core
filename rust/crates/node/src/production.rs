@@ -197,6 +197,8 @@ pub struct Production<S> {
     calendar: Arc<timers::Calendar>,
     /// The holds control's emitter: engine faults, cash and overdue fees.
     holds: Emitter,
+    /// The reference data control's emitter: the stale data hold, which its condition releases.
+    data_holds: Emitter,
     rules: Vec<(RuleId, Emitter)>,
     strategy_holds: Emitter,
     approval_control: controls_engine::ControlId,
@@ -245,6 +247,9 @@ impl<S: Strategy> Production<S> {
         let holds = emitters
             .take_control(control(Mandatory::Holds)?)
             .ok_or(ProductionError::MissingEmitter)?;
+        let data_holds = emitters
+            .take_control(control(Mandatory::ReferenceData)?)
+            .ok_or(ProductionError::MissingEmitter)?;
         let rules = policies
             .rule_ids()
             .map(|rule| {
@@ -261,6 +266,7 @@ impl<S: Strategy> Production<S> {
         let venue = only_venue(state)?;
         Ok(Self {
             holds,
+            data_holds,
             rules,
             strategy_holds: emitters.take_strategy().ok_or(ProductionError::MissingEmitter)?,
             approval_control: control(Mandatory::Approval)?,
