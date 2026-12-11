@@ -84,6 +84,8 @@ pub(crate) struct Setup {
     pub(crate) max_order_quantity: Option<i64>,
     /// The node has a calendar of its own, whose coverage ends then, in milliseconds.
     pub(crate) coverage_end_ms: Option<i64>,
+    /// Each account's book also holds 500 of EUR, beside its 1000 of USD.
+    pub(crate) euro_cash: bool,
 }
 
 /// The sources of the two bar streams.
@@ -398,10 +400,14 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
     }))
     .unwrap();
     let book = |account: &str| {
+        let mut opening_cash = vec![serde_json::json!({"currency": "USD", "scale": 2, "amount": "1000"})];
+        if setup.euro_cash {
+            opening_cash.push(serde_json::json!({"currency": "EUR", "scale": 2, "amount": "500"}));
+        }
         serde_json::json!({
             "venue": "V1", "account": account,
-            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
-            "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
+            "opening_cash": opening_cash,
+            "limits": {"positions": 2, "lots_per_position": 4, "currencies": opening_cash.len()},
             "accounting_sources": [{"source": 1, "kinds": ["fee", "deposit", "adoption"]}]
         })
     };

@@ -2591,8 +2591,14 @@ holds the reservation and the record.
 answer is waited out, and `query_timeout` bounds all of it. It reads `query_endpoint`, or
 `endpoint` if that is absent. Its two forms are one order by command id, and a report of open
 orders, executions since a cutoff, positions and cash balances, ending with the observation
-cutoff. The end states [completeness for each kind](#execution-lifecycle-and-dispatch): a kind
-whose read fails, or that leaves a record out, is not complete, and then a missing row does not
+cutoff. A cash row is one currency's balance from the account's ledger in the connector's answer
+(for each currency its cash and its rate to the base currency), never the total cash value,
+which is one figure in the base currency. The ledger's amount is passed on exactly as the broker
+states it, finer than the currency's unit or not; a difference from the books is then a cash
+difference with both figures. Without a ledger, with more than one ledger of the account, or
+with the connector's reason that it is missing or short, cash is not complete. The end states
+[completeness for each kind](#execution-lifecycle-and-dispatch): a kind whose read fails, or
+that leaves a record out, is not complete, and then a missing row does not
 mean zero and the node does not agree.
 
 What a query does not tell the node:
@@ -2600,7 +2606,9 @@ What a query does not tell the node:
 - A lookup reports no outcome of a cancel or modify command, and no rejection. Only the broker
   statuses that mean accepted, filled or cancelled conclude anything.
 - A record that lacks what a fact needs is left out with a fault. A position is named only
-  through `orders_client.contracts`.
+  through `orders_client.contracts`. A currency's scale is taken from the instruments that
+  settle in it or from the cash currencies the program gives the client; a balance other than
+  zero in a currency of neither leaves cash incomplete, with a fault that names the code.
 - A failed question gives no fact, only a `QueryFault`. The fault channel holds 64; further
   faults are counted and dropped. Keep your own time limit.
 - A commission in an execution answer is dropped.
@@ -2632,7 +2640,10 @@ repository. To be used with the client it must:
   answer; the same id with a different body is refused (`conflict`), never executed;
 - answer a write only after it has durably recorded the command, or answer `unknown`;
 - never change an order unless it was started with read-write access (`venue-access`): in
-  read-only mode its write routes do not exist.
+  read-only mode its write routes do not exist;
+- answer the account with a `ledger` (for each account its base currency and, for each currency,
+  the cash balance and the rate to the base currency) or say in `ledger_unavailable` why it
+  cannot, in a text that names no account and no amount.
 
 The [`connector-client` README](../rust/crates/connector-client/README.md#what-a-connector-must-do)
 lists the rest, and its `contract` module (feature `test-support`) checks a connector against
@@ -2903,11 +2914,15 @@ execution interface (positions, account, open orders, executions, order lookup, 
 interface (daily bar request and answer, contract details, trading hours) and the orders interface
 (commands and the connector's access). Amounts, prices and quantities are exact decimals, never
 floats; decoders refuse unknown fields; the path carries a version. It has golden fixtures of
-made-up data.
+made-up data. The account answer carries the ledger of each account (its base currency, and for
+each currency the cash balance and the exchange rate) and `ledger_unavailable`; both may be left
+out on reading.
 
 **`ibkr-mapping`** holds the pure mapping of broker records to those wire types (decimals read
 from the broker's float fields, account amounts through `money`), the pacing state machine, the
-conversion of trading-hours text to typed sessions, and the history-request window computation.
+conversion of trading-hours text to typed sessions, and the history-request window computation. Its `ledger` module builds each account's ledger from the
+summary's `CashBalance` and `ExchangeRate` rows, with or without the prefix `$LEDGER-`, and
+returns a reason, not an error, for a ledger it cannot build.
 It performs no I/O and takes time as an input. Its tests use made-up records. Its pacing values
 for historical bars are 6 requests per 2 s, 60 per 10 min and 15 s between identical requests; for
 contract details, 20 per 10 s.

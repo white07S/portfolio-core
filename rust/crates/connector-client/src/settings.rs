@@ -84,7 +84,9 @@ pub struct OrdersClientSettings {
     pub behaviour: BehaviourSetting,
     /// The instrument of each contract the account may hold, by which queries name the
     /// connector's positions. A holding of a contract not listed leaves a report's positions
-    /// incomplete.
+    /// incomplete. A cash balance needs no entry: the scale of its currency is that of the
+    /// instruments that settle in it, or of the cash currencies the program gives
+    /// `QueryClient::start`.
     #[serde(default)]
     pub contracts: Vec<ContractSetting>,
 }
