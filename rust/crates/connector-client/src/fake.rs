@@ -10,8 +10,8 @@ use connector_wire::data::{
     TradingHoursRequest,
 };
 use connector_wire::execution::{
-    AccountSummary, AccountValue, Execution, ExecutionError, Executions, OpenOrders, Order, OrderLookup,
-    Position, Positions,
+    AccountLedger, AccountSummary, AccountValue, Execution, ExecutionError, Executions, OpenOrders, Order,
+    OrderLookup, Position, Positions,
 };
 use connector_wire::orders::{AccessReport, CommandAccepted, CommandError, CommandRequest};
 use contracts::{CommandId, RejectCode};
@@ -66,6 +66,8 @@ struct State {
     executions: Vec<Execution>,
     positions: Vec<Position>,
     values: Vec<AccountValue>,
+    ledger: Vec<AccountLedger>,
+    ledger_unavailable: Option<String>,
     read_script: VecDeque<DataScript>,
     /// Entries for the next read of one path, which go before `read_script`.
     path_script: Vec<(String, DataScript)>,
@@ -155,6 +157,16 @@ impl FakeConnector {
     /// Holds `value`, which the account summary answers from.
     pub async fn account_value(&self, value: AccountValue) {
         self.shared.state.lock().await.values.push(value);
+    }
+
+    /// Holds `ledger`, which the account summary answers with.
+    pub async fn account_ledger(&self, ledger: AccountLedger) {
+        self.shared.state.lock().await.ledger.push(ledger);
+    }
+
+    /// Makes the account summary say why its ledger is missing or short.
+    pub async fn ledger_unavailable(&self, reason: &str) {
+        self.shared.state.lock().await.ledger_unavailable = Some(reason.to_owned());
     }
 
     /// Replaces every held order and execution.
@@ -322,8 +334,12 @@ async fn read(shared: &Shared, path: &str, target: String) -> Reply {
         return json(200, &Positions { positions });
     }
     if path == "/v1/account" {
-        let values = state.values.clone();
-        return json(200, &AccountSummary { values });
+        let summary = AccountSummary {
+            values: state.values.clone(),
+            ledger: state.ledger.clone(),
+            ledger_unavailable: state.ledger_unavailable.clone(),
+        };
+        return json(200, &summary);
     }
     let Some(id) = path.strip_prefix(LOOKUP) else {
         let executions = state.executions.clone();

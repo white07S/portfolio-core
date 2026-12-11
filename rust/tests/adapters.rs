@@ -276,7 +276,7 @@ async fn connector_clients(
         tick_table: TickTable::flat(Decimal::new(1, 2)).unwrap(),
     };
     let instruments = Arc::new(InstrumentSet::new(vec![acme]).unwrap());
-    let (queries, faults) = QueryClient::start(&settings, instruments, Arc::new(clock)).unwrap();
+    let (queries, faults) = QueryClient::start(&settings, instruments, &[], Arc::new(clock)).unwrap();
     (orders, queries, faults)
 }
 

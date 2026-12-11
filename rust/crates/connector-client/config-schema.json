@@ -261,7 +261,7 @@
           "$ref": "#/$defs/BehaviourSetting"
         },
         "contracts": {
-          "description": "The instrument of each contract the account may hold, by which queries name the\nconnector's positions. A holding of a contract not listed leaves a report's positions\nincomplete.",
+          "description": "The instrument of each contract the account may hold, by which queries name the\nconnector's positions. A holding of a contract not listed leaves a report's positions\nincomplete. A cash balance needs no entry: the scale of its currency is that of the\ninstruments that settle in it, or of the cash currencies the program gives\n`QueryClient::start`.",
           "type": "array",
           "default": [],
           "items": {

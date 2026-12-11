@@ -110,7 +110,7 @@ What connects the node to things outside it, through ports (interfaces the node 
   processes on one machine ([protocol](../../rust/crates/session/README.md));
 - `connector-wire`: the message types of a broker connector's HTTP interfaces (orders,
   read-only execution and market data), with exact decimals, `deny_unknown_fields` and a version
-  path;
+  path ([the account answer](../../rust/crates/connector-wire/README.md));
 - `connector-client`: the node's clients of a broker connector (the separate process that holds a
   broker's session): sending orders over HTTP, with the rules that decide when an outcome is
   unknown, asking the venue about them and about the account's positions and cash, daily bars, a liveness link that reports a lost session,
@@ -122,7 +122,8 @@ What connects the node to things outside it, through ports (interfaces the node 
   price comparison; it never supplies a valuation, risk or order price
   ([file format and rules](../../rust/crates/closes-file/README.md));
 - `ibkr-mapping`: pure mapping from Interactive Brokers records to the connector wire types:
-  decimals, request pacing, trading hours and history windows, with made-up fixtures; no I/O;
+  decimals, the account's ledger of each currency, request pacing, trading hours and history
+  windows, with made-up fixtures; no I/O ([the ledger](../../rust/crates/ibkr-mapping/README.md));
 - `approval-http`: the approvals port over HTTP: signed, expiring operator requests become
   approval envelopes on the message broker ([request and security](../../rust/crates/approval-http/README.md));
 - `operator-http`: the operator port over HTTP: signed, expiring operator commands (halt, kill,

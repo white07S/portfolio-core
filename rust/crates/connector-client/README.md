@@ -39,8 +39,8 @@ A client configured `read_only` sends nothing: a command given to it is `NotSent
 
 ## Queries
 
-`QueryClient::start` takes the `orders_client` settings, the preloaded instrument set and a
-clock. It reads the connector's execution interface at `query_endpoint`, or at `endpoint` if
+`QueryClient::start` takes the `orders_client` settings, the preloaded instrument set, the
+cash currencies of the program's book (`&[Currency]`, which may be empty) and a clock. It reads the connector's execution interface at `query_endpoint`, or at `endpoint` if
 that is absent, with the same token. It only reads, so it also runs with `access: read_only`.
 The node's questions come out of committed turns; ask each and give every answer's fact to the
 node as an input.
@@ -65,10 +65,17 @@ node as an input.
 - A position is named by `orders_client.contracts`, a list of `{conid, instrument}`, empty by
   default. A holding of a contract not listed, or in another currency than its instrument
   settles in, leaves positions incomplete. A zero quantity gives no row.
-- A cash balance is the account's `TotalCashValue` in one currency. A value in `BASE` is the
-  total in the account's base currency: it gives no row and does not count. Cash is incomplete
-  if the account has no value in a named currency, or if one that is not zero names a currency
-  that no instrument of the set settles in.
+- A cash row is one currency's balance from the `ledger` of the account in `/v1/account`: one
+  row for each currency with a balance, the ledger's amount exactly as the broker states it
+  (no rounding or rescaling, even finer than the currency's unit); the currency's scale only
+  names the `Currency` the row is compared under. The `TotalCashValue` among the
+  account's values is the total over every currency in the base currency, so it is not read as
+  a balance. Cash is incomplete if the answer has no ledger of the account or more than one, or
+  says in `ledger_unavailable` why a ledger is missing or short (the rows the ledger does hold
+  are still reported); or if a balance other than zero is in a currency whose scale is not known, which
+  gives the fault `UnknownCashCurrency` naming the code. A currency's scale is that of the
+  instruments that settle in it, or else that of the cash currencies given to `start`. A
+  balance of zero in a currency of neither gives no row.
 - An order or execution that lacks what a fact needs (`phase`, `instrument`, `executed_at`, a
   filled amount, a client order id) is left out with the fault `LeftOut`, and a report that
   leaves one out is not complete in that kind. A lookup that leaves out an execution does not tell the order
@@ -178,6 +185,9 @@ what a lost link means is for the node to decide.
   place command, and an execution its `instrument` and its time as `executed_at`. Report the
   same instant in the facts you publish: the node takes a different one as a conflict.
 - `/v1/executions?since=` lists every execution since that time, or is `refused`.
+- `/v1/account` carries the account's `ledger` (its base currency and, for each currency, the
+  cash balance exactly as the broker states it and the rate to the base currency), or says in
+  `ledger_unavailable` why it cannot. The total cash value among the values is not a balance.
 
 For liveness, a connector accepts a session on the Unix socket, as the same user as the node
 (see the `session-uds` security boundary), with `connector_id` as its own id, `node_id` as its
@@ -215,8 +225,8 @@ let faults = venue_contract::run_faults::<ConnectorVenue<MyConnector>>(&setup);
 let recovery = venue_contract::run_recovery::<ConnectorVenue<MyConnector>>(&setup);
 ```
 
-The checks fail on any fault of a report. So the account needs a `TotalCashValue`, and
-`orders_client.contracts` must name every contract it holds.
+The checks fail on any fault of a report. So your connector's `/v1/account` answer needs the ledger of the account, with the currencies
+the instruments settle in (or the cash currencies given to `QueryClient::start`), and `orders_client.contracts` must name every contract it holds.
 
 The write checks see a durable record only as far as `restart` does: it has to kill the
 process, not stop it cleanly. A fault your broker cannot inject skips the checks that need it,

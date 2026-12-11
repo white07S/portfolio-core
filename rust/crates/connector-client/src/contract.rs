@@ -146,7 +146,7 @@ impl<C: ConnectorUnderTest> VenueHarness for ConnectorVenue<C> {
                 .await
                 .unwrap();
             let (queries, faults) =
-                QueryClient::start(&settings, instrument_set(setup), clock.clone()).unwrap();
+                QueryClient::start(&settings, instrument_set(setup), &[], clock.clone()).unwrap();
             (orders, queries, faults)
         });
         Self {

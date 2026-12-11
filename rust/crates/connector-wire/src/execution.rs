@@ -54,15 +54,48 @@ pub struct AccountValue {
     #[serde(with = "decimal")]
     pub amount: Decimal,
     /// A currency code, or `BASE`: the value is then the connector's total over the account in
-    /// its base currency, beside the values of each currency, and not a balance in a currency.
+    /// its base currency, beside the ledger of each currency, and not a balance in a currency.
     pub currency: String,
 }
 
+/// One currency of an account's ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrencyLedger {
+    /// A currency code.
+    pub currency: String,
+    /// The cash balance in that currency, as the broker states it: exact, and it may be finer than
+    /// the currency's unit.
+    #[serde(with = "decimal")]
+    pub cash: Decimal,
+    /// How many units of the account's base currency one unit of this currency is worth.
+    #[serde(with = "decimal")]
+    pub exchange_rate: Decimal,
+}
+
+/// An account's ledger: its base currency and the cash of each currency it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountLedger {
+    pub account: String,
+    pub base_currency: String,
+    pub currencies: Vec<CurrencyLedger>,
+}
+
 /// The answer of `/v1/account`.
+///
+/// `values` carry a total cash value once, in the base currency, so they are not balances of a
+/// currency: the balance of each currency is in `ledger`. A connector that cannot give a ledger,
+/// or all of it, says why in `ledger_unavailable` (a text that names no account and no amount).
+/// Both fields may be left out; a reader then has no ledger and no reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSummary {
     pub values: Vec<AccountValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledger: Vec<AccountLedger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_unavailable: Option<String>,
 }
 
 /// Which way an order trades.
