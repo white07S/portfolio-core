@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use connector_wire::execution::{AccountLedger, AccountValue, CurrencyLedger};
 use rust_decimal::Decimal;
 
-use crate::number::settled;
 use crate::records::AccountRow;
 
 /// The prefix the broker puts before a tag when its per-currency prefix setting is on.
@@ -41,6 +40,11 @@ struct Currency {
 /// group the request named, are the ledger of the one account when the totals name exactly one
 /// account, and of no account when they name several, because the group's values are summed over
 /// its accounts. The base currency is the one code the account's totals are stated in.
+///
+/// `totals` must be all the totals of the request the rows came from. With filtered totals the
+/// group's summed rows would be given to one account without a reason.
+///
+/// A balance is passed on exactly as the broker states it, finer than its currency's unit or not.
 #[must_use]
 pub fn ledgers(group: &str, rows: &[AccountRow], totals: &[AccountValue]) -> Ledgers {
     let accounts: BTreeSet<&str> = totals.iter().map(|total| total.account.as_str()).collect();
@@ -116,15 +120,10 @@ fn build(
         let shown = shown(code);
         match (found.cash.as_slice(), found.rate.as_slice()) {
             ([cash], [rate]) => {
-                let cash = cash
-                    .parse::<Decimal>()
-                    .map_err(|_| format!("{CASH} of currency {shown} is not an amount"))
-                    .and_then(|raw| {
-                        settled(raw, code, CASH)
-                            .map_err(|_| format!("{CASH} of currency {shown} is not an amount at its scale"))
-                    });
-                let rate = rate
-                    .parse::<Decimal>()
+                // Exact and as the broker states it: a ledger holds balances finer than the unit.
+                let cash = Decimal::from_str_exact(cash)
+                    .map_err(|_| format!("{CASH} of currency {shown} is not an amount"));
+                let rate = Decimal::from_str_exact(rate)
                     .ok()
                     .filter(|rate| *rate > Decimal::ZERO)
                     .ok_or_else(|| format!("{RATE} of currency {shown} is not a positive number"));
@@ -224,7 +223,7 @@ mod tests {
         assert_eq!(account.base_currency, "USD");
         let codes: Vec<_> = account.currencies.iter().map(|c| c.currency.as_str()).collect();
         assert_eq!(codes, ["JPY", "USD"], "BASE is left out");
-        assert_eq!(account.currencies[1].cash.to_string(), "100.50");
+        assert_eq!(account.currencies[1].cash.to_string(), "100.5");
     }
 
     #[test]
@@ -264,13 +263,18 @@ mod tests {
     }
 
     #[test]
-    fn a_balance_finer_than_its_scale_is_not_printed() {
+    fn a_balance_is_kept_exactly_whatever_its_scale() {
         let mut rows = cash_rows("ACC-1", "");
         rows[0].value = "100.505".to_owned();
+        rows[2].value = "0.5".to_owned();
         let got = ledgers("All", &rows, &[total("ACC-1", "USD")]);
-        let reason = got.unavailable.unwrap();
-        assert!(reason.contains("CashBalance of currency USD"), "{reason}");
-        assert!(!reason.contains("100"), "{reason}");
+        assert_eq!(got.unavailable, None);
+        let cash: Vec<_> = got.ledger[0]
+            .currencies
+            .iter()
+            .map(|c| c.cash.to_string())
+            .collect();
+        assert_eq!(cash, ["0.5", "100.505"], "JPY has no places, USD two");
     }
 
     #[test]
@@ -279,6 +283,21 @@ mod tests {
         let got = ledgers("All", &cash_rows("ACC-1", ""), &totals);
         assert!(got.ledger.is_empty());
         assert!(got.unavailable.is_some());
+    }
+
+    #[test]
+    fn totals_in_one_code_and_in_base_give_that_code() {
+        let totals = [total("ACC-1", "USD"), total("ACC-1", "BASE")];
+        let got = ledgers("All", &cash_rows("ACC-1", ""), &totals);
+        assert_eq!(got.unavailable, None);
+        assert_eq!(got.ledger[0].base_currency, "USD");
+    }
+
+    #[test]
+    fn totals_only_in_base_give_no_base_and_a_reason() {
+        let got = ledgers("All", &cash_rows("ACC-1", ""), &[total("ACC-1", "BASE")]);
+        assert!(got.ledger.is_empty());
+        assert!(got.unavailable.unwrap().contains("exactly one currency"));
     }
 
     #[test]

@@ -54,7 +54,7 @@ pub struct AccountValue {
     #[serde(with = "decimal")]
     pub amount: Decimal,
     /// A currency code, or `BASE`: the value is then the connector's total over the account in
-    /// its base currency, beside the values of each currency, and not a balance in a currency.
+    /// its base currency, beside the ledger of each currency, and not a balance in a currency.
     pub currency: String,
 }
 
@@ -64,7 +64,8 @@ pub struct AccountValue {
 pub struct CurrencyLedger {
     /// A currency code.
     pub currency: String,
-    /// The cash balance in that currency, at its scale.
+    /// The cash balance in that currency, as the broker states it: exact, and it may be finer than
+    /// the currency's unit.
     #[serde(with = "decimal")]
     pub cash: Decimal,
     /// How many units of the account's base currency one unit of this currency is worth.

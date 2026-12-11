@@ -12,7 +12,8 @@ messages are in `tests/fixtures`.
 - `values`: account values by tag. A total cash value is one figure in the account's base
   currency, so it is not the balance of a currency.
 - `ledger`: for each account its base currency and, for each currency, the cash balance and the
-  exchange rate to the base currency. The client's cash rows come from it.
+  exchange rate to the base currency. A balance is exact as the broker states it and may be
+  finer than the currency's unit. The client's cash rows come from it.
 - `ledger_unavailable`: a text that says why a ledger is missing or short. It names no account and
   no amount.
 

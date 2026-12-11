@@ -518,7 +518,7 @@ async fn a_failed_route_leaves_only_its_own_kind_incomplete() {
 
 #[tokio::test]
 async fn a_holding_or_cash_that_cannot_be_told_leaves_its_kind_incomplete() {
-    // A contract that is not configured, and an account with no cash value.
+    // A contract that is not configured, and an account with no ledger.
     let mut unknown = setup(|_| {}).await;
     unknown.connector.position(position(2002, 1)).await;
     let expected = Completeness {
@@ -756,7 +756,7 @@ async fn each_currency_of_the_ledger_is_a_cash_row_and_the_total_is_not_read() {
         .await;
     setup
         .connector
-        .account_value(value("TotalCashValue", 1060, "BASE"))
+        .account_value(value("TotalCashValue", 1060, "USD"))
         .await;
     let (balances, complete) = cash_rows(&mut setup).await;
     assert_eq!(complete, Completeness::ALL);
@@ -791,14 +791,47 @@ async fn a_balance_in_a_currency_of_no_known_scale_is_named_and_leaves_cash_inco
 }
 
 #[tokio::test]
-async fn a_balance_finer_than_its_scale_is_refused_not_rounded() {
+async fn a_text_that_is_not_a_code_is_not_named_in_the_fault() {
+    for text in ["eur", "EU1", "", "NINECHARS"] {
+        let mut setup = setup(|_| {}).await;
+        setup
+            .connector
+            .account_ledger(ledger(&[("USD", "950", "1"), (text, "5", "1")]))
+            .await;
+        let (_, complete) = cash_rows(&mut setup).await;
+        assert!(!complete.cash, "{text}");
+        assert_eq!(
+            setup.faults.recv().await.unwrap().kind,
+            QueryFaultKind::LeftOut,
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_balance_finer_than_its_scale_is_a_row_with_its_exact_amount() {
     let mut setup = setup(|_| {}).await;
     setup
         .connector
         .account_ledger(ledger(&[("USD", "950.005", "1")]))
         .await;
     let (balances, complete) = cash_rows(&mut setup).await;
-    assert!(balances.is_empty());
+    assert_eq!(balances, [("USD".to_owned(), "950.005".parse().unwrap())]);
+    assert_eq!(complete, Completeness::ALL);
+}
+
+#[tokio::test]
+async fn two_ledgers_of_one_account_leave_cash_incomplete() {
+    let mut setup = setup(|_| {}).await;
+    setup
+        .connector
+        .account_ledger(ledger(&[("USD", "950", "1")]))
+        .await;
+    setup
+        .connector
+        .account_ledger(ledger(&[("USD", "10", "1")]))
+        .await;
+    let (_, complete) = cash_rows(&mut setup).await;
     assert!(!complete.cash);
     assert_eq!(setup.faults.recv().await.unwrap().kind, QueryFaultKind::LeftOut);
 }

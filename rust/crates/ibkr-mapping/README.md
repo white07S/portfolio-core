@@ -14,4 +14,6 @@ summed. The base currency is the one code the account's totals are stated in.
 
 A ledger that cannot be built never fails the totals: the function returns what it built and a
 reason for `ledger_unavailable`. The reason names tags, currency codes and a count of accounts,
-never an account or an amount.
+never an account or an amount. A balance and a rate are parsed exactly and passed on as the
+broker states them, so a balance finer than its currency's unit is kept. `totals` must be all
+the totals of the request the rows came from.

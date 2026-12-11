@@ -299,19 +299,21 @@ impl Link {
         }))
     }
 
-    /// The cash rows of an account's ledger: one for each currency with a balance. The total cash
-    /// value among the account's values is not a balance and is not read. An answer with no
-    /// ledger of the account, or with a reason that the ledger is missing or short, leaves the
-    /// kind incomplete, which is one `None`. So does a balance finer than its currency's scale
-    /// and a balance other than zero in a currency of unknown scale (named in its fault).
+    /// The cash rows of an account's ledger: one for each currency with a balance, each the
+    /// ledger's amount exactly (no rounding, no rescaling, whatever its places), which the
+    /// currency's scale only names the `Currency` for. The total cash value among the account's
+    /// values is not a balance and is not read. The kind is incomplete when the answer has no
+    /// ledger of the account, more than one, or a reason that the ledger is missing or short, and
+    /// for a balance other than zero in a currency of unknown scale (named in its fault).
     fn cash(
         &self,
         account: &str,
         summary: &AccountSummary,
     ) -> Vec<Result<ReconciliationRow, QueryFaultKind>> {
         let mut rows = Vec::new();
-        let ledger = summary.ledger.iter().find(|ledger| ledger.account == account);
-        if ledger.is_none() || summary.ledger_unavailable.is_some() {
+        let mut ledgers = summary.ledger.iter().filter(|ledger| ledger.account == account);
+        let ledger = ledgers.next();
+        if ledger.is_none() || ledgers.next().is_some() || summary.ledger_unavailable.is_some() {
             rows.push(Err(QueryFaultKind::LeftOut));
         }
         for entry in ledger.map_or(&[][..], |ledger| &ledger.currencies) {
@@ -323,13 +325,7 @@ impl Link {
                 }
                 continue;
             };
-            let mut amount = entry.cash;
-            if amount.normalize().scale() > currency.scale() {
-                rows.push(Err(QueryFaultKind::LeftOut));
-                continue;
-            }
-            amount.rescale(currency.scale());
-            rows.push(Ok(ReconciliationRow::Cash(Balance::new(amount, currency))));
+            rows.push(Ok(ReconciliationRow::Cash(Balance::new(entry.cash, currency))));
         }
         rows
     }

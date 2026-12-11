@@ -11,7 +11,9 @@ no stable API: a minor version may change any public item, and the entry says ho
   and `ledger_unavailable`; both may be absent on reading. A report's cash rows now come from the
   ledger, one for each currency, and no longer from `TotalCashValue`, which is the total in the
   base currency. `QueryClient::start` takes the cash currencies of the program's book, and
-  `QueryFaultKind` gains `UnknownCashCurrency`. `ibkr-mapping` gains `ledger::ledgers`.
+  `QueryFaultKind` gains `UnknownCashCurrency`, which carries a `CashCode`. A ledger balance is
+  passed on exactly as the broker states it, even finer than its currency's unit. `AccountLedger`
+  and `CurrencyLedger` are new in `connector-wire`; `ibkr-mapping` gains `ledger::ledgers`.
 
 - Docs: the Architecture page opens with an overview diagram and a map of its sections. Six more
   diagrams show the turn and its commit, the trading state and its holds, the order lifecycle, an

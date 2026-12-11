@@ -74,7 +74,11 @@ pub struct CashCode(Currency);
 impl CashCode {
     /// `None` for a text that is not a currency code.
     fn of(code: &str) -> Option<Self> {
-        Currency::new(code, 0).ok().map(Self)
+        // Upper-case letters only, so that a fault never prints text that is not a code.
+        code.bytes()
+            .all(|b| b.is_ascii_uppercase())
+            .then(|| Currency::new(code, 0).ok().map(Self))
+            .flatten()
     }
 
     #[must_use]
@@ -89,7 +93,8 @@ impl std::fmt::Display for CashCode {
     }
 }
 
-/// Why there is no fact. Nothing carries a body, a token or the endpoint.
+/// Why there is no fact. Nothing carries a body, a token or the endpoint; only
+/// `UnknownCashCurrency` carries anything, a currency code of upper-case letters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum QueryFaultKind {
     /// The venue has not seen the command, and does not declare that this proves anything.
@@ -102,8 +107,8 @@ pub enum QueryFaultKind {
     #[error("the connector's answer was malformed, too long or about something else")]
     BadAnswer,
     /// An order, execution, position or cash balance lacks something a fact needs, or a report's
-    /// account has no ledger, or a ledger the connector says is short, or a balance finer than its
-    /// currency's scale. A report is then not complete in that kind.
+    /// account has no ledger or more than one, or a ledger the connector says is short. A report
+    /// is then not complete in that kind.
     #[error("a part of the answer is missing or cannot be told as a fact and was left out")]
     LeftOut,
     /// A cash balance other than zero is in a currency that no instrument settles in and the

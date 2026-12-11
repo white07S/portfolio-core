@@ -13,6 +13,7 @@ use connector_client::{
 };
 use connector_wire::execution::{AccountLedger, AccountValue, CurrencyLedger, Execution, Position, Side};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
+use money::Currency;
 use node::{Query, VenueFact};
 use node_runtime::VenueQueries as _;
 use rust_decimal::Decimal;
@@ -75,7 +76,7 @@ impl Connector {
         }
     }
 
-    /// The cash of `account`: its balance and, beside it, the total in its base currency.
+    /// The cash of `account` in USD: its balance and, beside it, the total in its base currency.
     pub(crate) fn cash(&self, account: &str, amount: i64) {
         let value = AccountValue {
             account: account.to_owned(),
@@ -94,6 +95,33 @@ impl Connector {
         };
         self.runtime.block_on(async {
             self.fake.account_value(value).await;
+            self.fake.account_ledger(ledger).await;
+        });
+    }
+
+    /// The ledger of `account` in USD, with a balance for each `(code, balance)`, each currency
+    /// worth one USD, and the total beside it.
+    pub(crate) fn ledger(&self, account: &str, balances: &[(&str, &str)]) {
+        let total = AccountValue {
+            account: account.to_owned(),
+            tag: "TotalCashValue".to_owned(),
+            amount: Decimal::from(balances.len()),
+            currency: "BASE".to_owned(),
+        };
+        let ledger = AccountLedger {
+            account: account.to_owned(),
+            base_currency: "USD".to_owned(),
+            currencies: balances
+                .iter()
+                .map(|(code, cash)| CurrencyLedger {
+                    currency: (*code).to_owned(),
+                    cash: cash.parse().unwrap(),
+                    exchange_rate: Decimal::ONE,
+                })
+                .collect(),
+        };
+        self.runtime.block_on(async {
+            self.fake.account_value(total).await;
             self.fake.account_ledger(ledger).await;
         });
     }
@@ -154,9 +182,12 @@ impl Connector {
             tick_table: TickTable::new(vec![(Decimal::ZERO, tick)]).unwrap(),
         };
         let instruments = Arc::new(InstrumentSet::new(vec![acme]).unwrap());
+        // EUR settles no instrument: the program lists it among the currencies of its books.
+        let eur = Currency::new("EUR", 2).unwrap();
         self.runtime.block_on(async {
             let clock = Arc::new(SimulatedClock::new(now));
-            let (mut client, _faults) = QueryClient::start(&self.settings, instruments, &[], clock).unwrap();
+            let (mut client, _faults) =
+                QueryClient::start(&self.settings, instruments, &[eur], clock).unwrap();
             client.ask(query);
             let mut facts = Vec::new();
             loop {

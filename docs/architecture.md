@@ -2554,9 +2554,12 @@ answer is waited out, and `query_timeout` bounds all of it. It reads `query_endp
 orders, executions since a cutoff, positions and cash balances, ending with the observation
 cutoff. A cash row is one currency's balance from the account's ledger in the connector's answer
 (for each currency its cash and its rate to the base currency), never the total cash value,
-which is one figure in the base currency. Without a ledger, or with the connector's reason that
-it is missing or short, or with a balance finer than its currency's scale, cash is not complete. The end states [completeness for each kind](#execution-lifecycle-and-dispatch): a kind
-whose read fails, or that leaves a record out, is not complete, and then a missing row does not
+which is one figure in the base currency. The ledger's amount is passed on exactly as the broker
+states it, finer than the currency's unit or not; a difference from the books is then a cash
+difference with both figures. Without a ledger, with more than one ledger of the account, or
+with the connector's reason that it is missing or short, cash is not complete. The end states
+[completeness for each kind](#execution-lifecycle-and-dispatch): a kind whose read fails, or
+that leaves a record out, is not complete, and then a missing row does not
 mean zero and the node does not agree.
 
 What a query does not tell the node:
