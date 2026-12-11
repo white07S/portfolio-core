@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use cache::State as _;
 use cache::{Read, Write};
-use chain::common::{self, APPROVER, DESK, ELSEWHERE, HALTER, OPERATOR, account, instrument};
+use chain::common::{self, APPROVER, DESK, ELSEWHERE, HALTER, OPERATOR, RELEASER, account, instrument};
 use chain::market::{CONTINUOUS, ns};
 use chain::{
     GRACE_MS, MONITOR, Setup, compose, controls_config, data, ms, policies, risk_config, state_config, usd,
@@ -2271,7 +2271,12 @@ fn a_reconciliation_needs_a_release_or_halt_role_at_its_account() {
         );
         assert!(!asked(&outputs), "{principal:?}: {outputs:?}");
     }
-    for (principal, scope, now) in [(ELSEWHERE, other_account(), 205), (OPERATOR, account(), 206)] {
+    // The release role outside its account.
+    let (outputs, refused) = command_by(&mut run, RELEASER, reconcile(other_account()), 205);
+    assert_eq!(refused, Some(RequiredRole::ReleaseHoldOrHaltCancel));
+    assert!(!asked(&outputs), "{outputs:?}");
+    // Either role alone, at its account.
+    for (principal, scope, now) in [(ELSEWHERE, other_account(), 206), (RELEASER, account(), 207)] {
         let (outputs, refused) = command_by(&mut run, principal, reconcile(scope), now);
         assert_eq!(refused, None, "{principal:?}");
         assert!(asked(&outputs), "{principal:?}: {outputs:?}");

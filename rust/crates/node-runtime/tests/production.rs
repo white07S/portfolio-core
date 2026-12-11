@@ -14,17 +14,18 @@
 mod chain;
 mod harness;
 
-use chain::common::{self, account};
+use chain::common::{self, APPROVER, account};
 use chain::market::CONTINUOUS;
 use chain::{Setup, data, ms};
 use contracts::{ClientOrderId, CommandId};
 use controls_engine::{Reason as HoldReason, TradingState};
 use execution_engine::SendState;
-use harness::{BUY_NOW, Process, commands, filled, run};
+use harness::{BUY_NOW, Process, commands, filled, limits, run};
+use journal::{Codec, Frame, Journal as _, MemoryStore, RecordSeq};
 use money::{Quantity, Size};
 use node::{
-    Code, Engine, Fact, Input, LifecycleInput, OperatorCommand, OutputData, Reason, ReconciliationRow, Scope,
-    SourceTag, VenueFact,
+    Code, CommandData, DurableTurn, Engine, Fact, Input, LifecycleInput, OperatorCommand, OperatorInput,
+    OutputData, Reason, ReconciliationRow, RequiredRole, Scope, SourceTag, VenueFact, decode_turn,
 };
 use node_runtime::{Dispatched, Query, RequestError, RestoreFrom, SendResult, Transport};
 use orders::{CommandOutcome, OrderEvent, Status};
@@ -435,4 +436,72 @@ fn a_restart_is_not_blocked_by_the_earlier_end_of_a_source() {
     let mut process = working_when_the_facts_source_ends().restart(RestoreFrom::Genesis);
     process.drain();
     assert!(!process.runner.sending_blocked());
+}
+
+/// The turns of the journal, each decoded from its stored bytes.
+fn journalled(journal: &mut MemoryStore) -> Vec<DurableTurn<CommandData>> {
+    let codec = Codec::new(limits());
+    let mut bytes = vec![0; 1024 * 1024];
+    let mut frames = vec![Frame::default(); 256];
+    let page = run(journal.read(RecordSeq::BEFORE_FIRST, &mut bytes, &mut frames)).unwrap();
+    let mut scratch = vec![0; limits().turn_bytes()];
+    let mut rest = bytes.as_slice();
+    let turns: Vec<DurableTurn<CommandData>> = frames[..page.turns]
+        .iter()
+        .map(|frame| {
+            let (document, after) = rest.split_at(frame.len);
+            rest = after;
+            decode_turn(codec, document, &mut scratch).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        turns.last().map(|turn| turn.footer().end),
+        Some(page.committed_end),
+        "one page holds the whole journal"
+    );
+    turns
+}
+
+#[test]
+fn a_refused_operator_command_is_read_back_from_the_journal() {
+    let mut process = Process::active();
+    process.quote(200, BUY_NOW);
+    let release = OperatorCommand::ReleaseHold {
+        source: Engine::Kernel,
+        scope: Scope::Node,
+        reason: Reason::Startup,
+    };
+    let cancel = OperatorCommand::Cancel {
+        client_order_id: ClientOrderId::new("a").unwrap(),
+    };
+    let reconcile = OperatorCommand::Reconcile { scope: account() };
+    let refused = [
+        ("refused-1", cancel, RequiredRole::HaltCancel),
+        ("refused-2", release, RequiredRole::ReleaseHold),
+        ("refused-3", reconcile, RequiredRole::ReleaseHoldOrHaltCancel),
+    ];
+    for ((id, command, _), at) in refused.into_iter().zip(201..) {
+        let input = OperatorInput {
+            command_id: CommandId::new(id).unwrap(),
+            principal: APPROVER,
+            command,
+        };
+        assert_eq!(commands(&process.step(at, Input::Operator(input))), 0);
+    }
+
+    let turns = journalled(process.runner.journal_mut());
+    for (id, command, missing) in refused {
+        let record = OutputData::Fact(Fact::OperatorRefused {
+            command_id: CommandId::new(id).unwrap(),
+            principal: APPROVER,
+            command,
+            missing,
+        });
+        let held = turns
+            .iter()
+            .flat_map(|turn| turn.outputs())
+            .filter(|output| *output.payload() == record)
+            .count();
+        assert_eq!(held, 1, "{record:?}");
+    }
 }
