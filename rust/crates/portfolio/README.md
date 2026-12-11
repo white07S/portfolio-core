@@ -224,4 +224,4 @@ It returns `Progress::More` until every row has been visited. A row yields at mo
 The book, ledger and snapshot must stay unchanged between calls; start a new `Comparison` after
 any change. Findings come in the order `reconcile_with` lists them, so both give the same result.
 
-This crate is new in the unreleased workspace; it is not included in the `v0.1.0` tag.
+This crate is first released in v0.2.0.

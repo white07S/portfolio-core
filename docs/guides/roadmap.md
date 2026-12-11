@@ -3,11 +3,8 @@
 | Release | Adds | State |
 |---|---|---|
 | v0.1.0 | `money`, `session`, `session-uds` | released |
-| v0.2.0 | `ids`, `contracts`, `orders`, `portfolio`, `outbox`, `venue-access`; the [base types](../architecture.md#base-types) and the CI checks of the decision turn | in progress |
-| later | the node: clock, bus, cache, journal | planned |
-| later | the engines: data, strategy, risk, controls, execution, portfolio | planned |
-| later | proof: a simulated venue, replay and backtests, example strategies | planned |
-| later | adapters: IBKR, a connector link, a Postgres store, notices, approvals, an audit log | planned |
+| v0.2.0 | the [base types](../architecture.md#base-types) (`money`, `instruments`, `clock`, `ids`, `market-data`, `contracts`, `orders`, `portfolio`, `venue-access`); the node (`node`, `node-runtime`, `journal`, `cache`, `bus`, `timers`); the engines (`data-engine`, `strategy-engine`, `risk-engine`, `controls-engine`, `execution-engine`, `portfolio-engine`); the proof (`sim-venue`, `venue-contract`, `backtest`, `example-strategies`); the adapters (`journal-postgres`, `projections-postgres`, `outbox`, `inbox`, `connector-wire`, `connector-client`, `ibkr-mapping`, `facts-nats`, `closes-file`, `approval-http`, `notify-http`) | released |
+| later | what [Not built yet](../architecture.md#not-built-yet) lists, such as a broker connector and a program that composes the adapters into a node | planned |
 
-The later steps come in this order; their version numbers are not assigned yet. Details are in
-[Order of work](../architecture.md#order-of-work).
+What remains has no version numbers or order assigned yet. The order the crates were built in is
+in [Order of work](../architecture.md#order-of-work).

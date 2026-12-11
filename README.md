@@ -10,8 +10,9 @@ and configuration.
 It is a set of libraries, not a ready-made trading program. The strategies it ships are examples,
 and the crates are not on crates.io.
 
-Status: the node is being built, and there is no stable API before 1.0. [The crates](docs/guides/crates.md)
-lists what you can use today.
+Status: v0.2.0 holds the node, its six engines, a simulated venue with backtests, and adapters.
+There is no stable API before 1.0. [The crates](docs/guides/crates.md) lists what you can use, and
+[Not built yet](docs/architecture.md#not-built-yet) what is missing.
 
 Nothing here depends on a particular broker, account, host or deployment: what differs between
 programs comes in through constructors, configuration and interfaces.
@@ -44,20 +45,18 @@ for `bars`. [What the strategies do, the settings and the expected results](rust
 
 ### Use the crates
 
-The crates are not on crates.io. The example uses the unreleased fixed-point and instruments
-APIs. Pin all crates to the same commit containing them: replace `<commit>` with its full hash.
+The crates are not on crates.io. Depend on them by release tag, and use the same tag for all:
 
 ```toml
 [dependencies]
-money = { git = "https://github.com/white07S/portfolio-core", rev = "<commit>" }
-instruments = { git = "https://github.com/white07S/portfolio-core", rev = "<commit>" }
-session = { git = "https://github.com/white07S/portfolio-core", rev = "<commit>" }
+money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.2.0" }
+instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.2.0" }
+session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.2.0" }
 rust_decimal = "1.43"
 ```
 
-For the released API, pin `money` and `session` with `tag = "v0.1.0"` and use the
-[README at that tag](https://github.com/white07S/portfolio-core/blob/v0.1.0/README.md);
-the [migration table](CHANGELOG.md#price-and-quantity-migration-from-v010) lists the API changes.
+Coming from v0.1.0, the [migration table](CHANGELOG.md#price-and-quantity-migration-from-v010)
+lists the API changes to prices and quantities.
 
 Price an order and start a session:
 
@@ -148,7 +147,7 @@ flowchart LR
   data --> strategy --> risk --> controls --> execution --> portfolio
 ```
 
-None of that chain is released yet. [How it works](docs/guides/how-it-works.md) shows how the
+[How it works](docs/guides/how-it-works.md) shows how the
 building blocks fit into a program of your own, and the
 [architecture](docs/architecture.md) describes the design of the node.
 
@@ -157,7 +156,7 @@ building blocks fit into a program of your own, and the
 Settings are values passed to constructors; each refuses a value outside its bounds with an
 error naming the option, and nothing is rounded or clamped.
 
-**venue-access** (new in the unreleased workspace) takes the connection's `Access`: `read_only`,
+**venue-access** takes the connection's `Access`: `read_only`,
 the default, or `read_write` ([table](rust/crates/venue-access/README.md#configuration-and-startup)).
 
 Parse configuration strings with `str::parse::<venue_access::Access>()`; anything else returns

@@ -6,6 +6,42 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+## [0.2.0]
+
+The second release, and the first with the trading node. All crates are in `rust/crates`; the
+[list of crates](docs/guides/crates.md) says what each does.
+
+- **Base types:** `money`, `instruments`, `clock`, `ids`, `market-data`, `contracts`, `orders`,
+  `portfolio`, `venue-access`.
+- **Node:** `node`, `node-runtime`, `journal`, `cache`, `bus`, `timers`.
+- **Engines:** `data-engine`, `strategy-engine`, `risk-engine`, `controls-engine`,
+  `execution-engine`, `portfolio-engine`.
+- **Proof:** `sim-venue`, `venue-contract`, `backtest`, `example-strategies`.
+- **Adapters, storage and sessions:** `journal-postgres`, `projections-postgres`, `outbox`,
+  `inbox`, `session`, `session-uds`, `connector-wire`, `connector-client`, `ibkr-mapping`,
+  `facts-nats`, `closes-file`, `approval-http`, `notify-http`.
+
+These are libraries: no shipped program trades against a venue.
+[Not built yet](docs/architecture.md#not-built-yet) lists what is missing.
+
+**Reading the migration notes.** v0.1.0 held only `money`, `session` and `session-uds`. Coming
+from it, read [prices and quantities](#price-and-quantity-migration-from-v010),
+[instrument rules](#instrument-rules-migration) and the `clock` entry, which changes
+`session::Timestamp`. The other notes marked **Migration** are for programs built from a commit
+of `main` between the two releases; where an entry says "unreleased" or "never released", it
+means not in v0.1.0. Entries run newest first, so apply them from the bottom up.
+
+**Id capacities.** Ids are text with a fixed capacity
+([where each number comes from](docs/architecture.md#ids)). An id that does not fit is refused,
+never truncated.
+
+| Ids | Capacity (bytes) | What the capacity rests on |
+|---|---|---|
+| account (`AccountId`), instrument (`InstrumentId`) | 32 | confirmed by observation of what a venue sends |
+| venue order and permanent order (`VenueOrderId`) | 64 | the venue's documentation, until an adapter has placed orders |
+| execution (`ExecutionId`) | 64 | the venue's documentation, until an adapter has placed orders; where a venue documents no maximum (IBKR documents none), on the margin the capacity leaves |
+| client order (`ClientOrderId`) | 36 | the venue's documentation, until an adapter has placed orders; a venue may take less, and nothing checks that |
+
 - Docs: the architecture document's adapter, data port and venue link sections describe what is on
   main, and the page as a whole now does. Limits a user should know: no shipped program composes
   the adapters into a node, the only shipped market data is daily bars, no fee comes from a
@@ -1075,5 +1111,6 @@ First release of the Rust workspace in `rust/`.
 
 Depend on the crates from this repository at this tag (see the README's quick start). Minimum Rust version 1.97.
 
-[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.2.0
 [0.1.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.1.0

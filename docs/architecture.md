@@ -6,9 +6,8 @@ orders that pass to a venue, and keeps the books. The framework supplies the loo
 and the safety rules. Your program supplies the strategy, the configuration and any adapter it
 needs that the project does not have.
 
-This page describes what is on main. What it names and main does not have is listed in
-[Not built yet](#not-built-yet). Only `money`, `session` and `session-uds` have been released;
-the rest is built from main. The design was agreed in
+This page describes v0.2.0. What it names and that release does not have is listed in
+[Not built yet](#not-built-yet). The design was agreed in
 [#6](https://github.com/white07S/portfolio-core/issues/6).
 
 ## The node and its parts
@@ -2832,8 +2831,8 @@ The base types came first, then the node, the engines, the proof and the adapter
 
 ### What exists today
 
-Every crate below is on main. `money`, `session` and `session-uds` are released in v0.1.0; the
-rest is unreleased. Each is in `rust/crates/<name>`, and the test paths are relative to
+Every crate below is part of v0.2.0; `money`, `session` and `session-uds` were also in v0.1.0.
+Each is in `rust/crates/<name>`, and the test paths are relative to
 `rust/crates`. `rust/tests` runs the adapters together, and `rust/benches` holds the
 decision-turn checks.
 
@@ -2908,9 +2907,9 @@ decision-turn checks.
 ## Base types
 
 These choices hold for every crate, so that the crates cannot each decide differently. v0.1.0
-contains `money`, `session` and `session-uds` only, so each migration note is about those three;
-the changes are on main and not yet released. `contracts`, `orders` and
-`portfolio` have no release, and their changes are noted for people who build from `main`.
+contains `money`, `session` and `session-uds` only, so each migration note from v0.1.0 is about
+those three. `contracts`, `orders` and `portfolio` are first released in v0.2.0; their notes are
+for people who built from `main` before it.
 
 Where these crates sit (an arrow points at a dependency):
 
@@ -2982,7 +2981,7 @@ on the order path and stay owned strings in `contracts`.
 **Migration.** v0.1.0: none. `session::CompId` is unchanged; it is not on the order path. From
 `main`: the order ids shrink from 256 bytes to the capacities above and become `Copy`;
 `contracts` re-exports them, and `portfolio::InstrumentId` moves to `ids`. The `order.*` events
-have never been in a release, so they stay at version 1.
+were in no release before v0.2.0, so they stay at version 1.
 
 ### Price, quantity and notional
 
@@ -3153,8 +3152,8 @@ and the ledger are left as they were.
 **Migration.** v0.1.0: none. From `main`: `Order::fills()` is removed (read fills from the
 journal), a book takes a fill by implementing `orders::FillBook`, reconciliation looks executions up in the
 ledger, and one older than the horizon is reported as foreign unless the caller's policy says it
-was already accounted for. `order.filled` gains the execution time and stays at version 1, having
-never been released.
+was already accounted for. `order.filled` gains the execution time and stays at version 1, as it
+was in no release before v0.2.0.
 
 ### Open questions
 
@@ -3163,8 +3162,8 @@ never been released.
   undecided.
 - **Contract multipliers.** Notional here is price × quantity. Where a futures or option
   multiplier is applied is undecided.
-- **Venue id limits.** The account id bound, and the execution id bound for venues that document
-  none (IBKR among them), need checking against each adapter's venue.
+- **Venue id limits.** The execution id bound for venues that document none (IBKR among them)
+  needs checking against what the venue sends, and so do the account id bounds of further venues.
 - **Clock drift.** A real clock anchored once drifts from the wall clock in a long-running node.
   Whether and how it re-anchors is undecided.
 - **Compact ids on the order path.** Whether instrument, account and client order ids become

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adapter-acceptance"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "approval-http",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "approval-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "clock",
@@ -211,7 +211,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "backtest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clock",
  "contracts",
@@ -336,7 +336,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bus"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror",
 ]
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "cache"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "cc"
@@ -435,11 +435,11 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "clock"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "closes-file"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cache",
  "clock",
@@ -477,7 +477,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "connector-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clock",
  "connector-client",
@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "connector-wire"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "contracts",
  "jiff",
@@ -535,7 +535,7 @@ checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 
 [[package]]
 name = "contracts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ids",
  "serde",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "controls-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "cache",
@@ -705,7 +705,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "data-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "cache",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "decision-checks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "bus",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "example-strategies"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "backtest",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "execution-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "cache",
@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "facts-nats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "approval-http",
  "async-nats",
@@ -1353,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "ibkr-mapping"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "connector-wire",
  "jiff",
@@ -1469,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "ids"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "inbox"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "contracts",
 ]
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "instruments"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ids",
  "money",
@@ -1567,7 +1567,7 @@ checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
 
 [[package]]
 name = "journal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clock",
  "ids",
@@ -1582,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "journal-postgres"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clock",
  "contracts",
@@ -1661,7 +1661,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "market-data"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clock",
  "ids",
@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "money"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "rust_decimal",
@@ -1734,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "node"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "bus",
@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "node-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "cache",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "notify-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cache",
  "clock",
@@ -1865,7 +1865,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "orders"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "clock",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "outbox"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-nats",
  "contracts",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "portfolio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "clock",
@@ -2015,7 +2015,7 @@ dependencies = [
 
 [[package]]
 name = "portfolio-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "cache",
@@ -2100,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "projections-postgres"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cache",
  "clock",
@@ -2468,7 +2468,7 @@ dependencies = [
 
 [[package]]
 name = "risk-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "cache",
@@ -2769,14 +2769,14 @@ dependencies = [
 
 [[package]]
 name = "session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clock",
 ]
 
 [[package]]
 name = "session-uds"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clock",
  "proptest",
@@ -2835,7 +2835,7 @@ dependencies = [
 
 [[package]]
 name = "sim-venue"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cache",
  "clock",
@@ -3022,7 +3022,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "strategy-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "allocation-counter",
  "cache",
@@ -3173,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "timers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clock",
  "ids",
@@ -3521,11 +3521,11 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "venue-access"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "venue-contract"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clock",
  "contracts",

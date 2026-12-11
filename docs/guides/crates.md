@@ -1,8 +1,7 @@
 # The crates
 
-A **crate** is one Rust library or program of this project. All of those below are on `main`. The
-latest tag, v0.1.0, holds only `money`, `session` and `session-uds`; for the others, use `main`.
-[How it works](how-it-works.md) shows how they fit together.
+A **crate** is one Rust library or program of this project. All of those below are part of
+v0.2.0. [How it works](how-it-works.md) shows how they fit together.
 
 ## Trading words used here
 
