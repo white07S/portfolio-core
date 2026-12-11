@@ -8,7 +8,7 @@ mod movement;
 mod position;
 mod reconcile;
 
-pub use adoption::{AdoptedLot, Adoption, AdoptionDisposition, AdoptionRecord};
+pub use adoption::{AdoptedLot, Adoption, AdoptionDisposition, AdoptionRecord, MAX_ADOPTED_LOTS};
 pub use book::{Book, Limits, RestoredAccounting, RestoredFee, RestoredPosition, RestoredWaiting};
 pub use change::{FeeChange, MovementChange};
 pub use fee::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};

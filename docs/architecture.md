@@ -1673,7 +1673,8 @@ settlement conventions are not silently approximated.
 A new stream starts from its opening cash with no positions. An account that already holds
 positions starts the stream with an **adoption**, an accounting input recorded in the journal like
 a fee or a cash movement. It names the book's scope, one instrument, the lots held (a signed
-quantity and a unit cost each, oldest first), an evidence id for the record that shows the
+quantity and a unit cost each, oldest first, at most seven so that the input keeps its fixed
+size; a record with more merges some), an evidence id for the record that shows the
 holding, and optionally the strategy that owns it. It changes the position and its lots only: no
 cash, no realized profit, no order and no execution. Cash stays the opening cash of the
 configuration; a book that has no balance in the instrument's currency gets one with zero in it.

@@ -581,18 +581,18 @@ fn adoption_terms<'a>(
     let spec = views
         .data
         .get()
-        .revision(&adoption.instrument)
+        .revision(&adoption.instrument())
         .and_then(|revision| revisions.iter().find(|loaded| loaded.revision == revision))
-        .and_then(|loaded| loaded.instruments.get(&adoption.instrument))
+        .and_then(|loaded| loaded.instruments.get(&adoption.instrument()))
         .map(|instrument| &instrument.spec);
     AdoptionTerms {
         opening: !views.controls.get().startup_released(),
         spec,
-        owner_registered: adoption.owner.is_some_and(|owner| {
+        owner_registered: adoption.owner().is_some_and(|owner| {
             views
                 .strategy
                 .get()
-                .registered(owner, &adoption.scope, &adoption.instrument)
+                .registered(owner, adoption.scope(), &adoption.instrument())
         }),
     }
 }

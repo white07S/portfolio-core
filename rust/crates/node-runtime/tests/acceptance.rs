@@ -34,7 +34,7 @@ use node::{
 };
 use node_runtime::{Dispatched, RestoreFrom, SendResult, Transport};
 use orders::{CommandOutcome, OrderEvent, Status};
-use portfolio::{Balance, CashMovement, ExecutionFee, MovementKind};
+use portfolio::{AdoptedLot, Adoption, Balance, CashMovement, ExecutionFee, MovementKind};
 use risk_engine::RiskScope;
 use rust_decimal::Decimal;
 
@@ -509,5 +509,79 @@ fn a_late_fill_and_fee_of_a_reclaimed_order_are_not_applied_after_a_restart() {
         assert_eq!([cash, applied], [booked[0], booked[1]]);
         assert_eq!(waiting, Decimal::ONE);
         released
+    });
+}
+
+fn lot(quantity: i64, cost: i64) -> AdoptedLot {
+    AdoptedLot {
+        quantity: Decimal::from(quantity),
+        cost: money::Price::from_decimal(Decimal::from(cost)).unwrap(),
+    }
+}
+
+fn adoption(scope: orders::Scope, evidence: &str, lots: &[AdoptedLot]) -> Input {
+    let evidence = ids::EvidenceId::new(evidence).unwrap();
+    let owner = Some(common::ME);
+    Input::Accounting(AccountingInput::Adoption(
+        Adoption::new(scope, instrument("ACME"), evidence, owner, lots).unwrap(),
+    ))
+}
+
+fn refused_as(outputs: &Outputs, code: Code) -> bool {
+    facts(outputs).any(|fact| {
+        matches!(fact, Fact::AccountingRefused(refused) if node::accounting_code(refused.reason) == code)
+    })
+}
+
+/// A new stream that adopted 10 of ACME for its first account, whose venue reports them, and
+/// whose start-up hold was then released; the snapshot is taken in between.
+fn adopted() -> Process {
+    let mut process = Process::new(Setup::default());
+    process.drain();
+    let venue = ids::VenueId::new("V1").unwrap();
+    process.step(
+        100,
+        Input::Venue(VenueFact::SessionStatus {
+            venue,
+            connected: true,
+        }),
+    );
+    process.quote(100, "10");
+    process.step(101, adoption(account(), "holding-1", &[lot(6, 10), lot(4, 11)]));
+    process.snapshot();
+    // A redelivery is a duplicate and changes nothing.
+    let again = process.step(102, adoption(account(), "holding-1", &[lot(6, 10), lot(4, 11)]));
+    assert!(refused_as(&again, Code::DuplicateAccounting));
+    let position = node::ReconciliationRow::Position(portfolio::ReportedPosition {
+        instrument: instrument("ACME"),
+        quantity: Decimal::from(10),
+        currency: usd(),
+    });
+    process.report_with(account(), "report-1", 110, Some(position));
+    process.report(orders::Scope::new("V1", "A2").unwrap(), "report-2", 111);
+    let release = node::OperatorCommand::ReleaseHold {
+        source: Engine::Kernel,
+        scope: Scope::Node,
+        reason: Reason::Startup,
+    };
+    process.step(112, Process::operator(release, "release-1"));
+    assert_eq!(process.trading(), TradingState::Active);
+    process
+}
+
+#[test]
+fn adoptions_replay_alike_from_genesis_and_from_a_snapshot() {
+    accepted(adopted, |process| {
+        let quantity = process.runner.node().read(|state| {
+            let views = state.get().views();
+            let book = views.portfolio.get().book(&account()).unwrap();
+            book.position(&instrument("ACME")).unwrap().quantity()
+        });
+        assert_eq!(quantity, Decimal::from(10));
+        // The stream's opening is over, whichever way the process came back.
+        let other = orders::Scope::new("V1", "A2").unwrap();
+        let outputs = process.step(130, adoption(other, "holding-2", &[lot(1, 10)]));
+        assert!(refused_as(&outputs, Code::AdoptionOutsideOpening), "{outputs:?}");
+        outputs
     });
 }

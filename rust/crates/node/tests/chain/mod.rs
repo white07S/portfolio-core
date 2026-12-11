@@ -402,7 +402,7 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
             "venue": "V1", "account": account,
             "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
             "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
-            "accounting_sources": [{"source": 1, "kinds": ["fee", "deposit"]}]
+            "accounting_sources": [{"source": 1, "kinds": ["fee", "deposit", "adoption"]}]
         })
     };
     let portfolio = serde_json::from_value(serde_json::json!({

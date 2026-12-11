@@ -689,7 +689,7 @@ fn accounting_turns_do_not_allocate() {
 #[test]
 fn the_facts_have_fixed_sizes() {
     const fn copy<T: Copy>() {}
-    // An adoption carries its lots, so an accounting input is not of fixed size; its fact is.
+    copy::<AccountingInput>();
     copy::<node::AdoptionChange>();
     copy::<FeeChange>();
     copy::<MovementChange>();

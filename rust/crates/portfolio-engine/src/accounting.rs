@@ -24,7 +24,7 @@ use crate::state::{Held, PortfolioState};
 /// values of a fee and a movement are checked by the constructors of [`ExecutionFee`] and
 /// [`CashMovement`], those of an adoption by [`Book::adopt`]; whether the source may report the input is checked here, against
 /// `portfolio.books[].accounting_sources`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountingInput {
     Fee(ExecutionFee),
     Movement(CashMovement),
@@ -56,7 +56,7 @@ impl AccountingInput {
             Self::Movement(movement) => movement.scope(),
             Self::Confirmation(confirmation) => &confirmation.scope,
             Self::Classification(classification) => &classification.scope,
-            Self::Adoption(adoption) => &adoption.scope,
+            Self::Adoption(adoption) => adoption.scope(),
         }
     }
 
@@ -67,7 +67,7 @@ impl AccountingInput {
             Self::Movement(movement) => AccountingId::Movement(movement.id()),
             Self::Confirmation(confirmation) => AccountingId::Confirmation(confirmation.execution),
             Self::Classification(classification) => AccountingId::Classification(classification.execution),
-            Self::Adoption(adoption) => AccountingId::Adoption(adoption.evidence),
+            Self::Adoption(adoption) => AccountingId::Adoption(adoption.evidence()),
         }
     }
 
@@ -78,7 +78,7 @@ impl AccountingInput {
             Self::Movement(movement) => movement.evidence(),
             Self::Confirmation(confirmation) => confirmation.evidence,
             Self::Classification(classification) => classification.evidence,
-            Self::Adoption(adoption) => adoption.evidence,
+            Self::Adoption(adoption) => adoption.evidence(),
         }
     }
 
@@ -380,7 +380,7 @@ fn adopt<O: Output>(
     if !terms.opening {
         return refuse(AccountingRefusal::OutsideOpening, out);
     }
-    if adoption.owner.is_some() && !terms.owner_registered {
+    if adoption.owner().is_some() && !terms.owner_registered {
         return refuse(AccountingRefusal::UnknownOwner, out);
     }
     let Some(spec) = terms.spec else {
@@ -397,7 +397,7 @@ fn adopt<O: Output>(
         Err(ApplyError::AccountingConflict) => {
             refuse(AccountingRefusal::Conflict, out)?;
             return out
-                .alert(adoption.scope, Alert::Conflict)
+                .alert(*adoption.scope(), Alert::Conflict)
                 .map_err(AccountingError::Output);
         }
         Err(ApplyError::InvalidAdoption) => return refuse(AccountingRefusal::InvalidAdoption, out),
@@ -409,13 +409,13 @@ fn adopt<O: Output>(
     held.reports.posted(Timestamp::from_unix_nanos(i64::MIN));
     let position = held
         .book
-        .position(&adoption.instrument)
+        .position(&adoption.instrument())
         .ok_or(ApplyError::BrokenState)?;
     out.adopted(AdoptionChange {
-        scope: adoption.scope,
-        instrument: adoption.instrument,
-        evidence: adoption.evidence,
-        owner: adoption.owner,
+        scope: *adoption.scope(),
+        instrument: adoption.instrument(),
+        evidence: adoption.evidence(),
+        owner: adoption.owner(),
         quantity: position.quantity(),
         lots: position.open_lots(),
         cost_basis: position.cost_basis(),

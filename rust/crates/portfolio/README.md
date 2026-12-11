@@ -95,7 +95,8 @@ settlement boundary. A currency code must keep the same scale throughout a book.
 `Book::adopt(&adoption, &spec)` takes the lots an account already holds in one instrument, as a
 position without a fill history. An `Adoption` has the book's scope, the instrument, an
 `EvidenceId` for the record that shows the holding, an optional owning `StrategyTag` and the
-lots, oldest first: each an `AdoptedLot` with a signed quantity and a unit cost. It changes the
+lots, oldest first, at most `MAX_ADOPTED_LOTS` (7) so that an input keeps its fixed size: each an
+`AdoptedLot` with a signed quantity and a unit cost. It changes the
 position and its lots only. Cash, realized profit, orders and executions are untouched, except
 that a book without a balance in the instrument's settlement currency gets one with zero in it,
 because a position needs a currency to be held in.
@@ -104,7 +105,7 @@ It is all or nothing, and a refusal changes nothing:
 
 | Adoption | Result |
 |---|---|
-| Lots none, a zero one, of both signs, or a quantity off the lot grid of `spec` | `ApplyError::InvalidAdoption` |
+| No lots or more than seven (`Adoption::new`), a zero one, of both signs, or a quantity off the lot grid of `spec` | `ApplyError::InvalidAdoption` |
 | The book holds a lot of the instrument | `ApplyError::PositionHeld` |
 | More lots than `Limits::lots_per_position`, or no room for another position | `ApplyError::CapacityReached` |
 | New | `Applied`; the cost basis is the lots' |

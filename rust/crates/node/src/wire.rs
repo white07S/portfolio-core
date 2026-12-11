@@ -1153,7 +1153,7 @@ enum AccountingInputDef {
     Movement(#[serde(with = "cash_movement")] CashMovement),
     Confirmation(#[serde(with = "ConfirmationDef")] Confirmation),
     Classification(#[serde(with = "ClassificationDef")] Classification),
-    Adoption(#[serde(with = "AdoptionDef")] Adoption),
+    Adoption(#[serde(with = "adoption")] Adoption),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1165,43 +1165,65 @@ struct AdoptedLotDef {
     cost: Price,
 }
 
-/// The lots of an adoption, oldest first.
-mod adopted_lots {
+/// An adoption, written without copying its lots and read into the type that checks them.
+pub(crate) mod adoption {
     use super::*;
 
-    #[derive(Serialize)]
+    #[derive(Serialize, Deserialize)]
     #[serde(transparent)]
-    struct Out<'a>(#[serde(with = "AdoptedLotDef")] &'a AdoptedLot);
+    struct Lot(#[serde(with = "AdoptedLotDef")] AdoptedLot);
+
+    struct Lots<'a>(&'a [AdoptedLot]);
+
+    impl Serialize for Lots<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            #[derive(Serialize)]
+            #[serde(transparent)]
+            struct Out<'a>(#[serde(with = "AdoptedLotDef")] &'a AdoptedLot);
+            serializer.collect_seq(self.0.iter().map(Out))
+        }
+    }
+
+    #[derive(Serialize)]
+    struct Written<'a> {
+        #[serde(with = "account")]
+        scope: &'a orders::Scope,
+        instrument: InstrumentId,
+        evidence: EvidenceId,
+        #[serde(with = "optional_strategy")]
+        owner: Option<StrategyTag>,
+        lots: Lots<'a>,
+    }
 
     #[derive(Deserialize)]
-    #[serde(transparent)]
-    struct In(#[serde(with = "AdoptedLotDef")] AdoptedLot);
-
-    pub(super) fn serialize<S: Serializer>(value: &[AdoptedLot], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(value.iter().map(Out))
+    #[serde(deny_unknown_fields)]
+    struct Read {
+        #[serde(with = "account")]
+        scope: orders::Scope,
+        instrument: InstrumentId,
+        evidence: EvidenceId,
+        #[serde(with = "optional_strategy")]
+        owner: Option<StrategyTag>,
+        lots: Vec<Lot>,
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Box<[AdoptedLot]>, D::Error> {
-        Ok(Vec::<In>::deserialize(deserializer)?
-            .into_iter()
-            .map(|lot| lot.0)
-            .collect())
+    pub(crate) fn serialize<S: Serializer>(value: &Adoption, serializer: S) -> Result<S::Ok, S::Error> {
+        Written {
+            scope: value.scope(),
+            instrument: value.instrument(),
+            evidence: value.evidence(),
+            owner: value.owner(),
+            lots: Lots(value.lots()),
+        }
+        .serialize(serializer)
     }
-}
 
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "Adoption", deny_unknown_fields)]
-struct AdoptionDef {
-    #[serde(with = "account")]
-    scope: orders::Scope,
-    instrument: InstrumentId,
-    evidence: EvidenceId,
-    #[serde(with = "optional_strategy")]
-    owner: Option<StrategyTag>,
-    #[serde(with = "adopted_lots")]
-    lots: Box<[AdoptedLot]>,
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Adoption, D::Error> {
+        let read = Read::deserialize(deserializer)?;
+        let lots: Vec<AdoptedLot> = read.lots.into_iter().map(|lot| lot.0).collect();
+        Adoption::new(read.scope, read.instrument, read.evidence, read.owner, &lots)
+            .map_err(de::Error::custom)
+    }
 }
 
 pub(crate) mod optional_strategy {

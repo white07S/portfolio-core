@@ -73,13 +73,9 @@ fn lot(quantity: i64, cost: i64) -> AdoptedLot {
     }
 }
 fn adoption(evidence: &str, owner: Option<StrategyTag>, lots: &[AdoptedLot]) -> AccountingInput {
-    AccountingInput::Adoption(Adoption {
-        scope: account(),
-        instrument: acme(),
-        evidence: EvidenceId::new(evidence).unwrap(),
-        owner,
-        lots: lots.into(),
-    })
+    AccountingInput::Adoption(
+        Adoption::new(account(), acme(), EvidenceId::new(evidence).unwrap(), owner, lots).unwrap(),
+    )
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -312,7 +308,7 @@ fn an_instrument_the_set_does_not_have_is_refused() {
 #[test]
 fn invalid_lots_and_a_held_instrument_are_refused() {
     let mut account = Account::new();
-    for lots in [vec![], vec![lot(0, 10)], vec![lot(1, 10), lot(-1, 10)]] {
+    for lots in [vec![lot(0, 10)], vec![lot(1, 10), lot(-1, 10)]] {
         account.adopt(&adoption("holding-1", None, &lots)).unwrap();
         assert_eq!(account.refusals(), [AccountingRefusal::InvalidAdoption]);
     }

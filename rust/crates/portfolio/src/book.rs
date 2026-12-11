@@ -823,21 +823,21 @@ impl Book {
         adoption: &Adoption,
         spec: &InstrumentSpec,
     ) -> Result<AdoptionDisposition, ApplyError> {
-        if adoption.scope != self.scope {
+        if *adoption.scope() != self.scope {
             return Err(ApplyError::ScopeMismatch);
         }
-        let found = self.find(&adoption.instrument);
+        let found = self.find(&adoption.instrument());
         let slot = match self
             .adoptions
-            .binary_search_by(|held| held.evidence.cmp(&adoption.evidence))
+            .binary_search_by(|held| held.evidence.cmp(&adoption.evidence()))
         {
             Ok(index) => {
                 let same = self.adoptions.get(index).is_some_and(|record| {
-                    record.instrument == adoption.instrument && record.owner == adoption.owner
+                    record.instrument == adoption.instrument() && record.owner == adoption.owner()
                 }) && found
                     .ok()
                     .and_then(|i| self.positions.get(i))
-                    .is_some_and(|(_, position)| position.holds(&adoption.lots));
+                    .is_some_and(|(_, position)| position.holds(adoption.lots()));
                 return if same {
                     Ok(AdoptionDisposition::Duplicate)
                 } else {
@@ -848,12 +848,12 @@ impl Book {
         };
         let currency = spec.settlement();
         let sign_negative = adoption
-            .lots
+            .lots()
             .first()
             .map(|lot| lot.quantity.is_sign_negative())
             .ok_or(ApplyError::InvalidAdoption)?;
         let mut quantity = Decimal::ZERO;
-        for lot in &adoption.lots {
+        for lot in adoption.lots() {
             if lot.quantity.is_zero()
                 || lot.quantity.is_sign_negative() != sign_negative
                 || spec.quantity(lot.quantity.abs()).is_err()
@@ -870,7 +870,7 @@ impl Book {
         {
             return Err(ApplyError::PositionHeld);
         }
-        let held = adoption.lots.iter().map(|lot| (lot.quantity.abs(), lot.cost));
+        let held = adoption.lots().iter().map(|lot| (lot.quantity.abs(), lot.cost));
         let basis = Position::basis_of(quantity, held.clone(), self.limits.lots_per_position)?;
         if self.adoptions.len() >= self.limits.positions {
             return Err(ApplyError::CapacityReached(Capacity::Positions));
@@ -899,7 +899,7 @@ impl Book {
                     .pop()
                     .ok_or(ApplyError::CapacityReached(Capacity::Positions))?;
                 self.positions
-                    .insert(index, (adoption.instrument, Position::flat(currency, lots)));
+                    .insert(index, (adoption.instrument(), Position::flat(currency, lots)));
                 index
             }
         };
@@ -910,9 +910,9 @@ impl Book {
         self.adoptions.insert(
             slot,
             AdoptionRecord {
-                evidence: adoption.evidence,
-                instrument: adoption.instrument,
-                owner: adoption.owner,
+                evidence: adoption.evidence(),
+                instrument: adoption.instrument(),
+                owner: adoption.owner(),
             },
         );
         Ok(AdoptionDisposition::Applied)

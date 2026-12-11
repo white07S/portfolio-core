@@ -11,7 +11,7 @@ use instruments::{InstrumentSpec, PriceSign};
 use money::{Currency, Price};
 use orders::Scope;
 use portfolio::{
-    AdoptedLot, Adoption, AdoptionDisposition, ApplyError, Balance, Book, Capacity, Limits,
+    AdoptedLot, Adoption, AdoptionDisposition, ApplyError, Balance, Book, Capacity, Limits, MAX_ADOPTED_LOTS,
     RestoredAccounting, RestoredPosition,
 };
 use rust_decimal::Decimal;
@@ -49,13 +49,17 @@ fn lot(quantity: &str, cost: &str) -> AdoptedLot {
     }
 }
 fn adoption(evidence: &str, lots: &[AdoptedLot]) -> Adoption {
-    Adoption {
-        scope: scope(),
-        instrument: instrument(),
-        evidence: EvidenceId::new(evidence).unwrap(),
-        owner: None,
-        lots: lots.into(),
-    }
+    owned(evidence, None, lots)
+}
+fn owned(evidence: &str, owner: Option<StrategyTag>, lots: &[AdoptedLot]) -> Adoption {
+    Adoption::new(
+        scope(),
+        instrument(),
+        EvidenceId::new(evidence).unwrap(),
+        owner,
+        lots,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -97,7 +101,6 @@ fn adopting_makes_the_cash_balance_of_the_settlement_currency_when_there_is_none
 #[test]
 fn invalid_lots_are_refused_and_change_nothing() {
     for lots in [
-        vec![],
         vec![lot("0", "5")],
         vec![lot("2", "5"), lot("-1", "5")],
         vec![lot("1.5", "5")],
@@ -116,9 +119,29 @@ fn invalid_lots_are_refused_and_change_nothing() {
 
 #[test]
 fn another_book_scope_is_refused() {
-    let mut other = adoption("holding-1", &[lot("1", "5")]);
-    other.scope = Scope::new("example-venue", "ACC-0002").unwrap();
-    assert_eq!(book().adopt(&other, &spec()), Err(ApplyError::ScopeMismatch));
+    let other = Scope::new("example-venue", "ACC-0002").unwrap();
+    let id = EvidenceId::new("holding-1").unwrap();
+    let elsewhere = Adoption::new(other, instrument(), id, None, &[lot("1", "5")]).unwrap();
+    assert_eq!(book().adopt(&elsewhere, &spec()), Err(ApplyError::ScopeMismatch));
+}
+
+#[test]
+fn an_adoption_has_one_to_eight_lots_and_equality_looks_at_them_alone() {
+    let id = EvidenceId::new("holding-1").unwrap();
+    assert_eq!(
+        Adoption::new(scope(), instrument(), id, None, &[]),
+        Err(ApplyError::InvalidAdoption)
+    );
+    let nine = [lot("1", "5"); MAX_ADOPTED_LOTS + 1];
+    assert_eq!(
+        Adoption::new(scope(), instrument(), id, None, &nine),
+        Err(ApplyError::InvalidAdoption)
+    );
+    let eight = Adoption::new(scope(), instrument(), id, None, &nine[..MAX_ADOPTED_LOTS]).unwrap();
+    assert_eq!(eight.lots().len(), MAX_ADOPTED_LOTS);
+    let few = owned("holding-1", None, &[lot("1", "5"), lot("2", "6")]);
+    assert_eq!(few.lots(), [lot("1", "5"), lot("2", "6")]);
+    assert_ne!(few, owned("holding-1", None, &[lot("1", "5")]));
 }
 
 #[test]
@@ -158,10 +181,7 @@ fn an_identical_redelivery_is_a_duplicate_and_another_content_a_conflict() {
     for other in [
         adoption("holding-1", &[lot("2", "5"), lot("1", "7")]),
         adoption("holding-1", &[lot("3", "5")]),
-        Adoption {
-            owner: Some(StrategyTag(1)),
-            ..held.clone()
-        },
+        owned("holding-1", Some(StrategyTag(1)), &[lot("2", "5"), lot("1", "6")]),
     ] {
         assert_eq!(book.adopt(&other, &spec()), Err(ApplyError::AccountingConflict));
     }
@@ -184,11 +204,8 @@ fn the_adopted_position_trades_on_from_its_lots_in_first_in_first_out_order() {
 #[test]
 fn an_adopted_book_restores_from_its_saved_form() {
     let mut book = book();
-    let owned = Adoption {
-        owner: Some(StrategyTag(7)),
-        ..adoption("holding-1", &[lot("2", "5"), lot("1", "6")])
-    };
-    book.adopt(&owned, &spec()).unwrap();
+    let held = owned("holding-1", Some(StrategyTag(7)), &[lot("2", "5"), lot("1", "6")]);
+    book.adopt(&held, &spec()).unwrap();
     let position = book.position(&instrument()).unwrap();
     let mut restored = Book::new(scope(), LIMITS, Vec::new()).unwrap();
     restored
@@ -210,10 +227,7 @@ fn an_adopted_book_restores_from_its_saved_form() {
         )
         .unwrap();
     assert_eq!(restored, book);
-    assert_eq!(
-        restored.adopt(&owned, &spec()),
-        Ok(AdoptionDisposition::Duplicate)
-    );
+    assert_eq!(restored.adopt(&held, &spec()), Ok(AdoptionDisposition::Duplicate));
     let mut copy = Book::new(scope(), LIMITS, Vec::new()).unwrap();
     copy.copy_from(&book);
     assert_eq!(copy, book);

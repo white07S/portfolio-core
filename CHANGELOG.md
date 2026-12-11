@@ -19,10 +19,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   `Book::adoptions` are new; `RestoredAccounting` has a fifth type parameter and an `adoptions`
   field; `ApplyError` has `InvalidAdoption` and `PositionHeld`. `portfolio_engine::accounting`
   takes an `AdoptionTerms` (pass `AdoptionTerms::default()` to refuse adoptions);
-  `AccountingInput` is no longer `Copy`, has an `Adoption` variant, and `AccountingKind` and
-  `AccountingRefusal` have new ones; `Output` has an `adopted` method; `restore_book` takes the
-  adoptions. `node` has `Fact::Adoption`, `BreachCause::Adoption`, `Tag::AdoptionFact` and the
-  codes `adoption_outside_opening` and `adoption_position_held`; the saved form of the portfolio
+  `AccountingInput` has an `Adoption` variant (at most `MAX_ADOPTED_LOTS`, 7, lots, so that
+  it keeps its fixed size), and `AccountingKind` and `AccountingRefusal` have new ones; `Output`
+  has an `adopted` method; `restore_book` takes the adoptions. `node` has `Fact::Adoption`,
+  `BreachCause::Adoption`, `Tag::AdoptionFact` and the codes `adoption_outside_opening` and `adoption_position_held`; the saved form of the portfolio
   partition has a required `adoptions` list per book, and the controls partition's is version 2
   with a required `startup_released`, so earlier saved forms are refused.
   `controls_engine::ControlsState::startup_released` and `strategy_engine::StrategyState::registered`
