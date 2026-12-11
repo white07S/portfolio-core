@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `ibkr-mapping`: a pacing limit with a `max` of zero used to admit every request and keep a
+  history that grew without end; a `per` of zero held nothing back either. `Pacer::new` now
+  refuses both with `pacing::InvalidLimit`, which names the limit. `Limit` is now comparable. An
+  empty list of limits still sets no limit on the number of requests, as `Pacer` now documents.
+  **Migration:** `Pacer::new` returns a `Result`; handle the error where you build a pacer from
+  your own limits. `Pacer::historical` and `Pacer::contract_details` are unchanged.
 - `node`, `data-engine`: the data engine's hold for a stale quote or trade is now released by
   condition, by the next eligible observation or by the session closing, and the release is
   journalled in the turn that caused it. The register's reference data control owns that hold, so
