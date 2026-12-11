@@ -189,7 +189,8 @@ ended for good. `false` authorises nothing.
 `RunError::ClockBehind` and admits nothing. Recorded times are never rewritten.
 
 **Shutdown.** `Runner::shutdown(deadline, drain)` takes nothing more from your adapters (nor does `turn` or `wait` afterwards), finishes the pending
-turn, records a waiting gap, commits `Stop` (a halt with `Reason::Shutdown`), calls your `drain`
+turn, records a waiting gap, commits `Stop` (the node asks controls for a halt with
+`Reason::Shutdown`; the production chain places its start-up hold again), calls your `drain`
 and stores a snapshot, all before `deadline`, a timer future of your runtime. Undelivered
 obligations stay in the journal. If the deadline passes before `Stop` is committed, restoring
 recovers it like a crash.

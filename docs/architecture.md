@@ -6,10 +6,13 @@ orders that pass to a venue, and keeps the books. The framework supplies the loo
 and the safety rules. Your program supplies the strategy, the configuration and any adapter it
 needs that the project does not have.
 
-This page is the target design. Most of the node is **not built yet**:
-[Order of work](#order-of-work) says what exists today and what is planned. Present tense below
-describes the design, not a released feature. The design was agreed in
-[#6](https://github.com/white07S/portfolio-core/issues/6).
+The sections from here to [The journal](#the-journal), and [Order of work](#order-of-work),
+describe the node on main. What they name and main does not have is listed in
+[Not built yet](#not-built-yet). [Node](#node), [Engines](#engines), [Proof](#proof),
+[Adapters](#adapters) and [Base types](#base-types) are design sections: where one says that
+something is planned or does not exist yet, that is the state when it was written, not a statement
+about main. Only `money`, `session` and `session-uds` have been released; the rest is built from
+main. The design was agreed in [#6](https://github.com/white07S/portfolio-core/issues/6).
 
 ## The node and its parts
 
@@ -35,7 +38,7 @@ flowchart TB
   feed["data port (live feed, stored data, replay)"]
   subgraph node["node: one process, one event loop"]
     direction LR
-    validators --> data --> strategy --> risk
+    data --> strategy --> risk
     risk -- passed --> controls
     controls -- cleared --> execution
     execution -- fills --> portfolio
@@ -43,10 +46,11 @@ flowchart TB
     io["every input and output"] --> journal
     style io fill:none,stroke:none
   end
-  feed -- "bar, quote, trade, instrument" --> node
+  feed -- "observation, recovery, instrument revision" --> node
   node ~~~ ports["storage, notices, approvals (ports)"]
-  node -- "after the journal commit" --> orders["orders port<br/>(fills and order state come back through it as inputs)"]
+  node -- "after the journal commit" --> orders["orders port<br/>(answers with the send outcome)"]
   orders --> venue
+  venue -- "fills, order state and reports, as inputs" --> node
 ```
 
 - **data** keeps the cache's market data current;
@@ -55,30 +59,34 @@ flowchart TB
 - **execution** owns each order's life, from the send to the last fill;
 - **portfolio** keeps positions and cash from the fills.
 
+The `Engines` trait also has a `validators` hook, called ahead of data. The production chain
+subscribes nothing to it: the data engine's validators run inside data.
+
 ## Ports and adapters
 
 A **port** is an interface the node owns. An **adapter** implements it against something outside.
 
-| Port | Direction | Adapters |
-|---|---|---|
-| market data | in | a live feed, a reader of stored data, a replay source |
-| orders | out, with facts coming back | a venue connection, a simulated venue |
-| storage | out and in | the journal's store |
-| notices | out | whatever tells an operator |
-| approvals | in | how an operator approves a release |
+| Port | Interface | Direction | Adapters in this repository |
+|---|---|---|---|
+| inputs: market data, session status | `Arrivals` | in | `connector-client` (bars, liveness), `closes-file`, `backtest`, the audit monitor of `projections-postgres` |
+| inbound deliveries: venue facts, approvals | `Inbound` | in, acknowledged | `facts-nats`; `approval-http` publishes approvals to the broker it reads |
+| orders | `OrdersPort` | out, answered with the send outcome | `connector-client`, `sim-venue` |
+| venue queries (read-only) | `VenueQueries` | out, with an answer | `connector-client`, `sim-venue`; your program drives it, the runner does not |
+| storage | `Journal`, `Snapshots`, `Deliveries` | out and in | `journal-postgres`; an in-memory store in `journal` |
+| notices | a delivery destination | out | `notify-http` |
 
 ## Environments and profiles
 
-The **environments** are replay, paper, shadow and live. All four run the same node; they differ
-only in adapters and configuration. There is no separate backtest engine whose behaviour could
-drift from the live one.
+The **environments** are replay, paper, shadow and live. They name ways of running one node, not
+settings: nothing in the code names an environment, and they differ only in adapters and
+configuration. Replay is `node_runtime::Replay`; a backtest runs the node against `sim-venue`;
+paper and live are whatever venue your connector reaches; shadow needs an orders port that sends
+nothing, which [is not built](#not-built-yet). There is no separate backtest engine whose
+behaviour could drift from the live one.
 
-The **profiles** say how the node is deployed:
-
-- **slow:** the journal is in a database and the venue is behind a separate connector process;
-- **fast** (later): a local journal and in-process market-data feeds.
-
-The engines are the same in both.
+The **profiles** say how the node is deployed. What main supports is the **slow** profile: the
+journal is in a database and the venue is behind a separate connector process. A **fast** profile
+[is not built](#not-built-yet).
 
 ## The decision turn
 
@@ -96,18 +104,19 @@ Inside a turn:
 5. Time is read once per turn and passed in.
 
 Outside the turn there are two waits, each behind a port: the journal commit and the send to the
-venue. They are measured separately from the turn.
+venue. Neither is part of the turn. The benchmarks measure turns and primitives only, and
+`node-runtime` does not time the commit or the send.
 
 ### How CI checks the rules
 
-| Rule | Check | State |
+| Rule | Check | Held by |
 |---|---|---|
-| no allocation | counting-allocator tests require zero allocations for fixed-point arithmetic and ID construction/comparison | exists for these primitives; whole-turn test awaits the node |
-| no I/O, no locks | every workspace member is classified; cargo-deny allows only reviewed dependencies in pure crates, and clippy bans locks and sleeps | exists |
-| bounded message size | tests pin all seven ID types, fixed-point values and market-data messages | exists for current decision-path types; future bus messages need pins |
-| no floats, one clock | clippy lints that ban `f32`, `f64` and clock reads outside one module | exists |
-| speed | Callgrind instruction counts for the same primitive operations are gated against committed limits; wall-clock timings are recorded without a threshold | exists for these primitives; whole-turn benchmark awaits the node |
-| determinism | replaying a journal gives the same outputs | planned |
+| no allocation | counting-allocator tests require zero allocations for fixed-point arithmetic, ID construction and comparison, and whole turns | `rust/benches`, the `node` tests |
+| no I/O, no locks | every workspace member is classified; cargo-deny allows only reviewed dependencies in pure crates, and clippy bans locks and sleeps | `rust/dependency-policy.json`, `rust/deny.toml`, `rust/clippy.toml` |
+| bounded message size | tests pin the ID types, fixed-point values and market-data messages; a node whose message envelope exceeds 512 bytes does not compile | the owning crates' tests, `node` |
+| no floats, one clock | clippy lints that ban `f32`, `f64` and clock reads outside one module | `rust/clippy.toml` |
+| speed | Callgrind instruction counts for primitive operations, an applied turn, a rolled-back turn and a state copy are gated against committed limits; wall-clock timings are recorded without a threshold | `rust/benches` |
+| determinism | replaying recorded turns gives the same outputs | the `node` and `node-runtime` tests |
 
 See [Contributing](../CONTRIBUTING.md#decision-turn-checks) for commands, scope and baseline
 updates. Dependency checks cover normal and build dependencies, including optional and
@@ -115,11 +124,10 @@ target-specific edges; dev-dependencies are excluded. They cannot detect standar
 inside a function. The lints cover the listed standard-library locks and waits, not every
 blocking API; external runtime and lock crates fail the dependency allow-list. The dependency
 policy and the allocation tests fail closed within their checked graphs and workloads.
-These checks do not claim that every existing operation is allocation-free: for example,
-startup configuration and the portfolio's unbounded collections
-are outside the primitive workloads. Full-turn allocation and replay checks need the node and
-journal, which do not exist yet. Release wall-clock measurements should be taken on a quiet
-machine and recorded with the toolchain and machine details.
+These checks do not claim that every existing operation is allocation-free: startup
+configuration, for example, is outside the workloads, and whole turns are measured with the
+test engines and sizes of the tests, not with yours. Release wall-clock measurements should be
+taken on a quiet machine and recorded with the toolchain and machine details.
 
 ## Links the compiler enforces
 
@@ -177,7 +185,11 @@ The state is the strictest of the active **holds**. A hold has:
 - a **scope:** the node, an account, a strategy or an instrument;
 - a **reason**;
 - a **release rule**, one of two kinds: the hold clears itself when its condition clears, or an
-  operator releases it through the approvals port, and the release is recorded.
+  operator releases it, and the release is recorded.
+
+An operator releases a hold with `OperatorCommand::ReleaseHold`, an operator input. No adapter in
+this repository connects an operator to the node, so your program must produce that input; the
+start-up hold cannot be lifted without it. The approvals port only decides approval requests.
 
 Any part may ask for a hold. Only controls places and releases one, and its check before the send
 enforces it. The node starts halted. A lost venue session or an ingress gap halts it again until a
@@ -192,9 +204,9 @@ never clears one.
 
 ## Node
 
-This section fixes the kernel contract for implementation. It adds no running node and does not
-change the [Base types](#base-types) contract. The first implementation favours one owner and
-explicit commit boundaries; a faster queue or store must preserve the same observable behaviour.
+This section is the kernel contract. It builds on the [Base types](#base-types). The node favours
+one owner and explicit commit boundaries; a faster queue or store must preserve the same
+observable behaviour.
 
 ### A turn and its commit
 
@@ -416,8 +428,8 @@ Restore loads the complete decision state, not just the visible cache: reservati
 strategy state, timer generations and id counters matter too. A snapshot carries all retained
 ledger entries; without one, replay rebuilds them and applies the ledger's horizon rule using
 recorded turn time. Different capacity or manifest settings cannot silently alter historical
-decisions. A run with changed settings needs an explicit validated migration while halted,
-recorded at a new manifest boundary; the first implementation refuses such changes on resume.
+decisions. `restore` accepts only the manifest the journal stream was started with, so a run with
+changed settings is refused on resume, and [no migration exists](#not-built-yet).
 
 ### Journal format, storage and delivery
 
@@ -567,16 +579,23 @@ non-overlapping within a session stream and within coverage. Outside coverage is
 not open or closed: controls asks for the halt and applies it through its hold transition.
 The kernel arms a timer at the end of each calendar's coverage. Its `TimerFired` turn is the
 journalled input that reports coverage exhaustion, even when no market data arrives; there is
-no separate runner-generated calendar-exhaustion input. Calendar replacement initially requires
-a halted restart and an explicit manifest migration.
+no separate runner-generated calendar-exhaustion input.
+
+**Changing configuration, calendars or instruments.** There is no supported state migration. A
+change, including a new calendar before the old one's coverage ends, needs a new journal stream
+with its own manifest. Positions, lots, orders and the execution ledger do not carry over: the
+new stream starts from the configured opening cash with no positions, and its start-up hold is
+released only when its books agree with the venue's report. So change over while the account is
+flat with no order working, and set the opening cash to what the account holds. Plan this before
+a calendar's coverage ends: at the end the node halts.
 
 Replay uses the same `step`, bus and bounded state; it feeds only recorded inputs with their
 recorded times. It compares every regenerated output, its order, identity and disposition with
 the journal, and compares final logical state, including timers, holds, reservations and ledger
 entries. It does not feed recorded outputs back as fresh inputs or perform external I/O.
 Comparison is field-for-field, not memory bytes or unstable hash-map order. A mismatch fails at
-the first position; a different strategy/build version requires an explicit migration or the
-original replay implementation, never silently accepted divergence.
+the first position. No migration exists for a different strategy or build version: replay such a
+journal with the build that recorded it. Divergence is never silently accepted.
 
 The implementation's replay test must run a made-up trace with market data, an order, a partial
 fill, an identical duplicate, a conflicting execution, a timer, a hold and its approval. Replay
@@ -615,7 +634,7 @@ The pure kernel and engines have three layers, with dependencies pointing down:
    beside `clock`. `journal` owns the versioned durable schema and storage/delivery ports used
    by the runner, replay tools and stores. None depends on `node` or an engine crate. These
    separate crates keep composition and trading policy out of reusable kernel mechanisms.
-2. **Engines, added later:** `data-engine`, `strategy-engine`, `risk-engine`, `controls-engine`,
+2. **Engines:** `data-engine`, `strategy-engine`, `risk-engine`, `controls-engine`,
    `execution-engine` and `portfolio-engine`. Each owns its state partition type and any proof
    it produces, with a private constructor. An engine is synchronous functions over its
    partition's write handle, read views, an input and the supplied time. It emits through a
@@ -633,94 +652,123 @@ A proof can be built only inside its owning engine crate after its checks; `node
 route it but cannot forge it. A write handle remains exclusive because an engine receives only
 what `node` passes it, with Rust's borrow rules preventing overlapping writes. Owning a
 partition's type gives an engine no access to the node's stored instance or other partitions.
-Neither guarantee requires public proof constructors or an upward dependency. Until real
-engines exist, small test engines in `node`'s tests exercise these contracts; no placeholder
-production engine crates are needed. Their algorithms remain separate design work.
+Neither guarantee requires public proof constructors or an upward dependency. The tests of
+`node` also run small test engines against these contracts.
 
 `journal` may encode/decode outside the turn but performs no I/O. Its durable records contain
 plain data, never engine capabilities; its versioned snapshot blob holds the composed state.
 **`node-runtime`** drives admission, clocks, commits and delivery through ports; it contains no
-trading decisions. **`journal-postgres`** implements the journal with SQL and reuses the existing
-outbox and planned inbox. A user's binary is the composition root that constructs adapters and
+trading decisions. **`journal-postgres`** implements the journal with SQL and reuses the
+outbox and the inbox. A user's binary is the composition root that constructs adapters and
 hands them to the runner; strategies receive only the node's restricted context.
 
-The dependency sketch below extends the Base types sketch without changing those contracts.
-Arrows point to dependencies; the rows list project dependencies, not third-party libraries.
-The engine rows show the required kernel and proof/input dependencies; direct imports of other
-base value crates are fixed with each engine's signatures. No engine receives another engine's
-mutable state. Engines and all four component crates remain free of I/O and async runtimes.
+The sketch lists each library crate's normal dependencies on other crates of this workspace, not
+third-party libraries or dev-dependencies; the members `rust/tests` and `rust/benches` are test
+tooling. No engine receives another engine's mutable state. The engines and the four component
+crates are free of I/O and async runtimes.
 
 ```text
-  market-data      -> ids, money, clock
-  instruments      -> ids, money
-  contracts        -> ids
-  orders           -> contracts, ids, money, clock, instruments
-  portfolio        -> orders, contracts, ids, money
-  session          -> clock
-  session-uds      -> session, clock                  [transport]
-  outbox           -> contracts                      [Postgres / broker]
-  inbox            -> contracts                      [planned, #10]
-
-  bus              -> (no project dependencies)      [generic messages]
-  cache            -> (no project dependencies)      [generic state]
-  timers           -> clock, ids                    [heap and calendars]
-  journal          -> clock, ids, money, market-data, orders [durable data, no I/O]
-
-  data-engine      -> cache, clock, market-data, instruments [later]
-  strategy-engine  -> cache, clock, market-data, orders      [later]
-  risk-engine      -> cache, clock, strategy-engine, orders  [later]
-  controls-engine  -> cache, clock, risk-engine              [later]
-  execution-engine -> cache, clock, controls-engine, orders [later]
-  portfolio-engine -> cache, clock, portfolio, orders       [later]
-
-  node             -> bus, cache, timers, journal, clock, ids, money,
-                      market-data, instruments, orders, portfolio,
-                      data-engine, strategy-engine, risk-engine,
-                      controls-engine, execution-engine, portfolio-engine [as added]
-  node-runtime     -> node, journal, clock            [runner, runtime allowed]
-  journal-postgres -> journal, contracts, outbox, inbox [storage adapter]
-  application      -> node-runtime, journal-postgres, chosen edge adapters
+  # values
+  money                -> (no project dependencies)
+  ids                  -> (no project dependencies)
+  clock                -> (no project dependencies)
+  contracts            -> ids
+  instruments          -> ids, money
+  market-data          -> clock, ids, money
+  orders               -> clock, contracts, ids, instruments, money
+  portfolio            -> clock, contracts, ids, money, orders
+  venue-access         -> (no project dependencies)
+  # kernel
+  bus                  -> (no project dependencies)
+  cache                -> (no project dependencies)
+  timers               -> clock, ids
+  journal              -> clock, ids, market-data
+  # engines
+  data-engine          -> cache, clock, ids, instruments, market-data, money, timers
+  strategy-engine      -> cache, clock, contracts, data-engine, ids, money, orders,
+                          portfolio
+  risk-engine          -> cache, clock, contracts, ids, instruments, money, orders,
+                          portfolio, strategy-engine
+  controls-engine      -> cache, clock, contracts, data-engine, ids, market-data, money,
+                          orders, portfolio-engine, risk-engine, strategy-engine, timers
+  execution-engine     -> cache, clock, contracts, controls-engine, ids, money, orders,
+                          risk-engine, strategy-engine
+  portfolio-engine     -> cache, clock, contracts, ids, market-data, money, orders,
+                          portfolio
+  # composition
+  node                 -> bus, cache, clock, contracts, controls-engine, data-engine,
+                          execution-engine, ids, instruments, journal, market-data, money,
+                          orders, portfolio, portfolio-engine, risk-engine, strategy-engine,
+                          timers
+  node-runtime         -> clock, contracts, ids, inbox, journal, node, orders
+  # transport and storage
+  session              -> clock
+  session-uds          -> clock, session
+  outbox               -> contracts
+  inbox                -> contracts
+  journal-postgres     -> contracts, inbox, journal, outbox
+  projections-postgres -> contracts, ids, journal, node, node-runtime, orders, portfolio
+  facts-nats           -> contracts, inbox, node, node-runtime
+  # edge adapters
+  connector-wire       -> contracts
+  connector-client     -> clock, connector-wire, contracts, data-engine, ids, instruments,
+                          journal, market-data, money, node, node-runtime, orders,
+                          portfolio, session, session-uds, timers, venue-access,
+                          venue-contract
+  ibkr-mapping         -> connector-wire, money
+  closes-file          -> clock, data-engine, ids, market-data, money, node, node-runtime,
+                          timers
+  notify-http          -> ids, journal, node
+  approval-http        -> clock, contracts, facts-nats, ids, inbox, node, orders,
+                          risk-engine
+  # proof
+  venue-contract       -> clock, contracts, ids, money, orders
+  sim-venue            -> clock, contracts, ids, instruments, journal, market-data, money,
+                          node, node-runtime, orders, portfolio
+  backtest             -> clock, contracts, controls-engine, data-engine, ids, instruments,
+                          journal, market-data, money, node, node-runtime, orders,
+                          portfolio, portfolio-engine, risk-engine, sim-venue,
+                          strategy-engine, timers
+  example-strategies   -> clock, contracts, data-engine, ids, market-data, money, orders,
+                          strategy-engine
+                          + backtest, journal, node, node-runtime, sim-venue  [feature tool, default]
 ```
 
-The existing `orders -> contracts` edge brings serialization into the graph today. It does not
-permit calling a codec in a turn: allocation tests and API review still apply. The pure node
-must never depend on `node-runtime`, `outbox`, `inbox` or a store. Dependency-policy entries must
-classify every new crate and enforce that direction, including no component-to-engine/node
-edge and no engine-to-bus/node edge. This is one durable state owner (with
-transactional delivery to external peers), not a distributed engine or shared mutable cache.
+The `orders -> contracts` edge brings serialization into the graph. It does not permit calling a
+codec in a turn: allocation tests and API review still apply. This is one durable state owner
+(with transactional delivery to external peers), not a distributed engine or shared mutable
+cache.
 
-| Existing code | Migration for users building from main |
-|---|---|
-| `clock`, `market-data`, `ids`, `money` | Reuse values and clocks unchanged; put timer types in `timers`, durable record positions in `journal`, and closed message sets in `node` |
-| New kernel components | Create independent `bus`, `cache`, `timers` and `journal` crates; `node` composes their mechanisms and owns access to their live instances |
-| Later engine crates | Own their partitions, proofs and output traits; `node` adapts their outputs and supplies exclusive write handles, initially exercised with test engines |
-| `instruments::InstrumentSet` | Reuse immutable definitions; add a startup revision catalogue only when the node needs revision selection |
-| `orders::Order`, `ExecutionLedger`, `NewExecution::apply` | Reuse the existing fixed-size execution scope, preallocated ledger storage and sole deduplication/booking path inside the execution engine's partition; add bounded state-copy support when integrated |
-| `portfolio::Book` | Preserve accounting rules and `FillBook`; replace growing storage with bounded startup storage and add allocation-free state copying/preflight, documenting API changes when implemented |
-| `contracts` | Keep external envelopes at the edge; add versioned journal export events when needed, never pass their strings through the bus |
-| `outbox` | Keep `insert`, `Relay` and existing users; add journal projections in the storage transaction, not a new relay or a second history |
-| `session`, `session-uds`, `venue-access` | Keep transport/liveness/access roles; none becomes a decision-kernel dependency |
+CI requires every workspace member to be classified in `rust/dependency-policy.json` and checks
+each pure crate's dependency graph against the allow-list in `rust/deny.toml`. Its `dependents`
+rules refuse a pure crate other than `node` that depends on `bus`, and any pure crate that
+depends on `node` or `inbox`. They do not cover everything:
 
-No released API or storage schema changes in this documentation change. New migrations are
-additive and versioned; any later break in a public interface requires its own migration note.
-The kernel reuses the fixed-size execution scope, preallocated ledger storage and decision-rule
-checks rather than reimplementing them. Those checks must extend to the new crate boundaries;
-they do not yet prove a whole node turn is allocation-free.
+- Nothing refuses a component that depends on an engine (`journal` on `risk-engine`, say). No
+  such edge exists.
+- `session` and `venue-access` are classified as pure and allowed, with no `dependents` rule, so
+  nothing stops a kernel crate from depending on them. None does: they keep their transport,
+  liveness and access roles.
+
+What changed for users who build from main is in the [changelog](../CHANGELOG.md). A later break
+in a public interface requires its own migration note.
 
 ### Open kernel questions
 
 The first implementation choices above stand while these extensions remain unresolved:
 
 - Which measured state sizes justify copying only partitions whose write handles were taken,
-  or replacing the two banks with an undo log or page overlay? The first whole-turn benchmark
-  must report state-copy cost separately; engines remain unaware of the rollback mechanism.
+  or replacing the two banks with an undo log or page overlay? The instruction-count gate
+  measures one state copy by itself (`STATE_COPY` in `rust/benches/baseline.rs`), for the test
+  engines; engines remain unaware of the rollback mechanism.
 - Could a fast profile record the input durably first and then run the turn against one state?
   This alternative needs a separate recovery and output-commit contract before adoption; the
   initial implementation retains atomic complete-turn append and private state banks.
 - What binary encoding and local-disk store, if any, improve the measured bottleneck? The port
   contract is fixed; a custom file format needs a separate crash-recovery design.
 - How should a live node load new instrument definitions, calendars or configuration without
-  invalidating replay? The initial implementation requires explicit halted migration.
+  invalidating replay? Today it cannot: see
+  [changing configuration](#timers-calendars-and-replay).
 - How should journal archival/compaction preserve audit obligations, inbox deduplication and
   old strategy replay implementations? No deletion policy is selected here.
 - What per-venue resend/reconciliation guarantees can adapters offer for unknown commands?
@@ -781,7 +829,9 @@ traits implemented by `node`, not cyclic dependencies between engines.
 Cross-engine read contracts are declared by their consumer using base values; `node` implements
 them over the owning partition's read view. Thus, for example, risk can inspect booked exposure
 without importing execution, and a strategy can read accounting facts without depending on its
-own downstream engines. These views do not keep another mutable copy of the owner's state.
+own downstream engines. These views do not keep another mutable copy of the owner's state. One
+edge differs: `controls-engine` depends on `portfolio-engine` for its `PortfolioChange` type,
+which a detector reads.
 
 ### Ownership and shared contracts
 
@@ -1812,7 +1862,7 @@ slices depend on the corresponding Node vocabulary, composition and timer slices
 | E22: cash-movement accounting | `portfolio` | Extend E21's same accounting identity table/path for explicit evidenced movement kinds, exact cash/category totals and replay; deposit/withdrawal/income/charge sign and duplicate/conflict tests |
 | E23: accounting input integration | `portfolio-engine`, `execution-engine`, `risk-engine`, `strategy-engine`, `controls-engine`, `node` | After E9/E21/E22: authenticated fee/movement inputs and journal mappings; ordinary waiting admission and conservative risk deduction; fill-triggered atomic fee application and retained association evidence; owned grace timer, one overdue finding/account halt and reconciliation-gated release. Test fee/fill order, duplicates/conflicts, grace boundaries, account isolation, risk before/after booking, late fill without auto-release, report grace, capacity rollback and crash/replay with original deadlines |
 
-This design changes no code, released API or storage schema. The listed tests are requirements
+The listed tests are requirements
 for those implementation slices, not tests claimed to exist or pass for these engines today.
 
 ## Proof
@@ -1837,17 +1887,18 @@ Three things are built, each against interfaces that already exist or are named 
 | Crate | Owns | Depends on |
 |---|---|---|
 | `venue-contract` | The contract suite: a harness trait and a set of test functions generic over it. No venue logic. | `orders`, `contracts`, `ids`, `money`, `clock` |
-| `sim-venue` | The simulated venue: matching rules, fees, scripted faults. A synchronous state machine plus a thin adapter for `OrdersPort`. No I/O, no async runtime. | `orders`, `market-data`, `instruments`, `money`, `clock`, `ids`, `node`, `node-runtime`, `journal` |
-| `backtest` | Reading recorded history, the deterministic driver, the report. The only crate of the three that reads files. | `node-runtime`, `node`, `sim-venue`, `journal`, `market-data` |
-| `example-strategies` | The two strategies of [below](#the-example-strategies). | `strategy-engine`, `market-data`, `orders`, `money` |
+| `sim-venue` | The simulated venue: matching rules, fees, scripted faults. A synchronous state machine plus a thin adapter for `OrdersPort`. No I/O, no async runtime. | `clock`, `contracts`, `ids`, `instruments`, `journal`, `market-data`, `money`, `node`, `node-runtime`, `orders`, `portfolio` |
+| `backtest` | Reading recorded history, the deterministic driver, the report. | `node`, `node-runtime`, `journal`, `sim-venue`, the engines it composes and their value crates ([sketch](#crates-and-migration)) |
+| `example-strategies` | The two strategies of [below](#the-example-strategies), with a small tool that backtests them. | `strategy-engine`, `data-engine`, `contracts`, `market-data`, `orders`, `money`, `ids`, `clock`; with the default feature `tool` also `backtest`, `journal`, `node`, `node-runtime`, `sim-venue` |
 
 **Why separate crates.** `sim-venue` must be usable by a test of the node (no files, no driver),
 and a real adapter's tests must be able to depend on `venue-contract` without pulling in the
 simulator. `backtest` is the only place that decides how recorded data is read and how time is
-sequenced, so changing a file format touches one crate. `example-strategies` depends on the
-strategy interface only, which keeps it a proof that a user's strategy needs nothing more. None
-of the four is a dependency of `node` or of an engine; the dependency-policy file classifies
-each as an adapter or tool crate.
+sequenced, so changing a file format touches one crate. Without its `tool` feature
+`example-strategies` needs no node, which keeps it a proof that a user's strategy needs nothing
+more than the strategy interface and the values it reads. None of the four is a dependency of
+`node` or of an engine; the dependency-policy file classifies `venue-contract` as pure and the
+other three as adapters.
 
 ### The simulated venue
 
@@ -2117,7 +2168,7 @@ These are the maintainer's, not an implementer's; each has a stated default so w
 - Which real-venue behaviours (declared in `Behaviour`) are common enough to name before the
   first real adapter exists? Only those the first adapter needs are added.
 
-This design changes no code, released API or storage schema. Its tests are requirements for the
+The tests of this design are requirements for the
 slices above, not tests claimed to exist.
 
 ## Adapters
@@ -2153,9 +2204,9 @@ Two rules shape everything below.
 
 Shared wire types of the connector's two HTTP interfaces live in `connector-wire`, which has no
 I/O, so a connector and its clients cannot drift apart. `connector-client` depends on
-`connector-wire`, `node-runtime`, `orders`, `market-data`, `money` and `venue-access`; none of
-the new crates is a dependency of `node` or an engine, and the dependency-policy file classifies
-each as an adapter crate.
+`connector-wire`, `node`, `node-runtime` and the other crates in the
+[sketch](#crates-and-migration); none of the new crates is a dependency of `node` or an engine,
+and the dependency-policy file classifies each as an adapter crate.
 
 **Why a connector at all.** A broker's gateway is a long-lived, stateful, often interactive
 program with its own login, pacing and session rules. Keeping its connection in a separate
@@ -2533,7 +2584,7 @@ These are the maintainer's; each has a default so work can start.
    the explicit go).
 2. Whether the SDK-based gateway source and the connector's routes are in scope too (default:
    not now, so A14 stays unscheduled).
-3. The broker for the first adapter set (default: IBKR, as in [Order of work](#what-is-planned)).
+3. The broker for the first adapter set (default: IBKR, see [Not built yet](#not-built-yet)).
 4. The credential scheme for the connector links: a bearer token over loopback or a Unix socket
    (default), or mutual TLS across hosts.
 5. The message broker for facts (default: NATS JetStream, which `outbox` already uses).
@@ -2560,7 +2611,7 @@ These are the maintainer's; each has a default so work can start.
 - How is the broker's own end-of-day statement brought in as evidence for reconciliation? It is
   an accounting input (E23), and this design adds no adapter for it yet.
 
-This design changes no code, released API or storage schema. The tests listed are requirements
+The tests listed are requirements
 for the slices above, not tests claimed to exist.
 
 ## The data port
@@ -2580,40 +2631,82 @@ The connector is a separate process that holds the venue connection.
 
 ## Order of work
 
+The base types came first, then the node, the engines, the proof and the adapters.
+
 ### What exists today
 
-| Crate | What it does | Released in |
+Every crate below is on main. `money`, `session` and `session-uds` are released in v0.1.0; the
+rest is unreleased. Each is in `rust/crates/<name>`, and the test paths are relative to
+`rust/crates`. `rust/tests` runs the adapters together, and `rust/benches` holds the
+decision-turn checks.
+
+**Values**
+
+| Crate | What it does | A test that holds it |
 |---|---|---|
-| `money` | exact price, quantity and money types; tick and lot grids | v0.1.0 |
-| `session`, `session-uds` | a FIX-style session and its Unix-socket transport | v0.1.0 |
-| `contracts` | the event envelope and the first events | unreleased |
-| `orders` | order commands and the order lifecycle | unreleased |
-| `portfolio` | fill accounting and venue reconciliation | unreleased |
-| `outbox` | a transactional outbox for Postgres and NATS JetStream | unreleased |
-| `venue-access` | read-only and read-write connection modes | unreleased |
+| `money` | exact price, quantity and money types | `money/tests/fixed.rs` |
+| `ids` | fixed-size identifier types | `ids/tests/ids.rs` |
+| `clock` | nanosecond time, real or simulated | `clock/src/lib.rs` |
+| `instruments` | venue instrument rules, tick and lot grids | `instruments/tests/spec.rs` |
+| `market-data` | bar, quote and trade events | `market-data/tests/events.rs` |
+| `contracts` | the event envelope and events | `contracts/tests/events.rs` |
+| `orders` | order commands and the order lifecycle | `orders/tests/lifecycle.rs` |
+| `portfolio` | fill accounting and venue reconciliation | `portfolio/tests/accounting.rs` |
+| `venue-access` | read-only and read-write connection modes | `venue-access/tests/access.rs` |
 
-There is no node, bus, cache, journal or engine chain yet.
+**Node**
 
-### What is planned
+| Crate | What it does | A test that holds it |
+|---|---|---|
+| `bus` | fixed-capacity queue and subscription sets | `bus/tests/bus.rs` |
+| `cache` | state banks and partition handles | `cache/tests/banks.rs` |
+| `timers` | bounded timers and trading calendars | `timers/tests/timers.rs` |
+| `journal` | durable records, codec and storage ports | `journal/tests/schema.rs` |
+| `node` | the turn and the production chain of the six engines | `node/tests/production.rs` |
+| `node-runtime` | commit runner, restore, replay, dispatch | `node-runtime/tests/runner.rs` |
 
-1. **Base types (v0.2.0):** everything in [Base types](#base-types), the clock moved out of
-   `session-uds`, and the CI checks above.
-2. **Node:** clock, bus, cache, journal (including the inbox of
-   [#10](https://github.com/white07S/portfolio-core/issues/10)) and the node itself.
-3. **Engines:** data, the strategy interface, risk
-   ([#19](https://github.com/white07S/portfolio-core/issues/19), pre-trade checks and reservations),
-   controls, execution ([#20](https://github.com/white07S/portfolio-core/issues/20)), portfolio.
-4. **Proof** (designed in [Proof](#proof)): a simulated venue and its contract suite
-   ([#22](https://github.com/white07S/portfolio-core/issues/22)), historical replay and a
-   backtest runner, and two example strategies
-   ([#5](https://github.com/white07S/portfolio-core/issues/5)).
-5. **Adapters:** IBKR data and orders
-   ([#21](https://github.com/white07S/portfolio-core/issues/21)), the connector link, a Postgres
-   store, notice and approval adapters, and an audit log. Designed in [Adapters](#adapters).
+**Engines**
 
-Later, behind the same ports: a ring-buffer bus, a local-disk journal, pinned
-threads, a binary wire format, FIX feeds and order entry, and a matching engine with queue
-position and latency.
+| Crate | What it does | A test that holds it |
+|---|---|---|
+| `data-engine` | market-data admission and quality | `data-engine/tests/admission.rs` |
+| `strategy-engine` | restricted strategy callbacks | `strategy-engine/tests/strategy.rs` |
+| `risk-engine` | order checks, reservations, limits | `risk-engine/tests/checks.rs` |
+| `controls-engine` | control register, holds, approvals | `controls-engine/tests/holds.rs` |
+| `execution-engine` | order life, sends, fills, kill sweep | `execution-engine/tests/execution.rs` |
+| `portfolio-engine` | books, fees, account reports | `portfolio-engine/tests/books.rs` |
+
+**Storage, delivery and sessions**
+
+| Crate | What it does | A test that holds it |
+|---|---|---|
+| `journal-postgres` | the journal in PostgreSQL | `journal-postgres/tests/postgres.rs` |
+| `projections-postgres` | read-side tables and the audit log | `projections-postgres/tests/postgres.rs` |
+| `outbox` | transactional outbox for PostgreSQL and NATS JetStream | `outbox/tests/outbox.rs` |
+| `inbox` | receipts and parked messages | `inbox/tests/receipts.rs` |
+| `session` | a FIX-style session | `session/src/machine/tests.rs` |
+| `session-uds` | its Unix-socket transport | `session-uds/src/transport/tests.rs` |
+
+**Adapters**
+
+| Crate | What it does | A test that holds it |
+|---|---|---|
+| `connector-wire` | message types of a connector's HTTP interfaces | `connector-wire/tests/golden.rs` |
+| `connector-client` | orders, queries, bars and liveness over a connector | `connector-client/tests/connector_contract.rs` |
+| `ibkr-mapping` | pure mapping of Interactive Brokers records | `ibkr-mapping/tests/execution.rs` |
+| `facts-nats` | a connector's facts from NATS into the node | `facts-nats/tests/contract.rs` |
+| `closes-file` | daily bars from a file of closing prices | `closes-file/tests/source.rs` |
+| `notify-http` | notices posted to a URL | `notify-http/tests/post.rs` |
+| `approval-http` | signed operator approvals over HTTP | `approval-http/tests/endpoint.rs` |
+
+**Proof**
+
+| Crate | What it does | A test that holds it |
+|---|---|---|
+| `venue-contract` | the suite every venue adapter must pass | `venue-contract/tests/fake_venue.rs` |
+| `sim-venue` | a simulated venue | `sim-venue/tests/fills.rs` |
+| `backtest` | runs recorded history through a node | `backtest/tests/run.rs` |
+| `example-strategies` | two textbook strategies and a backtest tool | `example-strategies/tests/strategy.rs` |
 
 ## Base types
 
@@ -2876,3 +2969,19 @@ never been released.
   small integer handles (assigned at start-up, with the text kept in a table and in the journal)
   is decided when the first benchmark shows what the inline text form costs.
 - **Release numbers** after v0.2.0 are not assigned.
+
+## Not built yet
+
+What the sections that describe main name and main does not have:
+
+- **A broker connector and gateway.** `connector-client`, `connector-wire` and `ibkr-mapping` (the
+  first broker is IBKR) are here; the process that holds a venue session is not. Without one,
+  live trading needs your own, behind the same interfaces.
+- **An orders port for shadow running**, one that sends nothing.
+- **An operator adapter** that produces operator inputs, such as the release of a hold.
+- **State migration** between manifests, for a change of configuration, calendar, instruments,
+  strategy or build.
+- **Timing of the commit and send waits.**
+- **The fast profile**, behind the same ports: a ring-buffer bus, a local-disk journal and
+  in-process market-data feeds, with pinned threads and a binary wire format.
+- **FIX feeds and order entry**, and **a matching engine** with queue position and latency.

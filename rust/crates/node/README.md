@@ -358,7 +358,8 @@ The node keeps no hold of its own. Your controls partition implements `ControlsS
 
 While it is in force, a command other than a cancel is not released and `permit` is not asked:
 the node publishes a refused `Fact::Command` with that code. The node releases no hold; release
-belongs to controls and needs reconciliation, which is not built.
+belongs to controls and needs reconciliation. In [the production chain](#the-production-chain)
+an operator asks for it with `OperatorCommand::Reconcile` and then releases the hold.
 
 The candidate has exactly three outputs, from `Engine::Kernel`: a critical `Notice` with the
 error's code, scope and ids, the `HoldRequest` and the `Fact::Hold` change that controls returned.
