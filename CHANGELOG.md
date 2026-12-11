@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Docs: the Architecture page opens with an overview diagram and a map of its sections. Six more
+  diagrams show the turn and its commit, the trading state and its holds, the order lifecycle, an
+  order's path through risk, controls' clearance and final barrier, and the dispatch guard, the
+  backtest, and the venue link.
+
 ## [0.2.0]
 
 The second release, and the first with the trading node. All crates are in `rust/crates`; the

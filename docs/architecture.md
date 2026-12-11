@@ -6,6 +6,51 @@ orders that pass to a venue, and keeps the books. The framework supplies the loo
 and the safety rules. Your program supplies the strategy, the configuration and any adapter it
 needs that the project does not have.
 
+```mermaid
+flowchart LR
+  subgraph inputs["in"]
+    direction TB
+    market["market data:<br/>bars, quotes, trades"] ~~~ facts["from the venue: fills,<br/>order state, reports,<br/>fees, cash movements"] ~~~ people["operator commands<br/>and approvals"]
+  end
+  subgraph node["node: one process, one event loop"]
+    direction TB
+    engines["engines, in a fixed order:<br/>data, strategy, risk, controls,<br/>execution, portfolio"] ~~~ kernel["kernel: clock, bus,<br/>cache, journal"]
+  end
+  subgraph outputs["out, after the journal commit"]
+    direction TB
+    commands["orders and questions<br/>to the venue"] ~~~ notices["notices, posted<br/>to a destination"] ~~~ tables["tables to read: positions,<br/>orders, the audit log"]
+  end
+  inputs --> node --> outputs
+```
+
+Everything crosses the node's edge through a [port](#ports-and-adapters); an adapter connects a
+port to something outside. The strategy is your code, and so is the program that wires the
+adapters to the node.
+
+**Where to read what.** The first nine sections give the idea in short. Node, Engines, Proof,
+Adapters and Base types are the contracts in full, and the other four are short.
+
+| Section | What it tells you |
+|---|---|
+| [The node and its parts](#the-node-and-its-parts) | the four kernel parts, and where engines and ports sit |
+| [The engine chain](#the-engine-chain) | the fixed order of the six engines, in one picture |
+| [Ports and adapters](#ports-and-adapters) | each way in or out of the node, and the adapters that implement it |
+| [Environments and profiles](#environments-and-profiles) | replay, paper, shadow and live as one node with different adapters |
+| [The decision turn](#the-decision-turn) | the rules that keep a turn fast, and how CI checks them |
+| [Links the compiler enforces](#links-the-compiler-enforces) | why an order cannot skip risk or controls |
+| [Risk and Controls](#risk-and-controls) | what each of the two decides |
+| [Trading state and holds](#trading-state-and-holds) | active, reduce-only and halted, and how a hold is placed and released |
+| [The journal](#the-journal) | the one record of what came in and what went out |
+| [Node](#node) | the kernel contract: the turn and its commit, messages, the bus, the cache, the journal, timers, errors |
+| [Engines](#engines) | the contract of each engine, and the exact order of a turn |
+| [Proof](#proof) | the simulated venue, the backtest runner and the example strategies |
+| [Adapters](#adapters) | the clients of a broker connector, the Postgres store, notices, approvals, the audit log and the security of each link |
+| [The data port](#the-data-port) | the one way market data comes in |
+| [The venue link in the slow profile](#the-venue-link-in-the-slow-profile) | the three paths between the node and a connector |
+| [Order of work](#order-of-work) | the order the crates were built in, and the tests that hold each |
+| [Base types](#base-types) | ids, prices and quantities, time, instruments, market-data events and orders |
+| [Not built yet](#not-built-yet) | what these sections name and main does not have |
+
 This page describes what is on main. v0.2.0 is the latest release, and the changelog's
 [Unreleased](../CHANGELOG.md#unreleased) section lists what main has gained since. What this page
 names and main does not have is listed in [Not built yet](#not-built-yet). The design was agreed
@@ -186,6 +231,17 @@ The state is the strictest of the active **holds**. A hold has:
 - a **release rule**, one of two kinds: the hold clears itself when its condition clears, or an
   operator releases it, and the release is recorded.
 
+```mermaid
+flowchart TB
+  ask["any part asks for a hold"] --> place["controls places it: source,<br/>scope, reason, release rule"]
+  place --> holds[("the active holds,<br/>kept in the journal")]
+  ends["its condition clears,<br/>or an operator releases it"] -- "ends a hold" --> holds
+  holds -- "none covers the scope" --> active["active"]
+  holds --> strictest["the strictest hold that<br/>covers the scope decides"]
+  strictest --> reduce["reduce-only"]
+  strictest --> halted["halted"]
+```
+
 An operator releases a hold with `OperatorCommand::ReleaseHold`, an operator input. No adapter in
 this repository connects an operator to the node, so your program must produce that input; the
 start-up hold cannot be lifted without it. The approvals port only decides approval requests.
@@ -215,9 +271,19 @@ produces a bounded, ordered list of outputs. Its mathematical contract is:
 
 ```text
 step(committed_state, input, now) -> (candidate_state, outputs, disposition)
+```
 
-admit -> step -> append complete turn -> durable commit -> install state -> release outputs
-                     no I/O                 outside the turn
+```mermaid
+flowchart TB
+  admit["admit one input"] --> step
+  subgraph turn["the turn: no I/O"]
+    step["step"]
+  end
+  step --> append
+  subgraph wait["outside the turn: the journal wait"]
+    append["append the complete turn"] --> commit["durable commit"]
+  end
+  commit --> install["install state: the banks swap"] --> release["release outputs"]
 ```
 
 `now` is one `clock::Timestamp`, sampled by the runner when it selects the input, not by an
@@ -1479,6 +1545,26 @@ closes as `NeverSent`; the others are `PendingNew`, `Working`, `PartiallyFilled`
 order leaves it working until the venue confirms. **An order cannot be modified**: a strategy's
 modify is refused ([not built](#not-built-yet)).
 
+```mermaid
+flowchart TB
+  new(("a new order")) --> pending["PendingNew"]
+  new -- "needs approval" --> waiting["WaitingForApproval"]
+  waiting -- approved --> pending
+  waiting -- "not approved, or cancelled" --> never["NeverSent"]
+  pending -- "certainly never left" --> never
+  pending -- acknowledged --> working["Working"]
+  pending -- rejected --> rejected["Rejected"]
+  working -- "a fill" --> partial["PartiallyFilled"]
+  working -- "the last fill" --> filled["Filled"]
+  partial -- "the last fill" --> filled
+  working -- cancelled --> cancelled["Cancelled"]
+  partial -- cancelled --> cancelled
+```
+
+A waiting order is not approved after a denial, an expiry, a failed recheck or a new hold. The
+venue may also fill or cancel an order before it acknowledges it. A fill that arrives after a
+cancel is booked, and the order stays `Cancelled`.
+
 An order is for one instrument on one venue account. A place command carries both, the scope
 (venue and account) and the instrument; the order records them from its place and no event
 changes them. The staged place command takes them from the order that passed risk. A cancel
@@ -1822,6 +1908,28 @@ portfolio. The booking of a fill and the two controls barriers are direct kernel
 callbacks registered by an adapter. The steps below are the order things happen in, not separate
 phases that each drain first.
 
+The path of one order through those steps:
+
+```mermaid
+flowchart TB
+  intent["a strategy emits an intent"] --> risk{{"risk: check and reserve"}}
+  risk -- passed --> clearance{{"controls: clearance"}}
+  clearance -- cleared --> staged["execution stages the command"]
+  staged --> barrier{{"controls: final barrier,<br/>before the turn commits"}}
+  barrier -- permitted --> committed["the turn commits to the journal"]
+  committed --> guard{{"dispatch guard,<br/>immediately before the send"}}
+  guard -- eligible --> sent["the orders port sends it to the venue"]
+  risk -- "fails a rule" --> refused["refused, with the rule named:<br/>nothing is reserved"]
+  clearance -- "needs approval" --> waiting["waits for approval,<br/>with no command"]
+  clearance -- refused --> unplaced["refused: no order is recorded,<br/>its reservation is released"]
+  barrier -- refused --> never["closed as never sent:<br/>its reservation is released"]
+  guard -- held --> never
+```
+
+An approval sends the waiting order through risk again, against the current state; a denial, an
+expiry, a failed recheck or a new hold closes it as never sent. Risk is not asked again at the
+final barrier or at the dispatch guard.
+
 1. **Admit and reset:** record one input and `now`, reset the working bank, and check and consume
    a firing timer. For a venue execution the node calls execution's booking first, whatever is
    subscribed: the order, ledger and book change, with matching waiting fees, before anyone hears
@@ -2133,6 +2241,18 @@ guarantees" question the [kernel questions](#open-kernel-questions) leave open, 
 test rather than a promise.
 
 ### The backtest runner
+
+```mermaid
+flowchart TB
+  recording["recorded data:<br/>quotes, trades, bars"] --> driver["driver: simulated clock,<br/>one merge rule"]
+  driver -- "market data and<br/>the venue's reports" --> node["the same node and engines,<br/>with your strategies"]
+  node -- "commands and questions" --> venue["simulated venue"]
+  driver -- "the recorded quotes and bars" --> venue
+  venue -- "fills, order events,<br/>fees, answers" --> driver
+  node --> journal[("journal")]
+  journal --> report["report files"]
+  journal --> check["self-check: replay from genesis<br/>and from a snapshot"]
+```
 
 **Inputs.**
 
@@ -2488,6 +2608,16 @@ access is checked against what the connector reports at start-up and refused on 
 
 The connector is a separate process (see [The venue link in the slow
 profile](#the-venue-link-in-the-slow-profile)). Three paths run between it and the node:
+
+```mermaid
+flowchart TB
+  node["the node and its adapters"]
+  connector["connector: a separate process<br/>that holds the venue connection"]
+  node -- "HTTP: commands, questions,<br/>requests for daily bars" --> connector
+  connector -- "facts, through<br/>a message broker" --> node
+  node <-- "a session on one host:<br/>liveness only" --> connector
+  connector <--> venue["venue"]
+```
 
 1. **Commands and questions: HTTP,** by the clients above.
 2. **Facts: a message broker** (NATS JetStream). A connector publishes what the broker says as
