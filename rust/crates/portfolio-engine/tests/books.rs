@@ -134,6 +134,10 @@ impl Output for Facts {
         Ok(())
     }
 
+    fn adopted(&mut self, _: portfolio_engine::AdoptionChange) -> Result<(), Full> {
+        Ok(())
+    }
+
     fn refused(&mut self, _: Refused) -> Result<(), Full> {
         Ok(())
     }

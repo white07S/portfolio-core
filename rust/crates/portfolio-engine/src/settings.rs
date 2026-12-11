@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::accounting::AccountingKind;
 
 /// The sources bound to one book, each with the bits of the kinds it may report.
-pub(crate) type Sources = Box<[(SourceTag, u8)]>;
+pub(crate) type Sources = Box<[(SourceTag, u16)]>;
 
 /// The `portfolio` section of a node's manifest. Unknown keys are refused.
 #[derive(Debug, Clone, Deserialize)]
@@ -200,13 +200,13 @@ impl Settings {
     /// The sources bound to the book at `index`, each with the bits of its kinds.
     fn sources(index: usize, book: &BookSettings) -> Result<Sources, SettingsError> {
         let refused = SettingsError::Sources { book: index };
-        let mut sources: Vec<(SourceTag, u8)> = Vec::new();
+        let mut sources: Vec<(SourceTag, u16)> = Vec::new();
         sources
             .try_reserve_exact(book.accounting_sources.len())
             .map_err(|_| SettingsError::Memory)?;
         for settings in &book.accounting_sources {
             let source = SourceTag::new(settings.source);
-            let mut kinds = 0_u8;
+            let mut kinds = 0_u16;
             for kind in &settings.kinds {
                 if kinds & kind.bit() != 0 {
                     return Err(refused);

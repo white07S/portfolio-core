@@ -27,7 +27,8 @@ a `node::Books` in `Engines::fill`.
 ## Fees and cash movements
 
 An `AccountingInput` is a fee for an execution or a cash movement, with its own id and evidence,
-or a `Confirmation` that an execution was booked.
+a `Confirmation` that an execution was booked, a `Classification` of a foreign execution, or an
+[`Adoption`](#adopting-positions-an-account-already-holds).
 `accounting` admits it through the book, if the source it came from is bound to that book for its
 kind. A fee whose execution the execution ledger has recorded is applied at once. Otherwise it
 waits: cash is unchanged, `Book::waiting_amount` holds the amount, and booking the execution
@@ -56,6 +57,34 @@ fee-id order. With none waiting it is refused as `NothingWaiting` and not rememb
 after the fee. The source vouches for the booking: bind only one that holds that record. A source
 bound for `confirmation` may be bound for no other kind of that book, so the source of a fee cannot
 vouch for the execution the fee names; the settings check refuses a book that tries.
+
+## Adopting positions an account already holds
+
+A new stream starts from its opening cash with no positions. An `Adoption` is an accounting
+input that gives one instrument's lots, as [`Book::adopt`](../portfolio/README.md#adopting-existing-positions)
+takes them, with an evidence id and optionally the strategy that owns them. `accounting` accepts
+it only from a source bound to the book for the kind `adoption`, and only with what the
+composition passes in `AdoptionTerms`:
+
+| `AdoptionTerms` | Meaning | Refusal when it is not so |
+|---|---|---|
+| `opening` | the stream's start-up hold has never been released | `OutsideOpening` |
+| `spec` | the rules of the instrument, `None` if the book's set does not have it | `UnknownInstrument` |
+| `owner_registered` | a named owner is a strategy registered for the account and instrument | `UnknownOwner` |
+
+The default terms refuse every adoption, so a composition that does not adopt passes
+`AdoptionTerms::default()`. Past the terms, the book's result is published: `Applied` as one
+`adopted` fact, an `AdoptionChange` with the signed position, its open lots, its cost basis and
+the book's revision, never the lots; an identical redelivery as `refused` with `Duplicate`; the
+same evidence with other contents as `Conflict` and an `alert`; lots that are not valid as
+`InvalidAdoption`; a lot already held as `PositionHeld`. Too many lots fail the turn with
+`ApplyError::CapacityReached(Capacity::Lots)`, as a full table does for a fee. An adoption makes
+an agreement of an earlier report out of date and leaves a comparison under way unaligned.
+
+Quantities are not taken on the record's word. The books are compared with the venue's report as
+ever, and an adopted position that differs from it is a position mismatch. Unit costs are
+checked against nothing. An execution the venue lists from before the adoption is `Foreign`
+unless a `Classification` recorded it as `PreAdopted`.
 
 ## Reports
 
@@ -106,17 +135,17 @@ The `portfolio` settings are in the [configuration reference](../../../README.md
 books, a repeated venue and account, an invalid opening balance, and any limit the book itself
 refuses. All of the books' storage is reserved there: booking and `copy_from` do not allocate.
 
-A book starts flat with its opening cash. To adopt holdings that already exist, replay the
-orders and executions that made them.
+A book starts flat with its opening cash. To start it with holdings that already exist, send
+an [adoption](#adopting-positions-an-account-already-holds).
 
 ## Snapshots
 
 `PortfolioState` is `node::Persist`, so a node with this partition can be `node::Durable`. The
 saved form holds every book's cash, positions, FIFO lots and revision, the fees and movements it
-remembers, their totals and each waiting fee's admission time, deadline and status, and its
-reports: a report under way with its frozen book, the last agreement and the foreign evidence.
+remembers, their totals, the adoptions it has applied and each waiting fee's admission time,
+deadline and status, and its reports: a report under way with its frozen book, the last agreement and the foreign evidence.
 Restoring goes
 through
 `restore_book`, which uses `Book::restore`: the configured books must all be there, in order,
 within their limits, or the node refuses the snapshot. A snapshot in the earlier form, without
-fees and movements, is refused too.
+fees, movements and adoptions, is refused too.

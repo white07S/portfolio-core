@@ -61,7 +61,8 @@
         "dividend",
         "charge",
         "confirmation",
-        "foreign_evidence"
+        "foreign_evidence",
+        "adoption"
       ]
     },
     "BookSettings": {

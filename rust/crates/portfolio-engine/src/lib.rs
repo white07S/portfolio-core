@@ -7,11 +7,11 @@ mod settings;
 mod state;
 
 pub use accounting::{
-    AccountingError, AccountingId, AccountingInput, AccountingKind, AccountingRefusal, Alert, Confirmation,
-    Refused, accounting, fee_timer,
+    AccountingError, AccountingId, AccountingInput, AccountingKind, AccountingRefusal, AdoptionChange,
+    AdoptionTerms, Alert, Confirmation, Refused, accounting, fee_timer,
 };
 pub use fill::{BookingError, FillError, Output, PortfolioChange, fill};
-pub use portfolio::{FeeChange, MovementChange, ReportedPosition};
+pub use portfolio::{AdoptedLot, Adoption, FeeChange, MovementChange, ReportedPosition};
 pub use report::{
     Agreement, Classification, Comparing, Defect, Difference, ForeignClass, ReportEnd, ReportFault,
     ReportFinding, ReportResult, ReportRow, ReportState, ReportSummary, SavedReport, Session, report_begin,
