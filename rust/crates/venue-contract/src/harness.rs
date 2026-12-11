@@ -5,6 +5,7 @@ use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide, RejectCode};
 use ids::{InstrumentId, PhaseId};
 use money::{Currency, Price, Quantity, Size};
 use orders::{Command, CommandOutcome, Execution, OrderEvent, Scope};
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 /// The venue's market for the one instrument, as the suite needs to place orders against it.
@@ -175,6 +176,15 @@ pub enum Answer {
     },
 }
 
+/// What came of questions asked together; see [`VenueHarness::ask_together`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Burst {
+    /// How many waited for room once all were asked, before any answer was taken.
+    pub waiting: usize,
+    /// The parts of all the answers, in the venue's order.
+    pub answers: Vec<Answer>,
+}
+
 /// The venue cannot do this: a real adapter's harness answers so for every fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("this venue cannot do that")]
@@ -246,6 +256,19 @@ pub trait VenueHarness: Sized {
     /// way to be asked keeps this default; the query checks are then skipped, and say so.
     fn ask(&mut self, query: Query) -> Result<Vec<Answer>, Unsupported> {
         let _ = query;
+        Err(Unsupported)
+    }
+
+    /// How many questions the query port has outstanding at the venue at once. A venue that
+    /// keeps this default is not checked beyond its bound.
+    fn query_limit(&self) -> Option<NonZeroUsize> {
+        None
+    }
+
+    /// Asks all of `queries` before the venue answers any, then takes every answer, moving time
+    /// if the venue held them back.
+    fn ask_together(&mut self, queries: &[Query]) -> Result<Burst, Unsupported> {
+        let _ = queries;
         Err(Unsupported)
     }
 }

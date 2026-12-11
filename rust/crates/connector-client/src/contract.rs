@@ -18,6 +18,7 @@
 
 use std::collections::HashSet;
 use std::future::poll_fn;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::task::{Context, Waker};
@@ -36,7 +37,7 @@ use rust_decimal::Decimal;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::Receiver;
 use venue_access::Access;
-use venue_contract::{Answer, Behaviour, Fact, Fault, Query, Setup, Unsupported, VenueHarness};
+use venue_contract::{Answer, Behaviour, Burst, Fact, Fault, Query, Setup, Unsupported, VenueHarness};
 
 use crate::http::{bounded_body, checked_endpoint, client, read_token, route};
 use crate::orders_client::request;
@@ -121,6 +122,7 @@ pub struct ConnectorVenue<C> {
     queries: QueryClient,
     faults: Receiver<QueryFault>,
     behaviour: Behaviour,
+    query_limit: NonZeroUsize,
     /// The commands sent that were places.
     placed: HashSet<CommandId>,
     clock: Arc<SuiteClock>,
@@ -153,6 +155,7 @@ impl<C: ConnectorUnderTest> VenueHarness for ConnectorVenue<C> {
             queries,
             faults,
             behaviour: Behaviour::from(settings.behaviour),
+            query_limit: settings.query_limit,
             placed: HashSet::new(),
             clock,
             setup: setup.clone(),
@@ -239,6 +242,47 @@ impl<C: ConnectorUnderTest> VenueHarness for ConnectorVenue<C> {
             }
             assert_eq!(faults.try_recv().ok(), None);
             parts
+        }))
+    }
+
+    fn query_limit(&self) -> Option<NonZeroUsize> {
+        Some(self.query_limit)
+    }
+
+    // The runtime runs on this thread only, so no question is answered before all are asked.
+    fn ask_together(&mut self, queries: &[Query]) -> Result<Burst, Unsupported> {
+        let scope = self.setup.scope;
+        // Only reports: the suite asks nothing else together.
+        let queries = queries
+            .iter()
+            .map(|query| match *query {
+                Query::Report { request_id, since } => Ok(node::Query::Report {
+                    scope,
+                    request_id,
+                    since,
+                }),
+                Query::Command { .. } => Err(Unsupported),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for &query in &queries {
+            self.connector.before_query(query, &self.runtime);
+        }
+        let (client, faults) = (&mut self.queries, &mut self.faults);
+        Ok(self.runtime.block_on(async {
+            for &query in &queries {
+                client.ask(query);
+            }
+            let waiting = client.waiting();
+            let mut answers = Vec::new();
+            let mut ended = 0;
+            while ended < queries.len() {
+                let part = poll_fn(|context| client.poll_answer(context)).await;
+                let part = answer(part);
+                ended = ended.saturating_add(usize::from(matches!(part, Answer::End { .. })));
+                answers.push(part);
+            }
+            assert_eq!(faults.try_recv().ok(), None);
+            Burst { waiting, answers }
         }))
     }
 }

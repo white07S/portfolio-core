@@ -30,6 +30,7 @@ fn settings(endpoint: &str, token_dir: &TempDir, access: AccessSetting) -> Order
         send_timeout: 300,
         access,
         query_timeout: 2000,
+        query_limit: node_runtime::DEFAULT_QUERY_LIMIT,
         query_endpoint: None,
         query_retry: RetrySettings::default(),
         contracts: Vec::new(),

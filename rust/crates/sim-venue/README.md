@@ -65,7 +65,10 @@ while let Poll::Ready(part) = orders.poll_answer(&mut context) { /* deliver part
 | `Query::Command` | If the venue received the command: the order's acknowledgement, new terms for a modify, executions and cancellation, then the command's confirmation or refusal. A modify's terms are told only while the order is open and no later modify replaced them. A refused place is answered with its rejection. Otherwise `CommandNotFound` with the time of the question. |
 | `Query::Report` | A row for each open order, a row for each execution since `since`, then the end marker with the row count, complete for orders and executions. It reports no positions and no cash, and says neither is complete. For another account: no rows, nothing complete. |
 
-While the link is down the answer waits for its return.
+While the link is down the answer waits for its return, and the question stays outstanding. At
+most 8 (`with_query_limit` changes it) are outstanding; further ones wait, `waiting()` says how
+many, and they are asked when time reaches the link's return. A stopped venue answers nothing,
+and `failed_queries()` names the questions.
 
 ## Configuration
 

@@ -18,7 +18,10 @@ An adapter is the code that connects the node to a system outside it.
 
 - `OrdersPort` ([`node-runtime`](../../rust/crates/node-runtime/README.md)): sends orders to a venue.
 - `VenueQueries` ([`node-runtime`](../../rust/crates/node-runtime/README.md)): asks the venue what
-  became of an order.
+  became of an order. It owes a bound on the questions outstanding at the venue
+  (`QueryAdmission` keeps it), no question dropped, the number waiting, and for every question
+  its answer or a fault that names it, with an indication if faults are lost. A fault never means
+  the order is absent.
 - `DispatchGuard` ([`node`](../../rust/crates/node/README.md#dispatch-guard)): may hold a command back
   just before it is sent.
 - [`VenueHarness`](../../rust/crates/venue-contract/README.md): lets the contract tests check your

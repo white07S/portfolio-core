@@ -18,7 +18,7 @@ pub use data_client::{DataClient, DataFault, DataFaultKind, DataSources, Positio
 pub use declared::{BehaviourMismatch, ListedVenue};
 pub use liveness::{LivenessClient, LivenessStartError};
 pub use orders_client::{ConnectError, OrdersClient};
-pub use query_client::{QueryClient, QueryConnectError, QueryFault, QueryFaultKind};
+pub use query_client::{QueryClient, QueryConnectError, QueryFault, QueryFaultKind, QueryLoad};
 pub use settings::{
     AccessSetting, Auth, BarsOfSetting, BehaviourSetting, ConnectorClientSettings, ContractSetting,
     DataClientSettings, DataStreamSettings, DuplicateSendSetting, OrdersClientSettings, RetrySettings,

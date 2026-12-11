@@ -12,7 +12,7 @@ pub use bridge::{Acknowledgement, Bridge, BridgeError, Inbound};
 pub use dispatch::{CommandIdentity, Dispatch, Dispatched, Dispatcher, OrdersPort, SendResult, Transport};
 pub use ingress::{Arrivals, External, RequestError};
 pub use node::Query;
-pub use queries::{QueryAnswer, VenueQueries};
+pub use queries::{DEFAULT_QUERY_LIMIT, QueryAdmission, QueryAnswer, VenueQueries};
 pub use replay::{Mismatch, Replay, ReplayError, ReplaySetupError};
 pub use restore::{RestoreFailure, RestoreFrom, restore};
 pub use runner::{

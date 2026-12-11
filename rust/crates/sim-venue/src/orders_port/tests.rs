@@ -15,6 +15,7 @@
 //! port's `send` through the same private step it uses. `tests/orders_port_send.rs` drives
 //! `send` itself, through a runner.
 
+use std::num::NonZeroUsize;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -26,8 +27,8 @@ use journal::RecordSeq;
 use market_data::{Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity};
 use node::{Completeness, ReconciliationRow, VenueFact};
+use node_runtime::{DEFAULT_QUERY_LIMIT, SendResult, Transport};
 use node_runtime::{OrdersPort, Query, QueryAnswer, VenueQueries};
-use node_runtime::{SendResult, Transport};
 use orders::{Command, CommandOutcome, OrderEvent, PlaceOrder, Scope};
 use rust_decimal::Decimal;
 
@@ -38,8 +39,8 @@ fn no_fees() -> FeeSchedule {
 }
 
 use venue_contract::{
-    Answer, Behaviour, DuplicateSend, Fact, Fault, Setup, Unsupported, VenueHarness, run_all, run_faults,
-    run_recovery,
+    Answer, Behaviour, Burst, DuplicateSend, Fact, Fault, Setup, Unsupported, VenueHarness, run_all,
+    run_faults, run_recovery,
 };
 
 const T0_MS: i64 = 1_700_000_000_000;
@@ -168,6 +169,40 @@ struct Harness {
     sent: u64,
 }
 
+impl Harness {
+    fn query(&self, query: venue_contract::Query) -> Query {
+        let scope = self.orders.venue.scope();
+        match query {
+            venue_contract::Query::Command {
+                command_id,
+                client_order_id,
+            } => Query::Command {
+                scope,
+                command_id,
+                client_order_id,
+            },
+            venue_contract::Query::Report { request_id, since } => Query::Report {
+                scope,
+                request_id,
+                since,
+            },
+        }
+    }
+
+    /// Takes every answer. A dropped link holds them back; the harness waits for it.
+    fn answered(&mut self) -> Vec<Answer> {
+        if let Some(back) = self.orders.venue.down_until() {
+            self.advance(back);
+        }
+        let mut context = Context::from_waker(Waker::noop());
+        let mut out = Vec::new();
+        while let Poll::Ready(part) = self.orders.poll_answer(&mut context) {
+            out.push(answer(part));
+        }
+        out
+    }
+}
+
 impl VenueHarness for Harness {
     fn start(setup: &Setup) -> Self {
         Self {
@@ -264,35 +299,28 @@ impl VenueHarness for Harness {
     }
 
     fn ask(&mut self, query: venue_contract::Query) -> Result<Vec<Answer>, Unsupported> {
-        let scope = self.orders.venue.scope();
-        VenueQueries::ask(
-            &mut self.orders,
-            match query {
-                venue_contract::Query::Command {
-                    command_id,
-                    client_order_id,
-                } => Query::Command {
-                    scope,
-                    command_id,
-                    client_order_id,
-                },
-                venue_contract::Query::Report { request_id, since } => Query::Report {
-                    scope,
-                    request_id,
-                    since,
-                },
-            },
-        );
-        // A dropped link holds the answer back; the harness waits for it.
-        if let Some(back) = self.orders.venue.down_until() {
-            self.advance(back);
+        let query = self.query(query);
+        VenueQueries::ask(&mut self.orders, query);
+        Ok(self.answered())
+    }
+
+    fn query_limit(&self) -> Option<NonZeroUsize> {
+        Some(DEFAULT_QUERY_LIMIT)
+    }
+
+    fn ask_together(&mut self, queries: &[venue_contract::Query]) -> Result<Burst, Unsupported> {
+        // A dropped link is how this venue holds its answers back.
+        self.inject(Fault::Disconnect(Duration::from_secs(5)))?;
+        self.send(buy(1, 100, start().plus(Duration::from_secs(60))));
+        for &query in queries {
+            let query = self.query(query);
+            VenueQueries::ask(&mut self.orders, query);
         }
-        let mut context = Context::from_waker(Waker::noop());
-        let mut out = Vec::new();
-        while let Poll::Ready(part) = self.orders.poll_answer(&mut context) {
-            out.push(answer(part));
-        }
-        Ok(out)
+        let waiting = self.orders.waiting();
+        Ok(Burst {
+            waiting,
+            answers: self.answered(),
+        })
     }
 }
 

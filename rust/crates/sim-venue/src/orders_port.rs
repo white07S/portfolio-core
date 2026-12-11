@@ -1,6 +1,7 @@
 //! The simulated venue behind the node's orders port.
 
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::task::{Context, Poll};
 
 use clock::Timestamp;
@@ -9,7 +10,8 @@ use journal::RecordSeq;
 use market_data::{Bar, Quote};
 use node::{Code, VenueFact};
 use node_runtime::{
-    CommandIdentity, Dispatch, OrdersPort, Query, QueryAnswer, SendResult, Transport, VenueQueries,
+    CommandIdentity, DEFAULT_QUERY_LIMIT, Dispatch, OrdersPort, Query, QueryAdmission, QueryAnswer,
+    SendResult, Transport, VenueQueries,
 };
 use orders::{Command, CommandOutcome};
 use portfolio::ExecutionFee;
@@ -33,6 +35,10 @@ pub struct SimOrders {
     fees: TimedFacts<ExecutionFee>,
     results: VecDeque<SendResult>,
     answers: TimedFacts<QueryAnswer>,
+    queries: QueryAdmission,
+    /// When each outstanding question's answer becomes visible.
+    asked: Vec<Timestamp>,
+    failed: Vec<Query>,
     broken: Option<SimError>,
 }
 
@@ -47,8 +53,24 @@ impl SimOrders {
             fees: TimedFacts::new(),
             results: VecDeque::new(),
             answers: TimedFacts::new(),
+            queries: QueryAdmission::new(DEFAULT_QUERY_LIMIT),
+            asked: Vec::new(),
+            failed: Vec::new(),
             broken: None,
         }
+    }
+
+    /// Bounds the questions outstanding at once, [`DEFAULT_QUERY_LIMIT`] otherwise. Set it
+    /// before asking.
+    #[must_use]
+    pub fn with_query_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.queries = QueryAdmission::new(limit);
+        self
+    }
+
+    /// The questions that will have no answer because the venue stopped, each handed out once.
+    pub fn failed_queries(&mut self) -> Vec<Query> {
+        std::mem::take(&mut self.failed)
     }
 
     /// Adds scripted faults; see [`SimVenue::script`].
@@ -129,6 +151,7 @@ impl SimOrders {
                 self.queue(reports);
             }
         }
+        self.ask_waiting();
     }
 
     /// A recorded quote at `now`. Time moves to it.
@@ -138,6 +161,7 @@ impl SimOrders {
         let reports = self.venue.on_quote(now, quote);
         let reports = self.keep(reports)?;
         self.queue(reports);
+        self.ask_waiting();
         Ok(())
     }
 
@@ -149,6 +173,7 @@ impl SimOrders {
         let reports = self.venue.on_bar(now, bar, closes);
         let reports = self.keep(reports)?;
         self.queue(reports);
+        self.ask_waiting();
         Ok(())
     }
 
@@ -166,7 +191,47 @@ impl SimOrders {
     }
 
     fn keep<T>(&mut self, result: Result<T, SimError>) -> Result<T, SimError> {
-        result.inspect_err(|error| self.broken = Some(error.clone()))
+        result.inspect_err(|error| {
+            self.broken = Some(error.clone());
+            self.failed.extend(self.queries.give_up());
+        })
+    }
+
+    /// Frees the room of every question whose answer is visible and asks the waiting ones there
+    /// is room for.
+    fn ask_waiting(&mut self) {
+        let (now, queries) = (self.now, &mut self.queries);
+        self.asked.retain(|at| {
+            let open = *at > now;
+            if !open {
+                queries.done();
+            }
+            open
+        });
+        while self.broken.is_none() {
+            let Some(query) = self.queries.admit() else {
+                break;
+            };
+            let answered = self.venue.on_query(self.now, &query);
+            let Ok(Answered { at, facts, reports }) = self.keep(answered) else {
+                self.failed.push(query);
+                break;
+            };
+            self.queue(reports);
+            self.asked.push(at);
+            for fact in facts {
+                let part = QueryAnswer {
+                    query,
+                    observed_at: self.now,
+                    fact,
+                };
+                self.answers.push(at, part);
+            }
+            if at <= self.now {
+                self.asked.pop();
+                self.queries.done();
+            }
+        }
     }
 
     fn queue(&mut self, reports: Vec<Timed>) {
@@ -198,30 +263,29 @@ impl SimOrders {
 
 /// Answers are queued apart from the facts and handed out by `poll_answer` once the time
 /// reaches them: at once, or when a dropped link returns. As time only moves when the caller
-/// says so, no waker is kept: poll again after moving time. A stopped venue answers nothing.
+/// says so, no waker is kept: poll again after moving time.
+///
+/// A question is outstanding until time reaches its answer, so only a dropped link makes others
+/// wait; they are asked as soon as time reaches the link's return. A stopped venue answers
+/// nothing: [`SimOrders::failed_queries`] names the questions.
 impl VenueQueries for SimOrders {
     fn ask(&mut self, query: Query) {
         if self.broken.is_some() {
+            self.failed.push(query);
             return;
         }
-        let answered = self.venue.on_query(self.now, &query);
-        if let Ok(Answered { at, facts, reports }) = self.keep(answered) {
-            self.queue(reports);
-            for fact in facts {
-                let part = QueryAnswer {
-                    query,
-                    observed_at: self.now,
-                    fact,
-                };
-                self.answers.push(at, part);
-            }
-        }
+        self.queries.ask(query);
+        self.ask_waiting();
     }
 
     fn poll_answer(&mut self, _: &mut Context<'_>) -> Poll<QueryAnswer> {
         self.answers
             .pop_due(self.now)
             .map_or(Poll::Pending, |(_, part)| Poll::Ready(part))
+    }
+
+    fn waiting(&self) -> usize {
+        self.queries.waiting()
     }
 }
 

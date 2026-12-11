@@ -2,7 +2,7 @@
 
 mod answer;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -11,10 +11,10 @@ use clock::Clock;
 use ids::InstrumentId;
 use instruments::InstrumentSet;
 use node::Query;
-use node_runtime::{QueryAnswer, VenueQueries};
+use node_runtime::{QueryAdmission, QueryAnswer, VenueQueries};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::sync::{mpsc, watch};
+use tokio::task::{Id, JoinSet};
 use venue_contract::Behaviour;
 
 use crate::http::{LinkError, checked_endpoint, client, read_token};
@@ -22,7 +22,8 @@ use crate::settings::OrdersClientSettings;
 
 use answer::{Answered, Link};
 
-/// The most faults held for a caller that has not taken them; later ones are dropped.
+/// The most faults held for a caller that has not taken them; later ones are counted in
+/// [`QueryLoad::faults_lost`] and not kept.
 const FAULTS: usize = 64;
 
 /// Why the query client could not start. Nothing here carries the token or an endpoint.
@@ -81,12 +82,31 @@ pub enum QueryFaultKind {
     /// account has no cash value. A report is then not complete in that kind.
     #[error("a part of the answer is missing or cannot be told as a fact and was left out")]
     LeftOut,
+    /// The task asking panicked or was cancelled.
+    #[error("the question was not carried through")]
+    Failed,
+}
+
+/// How the client keeps up with its questions, from [`QueryClient::load`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QueryLoad {
+    /// Questions waiting for room at the connector.
+    pub waiting: usize,
+    /// How often `orders_client.query_limit` was reached: counted when a question has to wait
+    /// while none did.
+    pub limit_reached: u64,
+    /// Faults that did not fit in the fault channel, or found it closed. Their questions failed
+    /// too, though which they were is not kept.
+    pub faults_lost: u64,
 }
 
 /// [`VenueQueries`] over a connector's execution interface. It only reads.
 ///
-/// [`VenueQueries::ask`] runs each question as a task of the runtime that
-/// [`QueryClient::start`] ran on. The parts of one answer come out together, in order. A
+/// Each question is a task of the runtime that [`QueryClient::start`] ran on. At most
+/// `orders_client.query_limit` are outstanding: one holds its place until
+/// [`VenueQueries::poll_answer`] has taken it, so poll for as long as questions are open. The
+/// others wait, in the order asked, and `query_timeout` starts when a question's task does.
+/// Waiting questions are all kept, however many. The parts of one answer come out together, in order. A
 /// question that cannot be answered gives no part, only a [`QueryFault`]: keep your own time
 /// limit.
 ///
@@ -101,7 +121,11 @@ pub struct QueryClient {
     link: Arc<Link>,
     time_limit: Duration,
     runtime: Handle,
+    admission: QueryAdmission,
     asked: JoinSet<Answered>,
+    /// The question of each task, to name it if the task answers nothing.
+    running: HashMap<Id, Query>,
+    load: watch::Sender<QueryLoad>,
     ready: VecDeque<QueryAnswer>,
     faults: mpsc::Sender<QueryFault>,
     waker: Option<Waker>,
@@ -112,8 +136,8 @@ impl QueryClient {
     /// is asked.
     ///
     /// `instruments` gives each execution its currency. `clock` stamps when the venue was
-    /// asked; it must agree with the runner's. The receiver yields the faults; one that is not
-    /// taken in time is dropped.
+    /// asked; it must agree with the runner's. The receiver yields the faults. It holds 64; one
+    /// that finds it full is counted in [`QueryLoad::faults_lost`].
     pub fn start(
         settings: &OrdersClientSettings,
         instruments: Arc<InstrumentSet>,
@@ -146,12 +170,65 @@ impl QueryClient {
             link: Arc::new(link),
             time_limit,
             runtime,
+            admission: QueryAdmission::new(settings.query_limit),
             asked: JoinSet::new(),
+            running: HashMap::new(),
+            load: watch::Sender::new(QueryLoad::default()),
             ready: VecDeque::new(),
             faults,
             waker: None,
         };
         Ok((client, receiver))
+    }
+
+    /// The client's [`QueryLoad`], which changes as it does: await it to be told that the limit
+    /// was reached or a fault was lost.
+    #[must_use]
+    pub fn load(&self) -> watch::Receiver<QueryLoad> {
+        self.load.subscribe()
+    }
+
+    /// Starts a task for each waiting question there is room for.
+    fn admit(&mut self) {
+        while let Some(query) = self.admission.admit() {
+            let link = Arc::clone(&self.link);
+            let time_limit = self.time_limit;
+            let work = async move {
+                match tokio::time::timeout(time_limit, link.answer(query)).await {
+                    Ok(answered) => answered,
+                    Err(_) => Answered::fault(query, QueryFaultKind::Unavailable),
+                }
+            };
+            let task = self.asked.spawn_on(work, &self.runtime);
+            self.running.insert(task.id(), query);
+        }
+        let waiting = self.admission.waiting();
+        self.load.send_if_modified(|load| {
+            let changed = load.waiting != waiting;
+            if load.waiting == 0 && waiting > 0 {
+                load.limit_reached = load.limit_reached.saturating_add(1);
+            }
+            load.waiting = waiting;
+            changed
+        });
+    }
+
+    /// Takes what a task that has ended came to: its parts to hand out and its faults.
+    fn finish(&mut self, id: Id, answered: Option<Answered>) {
+        // A task that panicked or was cancelled answers nothing.
+        let query = self.running.remove(&id);
+        let answered = answered.or_else(|| query.map(|query| Answered::fault(query, QueryFaultKind::Failed)));
+        if let Some(answered) = answered {
+            self.ready.extend(answered.parts);
+            for fault in answered.faults {
+                if self.faults.try_send(fault).is_err() {
+                    self.load
+                        .send_modify(|load| load.faults_lost = load.faults_lost.saturating_add(1));
+                }
+            }
+        }
+        self.admission.done();
+        self.admit();
     }
 }
 
@@ -175,15 +252,8 @@ fn contracts(
 
 impl VenueQueries for QueryClient {
     fn ask(&mut self, query: Query) {
-        let link = Arc::clone(&self.link);
-        let time_limit = self.time_limit;
-        let work = async move {
-            match tokio::time::timeout(time_limit, link.answer(query)).await {
-                Ok(answered) => answered,
-                Err(_) => Answered::fault(query, QueryFaultKind::Unavailable),
-            }
-        };
-        self.asked.spawn_on(work, &self.runtime);
+        self.admission.ask(query);
+        self.admit();
         if let Some(waker) = self.waker.take() {
             waker.wake();
         }
@@ -194,21 +264,18 @@ impl VenueQueries for QueryClient {
             if let Some(part) = self.ready.pop_front() {
                 return Poll::Ready(part);
             }
-            match self.asked.poll_join_next(context) {
-                Poll::Ready(Some(Ok(answered))) => {
-                    self.ready.extend(answered.parts);
-                    for fault in answered.faults {
-                        // A full or dropped receiver is the caller's choice.
-                        let _ = self.faults.try_send(fault);
-                    }
-                }
-                // A task that panicked or was cancelled answers nothing.
-                Poll::Ready(Some(Err(_))) => {}
+            match self.asked.poll_join_next_with_id(context) {
+                Poll::Ready(Some(Ok((id, answered)))) => self.finish(id, Some(answered)),
+                Poll::Ready(Some(Err(error))) => self.finish(error.id(), None),
                 Poll::Ready(None) | Poll::Pending => break,
             }
         }
         // With nothing running the set arranges no wake-up, so the next question does.
         self.waker = Some(context.waker().clone());
         Poll::Pending
+    }
+
+    fn waiting(&self) -> usize {
+        self.admission.waiting()
     }
 }

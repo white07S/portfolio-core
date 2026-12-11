@@ -3,16 +3,17 @@
 //! The query client against the fake connector. Everything here is made up.
 
 use std::future::poll_fn;
+use std::num::NonZeroUsize;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
-use std::task::Poll;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use clock::{RealClock, Timestamp};
+use clock::{Clock, RealClock, Timestamp};
 use connector_client::fake::{DataScript, FakeConnector};
 use connector_client::{
     AccessSetting, Auth, BehaviourSetting, ContractSetting, DuplicateSendSetting, OrdersClientSettings,
-    QueryClient, QueryConnectError, QueryFault, QueryFaultKind, RetrySettings,
+    QueryClient, QueryConnectError, QueryFault, QueryFaultKind, QueryLoad, RetrySettings,
 };
 use connector_wire::execution::{AccountValue, Execution, Order, OrderPhase, Position, Side};
 use contracts::{ClientOrderId, CommandId, ExecutionPhase, InstrumentId};
@@ -47,6 +48,7 @@ fn settings(endpoint: &str, dir: &TempDir) -> OrdersClientSettings {
         send_timeout: 2000,
         access: AccessSetting::ReadOnly,
         query_timeout: 2000,
+        query_limit: node_runtime::DEFAULT_QUERY_LIMIT,
         query_endpoint: None,
         query_retry: RetrySettings {
             max_attempts: 2,
@@ -563,5 +565,128 @@ async fn start_is_refused_for_each_bad_setting() {
     ] {
         let error = QueryClient::start(&settings, instruments(), Arc::new(RealClock::new())).unwrap_err();
         assert_eq!(error, expected);
+    }
+}
+
+fn numbered_query(n: usize) -> Query {
+    Query::Command {
+        scope: scope(),
+        command_id: CommandId::new(format!("CMD-{n}")).unwrap(),
+        client_order_id: ClientOrderId::new(format!("ORDER-{n}")).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn questions_beyond_the_limit_wait_and_are_all_asked_when_there_is_room() {
+    let mut setup = setup(|s| {
+        s.query_limit = NonZeroUsize::new(2).unwrap();
+        s.query_timeout = 500;
+    })
+    .await;
+    let mut load = setup.client.load();
+    // The first two reads are never answered; the later ones find no order.
+    setup.connector.read_script(DataScript::Silent).await;
+    setup.connector.read_script(DataScript::Silent).await;
+    let queries: Vec<_> = (1..=5).map(numbered_query).collect();
+    for &query in &queries {
+        setup.client.ask(query);
+    }
+    assert_eq!(setup.client.waiting(), 3);
+    let reached = QueryLoad {
+        waiting: 3,
+        limit_reached: 1,
+        faults_lost: 0,
+    };
+    assert_eq!(*load.borrow_and_update(), reached);
+
+    let mut context = Context::from_waker(Waker::noop());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while setup.connector.reads().await.len() < 2 {
+            assert_eq!(setup.client.poll_answer(&mut context), Poll::Pending);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(setup.client.poll_answer(&mut context), Poll::Pending);
+    assert_eq!(setup.connector.reads().await.len(), 2);
+    assert_eq!(setup.client.waiting(), 3);
+
+    // The time limit makes room; every question ends in a fault that names it.
+    let mut failed = Vec::new();
+    for _ in &queries {
+        let client = &mut setup.client;
+        let faults = &mut setup.faults;
+        let fault = async {
+            tokio::select! {
+                biased;
+                fault = faults.recv() => fault.unwrap(),
+                answer = poll_fn(|context| client.poll_answer(context)) => panic!("answered {answer:?}"),
+            }
+        };
+        failed.push(tokio::time::timeout(Duration::from_secs(5), fault).await.unwrap());
+    }
+    for query in queries {
+        assert!(failed.iter().any(|fault| fault.query == query), "{failed:?}");
+    }
+    assert_eq!(setup.client.waiting(), 0);
+    assert_eq!(load.borrow().waiting, 0);
+    assert_eq!(setup.connector.reads().await.len(), 5);
+}
+
+#[tokio::test]
+async fn a_fault_that_does_not_fit_is_counted() {
+    let mut setup = setup(|_| {}).await;
+    // The venue declares no final absence, so each question ends in a fault.
+    for n in 1..=70 {
+        setup.client.ask(numbered_query(n));
+    }
+    let mut context = Context::from_waker(Waker::noop());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while setup.faults.len() as u64 + setup.client.load().borrow().faults_lost < 70 {
+            assert_eq!(setup.client.poll_answer(&mut context), Poll::Pending);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(setup.faults.len(), 64);
+    assert_eq!(setup.client.load().borrow().faults_lost, 6);
+}
+
+#[derive(Debug)]
+struct BrokenClock;
+
+impl Clock for BrokenClock {
+    fn now(&self) -> Timestamp {
+        panic!("this clock is broken")
+    }
+}
+
+#[tokio::test]
+async fn a_task_that_panics_gives_a_fault_naming_its_question() {
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings("http://127.0.0.1:1", &dir);
+    settings.query_limit = NonZeroUsize::new(1).unwrap();
+    let (mut client, mut faults) =
+        QueryClient::start(&settings, instruments(), Arc::new(BrokenClock)).unwrap();
+    client.ask(numbered_query(1));
+    client.ask(numbered_query(2));
+    for n in 1..=2 {
+        let fault = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                biased;
+                fault = faults.recv() => fault.unwrap(),
+                answer = poll_fn(|context| client.poll_answer(context)) => panic!("answered {answer:?}"),
+            }
+        })
+        .await
+        .unwrap();
+        let expected = QueryFault {
+            query: numbered_query(n),
+            kind: QueryFaultKind::Failed,
+        };
+        assert_eq!(fault, expected);
     }
 }

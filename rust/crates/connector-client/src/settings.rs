@@ -1,5 +1,7 @@
 //! The `orders_client`, `data_client` and `session` sections of a node's manifest.
 
+use std::num::NonZeroUsize;
+
 use connector_wire::data::BarsOf;
 use ids::InstrumentId;
 use serde::Deserialize;
@@ -68,6 +70,10 @@ pub struct OrdersClientSettings {
     pub access: AccessSetting,
     /// Milliseconds bounding everything done for one query, retries and `busy` waits included.
     pub query_timeout: u64,
+    /// The most queries outstanding at the connector at once; above zero. Further ones wait, and
+    /// `query_timeout` starts when one is asked of the connector.
+    #[serde(default = "query_limit")]
+    pub query_limit: NonZeroUsize,
     /// Where the connector's execution interface, which queries read, is; `endpoint` if absent.
     #[serde(default)]
     pub query_endpoint: Option<String>,
@@ -81,6 +87,10 @@ pub struct OrdersClientSettings {
     /// incomplete.
     #[serde(default)]
     pub contracts: Vec<ContractSetting>,
+}
+
+fn query_limit() -> NonZeroUsize {
+    node_runtime::DEFAULT_QUERY_LIMIT
 }
 
 /// One entry of `orders_client.contracts`. Unknown keys are refused.

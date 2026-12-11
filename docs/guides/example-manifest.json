@@ -170,6 +170,7 @@
     "send_timeout": 5000,
     "access": "read_write",
     "query_timeout": 10000,
+    "query_limit": 8,
     "query_endpoint": "http://127.0.0.1:9002",
     "query_retry": {"max_attempts": 3, "min_backoff": 1000, "max_backoff": 30000},
     "behaviour": {"duplicate_send": "idempotent", "absence_is_final": false},

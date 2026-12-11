@@ -280,6 +280,13 @@
           ],
           "default": null
         },
+        "query_limit": {
+          "description": "The most queries outstanding at the connector at once; above zero. Further ones wait, and\n`query_timeout` starts when one is asked of the connector.",
+          "type": "integer",
+          "format": "uint",
+          "default": 8,
+          "minimum": 1
+        },
         "query_retry": {
           "description": "How a failed read of a query is tried again. A send is never tried again.",
           "$ref": "#/$defs/RetrySettings",

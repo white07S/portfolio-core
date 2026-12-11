@@ -66,6 +66,7 @@ println!("skipped: {:?}", recovery.skipped);
 | `pending_command_is_not_found` | `Late` | a command on its way is "not found" and unlisted; it may still take effect unless absence is declared final |
 | `report_lists_open_orders_and_executions` | none | exactly the open orders and the executions since the time asked, with a correct row count |
 | `report_after_disconnect` | `Disconnect` | a fill lost with the link is listed |
+| `questions_beyond_the_limit_are_answered` | none; `query_limit` and `ask_together` | questions beyond the bound wait, and each is answered under its own id |
 
 ## Declaring it to a node
 

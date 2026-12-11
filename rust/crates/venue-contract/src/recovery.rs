@@ -406,10 +406,60 @@ pub fn report_after_disconnect<H: VenueHarness>(setup: &Setup) -> Result<Ran, Vi
     }
 }
 
+/// Questions beyond the query port's bound wait, and each is still answered under its own id.
+pub fn questions_beyond_the_limit_are_answered<H: VenueHarness>(setup: &Setup) -> Result<Ran, Violation> {
+    const CHECK: &str = "questions_beyond_the_limit_are_answered";
+    const BEYOND: usize = 3;
+    let mut run = Run::<H>::new(CHECK, setup);
+    let Some(limit) = run.venue.query_limit() else {
+        return Ok(Ran::Skipped);
+    };
+    let mut asked = Vec::new();
+    let mut queries = Vec::new();
+    for _ in 0..limit.get().saturating_add(BEYOND) {
+        let request_id = run.request_id()?;
+        asked.push(request_id);
+        queries.push(Query::Report {
+            request_id,
+            since: setup.start,
+        });
+    }
+    let Ok(burst) = run.venue.ask_together(&queries) else {
+        return Ok(Ran::Skipped);
+    };
+    if burst.waiting != BEYOND {
+        return Err(run.fail(format!(
+            "of {} questions with a bound of {limit}, {} waited",
+            queries.len(),
+            burst.waiting
+        )));
+    }
+    let mut ended: Vec<_> = burst
+        .answers
+        .iter()
+        .filter_map(|part| match part {
+            Answer::End { request_id, .. } => Some(*request_id),
+            Answer::Fact { .. }
+            | Answer::NotFound { .. }
+            | Answer::OpenOrder { .. }
+            | Answer::Execution { .. }
+            | Answer::Holding { .. } => None,
+        })
+        .collect();
+    ended.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+    asked.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+    if ended != asked {
+        return Err(run.fail(format!(
+            "asked {asked:?}, but the reports that ended are {ended:?}"
+        )));
+    }
+    Ok(Ran::Passed)
+}
+
 /// Runs every recovery check against fresh venues of type `H`. A check the venue cannot run is
 /// named in `skipped`.
 pub fn run_recovery<H: VenueHarness>(setup: &Setup) -> Faults {
-    let checks: [(&'static str, FaultCheck); 5] = [
+    let checks: [(&'static str, FaultCheck); 6] = [
         ("unknown_place_is_answered", unknown_place_is_answered::<H>),
         ("unknown_cancel_is_answered", unknown_cancel_is_answered::<H>),
         ("pending_command_is_not_found", pending_command_is_not_found::<H>),
@@ -418,6 +468,10 @@ pub fn run_recovery<H: VenueHarness>(setup: &Setup) -> Faults {
             report_lists_open_orders_and_executions::<H>,
         ),
         ("report_after_disconnect", report_after_disconnect::<H>),
+        (
+            "questions_beyond_the_limit_are_answered",
+            questions_beyond_the_limit_are_answered::<H>,
+        ),
     ];
     run_checks(setup, &checks)
 }

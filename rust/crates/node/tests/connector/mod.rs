@@ -51,6 +51,7 @@ impl Connector {
             send_timeout: 2000,
             access: AccessSetting::ReadOnly,
             query_timeout: 2000,
+            query_limit: node_runtime::DEFAULT_QUERY_LIMIT,
             query_endpoint: None,
             query_retry: RetrySettings {
                 max_attempts: 1,

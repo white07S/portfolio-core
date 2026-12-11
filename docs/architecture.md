@@ -2332,6 +2332,13 @@ reported as absence proof only when the connector declares in its `Behaviour` th
 sees every order it ever accepted; otherwise it is reported as "not seen", which execution
 treats as unknown.
 
+**Bounded questions.** At most `orders_client.query_limit` questions (8 unless set) are
+outstanding at the connector. The others wait, with their ids, and are asked when there is room;
+`query_timeout` starts then. Every question ends in its answer or in a fault that names it, also
+when the task asking it panics or is cancelled. The client's load says how many wait, how often
+the bound was reached and how many faults did not fit in the fault channel. A fault never means
+that the venue does not have the order. The simulated venue's query port keeps the same bound.
+
 **The connector's contract (what the connector must do).** These are requirements a connector
 must meet to be used with the client; the venue contract suite checks them against the client
 and a fake connector, and a connector author can run the same checks:

@@ -152,6 +152,12 @@ queries.ask(query);                              // a `node_runtime::Query` from
 if let Poll::Ready(part) = queries.poll_answer(context) { /* part.fact is an external input */ }
 ```
 
+An implementation has a bounded number of questions outstanding at the venue,
+`DEFAULT_QUERY_LIMIT` (8) unless configured. Further ones wait, with their ids, and `waiting()`
+says how many. Every question ends in its answer or in a fault that names it; a fault never means
+that the venue does not have the order. `QueryAdmission` keeps the bound and the queue for an
+implementation of your own.
+
 A query is read-only, so it may be asked while trading is halted and asked again after a
 restart. Each part of an answer is a `QueryAnswer`:
 

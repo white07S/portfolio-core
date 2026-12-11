@@ -77,6 +77,17 @@ node as an input.
   `query_timeout` bounds all of it. A question that fails gives no answer, only a fault: keep
   your own time limit.
 
+At most `query_limit` questions, 8 unless set, are outstanding at the connector. One holds its
+place until `poll_answer` has taken it, so keep polling while questions are open. Further ones
+wait, in the order asked, and their `query_timeout` starts when they are asked of the connector;
+all are kept, so the wait has no bound of its own. `waiting()` says how many wait, and
+`load()` gives a `tokio::sync::watch` receiver of `QueryLoad`: the number waiting, how often the
+bound was reached, and `faults_lost`.
+
+Every question ends in its answer or in a fault with its query. A task that panics or is
+cancelled gives the fault `Failed`. The fault channel holds 64; a fault that does not fit is not
+kept and is counted in `faults_lost`. No fault says that the venue does not have the order.
+
 ## One venue, one declaration
 
 A manifest declares the venue's behaviour twice: `orders_client.behaviour`, which this crate's
