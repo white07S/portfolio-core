@@ -1058,7 +1058,10 @@ when they breach a limit, then restrict trading; never refuse an evidenced cash 
 the risk projection within a cap. A breach report names
 rule id, scope, measured value, cap, unit, reference and cause. An ordinary refused proposal
 emits the same evidence without imposing a hold on otherwise valid trading, as does an approved
-order that fails its recheck. A failure of risk's state, capacity or arithmetic is not a refusal:
+order that fails its recheck. At that recheck a refusal by a rule is a decision, so the turn
+commits, withdraws the waiting request and records the refusal with its limit: a limit that no
+longer holds is an outcome to keep on record, and rolling it back would leave the approval waiting
+with no trace of why. A failure of risk's state, capacity or arithmetic is not a refusal:
 it rolls the turn back, also in a recheck, as `risk_state`, `capacity_reached` or
 `arithmetic_overflow`.
 

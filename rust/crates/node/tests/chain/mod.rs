@@ -80,6 +80,8 @@ pub(crate) struct Setup {
     pub(crate) report_step: Option<usize>,
     /// The most steps of one report's comparison the books take in a turn; 8 if not set.
     pub(crate) comparison_step: Option<usize>,
+    /// The checked policies cap an order at this quantity instead of the usual one.
+    pub(crate) max_order_quantity: Option<i64>,
 }
 
 /// The sources of the two bar streams.
@@ -178,14 +180,21 @@ impl Detector for Probe {
 }
 
 pub(crate) fn policies() -> Policies {
+    policies_of(policy())
+}
+
+fn policy() -> risk_engine::Policy {
     let mut policy = common::policy(1);
     policy.phases.push(ExecutionPhase::ClosingAuction);
     policy.max_exposure.notional = risk_engine::CurrencyCaps(vec![(
         usd(),
         Notional::from_decimal(Decimal::from(5_000)).unwrap(),
     )]);
-    let config = risk_config();
-    Policies::new(7, vec![policy], &config).unwrap()
+    policy
+}
+
+fn policies_of(policy: risk_engine::Policy) -> Policies {
+    Policies::new(7, vec![policy], &risk_config()).unwrap()
 }
 
 pub(crate) fn risk_config() -> risk_engine::Config {
@@ -201,7 +210,11 @@ pub(crate) fn risk_config() -> risk_engine::Config {
 }
 
 pub(crate) fn controls_config(setup: Setup) -> controls_engine::Config {
-    controls_config_with(setup, &policies())
+    let mut checked = policy();
+    if let Some(cap) = setup.max_order_quantity {
+        checked.max_order_quantity = money::Size::from_decimal(Decimal::from(cap)).unwrap();
+    }
+    controls_config_with(setup, &policies_of(checked))
 }
 
 /// The same configuration, checked against `checked`.

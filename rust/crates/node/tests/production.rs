@@ -48,7 +48,7 @@ use node::{
 use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{Balance, ExecutionFee, ReportedPosition};
 use portfolio_engine::PortfolioState;
-use risk_engine::{Check, Policies, RiskScope, RiskState, RuleRefusal};
+use risk_engine::{Check, Policies, RiskScope, RiskState, RuleId, RuleRefusal};
 use rust_decimal::Decimal;
 use strategy_engine::{
     Context, Emitter as Out, Intent, OrderFact, Proposal, Strategy, StrategyFault, StrategyState,
@@ -1015,7 +1015,6 @@ fn every_end_of_an_approval_leaves_no_order_waiting() {
     let outputs = run.answer(asked, true, 1_305);
     assert!(commands(&outputs).is_empty());
     assert!(facts(&outputs).any(|fact| matches!(fact, Fact::ApprovalRecheckFailed { .. })));
-    assert_eq!(risk_refusal(&outputs).check, Check::PriceCollar);
     closed(&run, "moved");
 }
 
@@ -1070,6 +1069,53 @@ fn a_recheck_risk_cannot_judge_rolls_the_turn_back_under_its_own_code() {
         "{outputs:?}"
     );
     assert_eq!(run.status("a"), Some(Status::WaitingForApproval));
+}
+
+#[test]
+fn a_rule_refusal_at_a_recheck_is_committed_with_its_limit() {
+    let setup = Setup {
+        each_order: true,
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    let asked = request(&run.propose("a", 1, 200));
+
+    // The market leaves the collar before the approval arrives.
+    run.quote_at("200", 201);
+    // `answer` asserts that the turn is committed.
+    let outputs = run.answer(asked, true, 202);
+
+    assert!(commands(&outputs).is_empty());
+    assert!(facts(&outputs).any(|fact| matches!(fact, Fact::ApprovalRecheckFailed { .. })));
+    let refusal = risk_refusal(&outputs);
+    assert_eq!(
+        (refusal.check, refusal.rule, refusal.scope),
+        (Check::PriceCollar, Some(RuleId(1)), Some(RiskScope::Node))
+    );
+    let found = refusal.measurement.expect("a measured value");
+    assert_eq!(
+        (found.measured, found.cap),
+        (Decimal::from(190), Decimal::from(50))
+    );
+    assert_eq!(run.status("a"), Some(Status::NeverSent));
+    assert!(run.reserved().is_empty());
+}
+
+#[test]
+fn the_chain_enforces_the_limit_its_policies_were_checked_with() {
+    let setup = Setup {
+        max_order_quantity: Some(3),
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+
+    let outputs = run.propose("over", 4, 200);
+    assert!(commands(&outputs).is_empty());
+    let refusal = risk_refusal(&outputs);
+    assert_eq!((refusal.check, refusal.rule), (Check::OrderSize, Some(RuleId(1))));
+    assert_eq!(refusal.measurement.map(|found| found.cap), Some(Decimal::from(3)));
+
+    assert_eq!(commands(&run.propose("at", 3, 201)).len(), 1);
 }
 
 #[test]
