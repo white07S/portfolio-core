@@ -6,15 +6,10 @@ orders that pass to a venue, and keeps the books. The framework supplies the loo
 and the safety rules. Your program supplies the strategy, the configuration and any adapter it
 needs that the project does not have.
 
-The sections from here to [Engines](#engines), [Order of work](#order-of-work), and in Engines
-[Ownership and shared contracts](#ownership-and-shared-contracts),
-[Data](#data-one-admission-path), [Strategy](#strategy-restricted-deterministic-callbacks),
-[Risk](#risk-check-and-reserve-atomically),
-[Controls](#controls-permission-procedure-and-evidence) and
-[where these live](#where-data-strategy-risk-and-controls-live), describe the node on main. What
-they name and main does not have is listed in [Not built yet](#not-built-yet). The rest of
-[Engines](#engines), and [Proof](#proof), [Adapters](#adapters) and
-[Base types](#base-types), are design sections: where one says that something is planned or does
+The sections from here to the end of [Engines](#engines), and [Order of work](#order-of-work),
+describe the node on main. What they name and main does not have is listed in
+[Not built yet](#not-built-yet). [Proof](#proof), [Adapters](#adapters) and
+[Base types](#base-types) are design sections: where one says that something is planned or does
 not exist yet, that is the state when it was written, not a statement about main. Only `money`, `session` and `session-uds` have been released; the rest is built from
 main. The design was agreed in [#6](https://github.com/white07S/portfolio-core/issues/6).
 
@@ -873,8 +868,7 @@ chain. The chain trades at one venue (`TooManyVenues` otherwise) and holds at mo
 (`MAX_PRODUCTION_BOOKS`, `TooManyBooks` otherwise). This section states the engines' contracts;
 each leaves the [Node](#node) turn, commit, message budget and rollback rules intact. Adding a
 type or code to the node's closed messages and the journal takes an explicit versioned mapping,
-not an arbitrary payload field. The parts on execution, portfolio and turn order further down are
-still written as the design.
+not an arbitrary payload field.
 
 The engine crates keep authority separate: their private proof constructors and partition
 writes must not be available to a strategy or adapter. They are synchronous decision code in
@@ -1479,106 +1473,115 @@ pairs, threshold equality, condition-cleared evidence and bounded copy/restore; 
 
 ### Execution: lifecycle and dispatch
 
-`execution-engine` wraps the existing `orders::Order`, `OrderEvent`, `CommandOutcome` and
-`ExecutionLedger`. It owns ids and transitions, not risk or cash calculations. Add local
-`WaitingForApproval` and definitely-unsent disposition transitions in `orders`, keeping the
-existing `PendingNew`, `Working`, `PartiallyFilled`, `Filled`, `Cancelled` and `Rejected`
-semantics. A pending modification's approval metadata does not replace the live order's
-working status. A cancel of a waiting place closes it locally; a cancel of a working order
-keeps it working until the venue confirms. Document public enum additions as API changes.
+`execution-engine` wraps `orders::Order`, `OrderEvent`, `CommandOutcome` and `ExecutionLedger`.
+It owns ids and transitions, not risk or cash calculations. An order that needs approval is
+recorded as `WaitingForApproval` with no command, and an order that was definitely not sent
+closes as `NeverSent`; the others are `PendingNew`, `Working`, `PartiallyFilled`, `Filled`,
+`Cancelled` and `Rejected`. A cancel of a waiting order closes it locally; a cancel of a working
+order leaves it working until the venue confirms. **An order cannot be modified**: a strategy's
+modify is refused ([not built](#not-built-yet)).
 
 An order is for one instrument on one venue account. A place command carries both, the scope
 (venue and account) and the instrument; the order records them from its place and no event
-changes them. The staged place command takes them from the order that passed risk. A modify or
-cancel names neither and is tied to its order by client order id. A venue adapter takes the
-account and the instrument from the place, never from its configuration alone: configuration
-may say which ones it serves, and it refuses a place for any other. A fill reaches an order only
-if its scope and instrument are the order's; otherwise it is refused and nothing changes.
+changes them. The staged place command takes them from the order that passed risk. A cancel
+names neither and is tied to its order by client order id. A venue adapter takes the account and
+the instrument from the place, never from its configuration alone: configuration may say which
+ones it serves, and it refuses a place for any other. A fill reaches an order only if its scope
+and instrument are the order's; otherwise it is refused and nothing changes.
 
-Deterministic client order and command ids are fixed before staging, included in the turn and
-never regenerated for a retry. The execution partition records each command's proposal
-revision, execution phase/session, deadline, reservation, delivery state and correlated venue
-outcome. Existing `CommandUnknown`, `CommandConfirmed` and `CommandRefused` transitions settle modify/cancel
-commands by id, not merely by receiving an uncorrelated status event. Initial place delivery
-also keeps its unknown status explicitly in the command table. Venue acceptance of delivery
-does not prove acceptance of the order or execution of a fill.
-Before a client order id exists, risk keys the reservation by the deterministic intent identity
-`(turn_id, intent_index)`. Execution binds that identity to one client order id on its first
-waiting/staging transition and emits the binding fact. Approval resumes that same order;
-it must not allocate another client order or reservation. A modification has its own intent
-and command identity but continues to name the original client order.
+The client order id is the strategy's, and risk keys the reservation by it. An approval resumes
+the same order under the same id and reservation. Command ids are deterministic
+(`<execution.id_namespace>-<number>`), fixed before staging, included in the turn and never
+regenerated. The partition keeps the proof a place was cleared with and, for each command, its
+id, deadline and delivery state. Venue acceptance of delivery does not prove acceptance of the
+order or execution of a fill.
 
-`Success` records delivery and awaits order facts; `Refused` records the definitive outcome;
-`Unknown` retains reservation, requests a halt and emits a read-only query obligation using
-the original command/client order ids. A query result must identify the command and its
-observation cutoff. Found orders update through normal lifecycle facts. An authoritative
-not-found result permits retry only when the venue contract proves the earlier operation
-cannot later appear, or guarantees idempotence for the same command id. Retry needs a new
-journalled clearance/disposition using current state, retains the original id and payload,
-and respects its original deadline. Otherwise keep it unknown for operator reconciliation.
-Never convert timeout to rejection or send a replacement blindly.
+**Delivery results.** `Success` records delivery and awaits order facts. `Refused` is
+definitive. `Unknown` keeps the order and its reservation, asks for a halt of the account and
+emits a read-only query under the original command and client order ids; your program drives the
+query port. A timeout is never turned into a rejection. A command the port reports as **not
+sent** (`NotSent`) ends the same way as `Unknown`, with a halt of the account: the node never
+takes the report as proof. The node does not know that a connector client is read-only, so with
+`read_only` access it still stages orders, and each one ends this way.
 
-Cancels bypass exposure proofs but require ownership/scope validation, stable command identity,
-durable commit and an available write-capable port. They are not blocked by trading holds,
-approval or stale price data. One unresolved cancel per order is retained; a repeated request
-coalesces to its identity, and a definitive cancel refusal allows a later new cancel command.
-An expired cancel is recorded and may be replaced by a newly journalled cancel; unknown
-outcomes must first be reconciled. A new restrictive hold suppresses unsent place/modify
-commands, never silently frees a possibly live reservation.
+**An unseen command is not sent again.** Sending a command a second time
+[is not built](#not-built-yet). What a "not found" answer does depends on what
+`execution.venues` declares for the venue:
 
-**Dispatch guard interface.** `node` exposes a pure read-only query over a committed opaque
-command, current committed views, sampled send time and the runner's stop latch. It returns
-`Eligible` or `NeedsDisposition(code, command_id)`. For place/modify, eligibility requires the
-same reservation/proposal and clearance revisions, valid permission/approval, fresh required
-references under their calendar rules, open entry interval for the named phase/session,
-time strictly before its venue cut-off and unexpired deadline. Any relevant book, risk, data or
-permission revision change makes clearance stale, even if it might pass again. It must return
-as a new input for risk and controls to recheck; the guard cannot repair or create clearance.
-For cancels, check commit, identity, deadline and transport/access availability only.
-An ingress/storage stop latch blocks exposure immediately. The runtime checks the guard and
-initiates the send without an intervening turn; it alone wraps an eligible committed obligation
-in the unforgeable dispatch capability accepted by the orders port. Transport results return
-as inputs. The guard writes no state and emits no uncommitted business fact.
+- `absence_is_final`: the command is settled. A place closes as `NeverSent` and releases its
+  reservation; a cancel counts as refused, so that a later one may be staged. An observation
+  older than the unknown outcome settles nothing.
+- `duplicate_send: "idempotent"` alone: nothing changes, and before the command's deadline
+  nothing is reported either.
+- neither: nothing changes and the answer is refused as `delivery_unknown`.
 
-**Reconciliation** stages bounded rows of four kinds (open orders, executions of the window
-asked for, positions and cash balances) and an end marker for one request/scope/cutoff. The end
-marker asserts completeness of each kind separately: execution takes orders and executions, the
-books take executions, positions and cash. A kind that was not read, whose read failed or that
-left a row out is not complete, and in it a missing row means nothing, not zero. Missing/incomplete
-reports keep state unknown.
-Compare both directions: unexpected venue orders, missing local working orders, mismatched
-quantities/phase/session and unresolved commands all produce findings. Absence from a list alone is not a
-cancel; query the order/command and missing executions. Record every row and disposition, and
-clear uncertainty only through authoritative correlated facts. Startup reconciles before
-releasing its hold. Incremental comparison uses a fixed cursor and pauses activation until
-complete; it cannot omit rows to fit a message or output budget.
+A command that is not settled stays unknown until a venue fact settles it.
+
+Cancels need no exposure proof, but do need the right owner and a stable command identity, a
+durable commit and a port that can write. Trading holds, approvals and stale prices do not block
+them. A strategy cancels its own orders; an operator's cancel needs the halt/cancel role in the
+order's scope. One cancel is outstanding per order and a repeated request stages nothing. A new
+one may be staged after a definitive refusal, or after the deadline when no unknown outcome is
+recorded.
+
+**Dispatch guard.** Immediately before sending, the runtime asks `node` a read-only question
+about the committed command: `Eligible`, or `NeedsDisposition(code, command_id)`. A cancel only
+has to be still staged and within its deadline. A place is held when any of these no longer
+stands: no stop latch; the order exactly as staged; its deadline; the reservation's generation,
+the risk rule version, the instrument definition revision and the book revision it was cleared
+with; the calendar's coverage; a usable reference price (unless the scope is reducing only);
+controls' permission, including reconciliation, holds and the phase's entry interval and cut-off;
+no restriction since clearance; and its approval still in force.
+[The `node` README](../rust/crates/node/README.md#dispatch-guard) gives the code of each. A new
+price does not by itself make a place stale, and risk's checks, such as the price collar, are
+**not run again**. A held command is **not rechecked and sent later**: it returns as an input,
+execution records it as never sent, the order closes and its reservation is released (a held
+cancel is forgotten and its order stays as it was). The guard writes no state. The runtime sends
+an eligible command without an intervening turn and alone makes the dispatch capability the
+orders port accepts. Transport results return as inputs.
+
+**Reconciliation** starts only when an operator asks for it, with a release-hold or halt/cancel
+role on the account. The node asks for none at start-up or periodically, and a report has no
+timeout ([not built](#not-built-yet)): one that never ends stays staged until another is asked
+for. Its rows are of four kinds (open orders, executions of the window asked for, positions and
+cash balances) with an end marker for one request, scope and cutoff. The marker asserts
+completeness of each kind separately: execution takes orders and executions, the books take
+executions, positions and cash. A kind that was not read, whose read failed or that left a row
+out is not complete, and in it a missing row means nothing, not zero. Execution compares both
+ways: an unexpected venue order or execution, a different quantity, filled amount or phase, a
+working order missing from a complete report, and every unresolved command are refused, with one
+halt of the account. It asks again about missing and unknown commands. A report changes no order:
+absence from a list is not a cancel. A report with more order and execution rows than
+`execution.capacity.report_rows` ends `Incomplete`. A large report is compared over several
+turns, and it counts as agreement only once everything is compared.
+
+A **start-up** or **fault** hold is released only if, for every account, execution's own order
+report and the books agree **with the same report**, late enough for the hold, and no order's
+outcome is unknown. A failed turn's hold also needs a report asked for after the failure
+([the controls rules](#controls-permission-procedure-and-evidence)).
 
 **Fills** follow exactly one path: `ExecutionLedger::admit`, then, for `Admission::New`,
-`NewExecution::apply(&mut order, &mut book)`. `node` supplies a direct booking bridge whose
-`FillBook` implementation delegates to `portfolio-engine` and the existing `Book`; the borrowed
-witness never enters the bus. Success updates order, ledger and book before publishing an
-accounting fact or adjusting risk. Duplicate fills change none of them. Conflicting/too-old
-executions halt for reconciliation. Late fills after cancel and overfills retain the existing
-`orders` semantics: account in full, report the discrepancy, never clamp a real execution to
-a limit. Booking/capacity failure aborts all candidate changes with `NotApplied`.
+`NewExecution::apply(&mut order, &mut book)`. `node` supplies the booking bridge `node::Books`,
+which delegates to `portfolio-engine` and its `Book`; the borrowed witness never enters the bus.
+Order, ledger and book change before any accounting fact is published or risk is adjusted.
+Duplicate fills change none of them. Conflicting or too old executions halt for reconciliation.
+Late fills after a cancel and overfills are accounted in full and reported, never clamped. A
+booking or capacity failure discards the whole turn (`NotApplied`).
 
-**Refusals/findings:** reuse `RejectCode`, `Applied`, `LedgerError` and explicitly map them to
-`OrderContradiction`, `UnknownOrder`, `DeliveryUnknown`, `CommandExpired`, `StaleClearance`,
-`DuplicateConflict`, `ExecutionTooOld`, `Overfill` or the kernel arithmetic/capacity codes.
-**Tests:** the existing lifecycle and ledger suites plus approval transitions, partial fills
-during modify/cancel, duplicate and late fills, lost send reply, query-not-found uncertainty,
-guard denial after every relevant revision change, unchanged retry ids, incomplete reports,
-and failure before/after commit with no uncommitted send or double booking.
+**Refusals** carry the codes `order_contradiction`, `unknown_order`, `delivery_unknown` (also for
+too many unresolved commands), `command_expired`, `stale_clearance`, `duplicate_conflict`,
+`execution_too_old`, `overfill`, `cancel_incomplete` and the kernel's arithmetic and capacity
+codes.
 
 ### Portfolio: accounting and venue truth
 
-`portfolio-engine` owns one existing bounded `portfolio::Book` per configured venue/account
+`portfolio-engine` owns one bounded `portfolio::Book` per configured venue/account
 scope, inside the node banks. The book remains the sole owner of FIFO lots, signed quantities,
 cash and realized profit. Opening cash and initial holdings are explicit manifest/replayed
 accounting inputs, never inferred from an absent report. Initial holdings are adopted through
-recorded fills and orders as the current book API requires. Extend `portfolio` for fees and
-cash movements in the first model; the current fill-only API does not yet support them.
-Corporate actions, multipliers and settlement conventions are not silently approximated.
+recorded fills and orders, as the book's API requires. The book also takes fees and cash
+movements. Corporate actions, multipliers and settlement conventions are not silently
+approximated.
 
 #### Reclaiming closed orders
 
@@ -1611,8 +1614,9 @@ is a client order id and not a position in the table.
 **Afterwards** the partition does not know the order:
 
 - A venue's order event, a result of sending or an answer that a command was not seen changes
-  nothing. It is reported as for any unknown order; a venue's event and a result of sending also
-  ask for a halt of the account where they name it.
+  nothing. It is reported as for any unknown order. A venue's order event also asks for a halt of
+  the account it names; a result of sending names none and asks for no halt, and neither does a
+  "not seen" answer.
 - A report row changes nothing either, and the report's comparison halts the account over it: an
   order row as `UnknownOrder`, a row of an execution the ledger no longer holds as
   `OrderContradiction`.
@@ -1625,7 +1629,8 @@ is a client order id and not a position in the table.
 **Fees.** A fee for an execution of the order may be confirmed, and reaches the order's strategy,
 for as long as the partition holds the order, which is at least the retention. Once the order
 has left, neither the ledger nor execution confirms the execution: a fee that arrives then waits
-and falls overdue like any fee without a confirmable execution, and no strategy is told of it as
+and falls overdue like any fee without a confirmable execution, unless a bound source
+[confirms it](#portfolio-accounting-and-venue-truth), and no strategy is told of it as
 applied. A confirmation made while the order was held still applies its waiting fee, and
 reaches no strategy either, as the owner is no longer known. A redelivered fee that was applied is still a duplicate, which the book's own identity
 table decides. Set the retention to cover the latest fee a venue may report.
@@ -1634,19 +1639,22 @@ table decides. Set the retention to cover the latest fee a venue may report.
 tell that a new order has the id of one that has left.
 
 **One accounting path.** `portfolio` owns typed fee and cash-movement application alongside
-its existing fill booking. Extract the fill path's checked cash/currency updates into one
-private primitive shared by all three. `portfolio-engine` validates evidence/scope and calls
+its fill booking, and all three share one checked cash primitive. `portfolio-engine` validates evidence/scope and calls
 the book, never calculates a second balance.
-The closed Node input vocabulary and versioned journal mappings add:
+The closed node input vocabulary and versioned journal mappings carry:
 
 - `ExecutionFee`: bound venue/account, its own canonical fee id, execution id, currency,
   nonnegative exact fee amount, effective time and bounded evidence reference. A fill's fee
   may be a separate later input; more than one distinct fee may name the same execution.
   Verify the execution association through the execution ledger's read view, in the same scope.
-  Beyond its retention horizon, execution can supply a journalled read-only association
-  confirmation from retained execution evidence, binding execution, order and scope without
-  reapplying a fill or resetting deduplication. No fee-age limit is inferred from ledger retention;
-  execution confirms only while it holds the order ([the rule](#reclaiming-closed-orders)).
+  For an execution the ledger no longer holds, a **`Confirmation`** input applies the waiting
+  fees: it names the execution, its order and the retained record that shows the booking, books
+  no fill and resets no deduplication. Any source bound to the book for `confirmation` is
+  **trusted**: neither execution nor the ledger is consulted, even for an order execution has
+  let go. Bind only a source that holds that record (`ExecutionState::association` answers for
+  an order the partition still holds); such a source may be bound for no other kind of that
+  book. The production chain makes no confirmation itself. One with no waiting fee is refused as
+  `accounting_nothing_waiting` and not remembered.
   The fee never reapplies the fill or changes its quantity, FIFO lots or gross trading profit.
   An unavailable execution commits `FeeWaitingForExecution`, an ordinary outcome described
   below. Delivery order alone is neither a broken invariant nor a reason for a kernel halt.
@@ -1666,8 +1674,8 @@ commit a duplicate disposition and change no balance or
 totals. Different contents at the same identity produce `AccountingConflict` and a halt,
 without applying either a second debit or a replacement. `portfolio::Book` retains the accepted
 identities and canonical contents in a bounded table, atomically with cash and category totals.
-It does not evict entries to admit new ones: exhaustion uses `NotApplied` and requires explicit
-halted capacity migration. This avoids applying an old redelivery twice. Snapshot/copy/restore
+It does not evict entries to admit new ones: a full table discards the turn (`NotApplied`), and
+there is [no capacity migration](#not-built-yet). This avoids applying an old redelivery twice. Snapshot/copy/restore
 includes the table; fill deduplication remains solely in `ExecutionLedger`.
 
 **Fees waiting for execution.** The book owns a fixed-capacity waiting table whose entries
@@ -1685,15 +1693,15 @@ posting. An actual cash-limit breach follows the normal risk rule; waiting alone
 |---|---|
 | New fee, execution already booked with matching scope/evidence | Apply through the shared book cash primitive; record `Applied` and emit its fee fact |
 | New fee, execution not yet established as booked | Record `Waiting` and its deadline; emit `FeeWaitingForExecution` and the waiting amount for risk |
-| Waiting or overdue, matching execution becomes booked or retained evidence confirms prior booking | Apply the fee once through the same primitive, set `Applied`, remove its waiting entry and deduction atomically; preserve its canonical identity |
+| Waiting or overdue, matching execution becomes booked or a bound source confirms prior booking | Apply the fee once through the same primitive, set `Applied`, remove its waiting entry and deduction atomically; preserve its canonical identity |
 | Waiting, deadline reached with no booked execution | Set `Overdue`; emit `FeeExecutionOverdue` once and request an account-scoped halt through controls; retain the fee and deduction |
 | Any retained identity, identical redelivery | `DuplicateAccounting`; no second debit/deduction, new deadline or timer extension |
 | Any retained identity, conflicting redelivery | `AccountingConflict`; retain original contents/state and request the existing conflict halt |
 
 The fill-booking bridge applies all matching waiting fees in canonical fee-id order in the
-same candidate turn as the fill, before accounting facts reach risk or strategy. A read-only
-execution association confirmation uses that same book operation; ledger admission without
-successful booking is insufficient. Applied cash/category totals change only through this
+same candidate turn as the fill, before accounting facts reach risk or strategy. A
+`Confirmation` uses that same book operation; ledger admission without a successful booking is
+insufficient for a fee to apply on its own. Applied cash/category totals change only through this
 path. A failed fill or fee update rolls back the fill, fees, identities and waiting state
 together. Startup bounds the maximum matching fees and their output facts by waiting-table
 capacity and the turn work/output budget; there is no unbounded scan or deferred free cash.
@@ -1741,12 +1749,14 @@ are exact; no implicit FX conversion. `execution_fees` counts applied fees only;
 remain separately visible and reduce risk-available cash until the atomic application removes
 that deduction and posts the real debit. The same amount is never deducted twice.
 
-After successful booking, emit bounded accounting facts for the affected order/instrument and
-currency: execution identity, filled quantity/price, resulting position, cash, realized profit
-and book revision. Values come from the book, not a duplicate calculation. These facts update
-risk's projection before any dependent intent is evaluated. Strategy sees its execution fact
-and updated book only after booking succeeds. Reconciliation emits row differences plus a
-summary, never a vector of arbitrary length on the bus.
+After a successful booking the node publishes bounded accounting facts for the affected order,
+instrument and currency: execution identity, filled quantity and price, resulting position, cash,
+realized profit and book revision. Values come from the book, not a duplicate calculation. These
+facts update risk's projection before any dependent intent is evaluated. **A strategy is told of
+no fill.** It learns of its order's status [in a later turn](#exact-turn-order-and-failure-propagation),
+with no fill price or quantity in that fact, and reads the filled quantity from its own orders
+and the position and cash from the books. Reconciliation emits row differences plus a summary,
+never a vector of arbitrary length on the bus.
 Fee/movement facts additionally carry their own id, kind, execution association when present,
 evidence, cash delta, resulting cash/category totals, net income and book revision. Risk sees
 every relevant cash change before the next intent; the execution's owning strategy receives
@@ -1765,109 +1775,90 @@ waiting fee effective at or before that cutoff makes accounting history incomple
 `ReportUnaligned` until the execution and fee are booked, without treating risk's conservative
 deduction as a booked debit. During the fee grace, this condition alone cannot create a
 reconciliation halt or release an existing hold; the waiting-fee deadline governs escalation.
-Independent report defects and mismatches still follow their normal hold rules. A late fee
+Independent report defects and mismatches still follow their normal hold rules, with one
+exclusion: a cash difference where the venue holds less than the book by no more than the sum of
+the fees waiting in that currency, effective by the cutoff, is **not listed**. A late fee
 can therefore resolve a cash difference through normal accounting and a new comparison,
-without a migration. If current accounting cannot represent the difference, require an explicit
-halted, versioned accounting migration; do not invent a fill or a cash adjustment. A successful
+without a migration. If current accounting cannot represent the difference, the hold stays: no
+fill or cash adjustment is invented, and there is [no accounting migration](#not-built-yet). A successful
 comparison never mutates balances.
 
-Reuse `Report::Missing`, `Incomplete`, `Complete`, `Reconciliation` and the comparison rules
-in `portfolio`. A report session has request id, exact scope, as-of cutoff, revision, bounded
-rows and separate completion of positions, cash and execution window. Missing is unknown;
-omission means zero **only** in a complete report. Compare both directions, including venue-only
-holdings/currencies; reject duplicate rows, inconsistent currency scales and foreign scopes.
-Align the report to a captured book/ledger revision at the cutoff, including fee/movement
-effective times and completeness of their evidenced input history. A late input effective at
-or before that cutoff invalidates the comparison and requires reevaluation, never retroactive
-editing of a committed turn. If intervening facts make alignment unprovable, mark
-`ReportUnaligned` and request a fresh report; do not compare different times and call the
-difference resolved. A reconciled result expires at the configured maximum
-report age and its timer requests a hold.
+A report session has a request id, exact scope, as-of cutoff, revision, bounded rows and separate
+completion of positions, cash and execution window. Missing is unknown; omission means zero
+**only** in a complete report. Both directions are compared, including venue-only holdings and
+currencies; duplicate rows, inconsistent currency scales and foreign scopes are refused.
+The report is aligned to the book and ledger revision at the cutoff, including the effective
+times of fees and movements. A late input effective at or before that cutoff invalidates the
+comparison, never by editing a committed turn. If the facts make alignment unprovable, the report
+ends `Unaligned`; nothing asks for a new one by itself. An agreement expires at
+`portfolio.report_max_age` after the cutoff and its timer requests a hold.
 
-Current `Book::reconcile` builds allocating reports. Extend `portfolio` with a bounded visitor
-or resumable comparison cursor, extracting its existing comparison rules once and making the
-allocating convenience API collect that same output. Preallocate report rows and the frozen
-comparison view; each continuation turn has a bounded row/output count. No second comparison
-algorithm in `portfolio-engine`. The snapshot's execution window is not all history: unknown
-executions remain foreign, while absent historical ids are not themselves discrepancies.
-The existing `ForeignPolicy` hook remains below the engine. Default is `Foreign`; an explicit
-`Excluded` or `PreAdopted` decision requires durable scoped evidence recorded as input. The
-hook cannot suppress position/cash differences, conflict ids or apply fills outside the ledger.
+`portfolio` holds the comparison rules once, as a bounded, resumable cursor (`Comparison`), and
+the allocating `Book::reconcile` collects the same output. The engine preallocates report rows
+and a frozen view of the book, and each turn compares a bounded number of steps. The venue's
+execution window is not all history: unknown executions are foreign, while absent historical ids
+are not themselves differences. An unknown execution is `Foreign` unless a `Classification`
+input from a source bound for `foreign_evidence` recorded it as `Excluded` or `PreAdopted`. That
+cannot suppress position or cash differences or conflicting ids, and applies no fill.
 
-**Refusals/findings:** map `ApplyError` and `SnapshotError` to scope/currency, arithmetic,
-capacity and conflicting-report codes; additionally `ReportMissing`, `ReportIncomplete`,
-`ReportUnaligned`, `ReportStale`, `PositionMismatch`, `CashMismatch`, `ForeignExecution`,
-`FeeWaitingForExecution` (ordinary disposition), `FeeExecutionOverdue` (account finding),
-`AccountingEvidenceMissing`, `AccountingNotEffective`, `AccountingConflict`,
-`InvalidCashMovement` and `DuplicateAccounting` (an idempotent disposition).
-**Tests:** reuse accounting invariants; test bounded comparison parity with `reconcile`,
-missing/incomplete/complete-empty reports, both-direction differences, cutoff races, foreign
-policy evidence, report expiry, failed booking rollback and snapshot/replay equivalence.
-Add identity tests after partial/late fills and fees, multiple fees per execution, duplicate
-and conflicting fees/movements, every movement kind/sign, negative
-cash after evidenced debit, exact multi-currency totals, deduplication capacity, late-fee
-cutoff invalidation, late fees and duplicates beyond execution retention, and reconciliation
-that resolves after the missing cash input arrives.
-For waiting fees, test fee-before-fill versus fill-before-fee convergence, multiple fees for
-one execution, duplicate/conflicting inputs in waiting/overdue/applied states, no hold merely
-for waiting, risk deductions before fill and their atomic replacement on booking, and a
-cash-limit breach while waiting. Test just before/at/after the grace deadline, same-time
-timer/fill ordering, one account held while another continues, no repeated overdue finding,
-late-fill application without automatic hold release, and release only after reconciliation.
-Test incomplete comparison during grace without premature escalation, retained association
-evidence, full waiting/identity/timer/output capacity, whole-turn rollback, crash before/after
-commit, snapshot/copy/restore with the original deadline, and replay with reconnect duplicates.
+**Refusals and findings** carry codes for report results and differences (`report_missing`,
+`report_incomplete`, `report_unaligned`, `report_stale`, `report_duplicate_row`,
+`report_foreign_scope`, `report_currency`, `position_mismatch`, `cash_mismatch`,
+`foreign_execution`) and for accounting inputs (`accounting_not_effective`,
+`accounting_conflict`, `accounting_evidence_missing`, `duplicate_accounting`,
+`accounting_nothing_waiting`, `fee_execution_overdue`). A waiting fee is a fee fact, not a
+refusal, and a cash movement with a wrong sign cannot be built. **A limit:** an error that fails
+the turn of a fee, movement, confirmation, classification or fee timer, a full table included, is
+reported as `invariant_violation`, not as a capacity or arithmetic code. A fill's booking does
+report `capacity_reached` or `arithmetic_overflow`.
 
 ### Exact turn order and failure propagation
 
-The following phases specialize the Node barriers without changing breadth-first delivery or
-the subscriber order. A fill-booking bridge and barrier are direct kernel calls, not arbitrary
-callbacks registered by an adapter. Work produced in a phase drains before the next phase.
+A turn follows the [node's rules](#bus-order-and-authority): one queue, delivered breadth-first,
+each message to its subscribers in the order data, strategy, risk, controls, execution,
+portfolio. The booking of a fill and the two controls barriers are direct kernel calls, not
+callbacks registered by an adapter. The steps below are the order things happen in, not separate
+phases that each drain first.
 
-1. **Admit/reset:** record one input and `now`; reset the working bank. Validate input identity
-   and route it to its owner. Data validates and updates its cache; execution applies venue
-   facts and books fills with matching waiting fees atomically; portfolio applies evidenced
-   fees/cash movements or records waiting fees through the same book and processes report work;
-   controls processes authenticated decisions/status;
-   the kernel validates timer ownership/generation. Data timers reevaluate calendar status,
-   open-session age or expected-bar grace; portfolio timers mark due waiting fees overdue;
-   detector timers route only to their registered owner.
-2. **Update safety state:** consume accounting/order/data facts into risk reservations and
-   valuations/cash availability (deducting all waiting fees), controls detectors and pending
-   holds, including account halts for overdue fees. Continuity mode is
-   visible independently of reference eligibility. Missing marks restrict the unmarked
-   instrument and aggregate as specified above. Detectors compare matching source observations
-   or deadline-driven missing values. Publish facts in deterministic bus order.
-   A strategy callback for such a fact is deferred until these owning updates finish.
-3. **Strategies:** there is no first controls check of session, calendar or approval; controls
-   only arms its detectors' timers. Invoke subscribed strategies in fixed order with the
-   permission of the node's and their own holds, and current views. Held strategies may update
-   their state, request holds/notices and cancel, but cannot obtain exposure authority by
-   emitting an intent.
-4. **Intent chain:** process intents in emission order. Risk checks/reserves; controls either
-   refuses, creates an approval wait, or passes a fresh proof through clearance to execution
-   for provisional staging, preserving limit price and execution phase/session in both proofs.
-   Controls bounds the command deadline by phase entry and venue cut-off. Execution generates
-   stable ids and staged commands; nothing is
-   externally deliverable yet. Drain resulting facts, detectors and hold requests. Any newly
-   eligible strategy callback again passes phase 3 before it runs; output limits bound this work.
-5. **Final controls barrier:** with the ordinary queue drained, apply every pending hold.
-   In stage order, revalidate risk classifications/reservations against the final candidate
-   state (including cash inputs), then controls rechecks each proposed command, including
-   approval, phase/session cut-off and calendar reference eligibility.
-   Replace ephemeral proofs; refuse stale/invalid candidates and resolve never-sent state.
-   Reservations for other staged commands remain counted during each recheck. Finalization
-   facts/detectors drain before output authorization; if they change safety state, repeat
-   validation within the turn's bounded work budget. Rejected stages cannot be re-added;
-   issuing an unchanged proof does not itself advance a state revision. Failure to stabilize is a
-   structural fault, never permission to release an unchecked command. Finalization cannot
-   invoke strategy again; `strategy-engine` queues its dispositions for an owned notification
-   timer after commit. This avoids an unbounded strategy/finalization loop.
-6. **Commit/install/release:** build the complete turn with facts, evidence and only finally
-   authorized opaque commands. Append and resolve commit as specified by Node, swap banks,
-   acknowledge input, then allow delivery. Rejected/held commands cannot remain accidentally
-   authorized in the output list. Dispatch applies the read-only guard immediately before send.
+1. **Admit and reset:** record one input and `now`, reset the working bank, and check and consume
+   a firing timer. For a venue execution the node calls execution's booking first, whatever is
+   subscribed: the order, ledger and book change, with matching waiting fees, before anyone hears
+   of the input.
+2. **Deliver the input and its facts.** Data validates and updates its cache; execution applies
+   venue facts; portfolio applies evidenced fees and cash movements or records waiting fees and
+   processes report rows; controls processes operator commands and approval decisions. Data
+   timers reevaluate calendar status, session age and expected bars; portfolio timers mark due
+   waiting fees overdue; detector timers go only to their registered owner. Risk takes order and
+   accounting facts into its reservations. Because of the subscriber order, **a strategy sees a
+   data fact before controls' detectors do**: a hold a detector raises from this input is
+   applied before any order leaves, but after the strategy has run.
+3. **Broken limits.** After an accepted mark, a booked fill, a fee or a cash movement, risk
+   judges the standing limits before the next intent, or once the queue is empty, and the holds
+   it asks for are applied at once.
+4. **Strategies.** Before each strategy call the pending holds are applied. There is no first
+   controls check of session, calendar or approval; controls only arms its detectors' timers.
+   A strategy receives accepted observations, fee and movement facts and its own timers, with the
+   permission of the node's and its own holds and current views. A held strategy may update its
+   state, request holds and notices and cancel, but cannot obtain exposure by emitting an intent.
+5. **Intent chain:** intents are processed in emission order. Risk checks and reserves; controls
+   refuses, creates an approval wait, or clears the order to execution for staging, with its limit
+   price and execution phase/session, and bounds the command deadline by phase entry and venue
+   cut-off. Execution generates stable ids and staged commands; nothing is externally deliverable
+   yet.
+6. **Final controls barrier:** once the queue is empty and every pending hold is applied,
+   controls is asked about each staged command other than a cancel. A refused command is dropped
+   and recorded as never sent. **Risk does not check the order again** here: it is not asked,
+   its reservations are not rechecked and the proofs are not replaced; only a broken limit
+   (step 3) restricts through a hold. If anything was delivered meanwhile, every staged command is
+   judged again. The turn's message budget bounds this; a turn that exceeds it fails and releases
+   nothing. This step does not call a strategy.
+7. **Commit, install, release:** build the complete turn with facts, evidence and only the
+   permitted commands. Append and resolve the commit as [Node](#node) specifies, swap banks,
+   acknowledge the input, then allow delivery. [The dispatch guard](#execution-lifecycle-and-dispatch)
+   is asked immediately before each send.
 
+**Order facts reach a strategy in a later turn.** Every change of an order, venue-driven ones
+included, is queued as its client order id and status.
 The notification queue belongs to the strategy partition and is written only through
 `strategy-engine`'s disposition-recording interface, without invoking user code. Each strategy
 has at most one armed notification timer, scheduled for the earliest representable time after
@@ -1875,8 +1866,8 @@ has at most one armed notification timer, scheduled for the earliest representab
 pending fact in order and rearms if needed. Queue capacity and the timer slot are reserved at
 startup; exhaustion or deadline overflow follows the normal fault path. The queue and timer
 generation commit together and replay normally, so a failed turn cannot lose a notification.
-This is the only deferred callback path; ordinary accepted data and successfully applied
-venue/accounting facts run through phases 2–4 in their current turn.
+This is the only deferred callback path: accepted data, fees and movements reach the strategy
+in their own turn.
 
 | Failure owner | Ordinary committed outcome | When to hold or roll back |
 |---|---|---|
@@ -1903,15 +1894,13 @@ types, durations integer nanoseconds, tags fixed-size validated ids. An empty li
 bypass a mandatory control. No trading limits are guessed.
 
 The configuration also supplies the existing Node capacities, calendar coverage and scheduler
-settings; this section does not introduce alternatives to them. Validate cross-capacity bounds
-for two state banks, reconciliation views, fault reserve and bounded continuation outputs at
-startup. Policy sets may deny all activity with zero limits, but cannot remove required checks.
+settings; this section does not introduce alternatives to them. The node does
+**not** check at start-up that `messages`, `outputs` and the timer capacity are large enough for
+the engines' worst case: a turn that does not fit fails and halts. Size them as the crate READMEs
+say. Policy sets may deny all activity with zero limits, but cannot remove required checks.
 Reference fields and allowed order kinds are closed enums, not expressions evaluated at runtime.
 Phase calendars extend the same immutable calendar manifest, not an engine-owned alternative
-calendar. Validate expected-bar schedule coverage, comparison-source alignment and phase/cut-off
-coverage at startup. Accounting source permissions cannot waive evidence or idempotence.
-Validate waiting-fee storage, timer and worst-case matching/expiring fee output budgets together;
-reconciliation timeout does not shorten the fee grace for a waiting-only incomplete comparison.
+calendar. Accounting source permissions cannot waive evidence or idempotence.
 
 **Not configurable:** check-and-reserve atomicity; inclusion of pending/unknown working orders;
 checked arithmetic; exclusive partition writes; proof construction; both controls barriers;
@@ -1946,10 +1935,10 @@ them. None is permission for an implementation to guess an accounting or safety 
 - Which venue report cutoffs and query guarantees can establish completeness during concurrent
   trading? Initially unprovable alignment/absence stays unknown and held.
 - Which evidence schema supports adoption of externally opened positions without their fill
-  history? Initially require normal history replay or a separately designed halted migration.
+  history? Initially require normal history replay.
 - How should dynamic strategy/detector/configuration changes and richer approval delegation
-  work? Initially fixed registrations/roles and validated halted manifest migration, as Node
-  specifies. Calendar-based freshness and static finding-only detectors are settled above;
+  work? Initially registrations and roles are fixed, and there is no
+  [state migration](#not-built-yet). Calendar-based freshness and static finding-only detectors are settled above;
   further detector algorithms need their own bounded input/evidence contracts.
 
 ### Where data, strategy, risk and controls live
@@ -1970,34 +1959,24 @@ them. None is permission for an implementation to guess an accounting or safety 
 
 ### Engine implementation slices
 
-Each row is intended for one pull request with fake ports, no adapter implementation. Extend
-the Node vocabulary/composition contracts rather than create another bus or state bank.
-All engine slices include size, allocation, copy/restore and relevant compile-fail tests;
-implementation must add the documented configuration/schema and stable code mappings together.
-Each slice adding settings updates the **README configuration reference** with type, meaning,
-default/required and an example, and adds CI coverage checking that reference against the schema.
-The engine design itself does not depend on unmerged composition code; implementation wiring
-slices depend on the corresponding Node vocabulary, composition and timer slices being available.
+Where execution, accounting and the turn live, in addition to
+[the table above](#where-data-strategy-risk-and-controls-live). Test paths are relative to
+`rust/crates`.
 
-Slices E1 to E7, E10 and E18 to E20 are on main and listed above.
-
-| Slice | Crates | One-PR result and dependencies |
-|---|---|---|
-| E8: local order states | `orders` | Waiting approval and definitely-unsent transitions, preserving working modifications and late-fill rules; version/migration note and lifecycle tests |
-| E9: execution staging and fills | Create `execution-engine`, `portfolio-engine`; wire `node` bridge | Phase/session-bearing opaque commands and cut-off deadlines, existing ledger/apply/book path and accounting facts; after E5–E8/E19; no external sends |
-| E11: bounded reconciliation primitive | `portfolio` | Extract current comparison into bounded cursor/visitor; convenience API parity and no-allocation tests |
-| E12: portfolio report lifecycle | `portfolio-engine`, `node` | Bounded report staging, fee/movement-inclusive cutoff alignment, late-input invalidation, expiry, differences and evidence-based foreign policy; after E9/E11/E23 |
-| E13: execution recovery | `execution-engine`, `node` | Correlated command outcomes, read-query obligations, order reports and safe unchanged-id retry decision tests; after E9 |
-| E14: kill and cancel | `controls-engine`, `execution-engine`, `node` | Committed halt and resumable bounded cancellation sweep, unknown/transport-failure tests; after E13 |
-| E15: production chain barriers | `node` | Wire six engines, accounting/quality before detectors/intents, deferred dispositions, finalization fixed point and fault rollback; after E10/E12/E14/E20 and kernel turn slices |
-| E16: guarded delivery | `node`, `node-runtime` | Read-only guard rechecks calendar freshness and phase cut-off, committed dispatch capability and stale/reconciled command inputs; after E15 and kernel commit runner, fake orders port only |
-| E17: engine replay acceptance | `node`, `node-runtime` tests/benchmarks | After E16: genesis/snapshot traces with unsequenced data, weekend/bar gap, auction cut-off, source divergence, waiting/overdue/late/duplicate fee and movement, unknown aggregate reduction, approval, fill, unknown send and reconciliation; original fee deadlines across crash/restore and full-turn allocation checks |
-| E21: fee accounting | `portfolio` | Extend the existing book cash primitive, own-id fee deduplication, execution association, fixed-capacity waiting table with deadlines/status and cash deductions, atomic application on booking, fee/category totals and identity; ordering/duplicate/conflict/capacity/rollback and copy/restore tests; preserve sole fill path |
-| E22: cash-movement accounting | `portfolio` | Extend E21's same accounting identity table/path for explicit evidenced movement kinds, exact cash/category totals and replay; deposit/withdrawal/income/charge sign and duplicate/conflict tests |
-| E23: accounting input integration | `portfolio-engine`, `execution-engine`, `risk-engine`, `strategy-engine`, `controls-engine`, `node` | After E9/E21/E22: authenticated fee/movement inputs and journal mappings; ordinary waiting admission and conservative risk deduction; fill-triggered atomic fee application and retained association evidence; owned grace timer, one overdue finding/account halt and reconciliation-gated release. Test fee/fill order, duplicates/conflicts, grace boundaries, account isolation, risk before/after booking, late fill without auto-release, report grace, capacity rollback and crash/replay with original deadlines |
-
-The listed tests are requirements
-for those implementation slices, not tests claimed to exist or pass for these engines today.
+| Part | Crate | What it does | Held by |
+|---|---|---|---|
+| Order states | `orders` | Lifecycle, waiting and never-sent states, ledger | `orders/tests/lifecycle.rs`, `orders/tests/ledger.rs` |
+| Staging and fills | `execution-engine`; booking bridge in `node` | Commands, cancels, the one fill path | `execution-engine/tests/execution.rs`, `node/tests/fills.rs` |
+| Recovery and reports | `execution-engine`, `node` | Delivery results, queries, "not found", order reports | `execution-engine/tests/execution/recovery.rs`, `node/tests/execution.rs` |
+| Kill sweep | `execution-engine` | Bounded cancels after a kill | `execution-engine/tests/execution/sweep.rs` |
+| Reclaiming | `execution-engine` | Closed orders leaving a full partition | `execution-engine/tests/execution/reclaim.rs` |
+| Books | `portfolio-engine` | One book per account, booking and snapshots | `portfolio-engine/tests/books.rs` |
+| Fees and movements | `portfolio`, `portfolio-engine`, `node` | Evidenced inputs, waiting and overdue fees | `portfolio/tests/fees.rs`, `portfolio/tests/movements.rs`, `node/tests/accounting.rs`, `node/tests/overdue.rs` |
+| Book comparison | `portfolio` | The bounded, resumable comparison | `portfolio/tests/comparison.rs` |
+| Book reports | `portfolio-engine`, `node` | Staging, alignment, differences, expiry | `portfolio-engine/tests/reports.rs`, `node/tests/reports.rs` |
+| Turn order and barriers | `node` | Delivery order, holds, the final barrier | `node/tests/turn.rs`, `node/tests/rollback.rs` |
+| Guarded delivery | `node`, `node-runtime` | The dispatch guard and the send | `node/tests/production.rs`, `node-runtime/tests/dispatch.rs` |
+| Replay and restart | `node-runtime` | The production chain from a snapshot and from genesis | `node-runtime/tests/acceptance.rs`, `node-runtime/tests/production.rs` |
 
 ## Proof
 
@@ -3146,3 +3125,13 @@ What the sections that describe main name and main does not have:
   accounts and instruments.
 - **A reservation-change fact** published by risk.
 - **Releasing a hold by its id.** An operator names source, scope and reason.
+- **Sending an unseen command again.** The retry rule is decided and nothing stages a resend.
+- **Periodic or start-up reconciliation, and a timeout for a report.** An operator asks for each
+  report.
+- **Knowing that a command was not sent.** A port's `NotSent` and a read-only connector client end
+  as an unknown outcome.
+- **A second risk check before a command leaves**, and replacing the proofs it was cleared with.
+- **A fill fact for a strategy.**
+- **Capacity or accounting migration**, for a full identity table or a difference the book cannot
+  represent.
+- **Capacity and arithmetic codes for a failed accounting turn.**

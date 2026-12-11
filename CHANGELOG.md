@@ -6,6 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Docs: the architecture document's execution, portfolio and turn-order sections describe what
+  is on main, with the limits a user should know: an unseen command is not sent again, a command
+  reported as not sent is taken as unknown, reconciliation starts only when an operator asks and
+  has no timeout, the dispatch guard and the final barrier run no risk check again, a strategy is
+  told of no fill, a source bound for confirmations is trusted, and a failed accounting turn is
+  reported as `invariant_violation`. Their slices are replaced by a table of where each part
+  lives and which test holds it.
 - Docs: the architecture document's data, strategy, risk and controls sections describe what is
   on main, with the limits a user should know: nothing of controls runs before a strategy but the
   strategy's own view of node and strategy holds, a strategy chooses unique client order ids and
