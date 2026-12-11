@@ -6,12 +6,13 @@ orders that pass to a venue, and keeps the books. The framework supplies the loo
 and the safety rules. Your program supplies the strategy, the configuration and any adapter it
 needs that the project does not have.
 
-The sections from here to the end of [Engines](#engines), and [Order of work](#order-of-work),
-describe the node on main. What they name and main does not have is listed in
-[Not built yet](#not-built-yet). [Proof](#proof), [Adapters](#adapters) and
-[Base types](#base-types) are design sections: where one says that something is planned or does
-not exist yet, that is the state when it was written, not a statement about main. Only `money`, `session` and `session-uds` have been released; the rest is built from
-main. The design was agreed in [#6](https://github.com/white07S/portfolio-core/issues/6).
+The sections from here to the end of [Proof](#proof), [Order of work](#order-of-work) and
+[Base types](#base-types) describe what is on main. What they name and main does not have is
+listed in [Not built yet](#not-built-yet). [Adapters](#adapters) is a design section: where it
+says that something is planned or does not exist yet, that is the state when it was written, not
+a statement about main. Only `money`, `session` and `session-uds` have been released; the rest is
+built from main. The design was agreed in
+[#6](https://github.com/white07S/portfolio-core/issues/6).
 
 ## The node and its parts
 
@@ -1985,14 +1986,12 @@ Where execution, accounting and the turn live, in addition to
 
 ## Proof
 
-This section fixes the design of the proof step: the node and engines running end to end with
-no real venue. Like [Engines](#engines), it is a design, not an available API; the crates and
-types it names do not exist yet. It adds nothing to the node's rules. It reuses the
-[environments](#environments-and-profiles) statement that replay, paper and live differ only in
-adapters and configuration, so a backtest is the ordinary node fed by a different data adapter
-and a different orders adapter, never a second engine.
+The proof is the node and engines running end to end with no real venue. It adds nothing to the
+node's rules. It reuses the [environments](#environments-and-profiles) statement that replay,
+paper and live differ only in adapters and configuration, so a backtest is the ordinary node fed
+by a different data adapter and a different orders adapter, never a second engine.
 
-Three things are built, each against interfaces that already exist or are named below:
+It has three parts, built against the [interfaces](#interfaces-the-proof-needs) named below:
 
 1. a **simulated venue**, an adapter for the orders port, plus the **contract suite** every
    venue adapter must pass;
@@ -2004,7 +2003,7 @@ Three things are built, each against interfaces that already exist or are named 
 
 | Crate | Owns | Depends on |
 |---|---|---|
-| `venue-contract` | The contract suite: a harness trait and a set of test functions generic over it. No venue logic. | `orders`, `contracts`, `ids`, `money`, `clock` |
+| `venue-contract` | The contract suite: a harness trait and a set of check functions generic over it. No venue logic. | `orders`, `contracts`, `ids`, `money`, `clock` |
 | `sim-venue` | The simulated venue: matching rules, fees, scripted faults. A synchronous state machine plus a thin adapter for `OrdersPort`. No I/O, no async runtime. | `clock`, `contracts`, `ids`, `instruments`, `journal`, `market-data`, `money`, `node`, `node-runtime`, `orders`, `portfolio` |
 | `backtest` | Reading recorded history, the deterministic driver, the report. | `node`, `node-runtime`, `journal`, `sim-venue`, the engines it composes and their value crates ([sketch](#crates-and-migration)) |
 | `example-strategies` | The two strategies of [below](#the-example-strategies), with a small tool that backtests them. | `strategy-engine`, `data-engine`, `contracts`, `market-data`, `orders`, `money`, `ids`, `clock`; with the default feature `tool` also `backtest`, `journal`, `node`, `node-runtime`, `sim-venue` |
@@ -2020,149 +2019,185 @@ other three as adapters.
 
 ### The simulated venue
 
-**Port it implements.** `node_runtime::OrdersPort<C>` for commands (`send`, `poll_result`), and
-it returns what a venue reports as `node::VenueFact` values (`Order`, `Execution`,
-`CommandDelivery`, `ReconciliationRow`/`ReconciliationEnd`, `SessionStatus`), delivered as
-external inputs from its own `SourceTag`. It adds no message type and has no access to engine
-state. The simulator learns the market only from the same recorded events the node reads
-(`Quote`, `Bar`, `Trade`), delivered to it by the driver, never from the node's cache.
+**Port it implements.** `SimOrders` wraps a `SimVenue` and implements
+`node_runtime::OrdersPort<orders::Command>` (`send`, `poll_result`) and
+`node_runtime::VenueQueries`. What the venue reports it queues, each for the time it becomes
+visible: order events, executions and the session's state as `node::VenueFact` values, fees as
+`node::AccountingInput::Fee`, and the answers to questions. The outcome of a command comes back
+from `poll_result`; the simulator emits no `CommandDelivery` fact. It adds no message type and
+has no access to engine state. The simulator learns the market only from the recorded quotes and
+bars the driver hands it, the same events the node reads, never from the node's cache.
 
 **Why a pure core.** `SimVenue` is a synchronous state machine: `on_command(now, command)`,
-`on_market(now, event)` and `poll(now)` return facts with the simulated time at which each
-becomes visible. The `OrdersPort` adapter only queues those facts. A pure core is testable
-without the runner, deterministic by construction, and can sit behind the contract suite's
-harness like any other venue.
+`on_quote`, `on_bar`, `on_query` and `poll(now)` return what the venue reports, each report with
+the simulated time at which it becomes visible. The orders port only queues them. A pure core is
+testable without the runner, deterministic by construction, and can sit behind the contract
+suite's harness like any other venue.
 
-**How it fills.** The rules are few and written so that a result can be checked by hand:
+**How it fills.** It accepts limit orders only. The rules are few and written so that a result
+can be checked by hand:
 
 - *Ticks (quotes).* A buy limit order that is marketable (limit at or above the ask) fills
-  immediately at the **ask**, a sell at the **bid**, for at most the quoted size on that side.
-  The remainder rests. A resting order is checked against every later quote and fills at that
-  quote's price when it has become marketable, never at its own limit, so a favourable gap is
-  not lost and a limit is never exceeded. A side with no quote cannot fill. No price improvement
-  inside the spread, no queue position and no market impact: they cannot be known from a quote
-  stream, and pretending to would only look precise. Trades, when present, are not used to fill:
-  only quotes are.
-- *Bars.* An order is first eligible at the **next** bar after the one that closed when it was
-  placed, so it never trades on information from before it existed. A buy limit fills when the
-  bar's low reaches the limit: at the open if the open is at or below the limit, otherwise at
-  the limit. A sell is symmetric on the high. The fill size is capped at a configured fraction
-  of the bar's volume (`participation`), so large orders partially fill across bars. When
+  at the **ask**, a sell at the **bid**, for at most the quoted size on that side, which the
+  orders filling against it share, oldest first. The remainder rests. A resting order is checked
+  against every later quote and fills at that quote's price when it has become marketable, never
+  at its own limit, so a favourable gap is not lost and a limit is never exceeded. A new or
+  modified order also fills against the last quote the venue holds, however old it is. A side
+  with no quote cannot fill. No price improvement inside the spread, no queue position and no
+  market impact: they cannot be known from a quote stream, and pretending to would only look
+  precise. Trades are not used to fill.
+- *Bars.* An order is eligible for bars that opened at or after it was placed, so it never
+  trades on information from before it existed. A buy limit fills when the bar's low reaches the
+  limit: at the open if the open is at or below the limit, otherwise at the limit. A sell is
+  symmetric on the high. Together the orders filled this way take at most a configured fraction
+  of the bar's volume (`participation`), oldest first, so large orders fill across bars. When
   both an order's limit and a bar's range allow it, the open is used; the simulator makes no
   claim about the order of prices inside a bar.
-- *Phases.* An order's execution phase and session (the `ExecutionPhase` of
-  [Strategy](#strategy-restricted-deterministic-callbacks)) is honoured: a closing-auction
-  order fills only at the session's closing bar's close and never earlier, and only when that
-  close satisfies its limit (a buy at or below it, a sell at or above it); otherwise it is
-  cancelled at its deadline. A deadline past its time produces the venue's cancel fact.
-- *Grids.* The simulator refuses an order that is off the instrument's
-  grid with the venue's reject code, using the same `instruments` grids as risk. It cannot hide
-  a bug in the node's own rounding.
+- *Phases.* A closing-auction order (the `ExecutionPhase` of
+  [Strategy](#strategy-restricted-deterministic-callbacks)) is not filled by quotes or ordinary
+  bars. It fills only on the bar the caller names as its session's closing bar, at the close,
+  when the close satisfies its limit (a buy at or below it, a sell at or above it), and then
+  **in full, whatever the bar's volume**, zero included: `participation` does not apply.
+  Otherwise it waits and is cancelled at its deadline, as every working order is.
+- *Sessions.* The simulator has no calendar. `set_session` names the session it takes new
+  orders for, and a place for another is refused; with none named every session is accepted.
+  **The backtest names none**, so a backtest does not hold orders to their session. A
+  closing-auction order is matched to a closing bar by session alone: its occurrence is ignored.
+- *Grids.* A place off the instrument's tick or lot grid, or below its minimum notional, is
+  refused, using the same `instruments` rules as risk. It cannot hide a bug in the node's own
+  rounding.
 
-**Fees.** A configured schedule per instrument class: a fixed amount per unit and/or a
-fraction of notional in exact decimal, with a minimum per order. The fee is emitted as its
-own evidenced fact with its own id, associated with the execution, as the accounting input
-of [Portfolio](#portfolio-accounting-and-venue-truth) expects, not folded into the fill's price.
-**Why:** the portfolio engine already keeps fees separate and has a bounded path for a fee that
-arrives before or after its fill; the simulator must be able to exercise that path.
+**Other refusals and failure.** A market order, a place for another account and a place for a
+session other than the one named are `NotPermitted`; another instrument is `UnknownInstrument`; a
+repeated client order id is `Other`. A command at or after its deadline is `TooLate`. If the
+simulator's own arithmetic fails (`SimError`), `SimOrders` stops: that command and every later
+one is answered as not sent with `invariant_violation`, no question is answered, and a backtest
+ends with the error.
+
+**Fees.** One `FeeSchedule` for the venue, which trades one instrument: an amount per unit, a
+fraction of notional in exact decimal, and a minimum per order. Its `timing` is `WithFill`,
+`After(d)` or `Before(d)` the execution's report. A fee is its own evidenced record with its own
+id, associated with the execution, as the accounting input of
+[Portfolio](#portfolio-accounting-and-venue-truth) expects, not folded into the fill's price.
+**Why:** the portfolio engine keeps fees separate and has a bounded path for a fee that arrives
+before or after its fill; the simulator must be able to exercise that path.
 
 **What it produces on purpose.** Faults come from an explicit **script**, a list of
-`(match, action)` pairs such as "the third place command" or "any command for this client order
-id", evaluated in command order. There is no random fault injection in the first version: a
-script is reviewable, and a failing contract test names its trigger. The actions are the
-conditions the engines claim to handle:
+`(match, action)` pairs such as "the third place command" or "the first command for this client
+order id", evaluated in command order. There is no random fault injection: a script is
+reviewable, and a failing contract test names its trigger. A script is given in code
+(`SimVenue::script`, `SimOrders::script`, `Backtest::script`); the run settings of a backtest
+have none. The actions are:
 
 | Action | What the venue does |
 |---|---|
-| `Reject(code)` | A definitive refusal at delivery or as an order rejection, with a `RejectCode` |
-| `Unknown { applied }` | Returns `CommandOutcome::Unknown`; the simulator records privately whether the command took effect, so a later query can tell the truth |
-| `Delay(n)` | Makes a result or fact visible `n` of simulated time later, and reorders it behind later facts |
-| `PartialFills(sizes)` | Splits the fill as listed |
-| `Duplicate` | Repeats an execution identically, later |
-| `Conflict` | Repeats an execution id with different contents |
-| `FeeBeforeFill` | Sends the fee fact before its fill |
-| `Disconnect` | A `SessionStatus` loss and recovery, with facts lost in between left to a reconciliation answer; the loss halts the node until its hold is released |
-| `CancelRace` | The order fills while a cancel is in flight |
+| `Reject(code)` | Refuses the command at delivery with that `RejectCode`; nothing is taken. It never rejects an order later |
+| `Unknown { applied }` | Answers `Unknown`; the command took effect or not, which a query tells |
+| `Late(d)` | Answers `Unknown`; the command reaches the venue `d` later and is judged then. Until then a query answers "not found" |
+| `Delay(d)` | Makes the reports the command causes visible `d` later, so later facts overtake them. The command's outcome is not delayed |
+| `PartialFills(sizes)` | Cuts the order's fills into these sizes |
+| `Duplicate(d)` | Repeats an execution identically, `d` later |
+| `Conflict(d)` | Repeats an execution id `d` later with different contents |
+| `FeeBeforeFill(d)` | Makes the execution visible `d` after its fee |
+| `Disconnect(d)` | Loses the session and recovers it `d` later, with the reports in between lost to the node and left to a query's answer; the loss halts the node until its hold is released |
+| `CancelRace` | The order fills in full as a cancel is on its way, and the cancel is `TooLate` |
 
-**Queries.** Unknown outcomes need a read-only question to the venue. Today the design
-names the obligation but no port carries it. Ownership is split in one place, the
-[interfaces](#interfaces-the-proof-needs) below: E13 owns the engine side (asking, and taking
-the answer as facts); P6 owns the runtime port and the simulator's answers. The
-simulator answers a query by command id from its private truth, with the observation cutoff,
-and, by script, can answer "not found" while the command is still pending, to test that the
-node does not retry on that answer alone.
+**Queries.** Unknown outcomes need a read-only question to the venue. The node records it
+([Execution](#execution-lifecycle-and-dispatch)), and the
+[query port](#interfaces-the-proof-needs) carries it. The simulator answers from everything it
+holds, lost and not yet visible facts included: a command it received with the order's facts, one
+it has not with `CommandNotFound` and the time of the question, and an order report with a row
+for each open order and for each execution since the cutoff, then the row count.
 
-**Contract suite.** `venue-contract` defines `trait VenueHarness`: start a venue with a given
-instrument and market, `send` a command, advance simulated time, `drain` facts, `ask` a query,
-and, for fault tests, `script` (a simulator implements it; a real adapter's harness returns
-"unsupported" and the test is skipped, with the skip named in the output). Every venue
-implementation runs the same functions:
+**Contract suite.** `venue-contract` defines `trait VenueHarness`: `start` a venue with a given
+instrument and market, `send` a command, `advance` simulated time, `drain` facts, `ask` a query,
+declare its `behaviour` and, for fault tests, `inject` a fault (a simulator implements it; a real
+adapter's harness keeps the default, "unsupported", and the check is skipped, with the skip named
+in the output). The suite has three entry points, and `run_all` alone runs no fault or recovery
+check:
 
-- a place is acknowledged exactly once, a duplicate send of the same command id is not a second
-  order (or is refused definitively, whichever the venue's declared behaviour is);
-- ids round-trip: client order id and command id are never changed;
-- fills never exceed the order's quantity, carry unique execution ids and are attributable to
-  one order; they sum to the full quantity only for an order that ends filled (a rejected order
-  has none, and a partially filled order that is then cancelled sums to less);
-- limit prices are never exceeded and a sell never fills below its limit;
-- a cancel of a working order is acknowledged, a cancel racing a fill ends in exactly one of
-  the two states and the facts agree;
-- a refusal is definitive and leaves nothing working;
-- a place for another venue, account or instrument than the venue serves is refused;
-- `Unknown` is returned for a lost reply, never `Refused`, and a query then agrees with the
-  facts that later arrive;
-- reconciliation rows list exactly the open orders and recent executions, with a correct row
-  count;
-- fact order per order is legal for the `orders` state machine.
+- `run_all`: a place is acknowledged once and a duplicate send of its command id is not a second
+  order; ids come back unchanged; fills never exceed the order's quantity and sum to it for an
+  order that ends filled; limit prices are never exceeded; a cancel of a working order is
+  acknowledged; a refusal is definitive and leaves nothing working; a place for another venue,
+  account or instrument is refused.
+- `run_faults`: one check per fault, among them that a lost reply is `Unknown`, never a refusal,
+  and that a cancel racing a fill ends in exactly one of the two states.
+- `run_recovery`: a query about an unknown command agrees with the facts, a command still on its
+  way is only "not found", a report lists exactly the open orders and the executions with a
+  correct row count, also after a dropped link, and questions beyond the port's bound are
+  answered.
 
-**Why a suite and a declared-behaviour record.** Venues differ legitimately (duplicate sends,
-retry guarantees, cutoffs). Each implementation publishes a small `Behaviour` value naming
-which of these it guarantees; the suite tests the claimed guarantees and the node's recovery
-rules rely only on them. This is the "per-venue guarantees" question the
-[kernel questions](#open-kernel-questions) leave open, answered with a test rather than a promise.
+**Why a suite and a declared-behaviour record.** Venues differ legitimately. Each implementation
+publishes a `Behaviour` value naming what it guarantees: how a repeated send of a command id is
+answered, and whether "not found" proves a command can never take effect. The suite tests the
+claimed guarantees and the node's recovery rules rely only on them. This is the "per-venue
+guarantees" question the [kernel questions](#open-kernel-questions) leave open, answered with a
+test rather than a promise.
 
 ### The backtest runner
 
 **Inputs.**
 
-1. **Recorded data:** a reader of stored market data yielding `market-data` events in order
-   with their source tags, a header naming instruments and sources, and a declared continuity
-   mode per source (sequenced or not), as [Data](#data-one-admission-path) requires.
-   The first format is one CSV file per event kind with a fixed, documented header, read with
-   the maintained `csv` crate, never with split-on-comma code. Everything the reader cannot
-   place unambiguously (a missing column, an unparseable price, a time going backwards in a
-   sequenced source) is a refusal before the run starts, with the row number.
-2. **Configuration:** the node manifest as a real node would have it (engine settings, instrument
-   set, calendar, strategy tag and version, account, risk limits and permissions), the simulated
-   venue's settings (fees, participation, latency, fault script) and the starting cash. A
-   backtest uses the same settings schema as the node; it adds a `[backtest]` table for the
-   rest. Limits in the shipped examples are made up.
-3. **A strategy:** supplied by the caller's composition root, exactly as for a live node
+1. **Recorded data:** `read_recording` reads a directory with a header (`recording.json`) naming
+   the instruments, the sources and a declared continuity mode per source (sequenced or not), as
+   [Data](#data-one-admission-path) requires, and up to one CSV file each for quotes, trades and
+   bars with fixed, documented columns, read with the maintained `csv` crate. Everything the
+   reader cannot place unambiguously (a missing column, an unparseable price, a time going
+   backwards within a stream) is a refusal before the run starts, with the row number.
+2. **Configuration:** the node's setup as a live node would have it (`NodeSetup`: engine
+   settings, instrument definitions and calendar) and the run's own settings (`RunSettings`:
+   start, the instrument the venue trades, participation, fees, latency, operator and source
+   tags). Neither has defaults. The venue's account and the opening cash are those of the node's
+   one book. The fault script is not among them: it is an argument of the run.
+3. **Strategies:** supplied by the caller's composition root, as for a live node
    (`strategy-engine`'s registration). The runner never names or loads one.
 
-**Determinism.** The same recording, configuration, strategy version and build produce the same
-journal, byte for byte. This holds because there is nothing else in the run: time comes from
-`SimulatedClock`, the order of inputs from one merge rule, the venue is a pure state machine,
-and the node already forbids wall time, ambient randomness and floating point in a turn. The
-merge rule: the driver advances simulated time to the earliest of the next recorded event, the
-next due timer and the next simulated venue fact; ties go timer first (as
-[Timers](#timers-calendars-and-replay) fixes), then venue fact, then data in file order, then by
-source tag. The run is not parallel. Every sampled time is the turn's `now`.
+**Determinism.** The same recording, setup, settings, script, strategies and build produce the
+same journal, byte for byte. There is nothing else in the run: time comes from `SimulatedClock`,
+the order of inputs from one merge rule, the venue is a pure state machine, and the node forbids
+wall time, ambient randomness and floating point in a turn. The merge rule: the driver advances
+simulated time to the earliest of the next recorded event, the next due timer and the next thing
+the venue does; at one time, timers go first (as [Timers](#timers-calendars-and-replay) fixes),
+then the venue's reports, then recorded events in the recording's order. That order is by event
+time; **events of equal time go by file (quotes, then trades, then bars) and then by row. The
+source tag plays no part.** The run is not parallel. Every sampled time is the turn's `now`.
+
+**Latency.** `latency` delays what comes back from the venue: its facts, fees and answers. It
+**does not delay order entry**: the venue takes a command at the simulated time it was committed
+and answers its outcome at once, so a marketable order fills against the stored quote at any
+latency.
+
+**What the driver does as operator, and the run's limits.**
+
+- It starts the node and reports the venue session connected. After the first event with which
+  every instrument's reference is usable (or closed), it sends `Reconcile` for the account,
+  completes the report with the book's opening cash and releases the start-up hold, as the
+  configured `operator`.
+- One book, and one instrument traded at the venue.
+- A strategy that asks for an approval is never answered. With the audit log enabled the
+  start-up hold stays, as a run has neither an approver nor a monitor.
+- `portfolio.report_max_age` must be longer than the recording, or the report agreement expires.
+- Every event must be later than `start`.
+- After the last event the run goes on until the venue has nothing left to report and no order
+  of it is working.
+- `run` succeeds even when a turn was not applied, which leaves the node in its fault halt:
+  check `Finished::not_applied`.
 
 **How it reuses the node's replay.** A backtest is a **live-mode run against a simulated clock
-that writes a real journal** (an in-memory or file store) through the ordinary `Runner`. It does
-not call a second step function and does not re-implement any engine rule. The existing
-`Replay` driver is used in two ways: (1) as a self-check, `backtest --verify` replays the
-journal the run just wrote, from genesis and from a snapshot, and requires identical outputs
-and state (on by default in CI); and (2) as the only way to examine a finished run later.
-Replay is unchanged. The backtest differs from replay in what it feeds: replay feeds recorded
-*inputs* including recorded venue facts and verifies outputs; a backtest feeds recorded
-*market data* and lets the simulated venue generate the venue facts.
+that writes a real journal** (the caller's store) through the ordinary `Runner`. It does not call
+a second step function and does not re-implement any engine rule. The existing `Replay` driver is
+the self-check: `Finished::verify`, a library call, replays the journal the run just wrote, from
+genesis and from a snapshot, and requires identical outputs and state. The backtest differs from
+replay in what it feeds: replay feeds recorded *inputs* including recorded venue facts and
+verifies outputs; a backtest feeds recorded *market data* and lets the simulated venue generate
+the venue facts.
 
 **Output.** The journal is the source of truth: it holds every input, order, fill and decision.
-`backtest report <journal>` reads only that and writes, to a directory the caller names:
+`backtest::report` reads only that, replaying nothing, and `Report::write` writes into a
+directory the caller names:
 
-- `orders.csv`: one row per order with its ids, side, limit, quantity, first and last status,
+- `orders.csv`: one row per order with its ids, terms, filled quantity, first and last status,
   refusal code if any and the turn that made each change;
 - `fills.csv`: one row per execution, with its fee;
 - `book.csv`: the position, cash and equity (valued at a reference price from the data engine's
@@ -2171,7 +2206,12 @@ Replay is unchanged. The backtest differs from replay in what it feeds: replay f
   code, filled quantity and notional, total fees, realised and unrealised profit, ending equity,
   maximum drawdown and turnover, all in exact money values, as decimal strings.
 
-The summary has no ratio that needs floating point (no Sharpe figure) in the first version.
+`backtest` is a library. The command-line tool is `example-backtest` of `example-strategies`
+(`run`, with `--verify` for the self-check, and `report`), which runs only the two example
+strategies. The [`backtest` README](../rust/crates/backtest/README.md) states the file formats
+and settings.
+
+The summary has no ratio that needs floating point (no Sharpe figure).
 **Why:** an inexact figure in an otherwise exact system invites comparisons of
 last-digit noise; a user who wants one can compute it from `book.csv`.
 
@@ -2181,11 +2221,14 @@ Both are plain textbook strategies, use only integers and the node's fixed-size 
 bounded rolling window in their own state, trade one instrument and are long or flat (never
 short), so they show the interfaces and not an edge. Neither is tuned and nothing in them comes
 from any user's strategy; parameters are round made-up numbers in an `examples/` configuration.
-They pass the strategy contract suite of [Strategy](#strategy-restricted-deterministic-callbacks)
-(copy/restore equivalence, full capacity, no allocation) like any deployment's strategy.
+Their tests check that a copied and restored full window behaves the same without allocating
+(`rust/crates/example-strategies/tests/strategy.rs`); there is no
+[reusable contract suite for strategies](#not-built-yet). One registration trades one session
+occurrence, because a strategy is not told the calendar.
 
 **Candidates.** The maintainer agreed on 9 December 2026 to two simple public examples, A1 and
-B1; A2 and B2 stay here as alternatives that are not built (see [decisions](#maintainer-decisions)):
+B1; A2 and B2 stay here as alternatives that are [not built](#not-built-yet) (see
+[decisions](#maintainer-decisions)):
 
 | | Strategy | Why |
 |---|---|---|
@@ -2194,62 +2237,50 @@ B1; A2 and B2 stay here as alternatives that are not built (see [decisions](#mai
 | Ticks at the quote | **B1: mean reversion on the quote midpoint.** Keep the mean of the last `n` midpoints; buy when the ask is more than `k` ticks below it, exit when the bid is at or above it. *(recommended)* | Shows quote-driven decisions and a marketable limit at the quoted price, exercising partial fills against quoted size and the use of the bid and ask separately. |
 | Ticks at the quote | B2: top-of-book imbalance. Buy when bid size exceeds ask size by a ratio for `n` consecutive quotes; exit when it reverses. | A standard microstructure signal; its use of quote sizes exercises partial fills harder, but its meaning is easier to over-read. |
 
-Both recommended strategies place **limit** orders at the quote they act on, as the first
-implementation supports only limit orders, with a deadline of a few seconds.
+Both place **limit** orders with a configured deadline: the bar strategy at the close of the bar
+it answers, the quote strategy at the quote it acts on.
 
 ### Interfaces the proof needs
 
-The Node and Engines sections already carry nearly everything. Four additions are named, each
-the smallest that closes a gap; none is a new bus or state bank.
+The Node and Engines sections carry nearly everything. Four things serve the proof, each the
+smallest that closes a gap; none is a new bus or state bank.
 
-1. **A read-only query port** in `node-runtime` (`VenueQueries`: `ask(Query)` and `poll_answer`),
-   with `Query` closed to *order by command id* and *open orders and recent executions since a
-   cutoff*, and answers returned as the existing `VenueFact::Order`, `ReconciliationRow` and
-   `ReconciliationEnd`, carrying the command id and observation cutoff
-   [Execution](#execution-lifecycle-and-dispatch) requires. Today the obligation exists without
-   a way to ask. E13 owns the engine side: it asks and takes the answer as facts. P6 owns the
-   port and the simulator's answers, so P6 is blocked by E13 and the proof's venue-query
-   tests come after it. The engine replay acceptance (E17) proves recovery on recorded
-   facts and needs no port.
-2. **A fact source with a timed queue**, `TimedFacts`, in `sim-venue`, and a driver-side
-   implementation of `Arrivals` in `backtest`, both ordinary adapters of existing traits.
-   No `node-runtime` change: `Arrivals::poll_input` returns `Pending` until the driver advances
-   the simulated clock.
-3. **A `Behaviour` record** in `venue-contract`, the declared guarantees of a venue (duplicate
-   send handling, whether "not found" proves absence, cutoffs). The execution engine's retry
-   decision reads it only through a configuration value copied into the manifest; no engine
-   reads a live adapter, so replay does not depend on one. This is the one place the proof adds
-   a setting to an engine, and slice P6a owns it.
-4. **A stable fee fact input** for the simulator to send, if E21/E23 do not already export
-   one; the proof slices wait for that rather than introduce a second.
-
-No change to the journal format, the message size budget or the turn is needed.
+1. **A read-only query port** in `node-runtime` (`VenueQueries`: `ask(Query)`, `poll_answer` and
+   `waiting`), with `Query` closed to *a command by its ids* and *an order report since a
+   cutoff*. Answers are ordinary venue facts (`Order`, `Execution`, `CommandNotFound`,
+   `ReconciliationRow` and `ReconciliationEnd`), each with its question and observation cutoff
+   [Execution](#execution-lifecycle-and-dispatch) requires. At most a bounded number are
+   outstanding and the others wait. The engine side asks and takes the answer as facts; the
+   runner does not call the port.
+2. **A fact source with a timed queue**, `TimedFacts`, in `sim-venue`, and the driver's
+   implementation of `Arrivals` in `backtest`, both ordinary adapters of existing traits:
+   `Arrivals::poll_input` returns `Pending` until the driver has an input at the simulated time.
+3. **A `Behaviour` record** in `venue-contract`, the declared guarantees of a venue: duplicate
+   send handling and whether "not found" proves absence. The execution engine's retry decision
+   reads them only from the `execution.venues` setting, copied into the manifest; no engine
+   reads a live adapter, so replay does not depend on one.
+4. **A fee input**, `node::AccountingInput::Fee`, which the simulator's fees use; there is no
+   second one.
 
 ### Proof slices
 
-Each row is one pull request. `Blocked by` names slices of this table or of the
-[Engine](#engine-implementation-slices) table; `Touches`
-names crates. An `N` name is a part of the node ([its table](#implementation-slices)).
+Where each part of the proof lives. Test paths are relative to `rust/crates`.
 
-| Slice | Result | Blocked by | Touches |
+| Part | Crate | What it does | Held by |
 |---|---|---|---|
-| P1: contract harness | `VenueHarness`, `Behaviour` and the first contract functions (ids, fills sum, limit price, cancel, refusal) run against a minimal in-memory fake; the fake is deleted when P3 lands | N14 | `venue-contract` (new) |
-| P2: simulated fills | `SimVenue` core: quote and bar fill rules, partial fills, phases and deadline; table-driven hand-checked fixtures | P1 | `sim-venue` (new) |
-| P3: orders-port adapter | `OrdersPort` adapter and fact queue; the suite of P1 passes against it | P2, N21 | `sim-venue` |
-| P4: fees | Fee schedule and fee facts incl. fee-before-fill ordering | P3, E21 | `sim-venue` |
-| P5: scripted faults | The script and actions table, with a contract test per action | P3 | `sim-venue`, `venue-contract` |
-| P6: query port | `VenueQueries`, the simulator's answers, and the unknown-outcome and reconciliation contract tests | P5, E13 | `node-runtime`, `sim-venue`, `venue-contract` |
-| P6a: declared-behaviour setting | The engine setting that carries the declared `Behaviour` values the retry decision relies on, written into the manifest, with the replay test that the decision reads only the setting; migration note in the README | P1, E13 | `execution-engine`, `node` |
-| P7: data reader | CSV reader, recording header, refusals with row numbers, made-up fixtures | E1 | `backtest` (new) |
-| P8: driver | The merge rule, simulated clock, `Arrivals` for recorded data, a run that writes a journal over a made-up recording with a test strategy | P3, P7, N16, E15 | `backtest` |
-| P9: self-check | `--verify` replays the written journal from genesis and from a snapshot; byte-identical repeat-run test | P8, N15 | `backtest` |
-| P10: report | `orders.csv`, `fills.csv`, `book.csv`, `summary.json` with schema and hand-checked expectations | P8, E12 | `backtest` |
-| P11: bar example | The chosen bar strategy, its configuration example and an end-to-end run with expected output | P10, E3 | `example-strategies` (new) |
-| P12: tick example | The chosen quote strategy, likewise; end-to-end run exercising a partial fill | P11 | `example-strategies` |
-| P13: proof acceptance | A run per example over made-up data, the venue contract suite, the engine replay acceptance (E17) traces with fault scripts, and the README quick start | P6, P6a, P9, P12, E17 | `backtest`, docs |
-
-README configuration documentation for every setting and the migration notes for the query
-port are part of the slice that adds them.
+| Contract suite | `venue-contract` | Harness, `Behaviour`, contract, fault and recovery checks | `venue-contract/tests/fake_venue.rs`, `sim-venue/src/orders_port/tests.rs` |
+| Matching | `sim-venue` | Quote and bar fills, phases, deadlines | `sim-venue/tests/fills.rs` |
+| Orders and query ports | `sim-venue` | `SimOrders`, timed fact queues, answers | `sim-venue/src/orders_port/tests.rs`, `sim-venue/tests/orders_port_send.rs` |
+| Fees | `sim-venue` | Fee schedule and fee timing | `sim-venue/tests/fees.rs` |
+| Scripted faults | `sim-venue` | The script and its actions | `sim-venue/tests/faults.rs` |
+| Query port | `node-runtime` | `VenueQueries` and the bound on outstanding questions | `sim-venue/src/orders_port/tests.rs`, `connector-client/tests/query_client.rs` |
+| Declared behaviour | `execution-engine` | The `execution.venues` setting the retry decision reads | `execution-engine/tests/execution/recovery.rs` |
+| Data reader | `backtest` | The recording format and its refusals | `backtest/tests/read.rs` |
+| Driver | `backtest` | Merge rule, simulated clock, operator steps, journal | `backtest/tests/run.rs` |
+| Self-check and faults | `backtest` | Replay from genesis and a snapshot, restarts under scripted faults | `backtest/tests/run.rs`, `backtest/src/run/tests/faults.rs` |
+| Report | `backtest` | The four report files from a journal | `backtest/tests/run.rs` |
+| Examples | `example-strategies` | The two strategies and `example-backtest` | `example-strategies/tests/strategy.rs`, `example-strategies/tests/run.rs` |
+| Quick start | `example-strategies` | The README's backtest commands | `example-strategies/tests/quick_start.rs` |
 
 ### Maintainer decisions
 
@@ -2267,34 +2298,32 @@ These are the maintainer's, not an implementer's; each has a stated default so w
 6. Whether summary figures include a ratio such as a Sharpe figure, which needs a defined
    exact or fixed-point method (default: none).
 7. Whether `backtest` ships as a library with a small command-line tool (default) or a library
-   only.
+   only. The tool is `example-backtest`, in `example-strategies`, so that `backtest` names no
+   strategy.
 8. The simulator's default settings (participation, latency, fee schedule): made-up round
    numbers in the examples, with no default in the library: the settings are required.
 9. Whether the simulator fills closing-auction orders on bars (default: at the closing bar's
-   close only when that close satisfies the limit, otherwise cancelled at the deadline) or
-   refuses them until a better rule exists.
+   close only when that close satisfies the limit, in full whatever its volume, otherwise
+   cancelled at the deadline) or refuses them until a better rule exists.
 
 ### Open questions
 
-- What latency model is honest enough? The first version uses a fixed, configured delay between
-  a send and its first fact; a distribution would need a deterministic generator (decision 4).
-- How should multi-instrument backtests order simultaneous events from different sources? The
-  tie rule (source tag order) is arbitrary but fixed; the manifest records it. Whether a
-  user can supply a different rule is not decided.
+- What latency model is honest enough? There is a fixed, configured delay on what the venue
+  reports and [none on order entry](#the-backtest-runner); a distribution would need a
+  deterministic generator (decision 4).
+- How should multi-instrument backtests order simultaneous events? The rule for equal times
+  (file kind, then row) is arbitrary but fixed; the manifest does not record it. Whether a user
+  can supply a different rule is not decided.
 - Should the simulator model margin, short selling and borrowing? Initially no: the engines
   do not yet support them (see [open engine questions](#open-engine-questions)).
 - Which real-venue behaviours (declared in `Behaviour`) are common enough to name before the
   first real adapter exists? Only those the first adapter needs are added.
 
-The tests of this design are requirements for the
-slices above, not tests claimed to exist.
-
 ## Adapters
 
 This section fixes the design of the adapters step: the code that connects the node's ports
-(see [Ports and adapters](#ports-and-adapters)) to real services. Like [Engines](#engines) and
-[Proof](#proof), it is a design, not an available API; the crates and types it names do not
-exist yet, and nothing here changes released code or a storage schema.
+(see [Ports and adapters](#ports-and-adapters)) to real services. It is a design, not an available API; the crates and types it names do not exist yet, and
+nothing here changes released code or a storage schema.
 
 Two rules shape everything below.
 
@@ -2840,12 +2869,12 @@ decision-turn checks.
 
 ## Base types
 
-These choices are fixed before any of them is implemented, so that the crates cannot each decide
-differently. **None of these changes is in the code yet.** v0.1.0 contains `money`, `session` and
-`session-uds` only, so each migration note is about those three; `contracts`, `orders` and
+These choices hold for every crate, so that the crates cannot each decide differently. v0.1.0
+contains `money`, `session` and `session-uds` only, so each migration note is about those three;
+the changes are on main and not yet released. `contracts`, `orders` and
 `portfolio` have no release, and their changes are noted for people who build from `main`.
 
-Where the new and changed crates sit (an arrow points at a dependency):
+Where these crates sit (an arrow points at a dependency):
 
 ```mermaid
 flowchart LR
@@ -2858,15 +2887,15 @@ flowchart LR
   portfolio --> orders & contracts & ids & money
 ```
 
-`portfolio ─▶ orders` is the edge by which `Book::apply` accepts the `NewExecution` that the
-execution ledger in `orders` builds. A small crate below both could not hold that type: its
-constructor would have to be public for the ledger to call it from `orders`, and then any crate
-could build one and skip the duplicate check. Keeping the type beside the ledger lets the compiler
-enforce the check. The cost is that `portfolio` depends on `orders`, as it already does on `main`.
+`portfolio ─▶ orders` is the edge by which a book implements `orders::FillBook` and books the
+fill that the execution ledger in `orders` admitted. A small crate below both could not hold the
+ledger's `NewExecution`: its constructor would have to be public for the ledger to call it from
+`orders`, and then any crate could build one and skip the duplicate check. Keeping the type beside
+the ledger lets the compiler enforce the check. The cost is that `portfolio` depends on `orders`.
 
 ### Ids
 
-**Choice.** A new crate `ids`, below `contracts`. Each kind of id is its own type over the same
+**Choice.** The crate `ids`, below `contracts`. Each kind of id is its own type over the same
 representation: a byte array of that kind's capacity and a length. It is `Copy`, has no pointer
 and never allocates. It holds visible ASCII only, as `contracts` names do today.
 
@@ -2883,10 +2912,10 @@ below are what validation accepts.
 | Type | Assigned by | Capacity (bytes) | Where the number comes from |
 |---|---|---|---|
 | `ExecutionId` | venue | 64 | the longest documented one found is CME iLink 3 `ExecID`, 40 bytes; the rest leaves room for an adapter to add a date or instrument scope. A UUID (36) and a 64-bit number (20 digits) fit |
-| `VenueOrderId` (new) | venue | 64 | the same bound as `ExecutionId` |
-| `FeeId` (new) | the venue, or whoever reports the fee | 64 | the same bound as `ExecutionId` |
-| `MovementId` (new) | the venue, or whoever reports the movement | 64 | the same bound as `ExecutionId` |
-| `EvidenceId` (new) | the venue, or whoever reports the record | 64 | the same bound as `ExecutionId` |
+| `VenueOrderId` | venue | 64 | the same bound as `ExecutionId` |
+| `FeeId` | the venue, or whoever reports the fee | 64 | the same bound as `ExecutionId` |
+| `MovementId` | the venue, or whoever reports the movement | 64 | the same bound as `ExecutionId` |
+| `EvidenceId` | the venue, or whoever reports the record | 64 | the same bound as `ExecutionId` |
 | `AccountId` | venue | 32 | this project's bound: no documented maximum was found |
 | `InstrumentId` | venue or program | 32 | an OCC option symbol is 21 characters and an ISIN 12 |
 | `VenueId` | program | 32 | this project's bound; an ISO 10383 market code is 4 |
@@ -2896,13 +2925,14 @@ below are what validation accepts.
 crate so that every engine names the same type. `PrincipalTag`, the tag of an authenticated
 principal, is defined there too, and `node` re-exports it.
 
-Some venues take less than 36 for a client order id (CME takes 20). An adapter states its venue's
-limit, and a node whose id generator can exceed it refuses to start.
+Some venues take less than 36 for a client order id (CME takes 20). **Nothing checks this**: no
+setting states a venue's limit and no node refuses to start over one. A strategy chooses its
+client order ids, so it must keep them within its venue's limit.
 
 An id that does not fit is **refused with a typed error**, `InvalidId` (`Empty`,
 `TooLong { len, max }`, `BadCharacter`). It is never truncated or hashed: two executions that
-share a prefix must not become one. An adapter that receives such an id reports it and asks for a
-hold.
+share a prefix must not become one. An input that holds such an id does not decode, so none of it
+is applied; a delivery from the inbox is parked and committed as a fault, which halts the node.
 
 A venue symbol with spaces (a padded OCC symbol, say) is not a valid `InstrumentId`; the adapter
 keeps the mapping between the venue's spelling and the id.
@@ -2925,8 +2955,8 @@ decimal places), in `money`.
 |---|---|---|
 | `Price` | a price; may be zero or negative where the instrument allows | ±9 223 372 036.854775807 |
 | `Quantity` | an order or fill amount, always above zero | up to 9 223 372 036.854775807 |
-| `Size` (new) | a total or a displayed amount, zero or above | 0 to the same maximum |
-| `Notional` (new) | price × quantity, an `i128` count of 10⁻¹⁸ | about ±1.7 × 10²⁰ |
+| `Size` | a total or a displayed amount, zero or above | 0 to the same maximum |
+| `Notional` | price × quantity, an `i128` count of 10⁻¹⁸ | about ±1.7 × 10²⁰ |
 
 **Why.** Integer comparison and addition are cheap, exact and allocation-free. One scale for
 every instrument means two values can be compared or added without looking anything up, and a
@@ -2964,7 +2994,7 @@ v0.1.0 and is now refused.
 
 ### Time and the clock
 
-**Choice.** A new crate `clock`, with no async runtime:
+**Choice.** The crate `clock`, with no async runtime:
 
 - `Timestamp`: nanoseconds since the Unix epoch (UTC) in an `i64`, which spans the years 1677 to
   2262;
@@ -2989,14 +3019,16 @@ rounded down, so a deadline is never later than the one set.
 
 ### Instruments
 
-**Choice.** A new crate `instruments` owns what a venue accepts for an instrument:
+**Choice.** The crate `instruments` owns what a venue accepts for an instrument:
 
 - from `money`: `InstrumentSpec` (with `check_order` and the new `price`, `quantity` and
   `round_price`), `PriceSign` and `TickTable`;
-- from `portfolio`: nothing but the instrument's identity, and `InstrumentId` goes to `ids`, so
+- not from `portfolio`: the instrument's identity, `InstrumentId`, is in `ids`, so
   that market data and orders can name an instrument without depending on its rules;
-- new: `Instrument` (an id with its spec and tick table) and the set of instruments a node loads
-  at start-up.
+- `Instrument` (an id with its spec and tick table) and `InstrumentSet`, the instruments a node
+  loads at start-up. An `InstrumentRevision` input selects one of those loaded definitions, so
+  the cache takes a change without allocating; new definitions are
+  [not loaded while the node runs](#not-built-yet).
 
 `money` keeps values and arithmetic: `Price`, `Quantity`, `Size`, `Notional`, `Money`,
 `Currency`, `Rounding` and the rounding function that `instruments` calls.
@@ -3009,7 +3041,7 @@ reasons than the arithmetic does.
 
 ### Market-data events
 
-**Choice.** A new crate `market-data` with three `Copy` events. Each starts with the same header:
+**Choice.** The crate `market-data` has three `Copy` events. Each starts with the same header:
 
 | Header field | Type | Meaning |
 |---|---|---|
@@ -3033,7 +3065,7 @@ The constructors take typed values only; checks across fields (high against low,
 quote, staleness) are the validators at the data port. A test pins each type's size so that it
 does not grow unnoticed. The memory layout is not a wire format.
 
-**Migration.** None: these types are new.
+**Migration.** None: v0.1.0 has none of these types.
 
 ### Orders and duplicate executions
 
@@ -3043,8 +3075,8 @@ other lists become bounded too:
 
 - commands with an unknown outcome: at most 4 per order; a fifth is refused and asks for a hold;
 - contradicting events: the order keeps a count; the event itself is in the journal;
-- a venue's rejection reason: a `RejectCode` in the order and its events; the venue's text is
-  recorded by the adapter in the journal.
+- a venue's rejection reason: a `RejectCode` in the order and its events. **The venue's own
+  text is not recorded**: no adapter passes it on.
 
 **Where duplicates are detected.** Once, in an `ExecutionLedger` in `orders` that the execution
 engine owns, before the order and the portfolio see the fill. `Scope` and the `Execution` record
@@ -3052,9 +3084,11 @@ move from `portfolio` to `orders` for it, and a fill gains the venue's execution
 
 - The key is venue, account and execution id. The same key with the same contents is a duplicate;
   with different contents it is a conflict for reconciliation.
-- For a new execution the ledger returns a `NewExecution`, which only it can build, and
-  `Order::apply` and `Book::apply` accept a fill only as that value. The id is recorded after both have accepted it,
-  so a failed application does not consume it.
+- For a new execution the ledger returns a `NewExecution`, which only it can build.
+  `NewExecution::apply(order, book)` is the one path a fill takes: the order is checked first,
+  then the book, which implements `orders::FillBook`, books it. `Order::apply` takes order events,
+  not fills. The id is recorded after both have accepted the fill, so a failed application does
+  not consume it.
 
 **One scope and instrument per order.** A fill is applied to an order only if its scope and
 instrument are the order's. Another is refused with a typed reason, and the order, the book and
@@ -3068,14 +3102,18 @@ The horizon must be at least as long as the venue can resend an execution.
   could be a repeat of a dropped entry. It goes to reconciliation.
 - A full ledger with nothing old enough to drop refuses the fill and asks for a halt. It never
   drops an entry early.
-- After a restart the ledger is rebuilt from the journal back to the horizon.
+- After a restart the ledger comes back with the rest of the node's state, from the journal.
 
-**Why.** A list of fills grows without limit and is searched on every fill, and `portfolio` keeps
-a second, unbounded record of the same ids. One bounded owner fixes both and cannot silently
+**Why.** A list of fills grows without limit and is searched on every fill, and a second record
+of the same ids in the portfolio would too. One bounded owner fixes both and cannot silently
 count a fill twice.
 
+**Open lots are bounded too.** A position holds at most `portfolio.limits.lots_per_position`
+FIFO lots. A fill that would need one more is refused (`CapacityReached`), and the order, the book
+and the ledger are left as they were.
+
 **Migration.** v0.1.0: none. From `main`: `Order::fills()` is removed (read fills from the
-journal), `Book::apply` takes the ledger's value, reconciliation looks executions up in the
+journal), a book takes a fill by implementing `orders::FillBook`, reconciliation looks executions up in the
 ledger, and one older than the horizon is reported as foreign unless the caller's policy says it
 was already accounted for. `order.filled` gains the execution time and stays at version 1, having
 never been released.
@@ -3089,10 +3127,6 @@ never been released.
   multiplier is applied is undecided.
 - **Venue id limits.** The account id bound, and the execution id bound for venues that document
   none (IBKR among them), need checking against each adapter's venue.
-- **Instrument changes during a run.** A tick table is not a small fixed-size value, so how an
-  `instrument` event updates the cache without allocating is undecided.
-- **FIFO lots and other collections in `portfolio`.** Open lots grow with the number of fills.
-  Their capacity, and what happens when it is reached, is undecided.
 - **Clock drift.** A real clock anchored once drifts from the wall clock in a long-running node.
   Whether and how it re-anchors is undecided.
 - **Compact ids on the order path.** Whether instrument, account and client order ids become
@@ -3140,3 +3174,11 @@ What the sections that describe main name and main does not have:
 - **Capacity or accounting migration**, for a full identity table or a difference the book cannot
   represent.
 - **Capacity and arithmetic codes for a failed accounting turn.**
+- **A check of a venue's client order id limit**, and a setting that states one.
+- **Recording the venue's rejection text.**
+- **Latency on order entry in a backtest.**
+- **Holding a backtest's orders to their session**, and a closing-auction order to its occurrence.
+- **A fault script in a backtest's settings.**
+- **A command-line backtest of your own strategy.**
+- **A reusable contract suite for strategies.**
+- **The alternative example strategies**, A2 (channel breakout) and B2 (top-of-book imbalance).

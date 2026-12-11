@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Docs: the architecture document's proof and base types sections describe what is on main, with
+  the limits a user should know: a backtest delays what the venue reports but not order entry, it
+  does not hold orders to their session, closing-auction fills ignore the bar's volume, events of
+  equal time go by file and row rather than source tag, a fault script is given in code only, no
+  node checks a venue's client order id limit, and a venue's rejection text is not recorded. The
+  slice table is replaced by a table of where each part lives and which test holds it.
 - Docs: the architecture document's execution, portfolio and turn-order sections describe what
   is on main, with the limits a user should know: an unseen command is not sent again, a command
   reported as not sent is taken as unknown, reconciliation starts only when an operator asks and
