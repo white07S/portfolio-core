@@ -6,6 +6,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- The guides "How it works" and "The crates" describe what is on `main`: the engine chain as
+  built, every crate by group, and what is still missing. **Migration:** none; documentation only.
 - `node`, `controls-engine`, `execution-engine`: the start-up hold and the fault hold are
   released only when execution's own order report of every account ended complete and agreeing,
   on the same report the books last agreed with, and the fault hold also only on a report asked
