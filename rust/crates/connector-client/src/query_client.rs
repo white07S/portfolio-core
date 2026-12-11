@@ -10,6 +10,7 @@ use std::time::Duration;
 use clock::Clock;
 use ids::InstrumentId;
 use instruments::InstrumentSet;
+use money::Currency;
 use node::Query;
 use node_runtime::{QueryAdmission, QueryAnswer, VenueQueries};
 use tokio::runtime::Handle;
@@ -66,6 +67,28 @@ pub struct QueryFault {
     pub kind: QueryFaultKind,
 }
 
+/// A currency code, as a fault names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CashCode(Currency);
+
+impl CashCode {
+    /// `None` for a text that is not a currency code.
+    fn of(code: &str) -> Option<Self> {
+        Currency::new(code, 0).ok().map(Self)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.code()
+    }
+}
+
+impl std::fmt::Display for CashCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Why there is no fact. Nothing carries a body, a token or the endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum QueryFaultKind {
@@ -79,9 +102,15 @@ pub enum QueryFaultKind {
     #[error("the connector's answer was malformed, too long or about something else")]
     BadAnswer,
     /// An order, execution, position or cash balance lacks something a fact needs, or a report's
-    /// account has no cash value. A report is then not complete in that kind.
+    /// account has no ledger, or a ledger the connector says is short, or a balance finer than its
+    /// currency's scale. A report is then not complete in that kind.
     #[error("a part of the answer is missing or cannot be told as a fact and was left out")]
     LeftOut,
+    /// A cash balance other than zero is in a currency that no instrument settles in and the
+    /// program did not list among its cash currencies, so its scale is not known. The kind is not
+    /// complete.
+    #[error("a cash balance is in currency {0}, whose scale is not known")]
+    UnknownCashCurrency(CashCode),
     /// The task asking panicked or was cancelled.
     #[error("the question was not carried through")]
     Failed,
@@ -136,12 +165,15 @@ impl QueryClient {
     /// Checks the settings and reads the token. The connector is not called until a question
     /// is asked.
     ///
-    /// `instruments` gives each execution its currency. `clock` stamps when the venue was
+    /// `instruments` gives each execution its currency, and the scale of the cash in it.
+    /// `cash_currencies` are the currencies of the program's book: the scale of cash in a
+    /// currency no instrument settles in. `clock` stamps when the venue was
     /// asked; it must agree with the runner's. The receiver yields the faults. It holds 64; one
     /// that finds it full is counted in [`QueryLoad::faults_lost`].
     pub fn start(
         settings: &OrdersClientSettings,
         instruments: Arc<InstrumentSet>,
+        cash_currencies: &[Currency],
         clock: Arc<dyn Clock + Send + Sync>,
     ) -> Result<(Self, mpsc::Receiver<QueryFault>), QueryConnectError> {
         let runtime = Handle::try_current().map_err(|_| QueryConnectError::NoRuntime)?;
@@ -164,6 +196,7 @@ impl QueryClient {
             behaviour: Behaviour::from(settings.behaviour),
             instruments,
             contracts,
+            cash_currencies: cash_currencies.to_vec(),
             clock,
         };
         let (faults, receiver) = mpsc::channel(FAULTS);

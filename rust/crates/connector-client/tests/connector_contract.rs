@@ -21,7 +21,9 @@ use connector_client::fake::{FakeConnector, Script};
 use connector_client::{
     AccessSetting, Auth, BehaviourSetting, DuplicateSendSetting, OrdersClientSettings, RetrySettings,
 };
-use connector_wire::execution::{AccountValue, Execution as WireExecution, Order, OrderPhase, Side};
+use connector_wire::execution::{
+    AccountLedger, CurrencyLedger, Execution as WireExecution, Order, OrderPhase, Side,
+};
 use connector_wire::orders::CommandRequest;
 use contracts::{ClientOrderId, OrderSide};
 use ids::{PhaseId, SessionId};
@@ -306,13 +308,16 @@ async fn connector(access: Access, account: &str, broker: &Arc<Mutex<Broker>>) -
     connector
         .broker(move |request| behind.try_lock().unwrap().take(request))
         .await;
-    // An account without a cash value has had no cash read, which is a fault of the report.
+    // An account without a ledger has had no cash read, which is a fault of the report.
     connector
-        .account_value(AccountValue {
+        .account_ledger(AccountLedger {
             account: account.to_owned(),
-            tag: "TotalCashValue".to_owned(),
-            amount: Decimal::from(1_000),
-            currency: "USD".to_owned(),
+            base_currency: "USD".to_owned(),
+            currencies: vec![CurrencyLedger {
+                currency: "USD".to_owned(),
+                cash: Decimal::from(1_000),
+                exchange_rate: Decimal::ONE,
+            }],
         })
         .await;
     connector

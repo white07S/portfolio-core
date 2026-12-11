@@ -5,34 +5,27 @@ use std::time::Duration;
 
 use clock::{Clock, Timestamp};
 use connector_wire::execution::{
-    AccountSummary, AccountValue, Execution as WireExecution, ExecutionError, Executions, OpenOrders, Order,
-    OrderLookup, Position, Positions, Side,
+    AccountSummary, Execution as WireExecution, ExecutionError, Executions, OpenOrders, Order, OrderLookup,
+    Position, Positions, Side,
 };
 use contracts::OrderSide;
 use ids::{ClientOrderId, CommandId, ExecutionId, InstrumentId, PhaseId, SessionId, VenueOrderId};
 use instruments::InstrumentSet;
-use money::{Price, Quantity, Size};
+use money::{Currency, Price, Quantity, Size};
 use node::{Completeness, Query, ReconciliationRow, VenueFact};
 use node_runtime::QueryAnswer;
 use orders::{Execution, Fill, OrderEvent, Scope};
 use portfolio::{Balance, ReportedPosition};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Url};
-use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use venue_contract::Behaviour;
 
-use super::{QueryFault, QueryFaultKind};
+use super::{CashCode, QueryFault, QueryFaultKind};
 use crate::http::{bounded_body, route};
 use crate::retry::{Failure, retrying};
 use crate::settings::RetrySettings;
-
-/// The account value that is a currency's cash.
-const CASH_TAG: &str = "TotalCashValue";
-
-/// The currency of a value that totals the account in its base currency.
-const BASE_CURRENCY: &str = "BASE";
 
 /// The longest answer that is read: one list of one account.
 const MAX_ANSWER: usize = 4 * 1024 * 1024;
@@ -45,12 +38,12 @@ struct Report<P> {
 }
 
 impl<P: Fn(ReconciliationRow) -> QueryAnswer> Report<P> {
-    /// Takes the rows of one kind from its list, `None` for each that cannot be told, and says
+    /// Takes the rows of one kind from its list, a fault for each that cannot be told, and says
     /// whether the kind is complete.
     fn kind<L>(
         &mut self,
         list: Result<L, QueryFaultKind>,
-        rows: impl FnOnce(&L) -> Vec<Option<ReconciliationRow>>,
+        rows: impl FnOnce(&L) -> Vec<Result<ReconciliationRow, QueryFaultKind>>,
     ) -> bool {
         let query = self.query;
         let list = match list {
@@ -63,13 +56,10 @@ impl<P: Fn(ReconciliationRow) -> QueryAnswer> Report<P> {
         let mut complete = true;
         for row in rows(&list) {
             match row {
-                Some(row) => self.answered.parts.push((self.part)(row)),
-                None => {
+                Ok(row) => self.answered.parts.push((self.part)(row)),
+                Err(kind) => {
                     complete = false;
-                    self.answered.faults.push(QueryFault {
-                        query,
-                        kind: QueryFaultKind::LeftOut,
-                    });
+                    self.answered.faults.push(QueryFault { query, kind });
                 }
             }
         }
@@ -101,6 +91,8 @@ pub(super) struct Link {
     pub(super) behaviour: Behaviour,
     pub(super) instruments: Arc<InstrumentSet>,
     pub(super) contracts: BTreeMap<i32, InstrumentId>,
+    /// The currencies of the program's book, for cash in a currency no instrument settles in.
+    pub(super) cash_currencies: Vec<Currency>,
     pub(super) clock: Arc<dyn Clock + Send + Sync>,
 }
 
@@ -242,7 +234,7 @@ impl Link {
             list.orders
                 .iter()
                 .filter(|order| order.account == account)
-                .map(order_row)
+                .map(|order| order_row(order).ok_or(QueryFaultKind::LeftOut))
                 .collect()
         });
         let executions = self.list::<Executions>(&executions_url).await;
@@ -250,7 +242,11 @@ impl Link {
             list.executions
                 .iter()
                 .filter(|fill| fill.account == account)
-                .map(|fill| self.execution(scope, fill).map(ReconciliationRow::Execution))
+                .map(|fill| {
+                    self.execution(scope, fill)
+                        .map(ReconciliationRow::Execution)
+                        .ok_or(QueryFaultKind::LeftOut)
+                })
                 .collect()
         });
         let positions = self.list::<Positions>(&url("positions")?).await;
@@ -259,11 +255,11 @@ impl Link {
                 .iter()
                 // A closed holding is the same as one not listed.
                 .filter(|held| held.account == account && !held.quantity.is_zero())
-                .map(|held| self.position(held))
+                .map(|held| self.position(held).ok_or(QueryFaultKind::LeftOut))
                 .collect()
         });
         let values = self.list::<AccountSummary>(&url("account")?).await;
-        let cash = report.kind(values, |summary| self.cash(account, &summary.values));
+        let cash = report.kind(values, |summary| self.cash(account, summary));
 
         let mut answered = report.answered;
         let rows = u64::try_from(answered.parts.len()).map_err(|_| QueryFaultKind::BadAnswer)?;
@@ -303,38 +299,49 @@ impl Link {
         }))
     }
 
-    /// The cash rows of an account's values. A value in [`BASE_CURRENCY`] is a total, not a
-    /// balance in a currency. An account with no cash value in a named currency has had no cash
-    /// read, which is one `None`.
-    fn cash(&self, account: &str, values: &[AccountValue]) -> Vec<Option<ReconciliationRow>> {
-        let mut values = values
-            .iter()
-            .filter(|value| {
-                value.account == account && value.tag == CASH_TAG && value.currency != BASE_CURRENCY
-            })
-            .peekable();
-        if values.peek().is_none() {
-            return vec![None];
+    /// The cash rows of an account's ledger: one for each currency with a balance. The total cash
+    /// value among the account's values is not a balance and is not read. An answer with no
+    /// ledger of the account, or with a reason that the ledger is missing or short, leaves the
+    /// kind incomplete, which is one `None`. So does a balance finer than its currency's scale
+    /// and a balance other than zero in a currency of unknown scale (named in its fault).
+    fn cash(
+        &self,
+        account: &str,
+        summary: &AccountSummary,
+    ) -> Vec<Result<ReconciliationRow, QueryFaultKind>> {
+        let mut rows = Vec::new();
+        let ledger = summary.ledger.iter().find(|ledger| ledger.account == account);
+        if ledger.is_none() || summary.ledger_unavailable.is_some() {
+            rows.push(Err(QueryFaultKind::LeftOut));
         }
-        values
-            .filter_map(|value| {
-                // A currency's scale is known from the instruments that settle in it.
-                let currency = self
-                    .instruments
-                    .iter()
-                    .map(|instrument| instrument.spec.settlement())
-                    .find(|currency| currency.code() == value.currency);
-                match currency {
-                    Some(currency) => Some(Some(ReconciliationRow::Cash(Balance::new(
-                        value.amount,
-                        currency,
-                    )))),
-                    // No cash in a currency is the same as no row for it.
-                    None if value.amount == Decimal::ZERO => None,
-                    None => Some(None),
+        for entry in ledger.map_or(&[][..], |ledger| &ledger.currencies) {
+            let Some(currency) = self.cash_currency(&entry.currency) else {
+                // No cash in a currency is the same as no row for it.
+                if !entry.cash.is_zero() {
+                    rows.push(Err(CashCode::of(&entry.currency)
+                        .map_or(QueryFaultKind::LeftOut, QueryFaultKind::UnknownCashCurrency)));
                 }
-            })
-            .collect()
+                continue;
+            };
+            let mut amount = entry.cash;
+            if amount.normalize().scale() > currency.scale() {
+                rows.push(Err(QueryFaultKind::LeftOut));
+                continue;
+            }
+            amount.rescale(currency.scale());
+            rows.push(Ok(ReconciliationRow::Cash(Balance::new(amount, currency))));
+        }
+        rows
+    }
+
+    /// The currency of a code: its scale is that of the instruments that settle in it, or else
+    /// the one the program gave for its cash currencies.
+    fn cash_currency(&self, code: &str) -> Option<Currency> {
+        self.instruments
+            .iter()
+            .map(|instrument| instrument.spec.settlement())
+            .chain(self.cash_currencies.iter().copied())
+            .find(|currency| currency.code() == code)
     }
 
     /// `/v1/orders/by-client-id/{id}`.

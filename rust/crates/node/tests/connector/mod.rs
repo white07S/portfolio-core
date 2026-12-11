@@ -11,7 +11,7 @@ use connector_client::{
     AccessSetting, Auth, BehaviourSetting, ContractSetting, DuplicateSendSetting, OrdersClientSettings,
     QueryClient, RetrySettings,
 };
-use connector_wire::execution::{AccountValue, Execution, Position, Side};
+use connector_wire::execution::{AccountLedger, AccountValue, CurrencyLedger, Execution, Position, Side};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
 use node::{Query, VenueFact};
 use node_runtime::VenueQueries as _;
@@ -77,15 +77,25 @@ impl Connector {
 
     /// The cash of `account`: its balance and, beside it, the total in its base currency.
     pub(crate) fn cash(&self, account: &str, amount: i64) {
-        for currency in ["USD", "BASE"] {
-            let value = AccountValue {
-                account: account.to_owned(),
-                tag: "TotalCashValue".to_owned(),
-                amount: Decimal::from(amount),
-                currency: currency.to_owned(),
-            };
-            self.runtime.block_on(self.fake.account_value(value));
-        }
+        let value = AccountValue {
+            account: account.to_owned(),
+            tag: "TotalCashValue".to_owned(),
+            amount: Decimal::from(amount),
+            currency: "BASE".to_owned(),
+        };
+        let ledger = AccountLedger {
+            account: account.to_owned(),
+            base_currency: "USD".to_owned(),
+            currencies: vec![CurrencyLedger {
+                currency: "USD".to_owned(),
+                cash: Decimal::from(amount),
+                exchange_rate: Decimal::ONE,
+            }],
+        };
+        self.runtime.block_on(async {
+            self.fake.account_value(value).await;
+            self.fake.account_ledger(ledger).await;
+        });
     }
 
     pub(crate) fn position(&self, account: &str, quantity: i64) {
@@ -146,7 +156,7 @@ impl Connector {
         let instruments = Arc::new(InstrumentSet::new(vec![acme]).unwrap());
         self.runtime.block_on(async {
             let clock = Arc::new(SimulatedClock::new(now));
-            let (mut client, _faults) = QueryClient::start(&self.settings, instruments, clock).unwrap();
+            let (mut client, _faults) = QueryClient::start(&self.settings, instruments, &[], clock).unwrap();
             client.ask(query);
             let mut facts = Vec::new();
             loop {

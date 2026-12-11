@@ -6,6 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Connector account answer (breaking):** `/v1/account` gains `ledger` (each account's base
+  currency and, for each currency, the cash balance and the exchange rate to the base currency)
+  and `ledger_unavailable`; both may be absent on reading. A report's cash rows now come from the
+  ledger, one for each currency, and no longer from `TotalCashValue`, which is the total in the
+  base currency. `QueryClient::start` takes the cash currencies of the program's book, and
+  `QueryFaultKind` gains `UnknownCashCurrency`. `ibkr-mapping` gains `ledger::ledgers`.
+
 - Docs: the Architecture page opens with an overview diagram and a map of its sections. Six more
   diagrams show the turn and its commit, the trading state and its holds, the order lifecycle, an
   order's path through risk, controls' clearance and final barrier, and the dispatch guard, the
