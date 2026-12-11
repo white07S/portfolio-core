@@ -169,8 +169,9 @@ What it does in a turn:
   the last loss and the last `Start` (`release_session_not_restored`), and, for both, every
   account's books agree with a report asked for after that report (for the gap, after the last
   gap), with no order of unknown outcome (`release_interruption_not_reconciled`). Ask for that
-  report with `OperatorCommand::Reconcile`. A session that is not up when the node starts counts
-  as lost.
+  report with `OperatorCommand::Reconcile`. "After" is strict, by the clock's readings: a report
+  asked for at the same reading as the reconnect or the gap does not count, so ask again at a
+  later reading. A session that is not up when the node starts counts as lost.
 - **Activation** (releasing the start-up hold) requires that reconciliation, a usable or closed
   reference for every instrument, a connected session as last reported by
   `VenueFact::SessionStatus`, the approved activation of every scope with `EachActivation`, and,

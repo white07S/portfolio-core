@@ -1159,7 +1159,9 @@ reserved slot; it advances the permission epoch, so a place cleared before it do
 Releasing the session's hold needs the session reported up since the last loss (and since the
 last `Start`), then a reconciliation of every account asked for after that report which agrees,
 and no order of unknown outcome. The gap's hold needs the same of a reconciliation asked for
-after the last gap. A further loss or gap moves that point forward. Neither time, a restart,
+after the last gap. "After" is strict, by the clock's readings: a reconciliation asked for at the
+same reading as the reconnect or the gap does not count, even in a later turn, and the operator
+asks again at a later reading. A further loss or gap moves that point forward. Neither time, a restart,
 another venue's or the audit log's status, nor a reconnect alone releases either hold, and
 nothing is resent or cancelled because of one.
 

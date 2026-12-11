@@ -1818,6 +1818,31 @@ fn a_gap_is_released_only_on_a_reconciliation_asked_for_after_the_last_gap() {
 }
 
 #[test]
+fn a_reconciliation_asked_for_at_the_reading_of_the_interruption_does_not_count() {
+    for interruption in [Interruption::Session, Interruption::Gap] {
+        let mut run = Run::active();
+        interruption.strike(&mut run, 200);
+        if interruption == Interruption::Session {
+            run.venue_session("V1", true, 200);
+        }
+        // Asked for at that reading, in later turns, and answered at the next one.
+        let (first, _) = run.ask_report(account(), 200);
+        let (second, _) = run.ask_report(other_account(), 200);
+        run.answer_report(first, account(), 0, 1_000, &[], 201, true, 201);
+        run.answer_report(second, other_account(), 0, 1_000, &[], 201, true, 201);
+        refused_with(
+            &interruption.release(&mut run, 201),
+            DecisionCode::ReleaseInterruptionNotReconciled,
+        );
+
+        run.report(account(), 0, 1_000, 201);
+        run.report(other_account(), 0, 1_000, 201);
+        refused_with(&interruption.release(&mut run, 202), DecisionCode::HoldReleased);
+        assert_eq!(run.trading(), TradingState::Active, "{interruption:?}");
+    }
+}
+
+#[test]
 fn a_restart_keeps_the_hold_and_forgets_the_reconnect() {
     let session = Interruption::Session;
     let mut run = Run::active();
