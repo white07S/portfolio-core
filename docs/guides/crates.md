@@ -4,6 +4,24 @@ A **crate** is one Rust library or program of this project. All of those below a
 latest tag, v0.1.0, holds only `money`, `session` and `session-uds`; for the others, use `main`.
 [How it works](how-it-works.md) shows how they fit together.
 
+## Trading words used here
+
+- **venue:** where orders trade, such as an exchange or a broker;
+- **fill:** the venue's report that all or part of an order traded;
+- **position:** how much of an instrument an account holds;
+- **tick:** the smallest step between two valid prices (with a tick of 0.01, 10.02 is a valid
+  price and 10.025 is not);
+- **lot:** the smallest step between two valid quantities (with a lot of 100, an order for 200 is
+  valid and one for 250 is not);
+- **notional:** price times quantity; the **minimum notional** is the smallest an order may be
+  worth;
+- **FIFO** (first in, first out): a fill that reduces a position closes the oldest holdings first,
+  which decides the profit or loss it books;
+- **reconciliation:** comparing your records with what the venue reports and dealing with the
+  differences;
+- **market data:** a **trade** is one deal done at the venue, a **quote** the best prices currently
+  offered to buy and sell, and a **bar** a summary of the prices over a period.
+
 ## Base types
 
 The values and rules the rest is built from.
@@ -49,7 +67,8 @@ decided).
 The six steps of the [chain](how-it-works.md). They do no I/O.
 
 - `data-engine`: market-data admission: validators in a fixed order, a bounded cache of the latest
-  observations, calendar-aware freshness, recovery and eligible reference prices ([API and rules](../../rust/crates/data-engine/README.md));
+  observations, calendar-aware freshness, recovery and reference prices (the one current price you configure
+  for each instrument) ([API and rules](../../rust/crates/data-engine/README.md));
 - `strategy-engine`: restricted strategy callbacks: a bounded state per registered strategy, owned
   timers and a coded emitter that refuses what a strategy may not ask for
   ([API and rules](../../rust/crates/strategy-engine/README.md));
@@ -84,7 +103,7 @@ What connects the node to things outside it, through ports (interfaces the node 
 - `inbox`: receipts for incoming messages, written in your transaction so that each is applied
   once, with outcomes for duplicates and conflicts, acknowledgement only after the commit, and
   hooks that set aside a message that cannot be applied ([API and examples](../../rust/crates/inbox/README.md));
-- `session`: a FIX-style session (logon, heartbeats, sequence and sending-time checks, logout)
+- `session`: a session in the style of FIX, a protocol for exchanging trading messages (logon, heartbeats, sequence and sending-time checks, logout)
   as a pure state machine;
 - `session-uds`: a bounded Unix-socket transport and JSON codec that runs `session` between two
   processes on one machine ([protocol](../../rust/crates/session/README.md));
@@ -113,7 +132,7 @@ What connects the node to things outside it, through ports (interfaces the node 
 What tests the node and your parts without a venue.
 
 - `sim-venue`: a simulated venue for tests and backtests: quote and bar fill rules, partial
-  fills, closing auctions, deadlines, fees, scripted faults and the orders and query ports ([rules](../../rust/crates/sim-venue/README.md));
+  fills, closing auctions (one price for the orders left to the end of the day), deadlines, fees, scripted faults and the orders and query ports ([rules](../../rust/crates/sim-venue/README.md));
 - `venue-contract`: the contract suite a venue adapter runs in its own tests: a `VenueHarness` to
   implement, a declared `Behaviour`, and checks for ids, fills, limit prices, cancel and refusal
   ([API and example](../../rust/crates/venue-contract/README.md));
@@ -121,6 +140,6 @@ What tests the node and your parts without a venue.
   the journal by replaying it and writes a report from it
   ([format and report](../../rust/crates/backtest/README.md));
 - `example-strategies`: a moving-average crossover on bars and a mean reversion on the quote
-  midpoint, each with a made-up configuration, and the tool that backtests them: from `rust/`,
+  midpoint (halfway between the offered buy and sell prices), each with a made-up configuration, and the tool that backtests them: from `rust/`,
   `cargo run -p example-strategies -- run <recording> <settings> <journal> --verify`
   ([strategies, settings and tool](../../rust/crates/example-strategies/README.md)).
