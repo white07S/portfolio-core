@@ -74,11 +74,13 @@ pub enum DecisionCode {
     /// The hold of a lost session or an ingress gap stays until a reconciliation asked for after
     /// it agrees, with no order of unknown outcome.
     ReleaseInterruptionNotReconciled,
+    /// The startup and fault holds stay until execution's own order report agrees.
+    ReleaseOrderReportNotAgreed,
 }
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
@@ -120,6 +122,7 @@ impl DecisionCode {
         Self::ReleaseStartupAuditLog,
         Self::ReleaseSessionNotRestored,
         Self::ReleaseInterruptionNotReconciled,
+        Self::ReleaseOrderReportNotAgreed,
     ];
 
     /// The name under which the code is persisted. A new meaning gets a new code.
@@ -167,6 +170,7 @@ impl DecisionCode {
             Self::ReleaseStartupAuditLog => "release_startup_audit_log",
             Self::ReleaseSessionNotRestored => "release_session_not_restored",
             Self::ReleaseInterruptionNotReconciled => "release_interruption_not_reconciled",
+            Self::ReleaseOrderReportNotAgreed => "release_order_report_not_agreed",
         }
     }
 }

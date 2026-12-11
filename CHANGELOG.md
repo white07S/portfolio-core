@@ -6,6 +6,19 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node`, `controls-engine`, `execution-engine`: the start-up hold and the fault hold are
+  released only when execution's own order report of every account ended complete and agreeing,
+  and the fault hold also only on a report asked for after the failed turn
+  ([the rule](rust/crates/node/README.md#the-production-chain)). Before, a release looked at the
+  books and ignored a report that was still being compared or had dropped rows.
+  `ReleaseError::OrderReportNotAgreed`, `DecisionCode::ReleaseOrderReportNotAgreed`
+  (`release_order_report_not_agreed`), an `OrderReport` value of `StartupPrerequisite` and
+  `FaultPrerequisite`, `ExecutionState::report_agreement` and `ReportAgreement` are new.
+  **Migration:** a venue adapter must list every open order in its report, or the report differs
+  and the holds stay. Ask for one account's report at a time and wait for its result. Make
+  `execution.capacity.report_rows` hold a whole report. Handle the new variants in exhaustive
+  matches, and record the new prerequisite if you drive `ControlsState` yourself. Controls and
+  execution state saved by an earlier version is refused, so start a new journal.
 - `node`, `controls-engine`: a lost venue session or an ingress gap now halts the node until it
   is reconciled and an operator releases the hold
   ([the rule](rust/crates/node/README.md#the-production-chain)). Before, an active node went on

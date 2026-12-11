@@ -74,6 +74,10 @@ pub(crate) struct Setup {
     pub(crate) second: bool,
     /// Room for one order, and executions and closed orders kept for 100 ms.
     pub(crate) one_order: bool,
+    /// The most rows of one order report execution stages; 8 if not set.
+    pub(crate) report_rows: Option<usize>,
+    /// The most rows and orders execution compares in a turn; 8 if not set.
+    pub(crate) report_step: Option<usize>,
 }
 
 /// The sources of the two bar streams.
@@ -366,7 +370,8 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
     let execution = serde_json::from_value(serde_json::json!({
         "id_namespace": "node-a",
         "command_ttl": 5_000_000_000_u64,
-        "capacity": {"orders": orders, "report_rows": 8, "report_step": 8, "sweep_step": 1},
+        "capacity": {"orders": orders, "report_rows": setup.report_rows.unwrap_or(8),
+            "report_step": setup.report_step.unwrap_or(8), "sweep_step": 1},
         "ledger": {"capacity": 8, "retention": retention}
     }))
     .unwrap();

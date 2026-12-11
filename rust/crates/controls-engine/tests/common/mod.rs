@@ -168,6 +168,7 @@ pub fn config_with_control(id: u32) -> Config {
 pub fn ready(state: &mut ControlsState) {
     for prerequisite in [
         StartupPrerequisite::Reconciliation,
+        StartupPrerequisite::OrderReport,
         StartupPrerequisite::DataUsable,
         StartupPrerequisite::SessionUsable,
         StartupPrerequisite::ActivationApproved,

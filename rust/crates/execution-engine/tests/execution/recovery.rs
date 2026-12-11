@@ -1,8 +1,8 @@
 //! Delivery outcomes, the questions they raise, order reports and the retry decision.
 
 use execution_engine::{
-    BehaviourSetting, DuplicateSendSetting, ReportEnd, ReportOrder, ReportRow, Retry, SendState,
-    VenueGuarantees, VenueSettings,
+    BehaviourSetting, DuplicateSendSetting, ReportAgreement, ReportEnd, ReportOrder, ReportRow, Retry,
+    SendState, VenueGuarantees, VenueSettings,
 };
 use orders::CommandOutcome;
 
@@ -356,6 +356,35 @@ fn a_matching_report_agrees() {
             since: ms(-1_000),
         }]
     );
+}
+
+#[test]
+fn only_the_latest_report_of_an_account_leaves_an_agreement() {
+    let (mut state, mut chain, mut out) = (state(4), Chain::new(), Seen::default());
+    let [a, b] = working(&mut state, &mut chain, &mut out);
+    let rows = [ReportRow::Order(row(&state, a)), ReportRow::Order(row(&state, b))];
+    run(&mut state, "r-1", &rows, end(2), &mut out);
+    let agreed = ReportAgreement {
+        scope: account(),
+        requested_at: ms(0),
+        cutoff: ms(0),
+    };
+    assert_eq!(state.report_agreement(&account()), Some(agreed));
+
+    // Asking again forgets it, and a report that differs or is incomplete leaves none.
+    state
+        .reconcile(command_id("r-2"), account(), ms(0), &mut out)
+        .unwrap();
+    assert_eq!(state.report_agreement(&account()), None);
+    for (request, marker) in [("r-3", end(0)), ("r-4", end(1))] {
+        run(&mut state, "r-1", &rows, end(2), &mut out);
+        run(&mut state, request, &[], marker, &mut out);
+        assert_eq!(state.report_agreement(&account()), None, "{request}");
+    }
+
+    assert!(state.restore_agreements([agreed, agreed]).is_err());
+    state.restore_agreements([agreed]).unwrap();
+    assert_eq!(state.report_agreements().collect::<Vec<_>>(), [&agreed]);
 }
 
 #[test]

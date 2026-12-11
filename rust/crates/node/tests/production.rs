@@ -242,6 +242,10 @@ fn build(setup: Setup, bundle: Option<Emitters>) -> (Node<ProductionChain>, Chai
     (node, chain, scripted)
 }
 
+/// An admitted input: when, from where, what, the order the strategy then wished for and where
+/// its turn was made to fail.
+type Logged = (i64, SourceTag, Input, Option<Wish>, Option<Fail>);
+
 struct Run {
     setup: Setup,
     node: Node<ProductionChain>,
@@ -250,8 +254,9 @@ struct Run {
     turns: u64,
     quotes: u64,
     reports: u32,
-    /// What a restart replays: each input with the order its strategy then wished for.
-    log: Vec<(i64, SourceTag, Input, Option<Wish>)>,
+    /// What a restart replays: each input with the order its strategy then wished for and
+    /// where its turn was made to fail.
+    log: Vec<Logged>,
 }
 
 impl Run {
@@ -309,6 +314,9 @@ impl Run {
     /// One turn made to fail at `at`.
     fn fail(&mut self, at: Fail, now: i64, input: Input) -> Outputs {
         self.chain.fail = Some(at);
+        let wish = self.script.0.borrow().next;
+        self.log
+            .push((now, SourceTag::new(1), input.clone(), wish, Some(at)));
         let (outputs, disposition) = self.apply(SourceTag::new(1), now, input);
         assert_eq!(disposition, Disposition::NotApplied, "{outputs:?}");
         assert_eq!(self.chain.fail, None, "the turn never reached {at:?}");
@@ -350,7 +358,7 @@ impl Run {
 
     fn step_from(&mut self, source: SourceTag, now: i64, input: Input) -> Outputs {
         let wish = self.script.0.borrow().next;
-        self.log.push((now, source, input.clone(), wish));
+        self.log.push((now, source, input.clone(), wish, None));
         let (outputs, disposition) = self.apply(source, now, input);
         assert_eq!(disposition, Disposition::Applied, "{outputs:?}");
         outputs
@@ -390,8 +398,9 @@ impl Run {
     /// A new process that replays everything this one admitted.
     fn restart(&self) -> Self {
         let mut next = Self::new(self.setup);
-        for (now, source, input, wish) in &self.log {
+        for (now, source, input, wish, fail) in &self.log {
             next.script.0.borrow_mut().next = *wish;
+            next.chain.fail = *fail;
             next.apply(*source, *now, input.clone());
         }
         next.quotes = self.quotes;
@@ -506,7 +515,6 @@ impl Run {
         complete: bool,
         now: i64,
     ) -> Outputs {
-        let mut outputs = Outputs::new();
         let held = (position != 0).then(|| {
             ReconciliationRow::Position(ReportedPosition {
                 instrument: instrument("ACME"),
@@ -519,6 +527,20 @@ impl Run {
             .chain([ReconciliationRow::Cash(Balance::new(Decimal::from(cash), usd()))])
             .chain(executions.iter().cloned().map(ReconciliationRow::Execution))
             .collect();
+        self.answer_rows(request_id, scope, rows, cutoff, complete, now)
+    }
+
+    /// These rows and the end marker of the report `request_id`.
+    fn answer_rows(
+        &mut self,
+        request_id: CommandId,
+        scope: orders::Scope,
+        rows: Vec<ReconciliationRow>,
+        cutoff: i64,
+        complete: bool,
+        now: i64,
+    ) -> Outputs {
+        let mut outputs = Outputs::new();
         let count = rows.len() as u64;
         for row in rows {
             let fact = VenueFact::ReconciliationRow {
@@ -537,6 +559,48 @@ impl Run {
         };
         outputs.extend(self.step(now, Input::Venue(end)));
         outputs
+    }
+
+    /// A report of the first account that lists these orders as the node holds them, and its
+    /// opening cash.
+    fn report_listing(&mut self, orders: &[&str], now: i64) -> CommandId {
+        let mut rows: Vec<ReconciliationRow> = orders.iter().map(|id| self.order_row(id)).collect();
+        rows.push(ReconciliationRow::Cash(Balance::new(Decimal::from(1_000), usd())));
+        let (request_id, _) = self.ask_report(account(), now);
+        self.answer_rows(request_id, account(), rows, now, true, now);
+        request_id
+    }
+
+    fn order_row(&self, id: &str) -> ReconciliationRow {
+        let client_order_id = ClientOrderId::new(id).unwrap();
+        self.node.read(|state| {
+            let execution = state.get().views().execution;
+            let order = execution.get().order(&client_order_id).unwrap().order();
+            ReconciliationRow::Order {
+                client_order_id,
+                venue_order_id: ids::VenueOrderId::new(id).unwrap(),
+                quantity: order.quantity(),
+                filled: order.filled(),
+                phase: order.phase(),
+            }
+        })
+    }
+
+    fn comparing(&self) -> bool {
+        self.node.read(|state| {
+            let execution = state.get().views().execution;
+            execution.get().report().is_some()
+        })
+    }
+
+    /// A running node with the working orders `a` and `b`.
+    fn working(setup: Setup) -> Self {
+        let mut run = Self::activated(setup);
+        for (id, now) in [("a", 200), ("b", 210)] {
+            run.propose(id, 1, now);
+            run.venue_order(id, OrderEvent::Acknowledged, now + 1);
+        }
+        run
     }
 
     /// Fire the next timer due by `now`, on time.
@@ -1131,11 +1195,114 @@ fn a_fault_hold_needs_a_new_report_and_no_order_of_unknown_outcome() {
         event: OrderEvent::Acknowledged,
     };
     run.step(330, Input::Venue(acknowledged));
-    // A working order is not unknown, and what the venue said voids no agreement.
-    run.report(account(), 0, 1_000, 340);
+    // A working order is not unknown. A report that does not list it differs.
+    run.report_listing(&["a"], 340);
     let outputs = run.release_fault(341);
     refused_with(&outputs, DecisionCode::HoldReleased);
     assert_eq!(run.trading(), TradingState::Active);
+}
+
+/// The two holds that need execution's own order report.
+#[derive(Debug, Clone, Copy)]
+enum Held {
+    Startup,
+    Fault,
+}
+
+impl Held {
+    fn place(self, run: &mut Run, now: i64) {
+        match self {
+            Self::Startup => run.start(now),
+            Self::Fault => {
+                let quote = run.quote_input(now);
+                run.fail(Fail::Data, now, quote);
+            }
+        }
+    }
+
+    fn release(self, run: &mut Run, now: i64) -> Outputs {
+        match self {
+            Self::Startup => run.release_startup(now),
+            Self::Fault => run.release_fault(now),
+        }
+    }
+}
+
+#[test]
+fn no_hold_is_released_while_executions_comparison_is_pending() {
+    for held in [Held::Startup, Held::Fault] {
+        let setup = Setup {
+            report_step: Some(1),
+            ..Setup::default()
+        };
+        let mut run = Run::working(setup);
+        held.place(&mut run, 300);
+        run.report(other_account(), 0, 1_000, 310);
+        let request_id = run.report_listing(&["a", "b"], 320);
+        // The books agree already; execution has more of the report to compare.
+        assert!(run.comparing());
+        refused_with(
+            &held.release(&mut run, 321),
+            DecisionCode::ReleaseOrderReportNotAgreed,
+        );
+        run.assert_restarts_alike();
+
+        while run.comparing() {
+            let scope = account();
+            let next = LifecycleInput::ReportContinue { request_id, scope };
+            run.step(330, Input::Lifecycle(next));
+        }
+        refused_with(&held.release(&mut run, 331), DecisionCode::HoldReleased);
+        assert_eq!(run.trading(), TradingState::Active, "{held:?}");
+        run.assert_restarts_alike();
+    }
+}
+
+#[test]
+fn a_report_with_dropped_rows_releases_no_hold_though_the_books_agree() {
+    for held in [Held::Startup, Held::Fault] {
+        let setup = Setup {
+            report_rows: Some(1),
+            ..Setup::default()
+        };
+        let mut run = Run::working(setup);
+        held.place(&mut run, 300);
+        run.report(other_account(), 0, 1_000, 310);
+        run.report_listing(&["a", "b"], 320);
+        assert!(!run.comparing());
+        refused_with(
+            &held.release(&mut run, 321),
+            DecisionCode::ReleaseOrderReportNotAgreed,
+        );
+        run.assert_restarts_alike();
+
+        // With one order left the report fits.
+        run.venue_order("b", OrderEvent::Cancelled, 330);
+        run.report_listing(&["a"], 340);
+        refused_with(&held.release(&mut run, 341), DecisionCode::HoldReleased);
+        assert_eq!(run.trading(), TradingState::Active, "{held:?}");
+        run.assert_restarts_alike();
+    }
+}
+
+#[test]
+fn a_failed_input_stays_unresolved_until_a_report_asked_for_after_it() {
+    let mut run = Run::active();
+    let (earlier, _) = run.ask_report(account(), 290);
+    Held::Fault.place(&mut run, 300);
+    // Its cutoff is after the fault, but it was asked for before.
+    run.answer_report(earlier, account(), 0, 1_000, &[], 305, true, 305);
+    run.report(other_account(), 0, 1_000, 310);
+    refused_with(
+        &run.release_fault(311),
+        DecisionCode::ReleaseFaultInputsUnresolved,
+    );
+    run.assert_restarts_alike();
+
+    run.report(account(), 0, 1_000, 320);
+    refused_with(&run.release_fault(321), DecisionCode::HoldReleased);
+    assert_eq!(run.trading(), TradingState::Active);
+    run.assert_restarts_alike();
 }
 
 #[test]
@@ -1697,8 +1864,9 @@ impl Run {
                 .node
                 .restore(SAVED_STREAM, SAVED_MANIFEST, &snapshot)
                 .unwrap();
-            for (now, source, input, wish) in &self.log[end..] {
+            for (now, source, input, wish, fail) in &self.log[end..] {
                 after.script.0.borrow_mut().next = *wish;
+                after.chain.fail = *fail;
                 after.apply(*source, *now, input.clone());
             }
             assert_eq!(document(&after.node), expected, "snapshot after turn {end}");

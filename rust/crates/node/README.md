@@ -161,6 +161,15 @@ What it does in a turn:
   a report whose cutoff is after the hold was last placed, and no order's outcome is unknown (a
   place not yet answered, or a command of unknown outcome). A report restored by a restart, or
   made before the fault, releases nothing.
+- **Execution's order report**, for the same two holds: execution's own comparison of the latest
+  report of every account ended complete and agreeing, with a cutoff after the hold was last
+  placed (`release_order_report_not_agreed`). A report that is still being compared, that
+  dropped rows beyond `execution.capacity.report_rows` or that differs counts for nothing, even
+  where the books agree. Execution compares one report at a time and asking for another ends the
+  earlier one incomplete, so wait for each account's result before asking for the next.
+- **Failed inputs**, for the fault hold: every account's books and order report agree with a
+  report asked for after the turn that last failed (`release_fault_inputs_unresolved`). A report
+  asked for before it, or at the same reading of the clock, does not count.
 - **A lost session or an ingress gap** halts the node: `SessionStatus { connected: false }` of
   the node's venue places `Reason::SessionLost`, and `LifecycleInput::IngressGap` places
   `Reason::IngressGap`, both `Engine::Kernel` holds at `Scope::Node`. No place is cleared or

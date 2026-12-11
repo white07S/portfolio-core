@@ -448,6 +448,7 @@ fn an_activation_lasts_until_a_restriction_a_restart_or_its_expiry() {
     assert_eq!(held, DecisionCode::Unreconciled);
     for prerequisite in [
         StartupPrerequisite::Reconciliation,
+        StartupPrerequisite::OrderReport,
         StartupPrerequisite::DataUsable,
         StartupPrerequisite::SessionUsable,
     ] {

@@ -170,6 +170,7 @@ struct LastRunDef {
 #[serde(remote = "StartupGate", deny_unknown_fields)]
 struct StartupGateDef {
     reconciled: bool,
+    order_report: bool,
     data_usable: bool,
     session_usable: bool,
     activation_approved: bool,
@@ -179,6 +180,7 @@ struct StartupGateDef {
 #[serde(remote = "FaultGate", deny_unknown_fields)]
 struct FaultGateDef {
     reconciled: bool,
+    order_report: bool,
     inputs_resolved: bool,
     timers_resumed: bool,
 }

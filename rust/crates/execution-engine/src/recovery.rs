@@ -139,11 +139,24 @@ pub struct PendingReport {
     pub comparison: Option<Comparison>,
 }
 
+/// A report that ended complete and agreed with the partition, kept for its account until the
+/// next report of that account is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportAgreement {
+    pub scope: Scope,
+    /// When it was asked for.
+    pub requested_at: Timestamp,
+    /// The cutoff its end marker gave.
+    pub cutoff: Timestamp,
+}
+
 /// The cursor of a comparison, which takes as many turns as the report needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Comparison {
     /// The report holds all it was asked for.
     pub complete: bool,
+    /// The cutoff the end marker gave.
+    pub cutoff: Timestamp,
     /// Command ids made when the comparison began. Orders placed later are not part of it.
     pub issued: u64,
     /// Staged rows compared: the orders first, then the executions.

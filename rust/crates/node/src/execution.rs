@@ -5,9 +5,9 @@ use bus::QueueFull;
 use clock::Timestamp;
 use contracts::{OrderSide, RejectCode};
 use execution_engine::{
-    Book, Clearance, Command, Comparison, Error, ExecutionState, FillError, Issued, KillMark, Output,
-    PendingReport, Query, Reason as Found, Refusal, ReportOrder, ReportResult, ReportRow, SavedOrder,
-    SendState, Values,
+    Book, Clearance, Command, Comparison, Error, ExecutionState, FillError, Issued, KillMark,
+    MAX_REPORT_AGREEMENTS, Output, PendingReport, Query, Reason as Found, Refusal, ReportAgreement,
+    ReportOrder, ReportResult, ReportRow, SavedOrder, SendState, Values,
 };
 use ids::{ClientOrderId, CommandId, InstrumentId, PhaseId, StrategyTag};
 use journal::wire::timestamp;
@@ -478,10 +478,23 @@ struct SavedReport {
 #[serde(deny_unknown_fields)]
 struct SavedComparison {
     complete: bool,
+    #[serde(with = "timestamp")]
+    cutoff: Timestamp,
     issued: u64,
     rows: usize,
     after: Option<ClientOrderId>,
     differs: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedAgreement {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    #[serde(with = "timestamp")]
+    requested_at: Timestamp,
+    #[serde(with = "timestamp")]
+    cutoff: Timestamp,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -515,6 +528,8 @@ pub struct ExecutionSnapshot {
     report_orders: Vec<SavedRow>,
     #[serde(default)]
     report_executions: Vec<Remembered>,
+    /// The accounts whose latest report agreed.
+    report_agreements: Vec<SavedAgreement>,
 }
 
 impl Persist for ExecutionState {
@@ -530,6 +545,7 @@ impl Persist for ExecutionState {
             report: None,
             report_orders: Vec::with_capacity(self.report_capacity()),
             report_executions: Vec::with_capacity(self.report_capacity()),
+            report_agreements: Vec::with_capacity(MAX_REPORT_AGREEMENTS),
         }
     }
 
@@ -561,6 +577,7 @@ impl Persist for ExecutionState {
             requested_at: report.requested_at,
             comparison: report.comparison.map(|cursor| SavedComparison {
                 complete: cursor.complete,
+                cutoff: cursor.cutoff,
                 issued: cursor.issued,
                 rows: cursor.rows,
                 after: cursor.after,
@@ -580,6 +597,13 @@ impl Persist for ExecutionState {
             self.report_executions()
                 .map(|execution| Remembered(execution.clone())),
         );
+        data.report_agreements.clear();
+        data.report_agreements
+            .extend(self.report_agreements().map(|held| SavedAgreement {
+                scope: held.scope,
+                requested_at: held.requested_at,
+                cutoff: held.cutoff,
+            }));
     }
 
     fn restore(&mut self, data: &ExecutionSnapshot) -> Result<(), StateRefused> {
@@ -602,6 +626,7 @@ impl Persist for ExecutionState {
             requested_at: report.requested_at,
             comparison: report.comparison.as_ref().map(|cursor| Comparison {
                 complete: cursor.complete,
+                cutoff: cursor.cutoff,
                 issued: cursor.issued,
                 rows: cursor.rows,
                 after: cursor.after,
@@ -619,6 +644,12 @@ impl Persist for ExecutionState {
             .iter()
             .map(|Remembered(execution)| execution.clone());
         self.restore_report(report, orders, executions)
-            .map_err(|_| StateRefused)
+            .map_err(|_| StateRefused)?;
+        let agreements = data.report_agreements.iter().map(|held| ReportAgreement {
+            scope: held.scope,
+            requested_at: held.requested_at,
+            cutoff: held.cutoff,
+        });
+        self.restore_agreements(agreements).map_err(|_| StateRefused)
     }
 }

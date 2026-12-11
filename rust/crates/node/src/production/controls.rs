@@ -9,7 +9,7 @@ use controls_engine::{
     ReleaseDecision, ReleaseRule, Restriction as HoldRestriction, StartupPrerequisite, SubmitError,
     WatchError,
 };
-use execution_engine::{Command, ExecutionState, Issued, SendState, Tracked};
+use execution_engine::{Command, ExecutionState, Issued, ReportAgreement, SendState, Tracked};
 use orders::Status;
 use portfolio_engine::PortfolioState;
 use risk_engine::{Owner, RiskScope, RiskState};
@@ -80,6 +80,28 @@ fn outcome_unknown(tracked: &Tracked) -> bool {
                 .into_iter()
                 .flatten()
                 .any(unknown))
+}
+
+/// Whether execution's own order report of every account agrees and is late enough for
+/// `since_then`.
+fn orders_agree(
+    portfolio: &PortfolioState,
+    execution: &ExecutionState,
+    since_then: impl Fn(ReportAgreement) -> bool,
+) -> bool {
+    portfolio
+        .books()
+        .all(|book| execution.report_agreement(book.scope()).is_some_and(&since_then))
+}
+
+/// Whether what a failed turn lost at `since` is made good: every account's books and orders
+/// agree with a report asked for after it, and no order's outcome is unknown.
+fn inputs_resolved(portfolio: &PortfolioState, execution: &ExecutionState, since: Timestamp) -> bool {
+    portfolio
+        .books()
+        .all(|book| portfolio.reconciliation_started_since(book.scope(), since))
+        && orders_agree(portfolio, execution, |agreement| agreement.requested_at > since)
+        && !execution.orders().any(outcome_unknown)
 }
 
 /// Whether the node has reconciled since `since`: the books of every account agree with a
@@ -336,8 +358,11 @@ impl<S: Strategy> Production<S> {
                     .marks
                     .iter()
                     .all(|mark| mark.reference.is_some() || mark.closed);
-                let reconciled = reconciled(portfolio, views.execution.get(), placed_last);
+                let execution = views.execution.get();
+                let reconciled = reconciled(portfolio, execution, placed_last);
+                let agreed = orders_agree(portfolio, execution, |agreement| agreement.cutoff > placed_last);
                 state.record_startup(StartupPrerequisite::Reconciliation, reconciled);
+                state.record_startup(StartupPrerequisite::OrderReport, agreed);
                 state.record_startup(StartupPrerequisite::DataUsable, usable);
                 // Where a scope asks for one, controls records it from its own approvals.
                 if !state.asks_for_activation() {
@@ -349,9 +374,13 @@ impl<S: Strategy> Production<S> {
                 use controls_engine::FaultPrerequisite as Needed;
                 let resumed = !views.kernel.get().timers.iter().any(|entry| entry.suspended);
                 // What the failed turn lost is made good only by what the venue says after it.
-                let reconciled = reconciled(portfolio, views.execution.get(), placed_last);
+                let execution = views.execution.get();
+                let reconciled = reconciled(portfolio, execution, placed_last);
+                let agreed = orders_agree(portfolio, execution, |agreement| agreement.cutoff > placed_last);
+                let resolved = inputs_resolved(portfolio, execution, placed_last);
                 state.record_fault(Needed::Reconciliation, reconciled);
-                state.record_fault(Needed::InputsResolved, reconciled);
+                state.record_fault(Needed::OrderReport, agreed);
+                state.record_fault(Needed::InputsResolved, resolved);
                 state.record_fault(Needed::TimersResumed, resumed);
                 state.release_by_operator(id, principal, now)
             }

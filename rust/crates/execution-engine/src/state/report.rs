@@ -7,10 +7,11 @@ use ids::{ClientOrderId, CommandId, ExecutionId};
 use orders::{Execution, Scope, Status};
 
 use super::recovery::{about, ask};
-use super::{ExecutionState, InvalidSaved, Tracked};
+use super::{ExecutionState, InvalidSaved, MAX_REPORT_AGREEMENTS, Tracked};
 use crate::output::{Error, Output, Reason, Refusal};
 use crate::recovery::{
-    Comparison, PendingReport, Query, ReportEnd, ReportOrder, ReportResult, ReportRow, SendState,
+    Comparison, PendingReport, Query, ReportAgreement, ReportEnd, ReportOrder, ReportResult, ReportRow,
+    SendState,
 };
 
 /// The findings of one turn of a comparison.
@@ -70,6 +71,18 @@ impl ExecutionState {
         self.report_rows
     }
 
+    /// The agreement of the latest report of `scope`. None while that report has not ended,
+    /// if it ended incomplete or differing, or if none is remembered.
+    #[must_use]
+    pub fn report_agreement(&self, scope: &Scope) -> Option<ReportAgreement> {
+        self.agreements.iter().find(|held| held.scope == *scope).copied()
+    }
+
+    /// The agreements remembered, one per account.
+    pub fn report_agreements(&self) -> impl ExactSizeIterator<Item = &ReportAgreement> {
+        self.agreements.iter()
+    }
+
     /// Starts a report of `scope`: records a [`Query::Report`] for the open orders and the
     /// executions the ledger still remembers. A report already being staged ends as
     /// `Incomplete`. `request_id` must be new.
@@ -88,6 +101,7 @@ impl ExecutionState {
                 .map_err(Error::Output)?;
         }
         self.clear_report();
+        self.agreements.retain(|held| held.scope != scope);
         self.report = Some(PendingReport {
             request_id,
             scope,
@@ -188,6 +202,7 @@ impl ExecutionState {
                 && !report.overflowed
                 && report.received == end.rows
                 && !repeated,
+            cutoff: end.cutoff,
             issued: self.issued,
             rows: 0,
             after: None,
@@ -229,7 +244,52 @@ impl ExecutionState {
         } else {
             ReportResult::Agreed
         };
+        if result == ReportResult::Agreed {
+            self.remember(ReportAgreement {
+                scope,
+                requested_at: report.requested_at,
+                cutoff: cursor.cutoff,
+            });
+        }
         out.reconciled(request_id, result).map_err(Error::Output)
+    }
+
+    /// Keeps `agreement`. A full table forgets the one asked for longest ago, whose account
+    /// then has none.
+    fn remember(&mut self, agreement: ReportAgreement) {
+        if self.agreements.len() >= MAX_REPORT_AGREEMENTS
+            && let Some(oldest) = self
+                .agreements
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, held)| held.requested_at)
+                .map(|(at, _)| at)
+        {
+            self.agreements.remove(oldest);
+        }
+        self.agreements.push(agreement);
+    }
+
+    /// Replaces the remembered agreements with saved ones. Call it after [`Self::restore`],
+    /// which leaves none.
+    ///
+    /// # Errors
+    /// [`InvalidSaved`] for more than [`MAX_REPORT_AGREEMENTS`] or two of one account; discard
+    /// the partition.
+    pub fn restore_agreements(
+        &mut self,
+        agreements: impl IntoIterator<Item = ReportAgreement>,
+    ) -> Result<(), InvalidSaved> {
+        self.agreements.clear();
+        for agreement in agreements {
+            if self.agreements.len() >= MAX_REPORT_AGREEMENTS
+                || self.report_agreement(&agreement.scope).is_some()
+            {
+                return Err(InvalidSaved);
+            }
+            self.agreements.push(agreement);
+        }
+        Ok(())
     }
 
     /// Replaces the staged report with a saved one. Call it after [`Self::restore`], which

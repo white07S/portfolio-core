@@ -15,7 +15,7 @@ use orders::{
 
 use crate::command::{Command, Kind, place, place_of};
 use crate::output::{Book, Error, FillError, Output, Reason, Refusal};
-use crate::recovery::{PendingReport, ReportOrder, SendState, VenueGuarantees};
+use crate::recovery::{PendingReport, ReportAgreement, ReportOrder, SendState, VenueGuarantees};
 use crate::settings::{NAMESPACE_BYTES, Settings, SettingsError};
 use crate::sweep::KillMark;
 
@@ -25,6 +25,9 @@ mod report;
 mod sweep;
 
 const NANOS_PER_MILLI: i64 = 1_000_000;
+
+/// The most accounts whose report agreement [`ExecutionState`] remembers at once.
+pub const MAX_REPORT_AGREEMENTS: usize = 16;
 
 /// The proofs an order was placed under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +271,8 @@ pub struct ExecutionState {
     report: Option<PendingReport>,
     report_orders: Vec<ReportOrder>,
     report_executions: Vec<Execution>,
+    /// At most [`MAX_REPORT_AGREEMENTS`], one per account.
+    agreements: Vec<ReportAgreement>,
 }
 
 impl State for ExecutionState {
@@ -322,6 +327,10 @@ impl State for ExecutionState {
             .and_then(|()| report_orders.try_reserve_exact(report_rows))
             .and_then(|()| report_executions.try_reserve_exact(report_rows))
             .map_err(|_| SettingsError::Memory)?;
+        let mut agreements = Vec::new();
+        agreements
+            .try_reserve_exact(MAX_REPORT_AGREEMENTS)
+            .map_err(|_| SettingsError::Memory)?;
         let retention = Duration::from_nanos(settings.ledger.retention);
         let ledger = ExecutionLedger::new(settings.ledger.capacity, retention)?;
         let order_retention = settings
@@ -349,6 +358,7 @@ impl State for ExecutionState {
             report: None,
             report_orders,
             report_executions,
+            agreements,
         })
     }
 
@@ -363,6 +373,7 @@ impl State for ExecutionState {
         self.report = source.report;
         self.report_orders.clone_from(&source.report_orders);
         self.report_executions.clone_from(&source.report_executions);
+        self.agreements.clone_from(&source.agreements);
     }
 }
 
@@ -930,6 +941,7 @@ impl ExecutionState {
         self.due = 0;
         self.sweep_after = None;
         self.clear_report();
+        self.agreements.clear();
         for saved in orders {
             let order = Order::from_record(saved.order).map_err(|_| InvalidSaved)?;
             let cancels = [saved.cancel, saved.former_cancel]

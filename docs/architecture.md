@@ -1153,6 +1153,14 @@ hold request defaults to operator release. The start-up hold is node-scoped, hal
 operator-released only after complete order/position/cash reconciliation, usable data/session
 state and the configured activation approval.
 
+For the start-up hold and the fault hold, reconciliation means, for every account: the books
+agree with a report whose cutoff is after the hold was last placed, execution's own comparison
+of its latest order report ended complete and agreeing with such a cutoff, and no order's outcome
+is unknown. A comparison that has not ended, one that ended incomplete (dropped rows included)
+and one that differs are evidence for nothing, whatever the books say; the refusal is
+`release_order_report_not_agreed`. Execution compares one report at a time, and a new request
+ends the pending one incomplete.
+
 A lost venue session (`SessionStatus { connected: false }` of the node's venue) and an
 `IngressGap` each place a node-scoped, halted, operator-released hold of their own, in a
 reserved slot; it advances the permission epoch, so a place cleared before it does not leave.
@@ -1167,7 +1175,10 @@ nothing is resent or cancelled because of one.
 
 The sticky kernel fault hold occupies its
 reserved slot and additionally requires resolution of every relevant `NotApplied` input and
-suspended timer. An operator cannot approve away an unresolved fault.
+suspended timer. An input is unresolved from the turn that did not apply it until the books and
+the order report of every account agree with a report asked for after that turn (strictly after,
+by the clock's readings), with no order of unknown outcome. An operator cannot approve away an
+unresolved fault.
 
 Approval policy is one explicit choice for each trading scope: `EachOrder`, `EachActivation`
 or `None`; overlapping policies use the stricter order in that list. `None` removes discretionary

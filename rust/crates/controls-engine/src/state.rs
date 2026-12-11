@@ -195,6 +195,10 @@ pub enum ReleaseError {
     StartupNotReady(StartupPrerequisite),
     #[error("the fault hold's prerequisite {0:?} is not met")]
     FaultNotReady(FaultPrerequisite),
+    /// The startup or fault hold's evidence lacks execution's own order report: it has not
+    /// ended, or it ended incomplete or differing, for at least one account.
+    #[error("execution's order report has not ended complete and agreeing")]
+    OrderReportNotAgreed,
     /// The startup hold stays while the audit log's own hold is in force: the log is not watched
     /// or not healthy.
     #[error("the audit log is not healthy")]
@@ -246,6 +250,11 @@ impl From<ReleaseError> for DecisionCode {
             }
             ReleaseError::FaultNotReady(FaultPrerequisite::TimersResumed) => {
                 Self::ReleaseFaultTimersSuspended
+            }
+            ReleaseError::OrderReportNotAgreed
+            | ReleaseError::StartupNotReady(StartupPrerequisite::OrderReport)
+            | ReleaseError::FaultNotReady(FaultPrerequisite::OrderReport) => {
+                Self::ReleaseOrderReportNotAgreed
             }
             ReleaseError::AuditLogUnhealthy => Self::ReleaseStartupAuditLog,
             ReleaseError::ConditionNotCleared => Self::ReleaseConditionNotCleared,
@@ -1012,16 +1021,18 @@ impl ControlsState {
             }
             Some(hold) => match hold.key.reason {
                 Reason::Startup => match self.startup.first_missing() {
+                    Some(StartupPrerequisite::OrderReport) => Err(ReleaseError::OrderReportNotAgreed),
                     Some(missing) => Err(ReleaseError::StartupNotReady(missing)),
                     None if self.holds().any(|held| held.key.reason == Reason::AuditLog) => {
                         Err(ReleaseError::AuditLogUnhealthy)
                     }
                     None => Ok(()),
                 },
-                Reason::Fault(_) => self
-                    .fault
-                    .first_missing()
-                    .map_or(Ok(()), |missing| Err(ReleaseError::FaultNotReady(missing))),
+                Reason::Fault(_) => match self.fault.first_missing() {
+                    Some(FaultPrerequisite::OrderReport) => Err(ReleaseError::OrderReportNotAgreed),
+                    Some(missing) => Err(ReleaseError::FaultNotReady(missing)),
+                    None => Ok(()),
+                },
                 Reason::Operator
                 | Reason::Strategy
                 | Reason::Shutdown

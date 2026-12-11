@@ -44,6 +44,10 @@ fn the_node_starts_halted_and_only_an_authorised_ready_operator_releases_it() {
             DecisionCode::ReleaseStartupNotReconciled,
         ),
         (
+            StartupPrerequisite::OrderReport,
+            DecisionCode::ReleaseOrderReportNotAgreed,
+        ),
+        (
             StartupPrerequisite::DataUsable,
             DecisionCode::ReleaseStartupDataUnusable,
         ),
@@ -57,7 +61,14 @@ fn the_node_starts_halted_and_only_an_authorised_ready_operator_releases_it() {
         ),
     ] {
         let d = attempt(&mut state, OPERATOR);
-        assert_eq!(d.result, Err(ReleaseError::StartupNotReady(prerequisite)));
+        let refusal = match prerequisite {
+            StartupPrerequisite::OrderReport => ReleaseError::OrderReportNotAgreed,
+            StartupPrerequisite::Reconciliation
+            | StartupPrerequisite::DataUsable
+            | StartupPrerequisite::SessionUsable
+            | StartupPrerequisite::ActivationApproved => ReleaseError::StartupNotReady(prerequisite),
+        };
+        assert_eq!(d.result, Err(refusal));
         assert_eq!(d.evidence.kind, EvidenceKind::Refusal);
         assert_eq!(d.evidence.decision, code);
         state.record_startup(prerequisite, true);
@@ -118,11 +129,18 @@ fn the_fault_hold_needs_every_prerequisite_after_the_fault() {
     let id = second.hold.id;
     for prerequisite in [
         FaultPrerequisite::Reconciliation,
+        FaultPrerequisite::OrderReport,
         FaultPrerequisite::InputsResolved,
         FaultPrerequisite::TimersResumed,
     ] {
         let d = state.release_by_operator(id, OPERATOR, at(4));
-        assert_eq!(d.result, Err(ReleaseError::FaultNotReady(prerequisite)));
+        let refusal = match prerequisite {
+            FaultPrerequisite::OrderReport => ReleaseError::OrderReportNotAgreed,
+            FaultPrerequisite::Reconciliation
+            | FaultPrerequisite::InputsResolved
+            | FaultPrerequisite::TimersResumed => ReleaseError::FaultNotReady(prerequisite),
+        };
+        assert_eq!(d.result, Err(refusal));
         state.record_fault(prerequisite, true);
     }
     assert_eq!(

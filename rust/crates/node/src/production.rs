@@ -44,6 +44,8 @@ pub use guard::ProductionGuard;
 
 /// The most books, one per venue and account, a production node holds.
 pub const MAX_PRODUCTION_BOOKS: usize = 16;
+// The release of the startup and fault holds needs execution's agreement of every book.
+const _: () = assert!(MAX_PRODUCTION_BOOKS <= execution_engine::MAX_REPORT_AGREEMENTS);
 
 /// The types of the production chain.
 #[derive(Debug, Clone, Copy)]
