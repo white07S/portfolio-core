@@ -67,8 +67,9 @@ decided).
 The six steps of the [chain](how-it-works.md). They do no I/O.
 
 - `data-engine`: market-data admission: validators in a fixed order, a bounded cache of the latest
-  observations, calendar-aware freshness, recovery and reference prices (the one current price you configure
-  for each instrument) ([API and rules](../../rust/crates/data-engine/README.md));
+  observations, calendar-aware freshness, recovery and reference prices (an instrument's price taken
+  from the one stream you configure for it, as a quote midpoint, trade price or bar close; there is
+  none while that observation is missing or unusable) ([API and rules](../../rust/crates/data-engine/README.md));
 - `strategy-engine`: restricted strategy callbacks: a bounded state per registered strategy, owned
   timers and a coded emitter that refuses what a strategy may not ask for
   ([API and rules](../../rust/crates/strategy-engine/README.md));
