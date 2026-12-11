@@ -5,6 +5,7 @@
 use std::future::poll_fn;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clock::{Clock, RealClock, Timestamp};
@@ -348,7 +349,7 @@ async fn a_silent_connector_gives_one_fault_and_the_next_bar_takes_the_next_numb
     let missed = fault(&mut faults).await;
     assert_eq!(
         (missed.close, missed.kind),
-        (close(0), DataFaultKind::Unavailable)
+        (Some(close(0)), DataFaultKind::Unavailable)
     );
     assert!(faults.try_recv().is_err());
 }
@@ -528,4 +529,49 @@ async fn start_is_refused_for_each_bad_setting() {
     for (settings, expected) in cases {
         assert_eq!(start(&settings, position(0, None)).unwrap_err(), expected);
     }
+}
+
+/// [`Shifted`] until told to panic.
+struct Failing {
+    shifted: Arc<Shifted>,
+    fail: AtomicBool,
+}
+
+impl Clock for Failing {
+    fn now(&self) -> Timestamp {
+        assert!(!self.fail.load(Ordering::SeqCst), "made up");
+        self.shifted.now()
+    }
+}
+
+#[tokio::test]
+async fn a_stream_task_that_panics_after_a_bar_is_one_fault() {
+    let connector = connector().await;
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(Failing {
+        shifted: clock(-100),
+        fail: AtomicBool::new(false),
+    });
+    let (revisions, calendar) = (revisions(), calendar());
+    let (mut client, mut faults) = DataClient::start(
+        &settings(&connector, &dir),
+        DataSources {
+            revisions: &revisions,
+            calendar: &calendar,
+            clock: clock.clone(),
+            positions: &[position(0, None)],
+        },
+    )
+    .unwrap();
+    next(&mut client).await;
+    clock.fail.store(true, Ordering::SeqCst);
+    let ended = DataFault {
+        source: SOURCE,
+        instrument: instrument(),
+        close: None,
+        kind: DataFaultKind::TaskEnded,
+    };
+    assert_eq!(fault(&mut faults).await, ended);
+    // The channel closes with the task: nothing more is reported.
+    assert_eq!(faults.recv().await, None);
 }

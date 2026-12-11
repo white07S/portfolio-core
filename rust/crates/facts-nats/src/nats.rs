@@ -99,15 +99,48 @@ impl NatsPublisher {
 }
 
 /// [`Broker`] over NATS JetStream. It needs a Tokio runtime, on which one task reads the
-/// consumer; dropping the value ends it.
+/// consumer; dropping the value ends it. If that task ends by itself (a panic, or its runtime
+/// shutting down) it is told as one loss, and nothing more is read until you connect again.
 ///
 /// The consumer delivers one message at a time (`max_ack_pending` 1), so the stream's order
 /// holds across redeliveries, and never gives up on one (`max_deliver` unlimited): the bridge
 /// parks it.
 pub struct NatsBroker {
-    messages: Receiver<Message>,
+    reader: Reader<Message>,
+}
+
+/// The node's end of the task that reads the consumer.
+struct Reader<M> {
+    messages: Receiver<M>,
     lost: Receiver<()>,
-    _reader: JoinSet<()>,
+    task: JoinSet<()>,
+    /// The end of the task has been told.
+    ended: bool,
+}
+
+impl<M> Reader<M> {
+    fn poll_message(&mut self, context: &mut Context<'_>) -> Poll<M> {
+        match self.messages.poll_recv(context) {
+            Poll::Ready(Some(message)) => Poll::Ready(message),
+            Poll::Ready(None) | Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Ready for each interruption, and once, last, when nothing can be read any more.
+    fn poll_lost(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        if self.ended {
+            return Poll::Pending;
+        }
+        let lost = self.lost.poll_recv(context);
+        self.ended = self.task.poll_join_next(context).is_ready()
+            || self.messages.is_closed()
+            || matches!(lost, Poll::Ready(None));
+        if self.ended || lost.is_ready() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
 }
 
 /// The secret of a file that only its owner can read.
@@ -166,12 +199,15 @@ impl NatsBroker {
             .map_err(|error| ConnectError::Consumer(error.into()))?;
 
         let (messages_to, messages) = channel(1);
-        let mut reader = JoinSet::new();
-        reader.spawn(read(consumer, messages_to, lost_to));
+        let mut task = JoinSet::new();
+        task.spawn(read(consumer, messages_to, lost_to));
         Ok(Self {
-            messages,
-            lost,
-            _reader: reader,
+            reader: Reader {
+                messages,
+                lost,
+                task,
+                ended: false,
+            },
         })
     }
 }
@@ -211,7 +247,7 @@ impl Broker for NatsBroker {
     type Error = Cause;
 
     fn poll_delivery(&mut self, context: &mut Context<'_>) -> Poll<Received<Message>> {
-        while let Poll::Ready(Some(message)) = self.messages.poll_recv(context) {
+        while let Poll::Ready(message) = self.reader.poll_message(context) {
             // Left unacknowledged without its position, it holds the consumer back: nothing is
             // applied or dropped unseen.
             if let Some(received) = received(message) {
@@ -222,10 +258,7 @@ impl Broker for NatsBroker {
     }
 
     fn poll_lost(&mut self, context: &mut Context<'_>) -> Poll<()> {
-        match self.lost.poll_recv(context) {
-            Poll::Ready(Some(())) => Poll::Ready(()),
-            Poll::Ready(None) | Poll::Pending => Poll::Pending,
-        }
+        self.reader.poll_lost(context)
     }
 
     async fn acknowledge(&mut self, message: Message) -> Result<(), Cause> {
@@ -236,9 +269,82 @@ impl Broker for NatsBroker {
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
+    use std::future::{pending, poll_fn};
     use std::os::unix::fs::PermissionsExt;
+    use std::task::Poll;
 
-    use super::{ConfigError, read_secret};
+    use tokio::sync::mpsc::{Sender, channel};
+    use tokio::sync::oneshot;
+    use tokio::task::JoinSet;
+
+    use super::{ConfigError, Reader, read_secret};
+
+    fn reader<F>(task: impl FnOnce(Sender<u32>, Sender<()>) -> F) -> Reader<u32>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let (messages_to, messages) = channel(1);
+        let (lost_to, lost) = channel(1);
+        let mut set = JoinSet::new();
+        set.spawn(task(messages_to, lost_to));
+        Reader {
+            messages,
+            lost,
+            task: set,
+            ended: false,
+        }
+    }
+
+    /// Polled as the runner polls: the gap first, then a message.
+    async fn gap_once_and_nothing_more(reader: &mut Reader<u32>) {
+        poll_fn(|context| {
+            let lost = reader.poll_lost(context);
+            assert!(reader.poll_message(context).is_pending());
+            lost
+        })
+        .await;
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+            poll_fn(|context| {
+                assert!(reader.poll_lost(context).is_pending());
+                assert!(reader.poll_message(context).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_panics_after_a_message_is_a_gap_once() {
+        let (fail, failed) = oneshot::channel::<()>();
+        let mut reader = reader(|messages, _lost| async move {
+            messages.send(1).await.unwrap();
+            failed.await.unwrap();
+            panic!("made up");
+        });
+        assert_eq!(poll_fn(|context| reader.poll_message(context)).await, 1);
+        fail.send(()).unwrap();
+        gap_once_and_nothing_more(&mut reader).await;
+    }
+
+    #[tokio::test]
+    async fn a_channel_closed_for_good_is_a_gap_once() {
+        for close_messages in [true, false] {
+            let mut reader = reader(|messages, lost| async move {
+                messages.send(1).await.unwrap();
+                let _kept = if close_messages {
+                    drop(messages);
+                    (None, Some(lost))
+                } else {
+                    drop(lost);
+                    (Some(messages), None)
+                };
+                pending::<()>().await;
+            });
+            assert_eq!(poll_fn(|context| reader.poll_message(context)).await, 1);
+            gap_once_and_nothing_more(&mut reader).await;
+        }
+    }
 
     #[test]
     fn a_secret_is_read_only_from_a_file_of_its_owner() {

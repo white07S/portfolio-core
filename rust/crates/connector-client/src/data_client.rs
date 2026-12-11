@@ -62,8 +62,8 @@ pub struct Position {
 pub struct DataFault {
     pub source: SourceTag,
     pub instrument: InstrumentId,
-    /// The close of the expected bar.
-    pub close: Timestamp,
+    /// The close of the expected bar; `None` for [`DataFaultKind::TaskEnded`].
+    pub close: Option<Timestamp>,
     pub kind: DataFaultKind,
 }
 
@@ -84,6 +84,8 @@ pub enum DataFaultKind {
     NoBar,
     #[error("the bar holds a value the node cannot represent")]
     BadRecord,
+    #[error("the task that reads the stream ended; no further bar of it will be asked for")]
+    TaskEnded,
 }
 
 /// Why the client could not start.
@@ -135,7 +137,9 @@ impl From<LinkError> for StartError {
 /// The connector numbers nothing, so the streams are `IngressCounter`: the client numbers each
 /// observation before it queues it. A bar it cannot get takes no number; it is reported as one
 /// [`DataFault`] and not asked again. A bar whose time to be asked, its close plus the delay,
-/// passed before the client started is not asked for. Dropping the client stops the reads.
+/// passed before the client started is not asked for. A stream's task that ends by a panic or
+/// with its runtime is reported as [`DataFaultKind::TaskEnded`] and not started again. Dropping
+/// the client stops the reads.
 #[derive(Debug)]
 pub struct DataClient {
     inputs: mpsc::Receiver<External>,
@@ -190,7 +194,7 @@ impl DataClient {
                 inputs: input_sender.clone(),
                 faults: fault_sender.clone(),
             };
-            tasks.spawn_on(worker.run(stream), &runtime);
+            tasks.spawn_on(worker.supervise(stream), &runtime);
         }
         Ok((
             Self {
@@ -303,6 +307,24 @@ struct Worker {
 }
 
 impl Worker {
+    /// Runs the stream as a task of its own, so that its end is seen.
+    async fn supervise(self, stream: Stream) {
+        let (source, instrument) = (stream.key.source, stream.key.instrument);
+        let faults = self.faults.clone();
+        let mut task = JoinSet::new();
+        task.spawn(self.run(stream));
+        // It returns by itself once no bar is left to ask for.
+        if let Some(Err(_)) = task.join_next().await {
+            let fault = DataFault {
+                source,
+                instrument,
+                close: None,
+                kind: DataFaultKind::TaskEnded,
+            };
+            let _ = faults.send(fault).await;
+        }
+    }
+
     async fn run(self, mut stream: Stream) {
         let bars = std::mem::take(&mut stream.bars);
         for (bar, date) in bars {
@@ -324,7 +346,7 @@ impl Worker {
                     let fault = DataFault {
                         source: stream.key.source,
                         instrument: stream.key.instrument,
-                        close: bar.end,
+                        close: Some(bar.end),
                         kind,
                     };
                     // Nobody listening is the caller's choice.

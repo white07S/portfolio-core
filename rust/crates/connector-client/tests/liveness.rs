@@ -2,66 +2,28 @@
 #![allow(clippy::panic, reason = "a test fails by panicking")]
 //! The liveness client against a connector's end of the session. Everything here is made up.
 
-use std::convert::Infallible;
 use std::future::poll_fn;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use connector_client::fake::session_acceptor as acceptor;
 use connector_client::{LivenessClient, LivenessStartError, SessionSettings};
 use ids::VenueId;
 use node::{Input, VenueFact};
 use node_runtime::Arrivals as _;
-use session::{CompId, Config, HeartbeatRange, PeerSet, Role, Timeouts};
-use session_uds::{AppCodec, AppDecodeError, AppMsgType, Endpoint, TransportConfig, TransportError, accept};
+use session_uds::TransportError;
 use tempfile::TempDir;
 use tokio::net::UnixListener;
 use tokio::runtime::Builder;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
-struct NoMessages;
-
-impl AppCodec for NoMessages {
-    type Msg = Infallible;
-
-    fn msg_type(&self, message: &Infallible) -> AppMsgType {
-        match *message {}
-    }
-
-    fn encode(&self, message: &Infallible) -> String {
-        match *message {}
-    }
-
-    fn decode(&self, _: &AppMsgType, _: &str) -> Result<Infallible, AppDecodeError> {
-        Err(AppDecodeError::InvalidPayload)
-    }
-}
-
 struct Connector {
     stop: watch::Sender<bool>,
     task: JoinSet<Result<(), TransportError>>,
-}
-
-/// A real `session-uds` acceptor: the connector's end, until `stopped` says so.
-fn acceptor(
-    socket: &Path,
-    stopped: watch::Receiver<bool>,
-) -> impl Future<Output = Result<(), TransportError>> + Send + 'static {
-    let role = Role::Acceptor {
-        peers: PeerSet::new([CompId::new("node").unwrap()]).unwrap(),
-        heartbeats: HeartbeatRange::default(),
-    };
-    let endpoint = Endpoint {
-        socket: socket.to_owned(),
-        session: Config::new(CompId::new("connector").unwrap(), role, Timeouts::default()).unwrap(),
-        transport: TransportConfig::default(),
-        codec: NoMessages,
-    };
-    let (_, outgoing) = watch::channel(None);
-    accept(endpoint, outgoing, Arc::new(|_| {}), stopped)
 }
 
 impl Connector {

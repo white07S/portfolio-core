@@ -122,6 +122,8 @@ observations itself.
 - A bar that cannot be delivered gives one `DataFault` on the receiver `start` returns, takes
   no sequence number and is not asked again. The node's expected-bar schedule reports it
   missing. Take the faults: a stream waits while the channel is full.
+- A stream whose task ends by a panic or with its runtime gives one `DataFault` of the kind
+  `TaskEnded`, with no `close`. It is not started again.
 - A bar whose time to be asked, its close plus `delay`, passed before the client started is
   not asked for, nor is any bar at or before `last_close`. A bar that closed before the start
   and is still within its delay is asked for.
@@ -142,6 +144,7 @@ is dropped. It gives the node `SessionStatus` facts for the configured venue:
 | the session became active | `connected: true` |
 | an active session ended: a heartbeat timeout, a Logout, a broken stream | `connected: false` |
 | the first attempt did not connect or log on | `connected: false` |
+| the client's own task ended: a panic, or its runtime shutting down | `connected: false`, for good |
 
 A further failed attempt tells nothing new. A loss is never skipped: a session lost and restored
 between two polls gives both facts. The client only reports; it resends and cancels nothing, and

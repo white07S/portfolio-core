@@ -40,7 +40,8 @@ pub trait Broker {
     /// waker to be woken.
     fn poll_delivery(&mut self, context: &mut Context<'_>) -> Poll<Received<Self::Handle>>;
 
-    /// Ready once for each time the link dropped, so that deliveries may be missing.
+    /// Ready once for each time the link dropped, so that deliveries may be missing. If your
+    /// broker can stop reading for good, that is one more such time.
     fn poll_lost(&mut self, context: &mut Context<'_>) -> Poll<()>;
 
     /// Acknowledge, and return once the broker has confirmed it.

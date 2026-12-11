@@ -117,11 +117,17 @@ impl Wound {
     pub fn set(&self, at: i64) {
         self.0.store(at, Ordering::SeqCst);
     }
+    /// Every later reading panics.
+    pub fn fail(&self) {
+        self.set(i64::MIN);
+    }
 }
 
 impl Clock for Wound {
     fn now(&self) -> Timestamp {
-        Timestamp::from_unix_nanos(self.0.load(Ordering::SeqCst))
+        let at = self.0.load(Ordering::SeqCst);
+        assert_ne!(at, i64::MIN, "made up");
+        Timestamp::from_unix_nanos(at)
     }
 }
 

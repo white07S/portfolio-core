@@ -60,6 +60,8 @@ pub enum ClosesFaultKind {
     BadVolume,
     #[error("the row differs from another close of its instrument and date")]
     Conflict,
+    #[error("the task that reads the file ended; no further close will be delivered")]
+    TaskEnded,
 }
 
 /// Why the source could not start.
@@ -92,7 +94,9 @@ pub enum StartError {
 /// An [`Arrivals`] source of daily bars read from a file of closing prices.
 ///
 /// The file numbers nothing, so the streams are `ingress_counter`: the source numbers each
-/// observation before it queues it. Dropping the source stops the reads.
+/// observation before it queues it. If the task that reads ends by a panic or with its runtime,
+/// that is reported as [`ClosesFaultKind::TaskEnded`] and it is not started again. Dropping the
+/// source stops the reads.
 #[derive(Debug)]
 pub struct ClosesSource {
     inputs: mpsc::Receiver<External>,
@@ -116,16 +120,17 @@ impl ClosesSource {
         let streams = streams(&settings, data, clock.now())?;
         let (input_sender, inputs) = mpsc::channel(streams.len());
         let (fault_sender, faults) = mpsc::channel(streams.len());
+        let source = SourceTag::new(settings.source_tag);
         let reader = Reader {
-            source: SourceTag::new(settings.source_tag),
+            source,
             settings,
             clock,
             streams,
             inputs: input_sender,
-            faults: fault_sender,
+            faults: fault_sender.clone(),
         };
         let mut tasks = JoinSet::new();
-        tasks.spawn_on(reader.run(), &runtime);
+        tasks.spawn_on(supervise(reader, source, fault_sender), &runtime);
         Ok((
             Self {
                 inputs,
@@ -133,6 +138,21 @@ impl ClosesSource {
             },
             faults,
         ))
+    }
+}
+
+/// Runs the reader as a task of its own, so that its end is seen.
+async fn supervise(reader: Reader, source: SourceTag, faults: mpsc::Sender<ClosesFault>) {
+    let mut task = JoinSet::new();
+    task.spawn(reader.run());
+    // It returns by itself only once the source is dropped.
+    if let Some(Err(_)) = task.join_next().await {
+        let fault = ClosesFault {
+            source,
+            row: None,
+            kind: ClosesFaultKind::TaskEnded,
+        };
+        let _ = faults.send(fault).await;
     }
 }
 

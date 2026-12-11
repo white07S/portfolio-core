@@ -45,7 +45,9 @@ No other stream may use the tag.
 ## Faults
 
 The receiver returned by `start` yields a `ClosesFault` with a code and, for a row, its line. A
-fault is reported when the file changes or first fails, not at every read.
+fault is reported when the file changes or first fails, not at every read. If the task that reads
+the file ends by a panic or with its runtime, one `TaskEnded` fault says so; no further close is
+delivered until you start the source again.
 
 | Fault | What happens |
 |---|---|

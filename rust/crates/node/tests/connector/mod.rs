@@ -3,21 +3,25 @@
 use std::future::poll_fn;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use clock::{SimulatedClock, Timestamp};
 use connector_client::fake::FakeConnector;
+use connector_client::fake::session_acceptor;
 use connector_client::{
-    AccessSetting, Auth, BehaviourSetting, ContractSetting, DuplicateSendSetting, OrdersClientSettings,
-    QueryClient, RetrySettings,
+    AccessSetting, Auth, BehaviourSetting, ContractSetting, DuplicateSendSetting, LivenessClient,
+    OrdersClientSettings, QueryClient, RetrySettings, SessionSettings,
 };
 use connector_wire::execution::{AccountValue, Execution, Position, Side};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
-use node::{Query, VenueFact};
-use node_runtime::VenueQueries as _;
+use node::{Input, Query, VenueFact};
+use node_runtime::{Arrivals as _, VenueQueries as _};
 use rust_decimal::Decimal;
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 use venue_access::Access;
 
 use crate::chain::common::instrument;
@@ -159,4 +163,48 @@ impl Connector {
             }
         })
     }
+}
+
+/// What the shipped liveness client says of a session that comes up and whose task then ends
+/// without a word: its runtime is shut down. The facts are the up and the down.
+pub(crate) fn session_whose_task_ends() -> (VenueFact, VenueFact) {
+    // A Unix socket address must be short, which `TMPDIR` may not be.
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = dir.path().join("session.sock");
+    let settings = SessionSettings {
+        endpoint: socket.to_str().unwrap().to_owned(),
+        heartbeat: 1000,
+        timeout: 1000,
+        venue: "V1".to_owned(),
+        source: 1,
+        node_id: "node".to_owned(),
+        connector_id: "connector".to_owned(),
+    };
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let (_stop, stopped) = watch::channel(false);
+    let mut acceptor = JoinSet::new();
+    let mut client = runtime.block_on(async {
+        acceptor.spawn(session_acceptor(&socket, stopped));
+        LivenessClient::start(&settings).unwrap()
+    });
+    let up = runtime.block_on(async {
+        loop {
+            // The first attempt may come before the connector listens.
+            let external = poll_fn(|context| client.poll_input(context)).await;
+            if let Input::Venue(fact @ VenueFact::SessionStatus { connected: true, .. }) = external.input() {
+                break fact.clone();
+            }
+        }
+    });
+    drop(runtime);
+    let mut context = Context::from_waker(Waker::noop());
+    let Poll::Ready(external) = client.poll_input(&mut context) else {
+        panic!("the end of the task is not told");
+    };
+    let Input::Venue(down) = external.input() else {
+        panic!("not a venue fact: {external:?}");
+    };
+    assert!(client.poll_input(&mut context).is_pending());
+    (up, down.clone())
 }

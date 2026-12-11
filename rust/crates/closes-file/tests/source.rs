@@ -184,3 +184,18 @@ async fn closes_that_could_price_or_share_a_source_are_refused() {
     other.field = "volume".into();
     assert_eq!(start(&other, &data_settings()), Err(StartError::BadField));
 }
+
+#[tokio::test]
+async fn a_reading_task_that_panics_after_a_close_is_one_fault() {
+    let mut run = Run::new(
+        "instrument,date,close\nACME,2026-01-05,101\nACME,2026-01-06,102\n",
+        at(0, CLOSE + 1),
+    );
+    run.next().await;
+    // The second day is still to come, so the clock is read again.
+    run.clock.fail();
+    let fault = run.fault().await;
+    assert_eq!((fault.kind, fault.row), (ClosesFaultKind::TaskEnded, None));
+    // The channel closes with the task: nothing more is reported.
+    assert_eq!(run.faults.recv().await, None);
+}

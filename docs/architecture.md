@@ -2221,6 +2221,12 @@ operator's release resume it. The adapter does not guess what was missed. While 
 down no facts can return, and commands already in flight remain `Unknown` until a query or a
 fact resolves them.
 
+An adapter's own task can end too (a panic, or its runtime shutting down), and no healthy
+reading outlives it. The liveness client tells the session as down, once; `facts-nats` tells the
+bridge of one gap and reads nothing more; a data stream or closes file task is reported as a
+`TaskEnded` fault, beside the expected-bar and freshness timers that already restrict. Nothing is
+restarted by itself.
+
 **Configuration.** The `facts` settings are in the
 [`facts-nats`](../rust/crates/facts-nats/config-schema.json) schema and the `session` settings
 in the [`connector-client`](../rust/crates/connector-client/config-schema.json) schema. A

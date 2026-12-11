@@ -2,7 +2,8 @@
 //! as `SessionStatus` facts.
 //!
 //! The session carries no application messages. It is up while the session is active, and down
-//! after it ends or while the connector cannot be reached.
+//! after it ends or while the connector cannot be reached. It is also down for good once the
+//! client's own task has ended, whatever ended it.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -45,8 +46,9 @@ pub enum LivenessStartError {
 ///
 /// A fact is told when that changes, and once at the start when the first attempt settles it. A
 /// loss is never skipped: if the session was lost and restored between two polls, both facts are
-/// told. Only the latest of several such losses is, so nothing queues up. Dropping the client
-/// closes the connection without a Logout.
+/// told. Only the latest of several such losses is, so nothing queues up. If the client's task
+/// ends (a panic, or its runtime shutting down) the link is told as down, once, and stays so
+/// until you start another client. Dropping the client closes the connection without a Logout.
 #[derive(Debug)]
 pub struct LivenessClient {
     venue: VenueId,
@@ -56,7 +58,7 @@ pub struct LivenessClient {
     told: Told,
     // Dropping the sender would ask the transport to stop.
     _stop: watch::Sender<bool>,
-    _session: JoinSet<()>,
+    session: JoinSet<()>,
 }
 
 impl LivenessClient {
@@ -86,49 +88,67 @@ impl LivenessClient {
             codec: NoMessages,
         };
 
+        let source = SourceTag::new(settings.source);
+        Ok(Self::over(venue, source, &runtime, |observe, stopped| {
+            let reports: Reports<Infallible> = Arc::new(move |report| {
+                if let Some(up) = seen(&report) {
+                    observe(up);
+                }
+            });
+            let (_, outgoing) = watch::channel(None);
+            async move {
+                // It returns only when stopped, or when it can never connect again.
+                let _ = initiate(endpoint, outgoing, reports, stopped).await;
+            }
+        }))
+    }
+
+    /// The client over the task that `session` makes. The task tells the link's state through
+    /// what it is given; once it has ended, or has dropped that, the link is down.
+    fn over<F>(
+        venue: VenueId,
+        source: SourceTag,
+        runtime: &Handle,
+        session: impl FnOnce(Observe, watch::Receiver<bool>) -> F,
+    ) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let (link, linked) = watch::channel(Link::default());
         // One waiting wake-up is enough: the state is read whole.
         let (wake, changed) = mpsc::channel(1);
-        let observe = Arc::new(move |up: bool| {
+        let observe: Observe = Arc::new(move |up: bool| {
             if link.send_if_modified(|link| link.observe(up)) {
                 let _ = wake.try_send(());
             }
         });
-        let reports: Reports<Infallible> = {
-            let observe = Arc::clone(&observe);
-            Arc::new(move |report| {
-                if let Some(up) = seen(&report) {
-                    observe(up);
-                }
-            })
-        };
-        let (_, outgoing) = watch::channel(None);
         let (stop, stopped) = watch::channel(false);
-        let mut session = JoinSet::new();
-        session.spawn_on(
-            async move {
-                // It returns only when stopped, or when it can never connect again.
-                let _ = initiate(endpoint, outgoing, reports, stopped).await;
-                observe(false);
-            },
-            &runtime,
-        );
-        Ok(Self {
+        let mut task = JoinSet::new();
+        task.spawn_on(session(observe, stopped), runtime);
+        Self {
             venue,
-            source: SourceTag::new(settings.source),
+            source,
             link: linked,
             changed,
             told: Told::default(),
             _stop: stop,
-            _session: session,
-        })
+            session: task,
+        }
     }
 }
+
+/// Takes what the session task sees of the link.
+type Observe = Arc<dyn Fn(bool) + Send + Sync>;
 
 impl Arrivals for LivenessClient {
     fn poll_input(&mut self, context: &mut Context<'_>) -> Poll<External> {
         loop {
-            let link = *self.link.borrow();
+            // Nothing can say the link is up once the task has ended or the channel is closed.
+            let gone = self.session.poll_join_next(context).is_ready() || self.changed.is_closed();
+            let mut link = *self.link.borrow();
+            if gone {
+                link.up = Some(false);
+            }
             if let Some(connected) = self.told.next(link) {
                 let fact = VenueFact::SessionStatus {
                     venue: self.venue,
@@ -141,6 +161,8 @@ impl Arrivals for LivenessClient {
             }
             match self.changed.poll_recv(context) {
                 Poll::Ready(Some(())) => {}
+                // It closed just now: look again.
+                Poll::Ready(None) if !gone => {}
                 Poll::Ready(None) | Poll::Pending => return Poll::Pending,
             }
         }
@@ -222,7 +244,7 @@ impl Told {
 }
 
 /// The codec of a session that carries no application messages.
-struct NoMessages;
+pub(crate) struct NoMessages;
 
 impl AppCodec for NoMessages {
     type Msg = Infallible;
@@ -242,7 +264,75 @@ impl AppCodec for NoMessages {
 
 #[cfg(test)]
 mod tests {
-    use super::{Link, Told};
+    use std::future::{pending, poll_fn};
+    use std::task::Poll;
+
+    use ids::VenueId;
+    use market_data::SourceTag;
+    use node::{Input, VenueFact};
+    use node_runtime::Arrivals as _;
+    use tokio::runtime::Handle;
+    use tokio::sync::oneshot;
+
+    use super::{Link, LivenessClient, Observe, Told};
+
+    fn client<F>(session: impl FnOnce(Observe) -> F) -> LivenessClient
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let venue = VenueId::new("V1").unwrap();
+        LivenessClient::over(venue, SourceTag::new(4), &Handle::current(), |observe, _| {
+            session(observe)
+        })
+    }
+
+    async fn next(client: &mut LivenessClient) -> bool {
+        let external = poll_fn(|context| client.poll_input(context)).await;
+        let Input::Venue(VenueFact::SessionStatus { connected, .. }) = external.input() else {
+            panic!("not a session status: {external:?}");
+        };
+        *connected
+    }
+
+    async fn nothing_more(client: &mut LivenessClient) {
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+            poll_fn(|context| {
+                assert!(client.poll_input(context).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_that_panics_after_up_is_told_as_down_once() {
+        let (fail, failed) = oneshot::channel::<()>();
+        let mut client = client(|observe| async move {
+            observe(true);
+            failed.await.unwrap();
+            panic!("made up");
+        });
+        assert!(next(&mut client).await);
+        fail.send(()).unwrap();
+        assert!(!next(&mut client).await);
+        nothing_more(&mut client).await;
+    }
+
+    #[tokio::test]
+    async fn a_producer_closed_for_good_is_told_as_down_once() {
+        let (close, closed) = oneshot::channel::<()>();
+        let mut client = client(|observe| async move {
+            observe(true);
+            closed.await.unwrap();
+            drop(observe);
+            pending::<()>().await;
+        });
+        assert!(next(&mut client).await);
+        close.send(()).unwrap();
+        assert!(!next(&mut client).await);
+        nothing_more(&mut client).await;
+    }
 
     fn drain(told: &mut Told, link: Link) -> Vec<bool> {
         std::iter::from_fn(|| told.next(link)).collect()
