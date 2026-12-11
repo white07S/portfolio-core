@@ -83,7 +83,10 @@ fn arrived(input: AccountingInput, now: i64) -> ReceivedInput {
         // The test books take confirmations from their own source.
         source: SourceTag::new(match input {
             AccountingInput::Confirmation(_) => 2,
-            AccountingInput::Fee(_) | AccountingInput::Movement(_) | AccountingInput::Classification(_) => 1,
+            AccountingInput::Fee(_)
+            | AccountingInput::Movement(_)
+            | AccountingInput::Classification(_)
+            | AccountingInput::Adoption(_) => 1,
         }),
         source_key: None,
         input: Input::Accounting(input),
@@ -686,7 +689,8 @@ fn accounting_turns_do_not_allocate() {
 #[test]
 fn the_facts_have_fixed_sizes() {
     const fn copy<T: Copy>() {}
-    copy::<AccountingInput>();
+    // An adoption carries its lots, so an accounting input is not of fixed size; its fact is.
+    copy::<node::AdoptionChange>();
     copy::<FeeChange>();
     copy::<MovementChange>();
     copy::<Refused>();

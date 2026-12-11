@@ -25,12 +25,13 @@ use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
 use money::{Currency, Notional, Price, Quantity, Size};
 use orders::{CommandOutcome, Execution, Fill, OrderEvent, RejectCode, Status};
 use portfolio::{
-    Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, MovementTotals, ReportedPosition,
+    AdoptedLot, Adoption, Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, MovementTotals,
+    ReportedPosition,
 };
 use portfolio_engine::{
-    AccountingId, AccountingInput, AccountingRefusal, Classification, Confirmation, Defect, Difference,
-    FeeChange, ForeignClass, MovementChange, PortfolioChange, Refused, ReportFinding, ReportResult,
-    ReportSummary,
+    AccountingId, AccountingInput, AccountingRefusal, AdoptionChange, Classification, Confirmation, Defect,
+    Difference, FeeChange, ForeignClass, MovementChange, PortfolioChange, Refused, ReportFinding,
+    ReportResult, ReportSummary,
 };
 use risk_engine::{Breach, Check, Measure, Measurement, Reference, RuleId, RuleRefusal, Unit};
 use rust_decimal::Decimal;
@@ -1152,6 +1153,76 @@ enum AccountingInputDef {
     Movement(#[serde(with = "cash_movement")] CashMovement),
     Confirmation(#[serde(with = "ConfirmationDef")] Confirmation),
     Classification(#[serde(with = "ClassificationDef")] Classification),
+    Adoption(#[serde(with = "AdoptionDef")] Adoption),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AdoptedLot", deny_unknown_fields)]
+struct AdoptedLotDef {
+    #[serde(with = "decimal")]
+    quantity: Decimal,
+    #[serde(with = "price")]
+    cost: Price,
+}
+
+/// The lots of an adoption, oldest first.
+mod adopted_lots {
+    use super::*;
+
+    #[derive(Serialize)]
+    #[serde(transparent)]
+    struct Out<'a>(#[serde(with = "AdoptedLotDef")] &'a AdoptedLot);
+
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct In(#[serde(with = "AdoptedLotDef")] AdoptedLot);
+
+    pub(super) fn serialize<S: Serializer>(value: &[AdoptedLot], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(value.iter().map(Out))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Box<[AdoptedLot]>, D::Error> {
+        Ok(Vec::<In>::deserialize(deserializer)?
+            .into_iter()
+            .map(|lot| lot.0)
+            .collect())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Adoption", deny_unknown_fields)]
+struct AdoptionDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    instrument: InstrumentId,
+    evidence: EvidenceId,
+    #[serde(with = "optional_strategy")]
+    owner: Option<StrategyTag>,
+    #[serde(with = "adopted_lots")]
+    lots: Box<[AdoptedLot]>,
+}
+
+pub(crate) mod optional_strategy {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct Tag(#[serde(with = "StrategyTagDef")] StrategyTag);
+
+    pub(crate) fn serialize<S: Serializer>(
+        value: &Option<StrategyTag>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.map(Tag).serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<StrategyTag>, D::Error> {
+        Ok(Option::<Tag>::deserialize(deserializer)?.map(|tag| tag.0))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1280,6 +1351,7 @@ enum AccountingIdDef {
     Movement(MovementId),
     Confirmation(ExecutionId),
     Classification(ExecutionId),
+    Adoption(EvidenceId),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1291,6 +1363,11 @@ enum AccountingRefusalDef {
     Conflict,
     Duplicate,
     NothingWaiting,
+    OutsideOpening,
+    UnknownInstrument,
+    UnknownOwner,
+    InvalidAdoption,
+    PositionHeld,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1379,6 +1456,23 @@ struct MovementChangeDef {
     totals: MovementTotals,
     #[serde(with = "decimal")]
     net_income: Decimal,
+    revision: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AdoptionChange", deny_unknown_fields)]
+struct AdoptionChangeDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    instrument: InstrumentId,
+    evidence: EvidenceId,
+    #[serde(with = "optional_strategy")]
+    owner: Option<StrategyTag>,
+    #[serde(with = "decimal")]
+    quantity: Decimal,
+    lots: usize,
+    #[serde(with = "balance")]
+    cost_basis: Balance,
     revision: u64,
 }
 
@@ -1746,6 +1840,7 @@ enum BreachCauseDef {
     Fill,
     Fee,
     Movement,
+    Adoption,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1946,6 +2041,7 @@ pub(crate) enum FactDef {
     Portfolio(#[serde(with = "PortfolioChangeDef")] PortfolioChange),
     Fee(#[serde(with = "FeeChangeDef")] FeeChange),
     Movement(#[serde(with = "MovementChangeDef")] MovementChange),
+    Adoption(#[serde(with = "AdoptionChangeDef")] AdoptionChange),
     AccountingRefused(#[serde(with = "RefusedDef")] Refused),
     BookReport(#[serde(with = "ReportSummaryDef")] ReportSummary),
     BookDifference(#[serde(with = "ReportFindingDef")] ReportFinding),

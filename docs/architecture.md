@@ -692,10 +692,12 @@ no separate runner-generated calendar-exhaustion input.
 **Changing configuration, calendars or instruments.** There is no supported state migration. A
 change, including a new calendar before the old one's coverage ends, needs a new journal stream
 with its own manifest. Positions, lots, orders and the execution ledger do not carry over: the
-new stream starts from the configured opening cash with no positions, and its start-up hold is
-released only when its books agree with the venue's report. So change over while the account is
-flat with no order working, and set the opening cash to what the account holds. Plan this before
-a calendar's coverage ends: at the end the node halts.
+new stream starts from the configured opening cash, and its start-up hold is released only when
+its books agree with the venue's report. The account need not be flat: the new stream
+[adopts](#adopting-positions-the-account-already-holds) the holdings from a record your program
+keeps, one adoption per instrument, before its start-up hold is released. Orders working at the
+venue still do not carry over, so have none working, and set the opening cash to what the account
+holds. Plan this before a calendar's coverage ends: at the end the node halts.
 
 Replay uses the same `step`, bus and bounded state; it feeds only recorded inputs with their
 recorded times. It compares every regenerated output, its order, identity and disposition with
@@ -798,7 +800,7 @@ crates are free of I/O and async runtimes.
   instruments          -> ids, money
   market-data          -> clock, ids, money
   orders               -> clock, contracts, ids, instruments, money
-  portfolio            -> clock, contracts, ids, money, orders
+  portfolio            -> clock, contracts, ids, instruments, money, orders
   venue-access         -> (no project dependencies)
   # kernel
   bus                  -> (no project dependencies)
@@ -815,8 +817,8 @@ crates are free of I/O and async runtimes.
                           orders, portfolio-engine, risk-engine, strategy-engine, timers
   execution-engine     -> cache, clock, contracts, controls-engine, ids, money, orders,
                           risk-engine, strategy-engine
-  portfolio-engine     -> cache, clock, contracts, ids, market-data, money, orders,
-                          portfolio
+  portfolio-engine     -> cache, clock, contracts, ids, instruments, market-data, money,
+                          orders, portfolio
   # composition
   node                 -> bus, cache, clock, contracts, controls-engine, data-engine,
                           execution-engine, ids, instruments, journal, market-data, money,
@@ -957,7 +959,7 @@ which a detector reads.
 | `risk-engine` | Reservations, scoped usage counters, attributed position totals | Intents, accounting and resolved-order facts, read views of market/book/order state | Passed orders, rule refusals and breaches, returned to `node` as values; it has no output trait | Move-only `PassedOrder` |
 | `controls-engine` | Register status, findings, holds, approvals and reconciliation status | Passed orders, status changes, detector events/timers, authenticated decisions | Cleared orders, approval requests/dispositions, findings/evidence, hold/state changes | Move-only `ClearedOrder` |
 | `execution-engine` | Orders, execution ledger, command identities/outcomes, reconciliation progress | Cleared orders, cancels, approval-wait bookkeeping, venue facts | Staged opaque commands, order/fill dispositions, reconciliation facts | Opaque command; never an unrestricted `orders::Command` on an output |
-| `portfolio-engine` | Books including accounting-input identities/totals and waiting fees, fee-deadline timers, bounded report staging and reconciliation status | Borrowed booking witness, evidenced fees/cash movements, owned timers, report rows/end, read-only ledger | Position/cash/accounting and reconciliation facts | Uses `orders::Booking`; creates no second fill proof |
+| `portfolio-engine` | Books including accounting-input identities/totals, adoptions and waiting fees, fee-deadline timers, bounded report staging and reconciliation status | Borrowed booking witness, evidenced fees/cash movements, owned timers, report rows/end, read-only ledger | Position/cash/accounting and reconciliation facts | Uses `orders::Booking`; creates no second fill proof |
 
 All partitions implement the existing `cache::State` bounded copy contract, including removal
 of entries absent from the source bank. Configuration and immutable tables are shared read-only;
@@ -1662,10 +1664,48 @@ codes.
 `portfolio-engine` owns one bounded `portfolio::Book` per configured venue/account
 scope, inside the node banks. The book remains the sole owner of FIFO lots, signed quantities,
 cash and realized profit. Opening cash and initial holdings are explicit manifest/replayed
-accounting inputs, never inferred from an absent report. Initial holdings are adopted through
-recorded fills and orders, as the book's API requires. The book also takes fees and cash
-movements. Corporate actions, multipliers and settlement conventions are not silently
-approximated.
+accounting inputs, never inferred from an absent report. The book takes fees, cash movements
+and adoptions of positions the account already holds. Corporate actions, multipliers and
+settlement conventions are not silently approximated.
+
+#### Adopting positions the account already holds
+
+A new stream starts from its opening cash with no positions. An account that already holds
+positions starts the stream with an **adoption**, an accounting input recorded in the journal like
+a fee or a cash movement. It names the book's scope, one instrument, the lots held (a signed
+quantity and a unit cost each, oldest first), an evidence id for the record that shows the
+holding, and optionally the strategy that owns it. It changes the position and its lots only: no
+cash, no realized profit, no order and no execution. Cash stays the opening cash of the
+configuration; a book that has no balance in the instrument's currency gets one with zero in it.
+
+An adoption is accepted only:
+
+- from a source bound to the book for the kind `adoption` in `accounting_sources`;
+- in the opening of the stream: while the node's start-up hold has never been released in this
+  stream. Controls remembers that the hold was released, in its saved state, so it survives a
+  snapshot and a restart, and a restart does not open the stream again. Later, an adoption is
+  refused with `adoption_outside_opening`;
+- for an instrument of the data engine's selected revision, with every quantity on its lot grid
+  and not zero, all lots of one sign, at most `portfolio.books[].limits.lots_per_position` of
+  them, and a valid price for each cost. A book that holds a lot of the instrument refuses it
+  (`adoption_position_held`); too many lots fail the turn with the capacity code, and nothing
+  changes. An adoption is all or nothing;
+- with an owner, if one is named, that is a strategy registered for the account and the
+  instrument. Otherwise it is refused before anything changes.
+
+An identical redelivery, while the position still holds those lots, is a duplicate, and a
+different adoption under the same evidence id is a conflict that asks for a halt, as for a fee.
+An accepted adoption publishes one bounded fact with the position's signed quantity, its lots
+and cost basis, so the reports, the projections and risk's account-wide view, which read the
+book, follow it.
+
+Quantities are not taken on the record's word: the start-up hold is released, as always, only
+when the books agree with the venue's report, so an adoption that does not match what the venue
+holds is a position mismatch and the node stays halted. Unit costs are the record's own and are
+checked against nothing: they set the cost basis and the profit a later fill realizes against
+them. An execution the venue lists from before the adoption is `Foreign` unless a classification
+recorded it as `PreAdopted`. How a strategy's risk counts an adopted position as its own is not
+decided here.
 
 #### Reclaiming closed orders
 
@@ -2045,8 +2085,6 @@ them. None is permission for an implementation to guess an accounting or safety 
   question or a claim that upstream loss is detectable.
 - Which venue report cutoffs and query guarantees can establish completeness during concurrent
   trading? Initially unprovable alignment/absence stays unknown and held.
-- Which evidence schema supports adoption of externally opened positions without their fill
-  history? Initially require normal history replay.
 - How should dynamic strategy/detector/configuration changes and richer approval delegation
   work? Initially registrations and roles are fixed, and there is no
   [state migration](#not-built-yet). Calendar-based freshness and static finding-only detectors are settled above;
@@ -3052,7 +3090,7 @@ flowchart LR
   contracts --> ids
   session --> clock
   session-uds --> session & clock
-  portfolio --> orders & contracts & ids & money
+  portfolio --> orders & contracts & ids & money & instruments
 ```
 
 `portfolio ─▶ orders` is the edge by which a book implements `orders::FillBook` and books the

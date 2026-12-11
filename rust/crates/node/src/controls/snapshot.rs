@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use strategy_engine::Proposal;
 
 use crate::risk::saved_scope;
-use crate::saved::{VERSION, form, list, option};
+use crate::saved::{form, list, option};
 use crate::wire::{ApprovalStatusDef, StrategyTagDef, account, phase, price, quantity};
 use crate::{Persist, StateRefused, StrategyTag};
 
@@ -263,6 +263,7 @@ struct SnapshotDef {
     fault: FaultGate,
     #[serde(with = "option")]
     session_restored: Option<Timestamp>,
+    startup_released: bool,
     #[serde(with = "list")]
     detectors: Vec<DetectorSlot>,
     next_finding: u64,
@@ -272,6 +273,10 @@ struct SnapshotDef {
     #[serde(with = "option")]
     approval_timer: Option<Timestamp>,
 }
+
+/// The version of the saved form of the controls partition. Version 2 added whether the startup
+/// hold has been released in the stream, which a form of version 1 does not say.
+const VERSION: u32 = 2;
 
 /// The controls partition as plain data: [`ControlsSnapshot`] under a version.
 #[derive(Debug, Serialize, Deserialize)]

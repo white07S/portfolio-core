@@ -108,6 +108,14 @@ pub(crate) fn changes(turn: &journal::Turn<InputData, OutputData<serde_json::Val
                 quantity: change.quantity.to_string(),
                 seq,
             }),
+            // An adopted position is projected like a booked one: its quantity after the change.
+            OutputData::Fact(Fact::Adoption(change)) => found.push(Change::Position {
+                venue: change.scope.venue().to_string(),
+                account: change.scope.account().to_string(),
+                instrument: change.instrument.to_string(),
+                quantity: change.quantity.to_string(),
+                seq,
+            }),
             OutputData::Fact(Fact::Order(change)) => found.push(Change::Order {
                 client_order_id: change.client_order_id.to_string(),
                 status: status(change.status),

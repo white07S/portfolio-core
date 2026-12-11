@@ -617,7 +617,7 @@ impl<S: Strategy> Engines<ProductionChain> for Production<S> {
         views: PortfolioViews<'_, ProductionChain>,
         out: PortfolioEmitter<'_, ProductionChain>,
     ) -> Result<(), TurnError> {
-        trading::portfolio(received, event, state, views.execution.get(), out)
+        trading::portfolio(received, event, state, &views, &self.revisions, out)
     }
 }
 

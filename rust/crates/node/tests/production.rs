@@ -745,6 +745,7 @@ fn decisions(outputs: &Outputs) -> Vec<DecisionCode> {
             | Fact::Portfolio(_)
             | Fact::Fee(_)
             | Fact::Movement(_)
+            | Fact::Adoption(_)
             | Fact::AccountingRefused(_)
             | Fact::BookReport(_)
             | Fact::BookDifference(_)
@@ -2090,8 +2091,14 @@ fn a_saved_controls_state_of_another_version_shape_or_size_is_refused() {
         &saved,
         || fresh_controls(setup),
         &[
-            ("unknown version", &|v| v["version"] = 2.into()),
+            ("unknown version", &|v| v["version"] = 3.into()),
+            ("the version before the stream remembered its start", &|v| {
+                v["version"] = 1.into()
+            }),
             ("unknown field", &|v| v["state"]["extra"] = 1.into()),
+            ("missing start-up release", &|v| {
+                v["state"].as_object_mut().unwrap().remove("startup_released");
+            }),
             ("missing field", &|v| {
                 v["state"].as_object_mut().unwrap().remove("approvals");
             }),

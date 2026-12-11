@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::wire::quantity;
 
-/// The version of the saved form of the risk and controls partitions.
+/// The version of the saved form of the risk partition.
 pub(crate) const VERSION: u32 = 1;
 
 /// A type with a saved form, given by a serde adapter.

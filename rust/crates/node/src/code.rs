@@ -80,11 +80,15 @@ pub enum Code {
     RiskState,
     /// What a committed command was cleared on has changed since.
     StaleClearance,
+    /// An adoption arrived after the stream's start-up hold had been released.
+    AdoptionOutsideOpening,
+    /// An adoption named an instrument of which the book already holds a lot.
+    AdoptionPositionHeld,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 45] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -128,6 +132,8 @@ impl Code {
         Self::RiskRefused,
         Self::StaleClearance,
         Self::RiskState,
+        Self::AdoptionOutsideOpening,
+        Self::AdoptionPositionHeld,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -177,6 +183,8 @@ impl Code {
             Self::RiskRefused => "risk_refused",
             Self::RiskState => "risk_state",
             Self::StaleClearance => "stale_clearance",
+            Self::AdoptionOutsideOpening => "adoption_outside_opening",
+            Self::AdoptionPositionHeld => "adoption_position_held",
         }
     }
 }

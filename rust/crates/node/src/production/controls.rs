@@ -325,6 +325,7 @@ impl<S: Strategy> Production<S> {
             | Fact::Breach { .. }
             | Fact::Fee(_)
             | Fact::Movement(_)
+            | Fact::Adoption(_)
             | Fact::AccountingRefused(_)
             | Fact::BookDifference(_)
             | Fact::TimerScheduled(_)

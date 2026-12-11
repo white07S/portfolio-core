@@ -484,8 +484,8 @@ by the node and `apply` consumes it, so no other call can write the books and a 
 most one execution. Do not book from `Engines::execution`.
 
 `PortfolioState` is `Persist` (`PortfolioSnapshot`): a snapshot keeps each book's cash,
-positions, lots and revision, its remembered fees and cash movements, their totals and the waiting
-fees with their original deadlines.
+positions, lots and revision, its remembered fees and cash movements, their totals, its
+adoptions and the waiting fees with their original deadlines.
 
 ## Fees and cash movements
 
@@ -501,6 +501,20 @@ Size `timers` for one timer per book. An error of
 either call fails the turn; for a book's refusal, `booking_code(&BookingError::Book(error))` gives
 the code. The rules are in
 [`portfolio-engine`](../portfolio-engine/README.md#fees-and-cash-movements).
+
+**Adoption.** `Input::Accounting` also carries an `Adoption`: the positions an account already
+holds in one instrument, for a new stream that starts while the account is not flat. The
+production chain gives `portfolio_engine::accounting` the `AdoptionTerms`: the stream is in its
+opening while `ControlsState::startup_released` is false, which is saved with the controls
+partition (its saved form is version 2) and which a restart does not clear; the instrument's rules
+come from the revision data has selected; an owner is accepted if `StrategyState::registered`
+says the strategy may trade the instrument on the account. An accepted adoption is published as
+`Fact::Adoption`, with `BreachCause::Adoption` for risk's judgment of limits, and nobody
+subscribes to it by default (`Tag::AdoptionFact`). A refusal has the codes
+`adoption_outside_opening`, `adoption_position_held`, `unknown_instrument`, `strategy_scope` or
+`invalid_input`; too many lots fail the turn with `capacity_reached`. Its rules are in
+[`portfolio-engine`](../portfolio-engine/README.md#adopting-positions-an-account-already-holds).
+An `AccountingInput` carries the lots, so unlike its facts it has no fixed size.
 
 Risk needs no subscription for these: it reads the book, and deducts the waiting fees from cash.
 A fee or withdrawal is booked even when it breaks a limit; [the restriction](#broken-limits)
