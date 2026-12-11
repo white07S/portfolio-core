@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTENT = Path(__file__).resolve().parent / "content"
 sys.path.insert(0, str(ROOT / "scripts"))
 
-# The schema walk and the README's configuration table are the ones CI already checks.
+# The schema walk is the one CI already checks.
 import check_config_reference as reference  # noqa: E402
 
 REPOSITORY = os.environ.get("DOCS_REPOSITORY_URL", "https://github.com/white07S/portfolio-core")
@@ -221,13 +221,12 @@ def bounds(schema):
     return ", ".join(found)
 
 
-def settings_page(schema, prefix, meanings):
+def settings_page(schema, prefix):
     rows = ["| Key | Type | Required | Bounds | Meaning |", "|---|---|---|---|---|"]
     for option, (kind, default, value) in reference.options(schema, prefix).items():
         required = {"required": "yes", "none": "no"}.get(default)
         required = required or f"no, default {code(default)}"
-        meaning = (plain(meanings[option]) if option in meanings
-                   else description(value.get("description", "")))
+        meaning = description(value.get("description", ""))
         rows.append(f"| {code(option)} | {plain(kind)} | {required} | {bounds(value)} "
                     f"| {meaning} |")
     intro = description(schema.get("description", ""))
@@ -265,14 +264,12 @@ def main():
     for page in site.pages:
         write(page.file, page.title, site.render(page))
 
-    rows, _ = reference.reference((ROOT / "README.md").read_text())
-    meanings = {row[0]: row[2] for row in rows[1:]}
     settings = []
     for path in sorted(ROOT.glob("rust/crates/*/config-schema.json")):
         crate = path.parent.name
         settings.append(crate)
         write(f"reference/settings/{crate}", f"{crate} settings",
-              settings_page(json.loads(path.read_text()), reference.prefix(crate), meanings))
+              settings_page(json.loads(path.read_text()), reference.prefix(crate)))
 
     lists = (("Crates", crates, ""), ("Settings", settings, "settings/"))
     write("reference/index", "Reference", "".join(

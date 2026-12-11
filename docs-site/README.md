@@ -54,8 +54,7 @@ source document.
 | `rust/crates/*/config-schema.json` | Reference: one settings page per schema: key, type, required, bounds and meaning |
 | `CHANGELOG.md` | Changelog |
 
-A setting's meaning comes from the README's configuration reference, which CI compares with the
-schemas. Relative links and anchors become site routes; a link to a file that has no page leads to
+A setting's type, default, bounds and meaning come from its schema alone. Relative links and anchors become site routes; a link to a file that has no page leads to
 the file in the repository, and a link to a file or heading that does not exist fails the build.
 Pages are plain Markdown, so `<=` and `{` need no escaping, and the lines rustdoc hides are left
 out of Rust examples.

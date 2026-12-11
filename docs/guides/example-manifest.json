@@ -1,0 +1,251 @@
+{
+  "data": {
+    "capacity": {"instruments": 10, "revisions": 2, "streams": 20},
+    "streams": [
+      {"source": 1, "instrument": "ACME", "revision": 1, "kind": "quote",
+       "continuity": "native", "generation": 1, "baseline_sequence": 0,
+       "max_clock_skew": 1000000, "venue": "XNAS", "max_age": 1000000000,
+       "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}},
+      {"source": 2, "instrument": "ACME", "revision": 1, "kind": "bar", "bar_interval": 1,
+       "continuity": "native", "generation": 1, "baseline_sequence": 0,
+       "bar_schedule": 1, "bar_grace": 2000000000,
+       "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}}
+    ],
+    "references": [
+      {"instrument": "ACME", "source": 1, "field": "midpoint"},
+      {"instrument": "ACME2", "source": 2, "field": "bar_close", "bar_interval": 1}
+    ]
+  },
+  "strategy": {
+    "registrations": [
+      {"tag": 1, "implementation": "mean-reversion", "version": 1, "state_schema_version": 1,
+       "accounts": [{"venue": "XNAS", "account": "main"}], "instruments": ["ACME"],
+       "closing_auction": true, "parameters": {"depth": "5"},
+       "capacity": {"state_bytes": 64, "pending": 8, "timers": 2, "emissions": 8}}
+    ]
+  },
+  "risk": {
+    "capacity": {
+      "reservations": 1024,
+      "positions": 256,
+      "windows": [
+        {"scope": "node", "retention": 60000000000, "entries": 10000},
+        {"scope": "account", "venue": "V1", "account": "A1",
+         "retention": 60000000000, "entries": 10000},
+        {"scope": "strategy", "strategy": 1, "retention": 60000000000, "entries": 10000},
+        {"scope": "instrument", "instrument": "ACME",
+         "retention": 60000000000, "entries": 10000}
+      ]
+    },
+    "policy_version": 1,
+    "policies": [
+      {"rule": 1, "scope": "node", "instruments": ["ACME"],
+       "allowed_order_types": ["limit"], "allowed_phases": ["continuous"],
+       "position_rule": "long_only", "max_position": "1000", "max_order_quantity": "100",
+       "max_order_notional": [{"currency": "USD", "scale": 2, "amount": "50000"}],
+       "period": {"window": 60000000000, "quantity": "500",
+                  "notional": [{"currency": "USD", "scale": 2, "amount": "100000"}]},
+       "collar_distance": "5", "rate": {"window": 60000000000, "max": 10},
+       "max_exposure": {"quantity": "1000",
+                        "notional": [{"currency": "USD", "scale": 2, "amount": "200000"}]}},
+      {"rule": 2, "scope": "account", "venue": "V1", "account": "A1", "instruments": ["ACME"],
+       "allowed_order_types": ["limit"], "allowed_phases": ["continuous"],
+       "position_rule": "long_only", "max_position": "1000", "max_order_quantity": "100",
+       "max_order_notional": [{"currency": "USD", "scale": 2, "amount": "50000"}],
+       "period": {"window": 60000000000, "quantity": "500",
+                  "notional": [{"currency": "USD", "scale": 2, "amount": "100000"}]},
+       "collar_distance": "5", "rate": {"window": 60000000000, "max": 10},
+       "max_exposure": {"quantity": "1000",
+                        "notional": [{"currency": "USD", "scale": 2, "amount": "200000"}]}},
+      {"rule": 3, "scope": "strategy", "strategy": 1, "instruments": ["ACME"],
+       "allowed_order_types": ["limit"], "allowed_phases": ["continuous"],
+       "position_rule": "long_only", "max_position": "1000", "max_order_quantity": "100",
+       "max_order_notional": [{"currency": "USD", "scale": 2, "amount": "50000"}],
+       "period": {"window": 60000000000, "quantity": "500",
+                  "notional": [{"currency": "USD", "scale": 2, "amount": "100000"}]},
+       "collar_distance": "5", "rate": {"window": 60000000000, "max": 10},
+       "max_exposure": {"quantity": "1000",
+                        "notional": [{"currency": "USD", "scale": 2, "amount": "200000"}]}},
+      {"rule": 4, "scope": "instrument", "instrument": "ACME", "instruments": ["ACME"],
+       "allowed_order_types": ["limit"], "allowed_phases": ["continuous"],
+       "position_rule": "long_only", "max_position": "1000", "max_order_quantity": "100",
+       "max_order_notional": [{"currency": "USD", "scale": 2, "amount": "50000"}],
+       "period": {"window": 60000000000, "quantity": "500",
+                  "notional": [{"currency": "USD", "scale": 2, "amount": "100000"}]},
+       "collar_distance": "5", "rate": {"window": 60000000000, "max": 10},
+       "max_exposure": {"quantity": "1000",
+                        "notional": [{"currency": "USD", "scale": 2, "amount": "200000"}]}}
+    ]
+  },
+  "controls": {
+    "capacity": {"holds": 64, "approvals": 64},
+    "timer_lateness": 1000000000,
+    "approval_policy": [
+      {"scope": {"scope": "node"}, "policy": "each_order"},
+      {"scope": {"scope": "account", "venue": "V1", "account": "A1"}, "policy": "each_order"},
+      {"scope": {"scope": "strategy", "strategy": 1}, "policy": "each_activation"},
+      {"scope": {"scope": "instrument", "instrument": "ACME"}, "policy": "each_order"}
+    ],
+    "approval_ttl": 300000000000,
+    "detectors": [
+      {"id": 20, "implementation": "my-detector",
+       "scopes": [
+         {"scope": "node"},
+         {"scope": "account", "venue": "V1", "account": "A1"},
+         {"scope": "strategy", "strategy": 1},
+         {"scope": "instrument", "instrument": "ACME"}
+       ],
+       "subscriptions": ["quality"], "parameters": {"limit": "5"}, "state_schema_version": 1,
+       "restriction": "halt", "release": "operator",
+       "capacity": {"state_bytes": 64, "max_findings": 4}},
+      {"id": 21, "implementation": "cross_source_price", "scopes": [{"scope": "node"}],
+       "subscriptions": ["data"], "state_schema_version": 1, "restriction": "halt",
+       "release": "operator", "capacity": {"max_findings": 4, "pending_comparisons": 4},
+       "price_comparison": {"sources": [1, 2], "instrument": "ACME", "bar_interval": 1,
+                            "field": "close", "threshold": "0.05", "grace": 60000000000}}
+    ],
+    "register": [
+      {"id": 1, "risk": 1, "kind": "preventative", "owner": 7, "enforcer": "controls",
+       "mandatory": "holds", "trigger": "both_barriers", "evidence_schema": 1,
+       "evidence_version": 1, "version": 3, "required": true,
+       "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}},
+      {"id": 10, "risk": 2, "kind": "preventative", "owner": 7, "enforcer": "risk",
+       "risk_rule": 1, "trigger": "per_order", "evidence_schema": 2, "evidence_version": 1,
+       "version": 1, "required": false},
+      {"id": 20, "risk": 3, "kind": "detective", "owner": 7, "enforcer": "controls",
+       "trigger": "timer", "period": 60000000000, "evidence_schema": 3, "evidence_version": 1,
+       "version": 1, "required": false},
+      {"id": 21, "risk": 4, "kind": "detective", "owner": 7, "enforcer": "controls",
+       "trigger": "on_fact", "evidence_schema": 4, "evidence_version": 1, "version": 1,
+       "required": false}
+    ],
+    "principals": [
+      {"tag": 1, "roles": ["release_hold", "approve_order", "activate"],
+       "scopes": [
+         {"scope": "node"},
+         {"scope": "account", "venue": "V1", "account": "A1"},
+         {"scope": "strategy", "strategy": 1},
+         {"scope": "instrument", "instrument": "ACME"}
+       ]}
+    ]
+  },
+  "execution": {
+    "id_namespace": "node-a",
+    "command_ttl": 5000000000,
+    "capacity": {"orders": 10000, "report_rows": 10000, "report_step": 100, "sweep_step": 100},
+    "ledger": {"capacity": 100000, "retention": 86400000000000},
+    "closed_order_retention": 604800000000000,
+    "venues": [
+      {"venue": "V1", "behaviour": {"duplicate_send": "idempotent", "absence_is_final": true}}
+    ]
+  },
+  "portfolio": {
+    "books": [
+      {"venue": "XNAS", "account": "main",
+       "opening_cash": [{"currency": "USD", "scale": 2, "amount": "10000"}],
+       "limits": {"positions": 100, "lots_per_position": 64, "currencies": 4},
+       "accounting_sources": [{"source": 2, "kinds": ["fee", "deposit", "withdrawal"]}]}
+    ],
+    "accounting_capacity": 10000,
+    "waiting_fee_capacity": 100,
+    "fee_execution_grace": 60000000000,
+    "report_max_age": 300000000000,
+    "capacity": {"report_rows": 1000, "comparison_step": 100, "foreign_evidence": 100}
+  },
+  "projections-postgres": {
+    "enabled": true,
+    "batch": 500,
+    "statement_timeout_ms": 10000,
+    "audit": {
+      "enabled": true,
+      "export_head": "/srv/example/audit-head",
+      "kinds": ["approval", "approval_disposition", "hold", "operator_command",
+                "control_finding", "control_decision", "manifest", "notice"],
+      "max_lag": 1000
+    }
+  },
+  "orders_client": {
+    "endpoint": "http://127.0.0.1:9000",
+    "auth": {"token_file": "/srv/example/connector.token"},
+    "send_timeout": 5000,
+    "access": "read_write",
+    "query_timeout": 10000,
+    "query_endpoint": "http://127.0.0.1:9002",
+    "query_retry": {"max_attempts": 3, "min_backoff": 1000, "max_backoff": 30000},
+    "behaviour": {"duplicate_send": "idempotent", "absence_is_final": false}
+  },
+  "data_client": {
+    "endpoint": "http://127.0.0.1:9001",
+    "auth": {"token_file": "/srv/example/connector.token"},
+    "request_timeout": 5000,
+    "deadline": 300000,
+    "retry": {"max_attempts": 3, "min_backoff": 1000, "max_backoff": 30000},
+    "streams": [
+      {"source": 1, "instrument": "ACME", "revision": 1, "bar_interval": 1, "bar_schedule": 1,
+       "delay": 600000, "conid": 1001, "symbol": "ACME", "exchange": "SMART",
+       "bars_of": "trades", "date_offset_minutes": -300}
+    ]
+  },
+  "session": {
+    "endpoint": "/srv/example/run/connector.sock",
+    "heartbeat": 5000,
+    "timeout": 10000,
+    "venue": "V1",
+    "source": 4,
+    "node_id": "node",
+    "connector_id": "connector"
+  },
+  "notify": {
+    "url": "http://127.0.0.1:8080/notices",
+    "timeout": 5000,
+    "min_severity": "warning",
+    "token_file": "/srv/example/notify.token"
+  },
+  "approval": {
+    "listen": "127.0.0.1:8471",
+    "principals": [
+      {"name": "operator-a", "key_file": "/srv/example/operator-a.pub", "principal_tag": 1,
+       "scopes": [
+         {"scope": "node"},
+         {"scope": "account", "venue": "V1", "account": "A1"},
+         {"scope": "strategy", "strategy": 1},
+         {"scope": "instrument", "instrument": "ACME"}
+       ]}
+    ],
+    "max_age": 60000,
+    "validity": 300000,
+    "publisher": "approvals",
+    "subject": "facts.approvals",
+    "broker": {"urls": ["nats://127.0.0.1:4222"], "user": "approvals",
+               "secret_file": "/srv/example/approvals.secret"},
+    "publish_timeout": 5000
+  },
+  "facts": {
+    "urls": ["nats://127.0.0.1:4222"],
+    "stream": "FACTS",
+    "consumer": "node",
+    "publishers": [{"name": "connector", "subject": "facts.connector", "source_tag": 1}],
+    "unknown_source_tag": 0,
+    "max_deliveries": 5,
+    "ack_wait": 30000,
+    "user": "node",
+    "secret_file": "/srv/example/facts.secret"
+  },
+  "closes": {
+    "path": "/srv/example/closes.csv",
+    "source_tag": 3,
+    "instruments": {"ACME": "ACME"},
+    "field": "close",
+    "poll_interval": 60000,
+    "max_rows": 10000
+  },
+  "example-strategies": {
+    "journal": {"turns": 512, "bytes": 4194304, "obligations": 64},
+    "parameters": {"venue": "V1", "account": "A1", "instrument": "ACME", "fast": "2",
+                   "slow": "4", "quantity": "10", "session": "1", "occurrence": "1",
+                   "order_ttl": "15000000000"},
+    "reversion_parameters": {"venue": "V1", "account": "A1", "instrument": "ACME",
+                             "window": "4", "tick": "0.01", "ticks": "2", "quantity": "10",
+                             "session": "1", "occurrence": "1", "order_ttl": "3000000000"}
+  }
+}

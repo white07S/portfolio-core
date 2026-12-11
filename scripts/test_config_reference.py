@@ -1,6 +1,6 @@
 import unittest
 
-from check_config_reference import differences, options
+from check_config_reference import differences, document_problems, options
 
 SCHEMA = {
     "type": "object",
@@ -14,67 +14,53 @@ SCHEMA = {
     }, "required": ["kind"]}},
 }
 
-ROWS = [
-    "| `data.streams` | array | the streams | required | `[]` |",
-    "| `data.streams[].kind` | one of `a`, `b` | the kind | required | `a` |",
-    "| `data.streams[].skew` | integer | the skew | `0` | `5` |",
-]
 
-
-def readme(rows, *after):
-    head = ["### Configuration reference", "", "| Option | Type | Meaning | Default | Example |",
-            "|---|---|---|---|---|"]
-    return "\n".join([*head, *rows, "", *after, "## Next"])
+def stream(**values):
+    return {"streams": [values]}
 
 
 class ConfigReference(unittest.TestCase):
-    def check(self, rows):
-        return differences(readme(rows), {"data": SCHEMA})
+    def check(self, section):
+        return differences({"data": section}, {"data": SCHEMA})
 
     def test_agreement(self):
-        self.assertEqual(self.check(ROWS), [])
+        self.assertEqual(self.check(stream(kind="a", skew=5)), [])
 
-    def test_every_disagreement_is_reported(self):
-        for rows, expected in [
-            (ROWS[:2], "missing from the README"),
-            (ROWS + ["| `data.extra` | integer | x | required | `1` |"], "not in the schema"),
-            (ROWS + ROWS[:1], "listed twice"),
-            (ROWS[:2] + [ROWS[2].replace("integer", "string")], "type is"),
-            (ROWS[:2] + [ROWS[2].replace("`0`", "required")], "default is"),
-            (ROWS[:2] + [ROWS[2].replace("`5`", "")], "needs a meaning"),
+    def test_the_options_may_be_spread_over_the_elements_of_an_array(self):
+        self.assertEqual(self.check({"streams": [{"kind": "a"}, {"kind": "b", "skew": 1}]}), [])
+
+    def test_an_option_without_an_example_is_reported(self):
+        self.assertEqual(self.check(stream(kind="a")),
+                         ["data.streams[].skew: no example in the manifest"])
+        self.assertIn("data.streams: no example in the manifest",
+                      differences({}, {"data": SCHEMA}))
+
+    def test_an_example_must_satisfy_the_schema(self):
+        for section, at in [
+            (stream(kind="c", skew=5), "data.streams.0.kind: "),
+            (stream(kind="a", skew="5"), "data.streams.0.skew: "),
+            (stream(skew=5), "data.streams.0: "),
+            ({"streams": {}}, "data.streams: "),
         ]:
-            with self.subTest(expected):
-                self.assertIn(expected, "\n".join(self.check(rows)))
+            with self.subTest(section=section):
+                self.assertTrue(any(problem.startswith(at) for problem in self.check(section)))
 
-    def test_an_example_must_be_a_value_of_its_option(self):
-        for row, example in [
-            (2, "`not-an-integer`"),
-            (2, '`"5"`'),
-            (2, "`true`"),
-            (2, "see below"),
-            (1, "`c`"),
-            (0, "`{}`"),
-            (0, "`[{}]`"),
-            (0, "see below"),  # with no JSON block
-        ]:
-            with self.subTest(example=example, row=row):
-                rows = list(ROWS)
-                cells = rows[row].split("|")
-                cells[-2] = f" {example} "
-                rows[row] = "|".join(cells)
-                self.assertIn("example:", "\n".join(self.check(rows)))
+    def test_a_section_no_schema_has_is_reported(self):
+        manifest = {"data": stream(kind="a", skew=5), "dta": {}}
+        self.assertEqual(differences(manifest, {"data": SCHEMA}),
+                         ["dta: no schema has this section"])
 
-    def test_the_json_block_must_satisfy_the_schema(self):
-        rows = [ROWS[0].replace("`[]`", "see below"), *ROWS[1:]]
-        for block, expected in [
-            ('{"streams": [{"kind": "a"}]}', []),
-            ('{"streams": [{"kind": "c"}]}', ["JSON block 1: does not satisfy any schema"]),
-        ]:
-            with self.subTest(block):
-                text = readme(rows, "```json", block, "```")
-                self.assertEqual(differences(text, {"data": SCHEMA}), expected)
+    def test_a_schema_may_name_the_sections_itself(self):
+        schema = {"type": "object", "properties": {
+            "session": {"description": "the link", "type": "object", "properties": {
+                "venue": {"description": "the venue", "type": "string"},
+            }},
+        }}
+        self.assertEqual(differences({"session": {"venue": "V1"}}, {"": schema}), [])
+        self.assertEqual(differences({"session": {"venue": 1}}, {"": schema}),
+                         ["session.venue: 1 is not of type 'string'"])
 
-    def test_an_optional_object_is_followed_and_its_options_need_rows(self):
+    def test_the_options_of_an_optional_object_need_examples(self):
         schema = {
             "type": "object",
             "properties": {"limits": {
@@ -84,19 +70,12 @@ class ConfigReference(unittest.TestCase):
                 "max": {"description": "the most", "type": "integer", "default": 1},
             }}},
         }
-        rows = [
-            "| `data.limits` | object | the limits | none | see below |",
-            "| `data.limits.max` | integer | the most | `1` | `5` |",
-        ]
-        text = readme(rows, "```json", '{"limits": {"max": 5}}', "```")
-        self.assertEqual(differences(text, {"data": schema}), [])
-        without_row = differences(readme(rows[:1], "```json", '{"limits": {"max": 5}}', "```"), {"data": schema})
-        self.assertIn("missing from the README", "\n".join(without_row))
-        self.assertIn("data.limits.max", "\n".join(without_row))
+        self.assertEqual(differences({"data": {"limits": {"max": 5}}}, {"data": schema}), [])
+        self.assertEqual(differences({"data": {"limits": None}}, {"data": schema}),
+                         ["data.limits.max: no example in the manifest"])
 
     def test_a_description_comes_from_the_key_or_its_definition(self):
         kind = {"type": "string"}
-        rows = ["| `data.kind` | string | the kind | required | `a` |"]
         for key, definition, expected in [
             ({"description": "at the key"}, {}, "at the key"),
             ({}, {"description": "at the definition"}, "at the definition"),
@@ -112,16 +91,45 @@ class ConfigReference(unittest.TestCase):
                     "required": ["kind"],
                     "$defs": {"Kind": kind | definition},
                 }
-                problems = differences(readme(rows), {"data": schema})
+                problems = differences({"data": {"kind": "a"}}, {"data": schema})
                 if expected is None:
                     self.assertEqual(problems, ["data.kind: no description in the schema"])
                 else:
                     self.assertEqual(problems, [])
                     self.assertEqual(options(schema, "data")["data.kind"][2]["description"], expected)
 
-    def test_a_readme_without_the_table_is_refused(self):
-        with self.assertRaises(ValueError):
-            differences("# Title", {"data": SCHEMA})
+    def documented(self, markdown, path="README.md"):
+        manifest = {"data": stream(kind="a", skew=5)}
+        return document_problems(path, markdown, manifest, {"data": SCHEMA})
+
+    def test_a_documents_json_blocks_must_satisfy_the_schema(self):
+        for path, block in [
+            ("docs/a.md", '{"data": {"streams": [{"kind": "b"}]}}'),
+            ("rust/crates/data-engine/README.md", '{"streams": [{"kind": "b"}]}'),
+            ("rust/crates/data-engine/README.md", '"streams": [{"kind": "b"}]'),
+        ]:
+            with self.subTest(block=block):
+                self.assertEqual(self.documented(f"```json\n{block}\n```\n", path), [])
+                wrong = block.replace('"b"', '"c"')
+                problems = self.documented(f"```json\n{wrong}\n```\n", path)
+                self.assertEqual(len(problems), 1)
+                self.assertIn(f"{path}:1: data.streams.0.kind: ", problems[0])
+
+    def test_a_json_block_that_is_not_an_example_of_settings_is_reported(self):
+        for block in ('{"dta": {}}', '{"data": 1}', "[1]", "{"):
+            with self.subTest(block=block):
+                self.assertEqual(len(self.documented(f"```json\n{block}\n```\n")), 1)
+
+    def test_a_block_of_another_format_is_named_by_document_and_key(self):
+        block = '```json\n{"version": 1, "request_id": "r"}\n```\n'
+        self.assertEqual(self.documented(block, "rust/crates/approval-http/README.md"), [])
+        self.assertTrue(self.documented(block))
+
+    def test_a_table_of_options_is_reported(self):
+        table = "| Option | Default |\n|---|---|\n| `data.streams[].skew` | `0` |\n"
+        self.assertEqual(self.documented(table), [
+            "README.md:3: data.streams[].skew: a table of options; link its schema instead"])
+        self.assertEqual(self.documented("| Rule | Check |\n|---|---|\n| `data` | x |\n"), [])
 
 
 if __name__ == "__main__":

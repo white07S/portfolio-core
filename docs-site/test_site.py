@@ -37,6 +37,29 @@ class Pages(unittest.TestCase):
                 self.site.link("docs/a.md", href)
 
 
+class SettingsPage(unittest.TestCase):
+    def test_each_row_takes_type_default_bounds_and_meaning_from_the_schema(self):
+        schema = {
+            "description": "The settings.",
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string", "minLength": 1, "description": "a | b"},
+                "size": {"type": "integer", "default": 8, "minimum": 1, "maximum": 64,
+                         "description": "the\n`size`"},
+                "limit": {"anyOf": [{"$ref": "#/$defs/Limit"}, {"type": "null"}]},
+            },
+            "$defs": {"Limit": {"type": "integer", "description": "the limit"}},
+        }
+        page = generate.settings_page(schema, "x")
+        self.assertTrue(page.startswith("The settings.\n\n"))
+        self.assertEqual(page.splitlines()[4:], [
+            "| `x.name` | string | yes | min length `1` | a \\| b |",
+            "| `x.size` | integer | no, default `8` | min `1`, max `64` | the `size` |",
+            "| `x.limit` | integer | no |  | the limit |",
+        ])
+
+
 class BuiltSite(unittest.TestCase):
     def test_dead_links_anchors_and_other_hosts_are_named(self):
         with TemporaryDirectory() as folder:
