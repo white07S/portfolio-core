@@ -42,6 +42,7 @@ struct TestBroker {
     outstanding: bool,
     refuse_acknowledgement: bool,
     lost: bool,
+    ended: bool,
 }
 
 impl TestBroker {
@@ -92,6 +93,10 @@ impl Broker for TestBroker {
         } else {
             Poll::Pending
         }
+    }
+
+    fn has_ended(&self) -> bool {
+        self.ended
     }
 
     async fn acknowledge(&mut self, index: usize) -> Result<(), &'static str> {
@@ -327,6 +332,9 @@ fn a_lost_link_is_a_gap_of_every_publisher() {
     assert_eq!(inbound.poll_gap(&mut context), Poll::Ready(A));
     assert_eq!(inbound.poll_gap(&mut context), Poll::Ready(B));
     assert_eq!(inbound.poll_gap(&mut context), Poll::Pending);
+    assert!(!inbound.source_ended());
+    inbound.broker_mut().ended = true;
+    assert!(inbound.source_ended());
 }
 
 const APPROVALS: SourceTag = SourceTag::new(9);

@@ -59,6 +59,13 @@ pub trait Arrivals {
     /// A source that cannot pause lost deliveries. Asked even when the queue is full, and before
     /// `Start` is committed; not once the runner is stopping or stopped.
     fn poll_gap(&mut self, context: &mut Context<'_>) -> Poll<SourceTag>;
+
+    /// Whether a source behind these arrivals has ended for good, which no gap alone says. Report
+    /// the gap too: this is read each time [`Arrivals::poll_gap`] is asked. From the first `true`
+    /// the runner keeps [`crate::Runner::sending_blocked`] set for as long as it lives.
+    fn source_ended(&self) -> bool {
+        false
+    }
 }
 
 /// Why [`crate::Runner::request`] did not take an input.
@@ -76,6 +83,8 @@ pub(crate) struct Ingress {
     queue: VecDeque<External>,
     capacity: usize,
     gap: Option<SourceTag>,
+    /// A source has ended for good. Never cleared.
+    source_ended: bool,
     lifecycle: Option<LifecycleInput>,
 }
 
@@ -88,6 +97,7 @@ impl Ingress {
             queue,
             capacity: capacity.get(),
             gap: None,
+            source_ended: false,
             lifecycle: None,
         })
     }
@@ -119,6 +129,11 @@ impl Ingress {
         if let Poll::Ready(source) = arrivals.poll_gap(context) {
             self.gap.get_or_insert(source);
         }
+        self.source_ended |= arrivals.source_ended();
+    }
+
+    pub(crate) fn source_ended(&self) -> bool {
+        self.source_ended
     }
 
     /// Take external inputs while the queue has room.

@@ -317,7 +317,9 @@ async fn each_expected_bar_arrives_exactly_and_is_numbered_by_the_client() {
     assert_eq!(first, expected(&first, 0, 42, "10.07"));
     let second = next(&mut client).await;
     assert_eq!(second, expected(&second, 1, 43, "10.08"));
-    assert!(faults.try_recv().is_err());
+    // Every expected bar has been asked for: the stream's task ends, with no fault before that.
+    assert_eq!(fault(&mut faults).await, ended());
+    assert_eq!(faults.recv().await, None);
 }
 
 #[tokio::test]
@@ -351,7 +353,9 @@ async fn a_silent_connector_gives_one_fault_and_the_next_bar_takes_the_next_numb
         (missed.close, missed.kind),
         (Some(close(0)), DataFaultKind::Unavailable)
     );
-    assert!(faults.try_recv().is_err());
+    // The one fault of a bar; then the stream has asked for its last.
+    assert_eq!(fault(&mut faults).await, ended());
+    assert_eq!(faults.recv().await, None);
 }
 
 #[tokio::test]
@@ -531,6 +535,34 @@ async fn start_is_refused_for_each_bad_setting() {
     }
 }
 
+fn ended() -> DataFault {
+    DataFault {
+        source: SOURCE,
+        instrument: instrument(),
+        close: None,
+        kind: DataFaultKind::TaskEnded,
+    }
+}
+
+#[test]
+fn a_stream_task_dropped_with_its_runtime_is_one_fault_and_a_dropped_client_none() {
+    for keep_client in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, mut faults) = runtime.block_on(async {
+            let connector = connector().await;
+            let (client, faults) = start(&settings(&connector, &dir), position(0, None)).unwrap();
+            (keep_client.then_some(client), faults)
+        });
+        drop(runtime);
+        assert_eq!(faults.try_recv().ok(), client.is_some().then(ended));
+        assert!(faults.try_recv().is_err());
+    }
+}
+
 /// [`Shifted`] until told to panic.
 struct Failing {
     shifted: Arc<Shifted>,
@@ -565,13 +597,7 @@ async fn a_stream_task_that_panics_after_a_bar_is_one_fault() {
     .unwrap();
     next(&mut client).await;
     clock.fail.store(true, Ordering::SeqCst);
-    let ended = DataFault {
-        source: SOURCE,
-        instrument: instrument(),
-        close: None,
-        kind: DataFaultKind::TaskEnded,
-    };
-    assert_eq!(fault(&mut faults).await, ended);
+    assert_eq!(fault(&mut faults).await, ended());
     // The channel closes with the task: nothing more is reported.
     assert_eq!(faults.recv().await, None);
 }

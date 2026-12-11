@@ -59,9 +59,15 @@ has returned `facts.max_deliveries` times for that reason is parked; one already
 is acknowledged, whatever its count. Choose `facts.ack_wait` well above the time one turn takes
 to commit.
 
-When the connection drops, reading the consumer fails or the reading task ends, the bridge is
-told of a gap for every publisher, so that your engines reconcile. A reading task that has ended
-is not started again: connect a new broker.
+When the connection drops or reading the consumer fails, the bridge is told of a gap for every
+publisher, so that your engines reconcile.
+
+A reading task that has ended (a panic, or its runtime shutting down) is told as such a gap too,
+and is not started again. `Broker::has_ended` sets it apart from an interruption: until the node
+has been started again with a new broker it receives no venue facts, and no place command leaves
+it, whatever holds are released. Cancels are still sent. The block is state of the running
+program, not a hold in the journal, so a restart with a working broker is not held by it. Leave
+the gap's hold in place until then: nothing is heard from the venue.
 
 ## Broker setup
 

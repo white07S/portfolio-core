@@ -1,9 +1,8 @@
 //! In-process connectors for tests: [`FakeConnector`] serves the order interface and
 //! and the execution interface, [`FakeDataConnector`] the data interface, each on a loopback port and from memory. Neither
-//! makes a broker call. [`session_acceptor`] is the connector's end of the liveness session.
+//! makes a broker call.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
 use std::sync::Arc;
 
 use connector_wire::data::{
@@ -20,40 +19,10 @@ use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::AUTHORIZATION;
 use hyper::{Method, Request, Response, StatusCode};
-use session::{CompId, Config, HeartbeatRange, PeerSet, Role, Timeouts};
-use session_uds::{Endpoint, TransportConfig, TransportError, accept};
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use venue_access::Access;
-
-use crate::liveness::NoMessages;
-
-/// A real `session-uds` acceptor on `socket`, named `connector`, whose one peer is `node`, until
-/// `stopped` says so.
-///
-/// # Panics
-///
-/// If the fixed session ids were refused.
-#[expect(clippy::expect_used, reason = "the ids are fixed")]
-pub fn session_acceptor(
-    socket: &Path,
-    stopped: watch::Receiver<bool>,
-) -> impl Future<Output = Result<(), TransportError>> + Send + 'static {
-    let id = |raw| CompId::new(raw).expect("a session id");
-    let role = Role::Acceptor {
-        peers: PeerSet::new([id("node")]).expect("one peer"),
-        heartbeats: HeartbeatRange::default(),
-    };
-    let endpoint = Endpoint {
-        socket: socket.to_owned(),
-        session: Config::new(id("connector"), role, Timeouts::default()).expect("two ids"),
-        transport: TransportConfig::default(),
-        codec: NoMessages,
-    };
-    let (_, outgoing) = watch::channel(None);
-    accept(endpoint, outgoing, Arc::new(|_| {}), stopped)
-}
 
 /// The longest request body that is read.
 const MAX_REQUEST: usize = 4096;

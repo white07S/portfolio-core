@@ -181,8 +181,9 @@ reconciliation and approval.
 
 **Sending.** Check `Runner::sending_blocked` before you send anything that adds exposure. It is
 true before `Start` is committed, from a reported gap until its `IngressGap` turn is committed,
-while a turn is unresolved, and once shutdown began or the runner stopped. `false` authorises
-nothing.
+while a turn is unresolved, once shutdown began or the runner stopped, and for the rest of the
+runner's life once `Arrivals::source_ended` (or `Inbound::source_ended`) has said that a source
+ended for good. `false` authorises nothing.
 
 **Clock.** While the clock reads earlier than the last committed turn, `turn` returns
 `RunError::ClockBehind` and admits nothing. Recorded times are never rewritten.
@@ -235,7 +236,8 @@ another turn has been applied: until then the runner does not report itself read
 
 While a live runner's append is in flight it keeps taking arrivals, until its queue is full. What it
 does not ask for waits in your adapter: do not acknowledge it. A source that cannot pause reports
-a gap through `Arrivals::poll_gap`.
+a gap through `Arrivals::poll_gap`. One that can deliver nothing any more also says so through
+`Arrivals::source_ended`: no release lifts that, only a new runner over a new source.
 
 ## Append outcomes
 

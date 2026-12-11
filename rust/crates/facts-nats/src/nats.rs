@@ -100,7 +100,8 @@ impl NatsPublisher {
 
 /// [`Broker`] over NATS JetStream. It needs a Tokio runtime, on which one task reads the
 /// consumer; dropping the value ends it. If that task ends by itself (a panic, or its runtime
-/// shutting down) it is told as one loss, and nothing more is read until you connect again.
+/// shutting down) it is told as one loss and [`Broker::has_ended`] is `true`: nothing more is
+/// read, and the node places no order until it has been started again with a new broker.
 ///
 /// The consumer delivers one message at a time (`max_ack_pending` 1), so the stream's order
 /// holds across redeliveries, and never gives up on one (`max_deliver` unlimited): the bridge
@@ -261,6 +262,10 @@ impl Broker for NatsBroker {
         self.reader.poll_lost(context)
     }
 
+    fn has_ended(&self) -> bool {
+        self.reader.ended
+    }
+
     async fn acknowledge(&mut self, message: Message) -> Result<(), Cause> {
         message.double_ack().await
     }
@@ -303,6 +308,7 @@ mod tests {
             lost
         })
         .await;
+        assert!(reader.ended);
         for _ in 0..3 {
             tokio::task::yield_now().await;
             poll_fn(|context| {
@@ -344,6 +350,17 @@ mod tests {
             assert_eq!(poll_fn(|context| reader.poll_message(context)).await, 1);
             gap_once_and_nothing_more(&mut reader).await;
         }
+    }
+
+    #[tokio::test]
+    async fn an_interruption_is_not_the_end_of_the_reader() {
+        let mut reader = reader(|messages, lost| async move {
+            let _kept = messages;
+            lost.send(()).await.unwrap();
+            pending::<()>().await;
+        });
+        poll_fn(|context| reader.poll_lost(context)).await;
+        assert!(!reader.ended);
     }
 
     #[test]

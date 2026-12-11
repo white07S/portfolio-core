@@ -19,7 +19,7 @@ use node::{Input, MarketData};
 use node_runtime::{Arrivals, External};
 use timers::{BarScheduleId, Calendar, Interval};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, OwnedPermit};
 use tokio::task::JoinSet;
 
 use crate::http::{LinkError, checked_endpoint, client, read_token};
@@ -137,9 +137,10 @@ impl From<LinkError> for StartError {
 /// The connector numbers nothing, so the streams are `IngressCounter`: the client numbers each
 /// observation before it queues it. A bar it cannot get takes no number; it is reported as one
 /// [`DataFault`] and not asked again. A bar whose time to be asked, its close plus the delay,
-/// passed before the client started is not asked for. A stream's task that ends by a panic or
-/// with its runtime is reported as [`DataFaultKind::TaskEnded`] and not started again. Dropping
-/// the client stops the reads.
+/// passed before the client started is not asked for. A stream's task that ends, because it has
+/// asked for every expected bar, by a panic or with its runtime, is reported as
+/// [`DataFaultKind::TaskEnded`] and not started again. Dropping the client stops the reads and is
+/// not reported.
 #[derive(Debug)]
 pub struct DataClient {
     inputs: mpsc::Receiver<External>,
@@ -184,9 +185,20 @@ impl DataClient {
             streams.push(stream);
         }
         let (input_sender, inputs) = mpsc::channel(streams.len());
-        let (fault_sender, faults) = mpsc::channel(streams.len());
+        // Room for each stream's end, kept apart from the faults that wait to be taken.
+        let (fault_sender, faults) = mpsc::channel(streams.len().saturating_mul(2));
         let mut tasks = JoinSet::new();
         for stream in streams {
+            let ending = Ending {
+                fault: DataFault {
+                    source: stream.key.source,
+                    instrument: stream.key.instrument,
+                    close: None,
+                    kind: DataFaultKind::TaskEnded,
+                },
+                room: fault_sender.clone().try_reserve_owned().ok(),
+                client: input_sender.clone(),
+            };
             let worker = Worker {
                 link: Arc::clone(&link),
                 clock: Arc::clone(&sources.clock),
@@ -194,7 +206,11 @@ impl DataClient {
                 inputs: input_sender.clone(),
                 faults: fault_sender.clone(),
             };
-            tasks.spawn_on(worker.supervise(stream), &runtime);
+            let task = async move {
+                let _ending = ending;
+                worker.run(stream).await;
+            };
+            tasks.spawn_on(task, &runtime);
         }
         Ok((
             Self {
@@ -298,6 +314,25 @@ fn date_of(close: Timestamp, offset: i32) -> Option<Date> {
     Some(at.to_zoned(TimeZone::UTC).date())
 }
 
+/// Held by a stream's task, so that it reports the task's end however it comes: a return, a
+/// panic, or the task being dropped with its runtime.
+struct Ending {
+    fault: DataFault,
+    room: Option<OwnedPermit<DataFault>>,
+    /// Closed once the client is dropped, whose end is not a fault.
+    client: mpsc::Sender<External>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        if !self.client.is_closed()
+            && let Some(room) = self.room.take()
+        {
+            room.send(self.fault);
+        }
+    }
+}
+
 struct Worker {
     link: Arc<Link>,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -307,24 +342,6 @@ struct Worker {
 }
 
 impl Worker {
-    /// Runs the stream as a task of its own, so that its end is seen.
-    async fn supervise(self, stream: Stream) {
-        let (source, instrument) = (stream.key.source, stream.key.instrument);
-        let faults = self.faults.clone();
-        let mut task = JoinSet::new();
-        task.spawn(self.run(stream));
-        // It returns by itself once no bar is left to ask for.
-        if let Some(Err(_)) = task.join_next().await {
-            let fault = DataFault {
-                source,
-                instrument,
-                close: None,
-                kind: DataFaultKind::TaskEnded,
-            };
-            let _ = faults.send(fault).await;
-        }
-    }
-
     async fn run(self, mut stream: Stream) {
         let bars = std::mem::take(&mut stream.bars);
         for (bar, date) in bars {

@@ -20,7 +20,7 @@ use node::{Input, MarketData};
 use node_runtime::{Arrivals, External};
 use timers::Interval;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, OwnedPermit};
 use tokio::task::JoinSet;
 
 use crate::file::{Close, Refused, Table, parse, read};
@@ -94,9 +94,9 @@ pub enum StartError {
 /// An [`Arrivals`] source of daily bars read from a file of closing prices.
 ///
 /// The file numbers nothing, so the streams are `ingress_counter`: the source numbers each
-/// observation before it queues it. If the task that reads ends by a panic or with its runtime,
+/// observation before it queues it. If the task that reads ends, by a panic or with its runtime,
 /// that is reported as [`ClosesFaultKind::TaskEnded`] and it is not started again. Dropping the
-/// source stops the reads.
+/// source stops the reads and is not reported.
 #[derive(Debug)]
 pub struct ClosesSource {
     inputs: mpsc::Receiver<External>,
@@ -119,18 +119,28 @@ impl ClosesSource {
         let settings = settings.clone();
         let streams = streams(&settings, data, clock.now())?;
         let (input_sender, inputs) = mpsc::channel(streams.len());
-        let (fault_sender, faults) = mpsc::channel(streams.len());
+        // One more for the task's end, kept apart from the faults that wait to be taken.
+        let (fault_sender, faults) = mpsc::channel(streams.len().saturating_add(1));
         let source = SourceTag::new(settings.source_tag);
+        let ending = Ending {
+            source,
+            room: fault_sender.clone().try_reserve_owned().ok(),
+            client: input_sender.clone(),
+        };
         let reader = Reader {
             source,
             settings,
             clock,
             streams,
             inputs: input_sender,
-            faults: fault_sender.clone(),
+            faults: fault_sender,
+        };
+        let task = async move {
+            let _ending = ending;
+            reader.run().await;
         };
         let mut tasks = JoinSet::new();
-        tasks.spawn_on(supervise(reader, source, fault_sender), &runtime);
+        tasks.spawn_on(task, &runtime);
         Ok((
             Self {
                 inputs,
@@ -141,18 +151,26 @@ impl ClosesSource {
     }
 }
 
-/// Runs the reader as a task of its own, so that its end is seen.
-async fn supervise(reader: Reader, source: SourceTag, faults: mpsc::Sender<ClosesFault>) {
-    let mut task = JoinSet::new();
-    task.spawn(reader.run());
-    // It returns by itself only once the source is dropped.
-    if let Some(Err(_)) = task.join_next().await {
-        let fault = ClosesFault {
-            source,
-            row: None,
-            kind: ClosesFaultKind::TaskEnded,
-        };
-        let _ = faults.send(fault).await;
+/// Held by the reading task, so that it reports the task's end however it comes: a panic, or the
+/// task being dropped with its runtime.
+struct Ending {
+    source: SourceTag,
+    room: Option<OwnedPermit<ClosesFault>>,
+    /// Closed once the source is dropped, whose end is not a fault.
+    client: mpsc::Sender<External>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        if !self.client.is_closed()
+            && let Some(room) = self.room.take()
+        {
+            room.send(ClosesFault {
+                source: self.source,
+                row: None,
+                kind: ClosesFaultKind::TaskEnded,
+            });
+        }
     }
 }
 

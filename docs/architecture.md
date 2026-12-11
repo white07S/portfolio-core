@@ -2221,11 +2221,19 @@ operator's release resume it. The adapter does not guess what was missed. While 
 down no facts can return, and commands already in flight remain `Unknown` until a query or a
 fact resolves them.
 
-An adapter's own task can end too (a panic, or its runtime shutting down), and no healthy
-reading outlives it. The liveness client tells the session as down, once; `facts-nats` tells the
-bridge of one gap and reads nothing more; a data stream or closes file task is reported as a
-`TaskEnded` fault, beside the expected-bar and freshness timers that already restrict. Nothing is
-restarted by itself.
+An adapter's own task can end too, and no healthy reading outlives it. Nothing is restarted by
+itself.
+
+- The liveness client tells the session as down, once.
+- `facts-nats` tells the bridge of one gap, reads nothing more, and says through `Broker` that it
+  has ended, which is not an interruption. From then on the runner keeps its stop latch set: no
+  place command leaves the node, whatever holds an operator releases, until the program has been
+  started again with a new broker. Cancels are still sent. This is state of the running program,
+  not a hold in the journal, so a restart with a working broker is not blocked by it. The node
+  hears nothing from the venue meanwhile, so the gap's hold should stay until then.
+- A data stream or closes file task is reported as a `TaskEnded` fault however it ends, also when
+  a stream has asked for its last expected bar, beside the expected-bar and freshness timers that
+  already restrict. Only dropping its client is not reported.
 
 **Configuration.** The `facts` settings are in the
 [`facts-nats`](../rust/crates/facts-nats/config-schema.json) schema and the `session` settings

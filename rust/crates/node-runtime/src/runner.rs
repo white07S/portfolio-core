@@ -329,8 +329,9 @@ where
 
     /// Whether nothing that adds exposure may be sent now: before `Start` is committed, from
     /// the report of a gap until its [`LifecycleInput::IngressGap`] turn is committed, while a
-    /// turn is unresolved, and once the runner is stopping or stopped. It only restricts:
-    /// `false` authorises nothing.
+    /// turn is unresolved, once the runner is stopping or stopped, and from the time a source has
+    /// ended for good ([`Arrivals::source_ended`]), whatever holds are released: build a new
+    /// runner with a new source. It only restricts: `false` authorises nothing.
     #[must_use]
     pub fn sending_blocked(&self) -> bool {
         // A gap that is selected is the pending turn.
@@ -338,6 +339,7 @@ where
             || self.stopped.is_some()
             || self.pending.is_some()
             || self.ingress.has_gap()
+            || self.ingress.source_ended()
     }
 
     /// The command of the committed `record`, read from the journal from `after`, a turn end

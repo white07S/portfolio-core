@@ -171,15 +171,24 @@ impl OrdersPort<CommandData> for Port {
 pub(crate) const ORDERS: Destination = Destination(1);
 
 #[derive(Default)]
-pub(crate) struct Feed(VecDeque<External>);
+pub(crate) struct Feed {
+    inputs: VecDeque<External>,
+    /// A gap still to be reported.
+    pub(crate) gap: Option<SourceTag>,
+    pub(crate) ended: bool,
+}
 
 impl Arrivals for Feed {
     fn poll_input(&mut self, _: &mut Context<'_>) -> Poll<External> {
-        self.0.pop_front().map_or(Poll::Pending, Poll::Ready)
+        self.inputs.pop_front().map_or(Poll::Pending, Poll::Ready)
     }
 
     fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
-        Poll::Pending
+        self.gap.take().map_or(Poll::Pending, Poll::Ready)
+    }
+
+    fn source_ended(&self) -> bool {
+        self.ended
     }
 }
 
@@ -320,7 +329,9 @@ impl Process {
 
     pub(crate) fn push_from(&mut self, source: SourceTag, at: i64, input: Input) {
         self.clock.0.set(at);
-        self.feed.0.push_back(External::new(source, None, input).unwrap());
+        self.feed
+            .inputs
+            .push_back(External::new(source, None, input).unwrap());
     }
 
     pub(crate) fn step(&mut self, at: i64, input: Input) -> Vec<OutputData<CommandData>> {

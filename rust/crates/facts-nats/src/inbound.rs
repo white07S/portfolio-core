@@ -44,6 +44,11 @@ pub trait Broker {
     /// broker can stop reading for good, that is one more such time.
     fn poll_lost(&mut self, context: &mut Context<'_>) -> Poll<()>;
 
+    /// Whether it has stopped reading for good, as against an interruption it gets over by
+    /// itself. `true` from the [`Broker::poll_lost`] that tells of it. The node then places no
+    /// order until it has been started again with a new broker.
+    fn has_ended(&self) -> bool;
+
     /// Acknowledge, and return once the broker has confirmed it.
     fn acknowledge(&mut self, handle: Self::Handle) -> impl Future<Output = Result<(), Self::Error>>;
 }
@@ -170,6 +175,10 @@ where
             );
         }
         self.gaps.pop_front().map_or(Poll::Pending, Poll::Ready)
+    }
+
+    fn source_ended(&self) -> bool {
+        self.broker.has_ended()
     }
 
     fn delivery<'a>(&self, message: &'a Self::Message) -> Delivery<'a> {

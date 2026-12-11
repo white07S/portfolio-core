@@ -6,13 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- `connector-client`, `facts-nats`, `closes-file`: a producer task that ends no longer leaves a
-  healthy reading standing. The liveness client reports the session down once, the NATS broker
-  reports one loss, and a data stream or closes file task that ends is reported as a fault of
-  the new kind `TaskEnded`. Nothing is restarted: start the adapter again.
-  `connector_client::fake::session_acceptor` is new, for tests.
+- `connector-client`, `facts-nats`, `closes-file`, `node-runtime`: a producer task that ends no
+  longer leaves a healthy reading standing. The liveness client reports the session down once. A
+  data stream or closes file task that ends, a stream that has asked for every expected bar
+  included, is reported as a fault of the new kind `TaskEnded`. A NATS reader that ends is
+  reported as one loss, and from then on the node places no order until it has been started again;
+  cancels are still sent. Nothing is restarted by itself.
   **Migration:** `DataFault::close` is now an `Option`; it is `None` for `TaskEnded`. Add a
-  `TaskEnded` arm where you match `DataFaultKind` or `ClosesFaultKind`.
+  `TaskEnded` arm where you match `DataFaultKind` or `ClosesFaultKind`. Implement
+  `Broker::has_ended` and `Inbound::source_ended` (`false` if yours cannot stop for good).
 
 - `connector-client`: a report now reads the connector's positions and account routes, so the
   books can agree with a funded or invested account, and an empty book no longer agrees with an

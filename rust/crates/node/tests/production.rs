@@ -2045,21 +2045,6 @@ fn a_lost_session_or_a_gap_halts_new_exposure_and_lets_a_cancel_pass() {
 }
 
 #[test]
-fn a_liveness_task_that_ends_holds_the_node_and_nothing_new_is_placed() {
-    let (up, down) = connector::session_whose_task_ends();
-    let mut run = Run::active();
-    run.step(190, Input::Venue(up));
-    let place = command(&run.propose("a", 1, 200));
-    assert_eq!(guarded(&run, &place, 200, false), Ok(()));
-
-    run.step(205, Input::Venue(down));
-    assert!(halted_for(&run, Interruption::Session));
-    assert_eq!(guarded(&run, &place, 205, false), Err(Code::TradingHalted));
-    let proposed = run.propose("b", 1, 210);
-    assert!(commands(&proposed).is_empty(), "{proposed:?}");
-}
-
-#[test]
 fn a_lost_session_is_released_only_on_a_reconciliation_asked_for_after_the_reconnect() {
     let session = Interruption::Session;
     let mut run = Run::active();

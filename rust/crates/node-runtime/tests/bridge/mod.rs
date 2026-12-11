@@ -122,6 +122,7 @@ struct Transport {
     messages: VecDeque<Message>,
     acknowledged: Vec<(u8, Acknowledgement)>,
     fail_acknowledge: bool,
+    ended: bool,
 }
 
 impl Inbound for Transport {
@@ -132,6 +133,9 @@ impl Inbound for Transport {
     }
     fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
         Poll::Pending
+    }
+    fn source_ended(&self) -> bool {
+        self.ended
     }
     fn delivery<'a>(&self, message: &'a Message) -> Delivery<'a> {
         Delivery {
@@ -172,6 +176,7 @@ fn bridge(messages: impl IntoIterator<Item = Message>) -> Bridge<Transport> {
         messages: messages.into_iter().collect(),
         acknowledged: Vec::with_capacity(8),
         fail_acknowledge: false,
+        ended: false,
     };
     Bridge::new(transport, NonZeroU32::new(3).unwrap())
 }
@@ -419,4 +424,20 @@ fn undecodable_bytes_with_no_receipt_are_poison() {
         assert_eq!(last_input(&mut runner), fault(Code::InvalidInput));
         assert_eq!(bridge.inbound_mut().acknowledged, [(1, Acknowledgement::Parked)]);
     }
+}
+
+#[test]
+fn a_transport_that_has_ended_blocks_sending_for_the_life_of_the_runner() {
+    let mut runner = runner();
+    let mut bridge = bridge([]);
+    step(&mut bridge, &mut runner).unwrap();
+    assert!(!runner.sending_blocked());
+
+    bridge.inbound_mut().ended = true;
+    step(&mut bridge, &mut runner).unwrap();
+    assert!(runner.sending_blocked());
+    // Another transport in the same runner does not lift it.
+    bridge.inbound_mut().ended = false;
+    step(&mut bridge, &mut runner).unwrap();
+    assert!(runner.sending_blocked());
 }

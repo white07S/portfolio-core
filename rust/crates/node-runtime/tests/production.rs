@@ -15,14 +15,20 @@ mod chain;
 mod harness;
 
 use chain::common::{self, account};
+use chain::market::CONTINUOUS;
 use chain::{Setup, data, ms};
 use contracts::{ClientOrderId, CommandId};
 use controls_engine::{Reason as HoldReason, TradingState};
 use execution_engine::SendState;
 use harness::{BUY_NOW, Process, commands, filled, run};
-use node::{Code, Fact, Input, LifecycleInput, OperatorCommand, OutputData, Scope, VenueFact};
+use money::{Quantity, Size};
+use node::{
+    Code, Engine, Fact, Input, LifecycleInput, OperatorCommand, OutputData, Reason, ReconciliationRow, Scope,
+    SourceTag, VenueFact,
+};
 use node_runtime::{Dispatched, Query, RequestError, RestoreFrom, SendResult, Transport};
 use orders::{CommandOutcome, OrderEvent, Status};
+use rust_decimal::Decimal;
 
 /// A history with a snapshot in its middle: orders before and after it, and a fill.
 fn lived() -> Process {
@@ -339,4 +345,94 @@ fn an_operators_cancel_held_past_its_deadline_is_reported_and_the_order_still_wo
     assert!(reported, "{released:?}");
     assert_eq!(process.status("a"), Some(Status::Working));
     assert_eq!(process.sent(), 1);
+}
+
+/// Order "a" sent and working, then the facts source gone and its gap committed.
+fn working_when_the_facts_source_ends() -> Process {
+    let mut process = Process::active();
+    process.quote(200, BUY_NOW);
+    let Dispatched::Sent { record } = process.dispatch() else {
+        panic!("eligible")
+    };
+    let transport = Transport::Called(CommandOutcome::Success);
+    let results = &mut process.runner.release_mut().port_mut().results;
+    results.push_back(SendResult { record, transport });
+    process.dispatch();
+    process.drain();
+    let acknowledged = VenueFact::Order {
+        scope: account(),
+        client_order_id: ClientOrderId::new("a").unwrap(),
+        event: OrderEvent::Acknowledged,
+    };
+    process.step(201, Input::Venue(acknowledged));
+
+    process.clock.0.set(210);
+    process.feed.gap = Some(SourceTag::new(7));
+    process.feed.ended = true;
+    process.drain();
+    assert!(process.holds().contains(&HoldReason::IngressGap));
+    assert_eq!(process.trading(), TradingState::Halted);
+    process
+}
+
+/// Both accounts reconciled, "a" still working, and the operator's release of the gap's hold.
+fn release_gap(process: &mut Process) {
+    let open = ReconciliationRow::Order {
+        client_order_id: ClientOrderId::new("a").unwrap(),
+        venue_order_id: ids::VenueOrderId::new("venue-1").unwrap(),
+        quantity: Quantity::from_decimal(Decimal::ONE).unwrap(),
+        filled: Size::ZERO,
+        phase: CONTINUOUS,
+    };
+    process.report_with(account(), "report-3", 220, Some(open));
+    process.report(orders::Scope::new("V1", "A2").unwrap(), "report-4", 221);
+    let release = OperatorCommand::ReleaseHold {
+        source: Engine::Kernel,
+        scope: Scope::Node,
+        reason: Reason::IngressGap,
+    };
+    process.step(222, Process::operator(release, "release-2"));
+    assert_eq!(process.holds(), []);
+    assert_eq!(process.trading(), TradingState::Active);
+}
+
+#[test]
+fn after_the_facts_source_ends_no_place_is_sent_though_its_hold_is_released() {
+    let mut process = working_when_the_facts_source_ends();
+    release_gap(&mut process);
+    assert!(process.runner.sending_blocked());
+
+    assert_eq!(commands(&process.quote(230, BUY_NOW)), 1);
+    let held = process.dispatch();
+    assert!(
+        matches!(
+            held,
+            Dispatched::Held {
+                code: Code::IngressGap,
+                ..
+            }
+        ),
+        "{held:?}"
+    );
+    process.drain();
+    assert_eq!(process.status("b"), Some(Status::NeverSent));
+    assert_eq!(process.sent(), 1);
+
+    // A cancel still goes.
+    let cancel = OperatorCommand::Cancel {
+        client_order_id: ClientOrderId::new("a").unwrap(),
+    };
+    assert_eq!(
+        commands(&process.step(231, Process::operator(cancel, "cancel-1"))),
+        1
+    );
+    assert!(matches!(process.dispatch(), Dispatched::Sent { .. }));
+    assert_eq!(process.sent(), 2);
+}
+
+#[test]
+fn a_restart_is_not_blocked_by_the_earlier_end_of_a_source() {
+    let mut process = working_when_the_facts_source_ends().restart(RestoreFrom::Genesis);
+    process.drain();
+    assert!(!process.runner.sending_blocked());
 }

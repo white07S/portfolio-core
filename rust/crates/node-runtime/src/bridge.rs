@@ -34,6 +34,9 @@ pub trait Inbound {
     /// As [`Arrivals::poll_gap`].
     fn poll_gap(&mut self, context: &mut Context<'_>) -> Poll<SourceTag>;
 
+    /// As [`Arrivals::source_ended`]. `false` for a transport that cannot end for good.
+    fn source_ended(&self) -> bool;
+
     /// The transport identity, bound to the authenticated publisher, and the exact bytes.
     fn delivery<'a>(&self, message: &'a Self::Message) -> Delivery<'a>;
 
@@ -108,6 +111,10 @@ impl<I: Inbound> Arrivals for Feed<'_, I> {
 
     fn poll_gap(&mut self, context: &mut Context<'_>) -> Poll<SourceTag> {
         self.inbound.poll_gap(context)
+    }
+
+    fn source_ended(&self) -> bool {
+        self.inbound.source_ended()
     }
 }
 

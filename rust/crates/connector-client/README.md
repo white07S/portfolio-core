@@ -122,8 +122,9 @@ observations itself.
 - A bar that cannot be delivered gives one `DataFault` on the receiver `start` returns, takes
   no sequence number and is not asked again. The node's expected-bar schedule reports it
   missing. Take the faults: a stream waits while the channel is full.
-- A stream whose task ends by a panic or with its runtime gives one `DataFault` of the kind
-  `TaskEnded`, with no `close`. It is not started again.
+- A stream whose task ends gives one `DataFault` of the kind `TaskEnded`, with no `close`: when
+  it has asked for every expected bar of its schedule, by a panic, or with its runtime. It is not
+  started again. Dropping the client is not reported.
 - A bar whose time to be asked, its close plus `delay`, passed before the client started is
   not asked for, nor is any bar at or before `last_close`. A bar that closed before the start
   and is still within its delay is asked for.
