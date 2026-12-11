@@ -5,6 +5,7 @@
   "type": "object",
   "properties": {
     "registrations": {
+      "description": "The registered strategies, in ascending tag order; empty is observation-only operation.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/RegistrationSettings"
@@ -21,9 +22,11 @@
       "type": "object",
       "properties": {
         "account": {
+          "description": "Account id.",
           "type": "string"
         },
         "venue": {
+          "description": "Venue id.",
           "type": "string"
         }
       },
@@ -75,6 +78,7 @@
       "type": "object",
       "properties": {
         "accounts": {
+          "description": "The venue and account pairs the strategy may trade in; not empty.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/AccountSettings"
@@ -93,6 +97,7 @@
           "type": "string"
         },
         "instruments": {
+          "description": "The ids of the instruments the strategy may trade and receives data for; not empty.",
           "type": "array",
           "items": {
             "type": "string"
@@ -107,17 +112,20 @@
           "default": {}
         },
         "state_schema_version": {
+          "description": "Version of the layout of the strategy's state bytes; a snapshot of another version is\nrefused.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "tag": {
+          "description": "The compact identity of the strategy; unique.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0
         },
         "version": {
+          "description": "The version of the implementation.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0

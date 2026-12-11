@@ -21,21 +21,25 @@
       "minimum": 0
     },
     "capacity": {
+      "description": "The storage reserved at startup; a full table refuses or fails the turn.",
       "$ref": "#/$defs/CapacitySettings"
     },
     "detectors": {
+      "description": "Read-only detectors, none when absent, each with a detective register entry that `controls`\nenforces.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/DetectorSettings"
       }
     },
     "principals": {
+      "description": "The authenticated principals and their rights; one must be able to release a hold at node\nscope.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/PrincipalSettings"
       }
     },
     "register": {
+      "description": "Every control and risk rule, one entry each; it holds each mandatory control exactly once.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/ControlSettings"
@@ -60,6 +64,7 @@
       "type": "object",
       "properties": {
         "policy": {
+          "description": "`each_order` approves every order, `each_activation` the scope's current permission epoch,\n`none` removes this step only, never a mandatory hold or check.",
           "$ref": "#/$defs/PolicySetting"
         },
         "scope": {
@@ -107,27 +112,33 @@
       "type": "object",
       "properties": {
         "enforcer": {
+          "description": "The engine that enforces the control; a mandatory control is enforced by `controls`.",
           "$ref": "#/$defs/EnforcerSetting"
         },
         "evidence_schema": {
+          "description": "Number of the schema of the evidence the control leaves; positive.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "evidence_version": {
+          "description": "Version of the evidence schema; positive.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "id": {
+          "description": "The control's number, unique.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "kind": {
+          "description": "Whether the control stops an action or finds a condition.",
           "$ref": "#/$defs/ControlTypeSetting"
         },
         "last_test": {
+          "description": "The last test of one version of the control; absent is not tested.",
           "anyOf": [
             {
               "$ref": "#/$defs/LastTestSettings"
@@ -138,6 +149,7 @@
           ]
         },
         "mandatory": {
+          "description": "Marks the entry as one of the six mandatory preventative controls.",
           "anyOf": [
             {
               "$ref": "#/$defs/MandatorySetting"
@@ -148,12 +160,13 @@
           ]
         },
         "owner": {
+          "description": "Tag of the accountable owner; zero is no owner and is refused.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "period": {
-          "description": "Nanoseconds; for a timer trigger only.",
+          "description": "Nanoseconds between runs; for a `timer` trigger only, and required there; positive.",
           "type": [
             "integer",
             "null"
@@ -162,14 +175,17 @@
           "minimum": 0
         },
         "required": {
+          "description": "Whether activation needs a passing test of `version`; mandatory controls always do.",
           "type": "boolean"
         },
         "risk": {
+          "description": "Your number of the risk the control covers.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "risk_rule": {
+          "description": "For a pre-trade rule that risk enforces: its rule number, so the register covers it; once\nper rule.",
           "type": [
             "integer",
             "null"
@@ -178,9 +194,11 @@
           "minimum": 0
         },
         "trigger": {
+          "description": "When the control runs.",
           "$ref": "#/$defs/TriggerSetting"
         },
         "version": {
+          "description": "The implementation version of the control that is configured.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -245,17 +263,21 @@
       "type": "object",
       "properties": {
         "capacity": {
+          "description": "The storage preallocated for the detector.",
           "$ref": "#/$defs/DetectorCapacitySettings"
         },
         "id": {
+          "description": "The id of the detector's register entry.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "implementation": {
+          "description": "The name of the implementation your application registers, or the built-in\n`cross_source_price`.",
           "type": "string"
         },
         "parameters": {
+          "description": "Immutable named strings the implementation reads.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -274,23 +296,28 @@
           ]
         },
         "release": {
+          "description": "How the detector's holds are released.",
           "$ref": "#/$defs/ReleaseSetting"
         },
         "restriction": {
+          "description": "The strictest hold the detector's findings may ask for.",
           "$ref": "#/$defs/RestrictionSetting"
         },
         "scopes": {
+          "description": "What the detector sees and may restrict; `node` covers everything; not empty.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/ScopeSettings"
           }
         },
         "state_schema_version": {
+          "description": "Version of the layout of the detector's state; a snapshot of another version is refused.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "subscriptions": {
+          "description": "The kinds of fact that run the detector; needed unless its register entry runs on a timer.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/FactSetting"
@@ -332,20 +359,22 @@
       "type": "object",
       "properties": {
         "at": {
-          "description": "Unix nanoseconds.",
+          "description": "When the test ran, in Unix nanoseconds.",
           "type": "integer",
           "format": "int64"
         },
         "passed": {
+          "description": "The result of the test.",
           "type": "boolean"
         },
         "test": {
+          "description": "The test's identity.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "version": {
-          "description": "The control version that was tested.",
+          "description": "The control version that was tested; a pass for another version is not evidence.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -383,25 +412,28 @@
       "type": "object",
       "properties": {
         "bar_interval": {
+          "description": "The number of the bar interval compared.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0
         },
         "field": {
+          "description": "The bar price compared.",
           "$ref": "#/$defs/BarFieldSetting"
         },
         "grace": {
-          "description": "Nanoseconds after the expected close.",
+          "description": "Nanoseconds after the expected close at which a pair without two usable bars is a finding.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "instrument": {
+          "description": "Instrument id.",
           "type": "string"
         },
         "sources": {
-          "description": "The two source stream tags.",
+          "description": "The two distinct source stream tags compared, each with a bar stream of the instrument and\ninterval in `data.streams`.",
           "type": "array",
           "items": {
             "type": "integer",
@@ -413,7 +445,7 @@
           "minItems": 2
         },
         "threshold": {
-          "description": "A decimal price distance; a larger one is a divergence.",
+          "description": "A price distance as decimal text, zero or above; a larger one is a finding, an equal one\npasses.",
           "type": "string"
         }
       },
@@ -431,18 +463,21 @@
       "type": "object",
       "properties": {
         "roles": {
+          "description": "What the principal may do; not empty.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/RoleSetting"
           }
         },
         "scopes": {
+          "description": "Where the roles apply; `node` covers every scope, any other only itself; not empty.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/ScopeSettings"
           }
         },
         "tag": {
+          "description": "The principal's tag, unique.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,
@@ -494,21 +529,25 @@
       "type": "object",
       "properties": {
         "account": {
+          "description": "Account id; for `account`.",
           "type": [
             "string",
             "null"
           ]
         },
         "instrument": {
+          "description": "Instrument id; for `instrument`.",
           "type": [
             "string",
             "null"
           ]
         },
         "scope": {
+          "description": "What the scope covers; it needs the fields named for it, and no others.",
           "$ref": "#/$defs/ScopeKind"
         },
         "strategy": {
+          "description": "Strategy registration number; for `strategy`.",
           "type": [
             "integer",
             "null"
@@ -518,6 +557,7 @@
           "minimum": 0
         },
         "venue": {
+          "description": "Venue id; for `account`.",
           "type": [
             "string",
             "null"

@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "accounting_capacity": {
-      "description": "[`Limits::accounting_identities`] of every book.",
+      "description": "The most fees and cash movements each book remembers; positive. None is evicted.",
       "type": "integer",
       "format": "uint",
       "minimum": 0
@@ -22,19 +22,19 @@
       "$ref": "#/$defs/ReportCapacity"
     },
     "fee_execution_grace": {
-      "description": "How long, in nanoseconds, a fee may wait for its execution after its first admission;\npositive.",
+      "description": "Nanoseconds from its first admission a fee may wait for its execution before it is overdue\nand its account is asked to halt; positive.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "report_max_age": {
-      "description": "How long, in nanoseconds from a report's cutoff, its agreement lasts; positive.",
+      "description": "Nanoseconds from a report's cutoff its agreement lasts; at the end the account is asked to\nhalt unless a later report agreed. Positive.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "waiting_fee_capacity": {
-      "description": "[`Limits::waiting_fees`] of every book.",
+      "description": "The most fees each book holds waiting for their execution; positive, at most\n`accounting_capacity`.",
       "type": "integer",
       "format": "uint",
       "minimum": 0
@@ -68,6 +68,7 @@
       "type": "object",
       "properties": {
         "account": {
+          "description": "Account id.",
           "type": "string"
         },
         "accounting_sources": {
@@ -78,6 +79,7 @@
           }
         },
         "limits": {
+          "description": "What the book may hold, reserved at startup.",
           "$ref": "#/$defs/LimitSettings"
         },
         "opening_cash": {
@@ -88,6 +90,7 @@
           }
         },
         "venue": {
+          "description": "Venue id.",
           "type": "string"
         }
       },
@@ -108,6 +111,7 @@
           "type": "string"
         },
         "currency": {
+          "description": "Currency code.",
           "type": "string"
         },
         "scale": {
@@ -128,16 +132,19 @@
       "type": "object",
       "properties": {
         "currencies": {
+          "description": "The most cash currencies, opening ones included; positive.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
         },
         "lots_per_position": {
+          "description": "The most open FIFO lots in one position; positive.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
         },
         "positions": {
+          "description": "The most instruments with a position, flat ones included; positive.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
@@ -192,6 +199,7 @@
           }
         },
         "source": {
+          "description": "The source tag the input port gives its inputs; each once per book.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,
