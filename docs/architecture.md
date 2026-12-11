@@ -6,9 +6,10 @@ orders that pass to a venue, and keeps the books. The framework supplies the loo
 and the safety rules. Your program supplies the strategy, the configuration and any adapter it
 needs that the project does not have.
 
-This page describes v0.2.0. What it names and that release does not have is listed in
-[Not built yet](#not-built-yet). The design was agreed in
-[#6](https://github.com/white07S/portfolio-core/issues/6).
+This page describes what is on main. v0.2.0 is the latest release, and the changelog's
+[Unreleased](../CHANGELOG.md#unreleased) section lists what main has gained since. What this page
+names and main does not have is listed in [Not built yet](#not-built-yet). The design was agreed
+in [#6](https://github.com/white07S/portfolio-core/issues/6).
 
 ## The node and its parts
 
