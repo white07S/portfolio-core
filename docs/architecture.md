@@ -6,12 +6,9 @@ orders that pass to a venue, and keeps the books. The framework supplies the loo
 and the safety rules. Your program supplies the strategy, the configuration and any adapter it
 needs that the project does not have.
 
-The sections from here to the end of [Proof](#proof), [Order of work](#order-of-work) and
-[Base types](#base-types) describe what is on main. What they name and main does not have is
-listed in [Not built yet](#not-built-yet). [Adapters](#adapters) is a design section: where it
-says that something is planned or does not exist yet, that is the state when it was written, not
-a statement about main. Only `money`, `session` and `session-uds` have been released; the rest is
-built from main. The design was agreed in
+This page describes what is on main. What it names and main does not have is listed in
+[Not built yet](#not-built-yet). Only `money`, `session` and `session-uds` have been released;
+the rest is built from main. The design was agreed in
 [#6](https://github.com/white07S/portfolio-core/issues/6).
 
 ## The node and its parts
@@ -2321,15 +2318,15 @@ These are the maintainer's, not an implementer's; each has a stated default so w
 
 ## Adapters
 
-This section fixes the design of the adapters step: the code that connects the node's ports
-(see [Ports and adapters](#ports-and-adapters)) to real services. It is a design, not an available API; the crates and types it names do not exist yet, and
-nothing here changes released code or a storage schema.
+The adapters are the code that connects the node's ports
+(see [Ports and adapters](#ports-and-adapters)) to real services. They are libraries: no program
+in this repository composes them into a node, so [your program does](#the-adapters-and-their-ports).
 
 Two rules shape everything below.
 
 1. **An adapter implements a port that already exists, or one the [Proof](#interfaces-the-proof-needs)
-   names.** This step adds no message type, no bus and no engine setting. An adapter that
-   needs one is a design error to be raised, not worked around.
+   names.** No adapter adds a message type or a bus. An adapter that needs one is a design error
+   to be raised, not worked around.
 2. **An adapter holds no decision.** Whether an order may go out, whether a fill is real, whether
    a hold may be released are decided by the engines from journalled facts. An adapter
    translates, authenticates, bounds and reports failure; it never retries a mutating call
@@ -2337,23 +2334,33 @@ Two rules shape everything below.
 
 ### The adapters and their ports
 
-| Adapter | Port it implements | Direction | Crate (new) |
+| Adapter | Port it implements | Direction | Crate |
 |---|---|---|---|
-| Broker data client | `Arrivals` source of `Bar`, `Quote`, `Trade` inputs | in | `connector-client` |
+| Broker data client | `Arrivals` source of daily bar observations | in | `connector-client` |
 | Broker orders client | `OrdersPort` and the `VenueQueries` port of the proof | out, with an answer | `connector-client` |
 | Connector link: facts back | `Inbound` of the node bridge (inbox admission), over a message broker | in | `facts-nats` |
-| Connector link: liveness | the existing `session` crate's session, mapped to `SessionStatus` | in | `connector-client` |
-| Postgres store | the journal ports (existing `journal-postgres`); read-side projections | out and in | `journal-postgres`, `projections-postgres` |
+| Connector link: liveness | the `session` crate's session, mapped to `SessionStatus` | in | `connector-client` |
+| Postgres store | the journal ports; read-side projections | out and in | `journal-postgres`, `projections-postgres` |
 | Notifier | a destination of the journal's delivery projection | out | `notify-http` |
-| Approval | an `Inbound` publisher of authenticated approval inputs | in | `approval-http` |
+| Approval | publishes signed approval decisions to the facts broker | in | `approval-http` |
 | Audit log | a projection of the journal; no port of its own | out | `projections-postgres` |
-| Closing-price source | `Arrivals` source of daily `Bar` inputs under its own source tag | in | `closes-file` |
+| Closing-price source | `Arrivals` source of daily bar observations under its own source tag | in | `closes-file` |
 
-Shared wire types of the connector's two HTTP interfaces live in `connector-wire`, which has no
-I/O, so a connector and its clients cannot drift apart. `connector-client` depends on
-`connector-wire`, `node`, `node-runtime` and the other crates in the
-[sketch](#crates-and-migration); none of the new crates is a dependency of `node` or an engine,
-and the dependency-policy file classifies each as an adapter crate.
+Shared wire types of the connector's three HTTP interfaces (data, execution and orders) live in
+`connector-wire`, which has no I/O, so a connector and its clients cannot drift apart.
+`connector-client` depends on it, on `node`, `node-runtime` and the other crates its manifest
+lists. None of the adapter crates is a dependency of `node` or an engine, and the
+dependency-policy file classifies them as adapters.
+
+**What your program wires.** It merges the `Arrivals` sources into one; passes each venue
+question the node commits to `QueryClient` and its answers back as inputs; translates the
+broker's envelopes into node facts; reads pending notices, posts and settles them; runs the
+projector and the audit monitor; serves the approval endpoint; and runs the database migrations.
+`rust/tests/adapters.rs` composes several of these with a stand-in chain that marks the start-up
+prerequisites by hand, and without the data, liveness and closing-price sources and the
+current-state projector.
+`rust/tests/production.rs` runs the production chain with the orders client against a fake
+connector.
 
 **Why a connector at all.** A broker's gateway is a long-lived, stateful, often interactive
 program with its own login, pacing and session rules. Keeping its connection in a separate
@@ -2363,73 +2370,89 @@ node's crates carry no broker SDK. The node speaks a small, versioned interface 
 
 ### Broker data client
 
-**Port.** An `Arrivals` source. It asks the connector's data interface (daily or intraday bars,
-contract details and trading hours) and turns each answer into the data port's records: the
-`market-data` value, instrument revision and stream metadata of
-[Data](#data-one-admission-path), under a configured source tag bound by the ingress handle.
-The broker's contract details are not trusted as instrument definitions: they are compared with
-the preloaded `InstrumentSet`, and a difference is reported as a coded fault, never applied.
+**Port.** An `Arrivals` source of daily bars. For each expected bar of a stream's schedule it
+asks the connector's data interface for the contract details, trading hours and the bar of that
+date, and turns the answer into a market-data observation under the configured source tag. It
+asks for no intraday bar, quote or trade, and refuses a schedule with two bars on one date. The
+broker's contract details are not trusted as instrument definitions: they are compared with the
+preloaded `InstrumentSet`, and a difference is reported as a fault, never applied.
 
-**Continuity.** The connector answers requests; it does not stream with sequence numbers. The
-client therefore declares the stream `IngressCounter` and assigns the counter before enqueueing,
-and a request that fails or is refused leaves a gap that the node's expected-bar schedule turns
-into a `MissingExpectedBar` finding, as designed. The adapter never fabricates, repeats or
-interpolates a bar.
+**Continuity.** The connector answers requests; it does not stream with sequence numbers. So the
+node's stream is configured `ingress_counter` and the client numbers the observations itself. A
+bar that cannot be delivered takes no number, and the node's expected-bar schedule reports it
+missing. The adapter never fabricates, repeats or interpolates a bar.
 
-**Failure.** Reads are idempotent, so a failed read is retried by the client with bounded,
-jittered backoff inside a configured deadline; the answer `busy` (the connector's pacing wait)
-carries the time to wait and is honoured, not retried early. When the deadline passes the
-client reports one coded fault for the stream and stops asking until the next scheduled
-request. No read result is delivered to the node unless it passes the connector's own
-validation and the data engine's validators; a bad record is a refusal in the journal, not a
-log line.
+**Failure.** A failed read is tried again with a doubling, jittered backoff inside
+`data_client.deadline`; the answer `busy` (the connector's pacing wait) carries the time to wait,
+which is waited out. A bar that cannot be delivered gives one `DataFault` (a bad record or
+answer, a contract or trading-hours mismatch, no bar, or an ended task) on the channel
+`DataClient::start` returns, and is not asked for again. **A data fault is not journalled:** it is
+not an input. Take the faults and report them yourself; a stream waits while the channel is full.
+An observation that the data engine's validators refuse is recorded in the journal.
 
 **Configuration.** The `data_client` settings are in the
 [`connector-client`](../rust/crates/connector-client/config-schema.json) schema; how the client
-authenticates is under [Security](#security-of-each-link).
-
-**Contract tests.** Against a fake connector built from `connector-wire`: a bar round trip with
-exact decimals (never floats), a `busy` answer honoured, a timeout reported as one fault, a
-malformed or extra-field answer refused, a contract-detail mismatch refused, and a restart that
-resumes the schedule without replaying old answers as new.
+authenticates is under [Security](#security-of-each-link). The
+[`connector-client` README](../rust/crates/connector-client/README.md) states the whole behaviour.
 
 ### Broker orders client
 
-**Port.** `OrdersPort` (`send`, `poll_result`) and `VenueQueries` (`ask`, `poll_answer`). A
-`send` carries a `Dispatch` whose command and client order ids were fixed before staging;
-the client forwards them unchanged as the connector's idempotency key and as the broker's
-order reference. A place names the account and the instrument the connector acts on, taken from
-the command and never from configuration alone; a modify or cancel is tied to that order by the
-client order id.
+**Port.** `OrdersPort` (`send`, `poll_result`) and `VenueQueries` (`ask`, `poll_answer`,
+`waiting`). A `send` carries a `Dispatch` whose command and client order ids were fixed before
+staging; the client forwards them unchanged as the connector's idempotency key and as the
+broker's order reference. A place names the venue, account and instrument the connector acts on,
+taken from the command; a cancel names its order by the client order id. The node refuses a
+strategy's modify.
 
-**Result mapping.** This is the unknown-outcome rule, and the only place it is decided:
+**Result mapping.** This is the unknown-outcome rule, and the client decides it only here:
 
 | What the client saw | `Transport` | Why |
 |---|---|---|
-| Nothing left the process (connect refused before any byte, local validation, closed circuit) | `NotSent(code)` | provably unsent; reservation may be released |
-| The connector answered "accepted for delivery" | `Called(Confirmed)` | delivery only: acceptance of the order comes back as a fact |
-| The connector answered a definite refusal (a 4xx with a stable code, before any broker call) | `Called(Refused(code))` | definite, correlated by command id |
-| Timeout, connection reset after the request was written, an unparseable or 5xx answer, an answer for another command id | `Called(Unknown)` | the call may have happened; only a query or a fact settles it |
+| No connection was made | `NotSent(venue_unreachable)` | the client knows nothing left |
+| Status 200 naming the command | `Called(Success)` | delivery only: acceptance of the order comes back as a fact |
+| A 4xx whose body is `refused` and names the command | `Called(Refused(code))` | definite, correlated by command id |
+| Anything else: a timeout, a reset, a 5xx, `conflict`, `unauthorised`, an answer that does not read or names another command | `Called(Unknown)` | the call may have happened; only a query or a fact settles it |
 
-The client sets a deadline per call (`orders_client.send_timeout`) and never lets a call run
-without one, because a hung call would otherwise hold the single dispatch path. A command
-whose result has not returned by its own deadline is the dispatcher's problem, not the
-client's: the dispatcher's committed `Unknown` is what execution recovers from.
+A client configured `read_only` sends nothing: a command given to it is `NotSent(invalid_input)`.
+**The node does not use that `NotSent` as proof.** It records the command's outcome as unknown,
+keeps the reservation, asks the venue and halts the account, and it still stages orders when the
+orders client is `read_only`.
 
-**No retry of a send.** A timed-out `send` is never repeated by the client. The execution engine
-decides, from the venue's declared `Behaviour` (the proof's setting), whether an unchanged-id
-resend is safe; the client's job is to make a resend with the same ids *safe to attempt* by
-passing the command id as an idempotency key that the connector must honour (see the connector
-contract below). **Why:** two layers that both retry cannot be reasoned about, and the engine
-is the one that holds the reservation and the record.
+The client bounds each call by `orders_client.send_timeout`, because a hung call would otherwise
+hold the single dispatch path. A command whose result has not returned by its own deadline is the
+dispatcher's problem: its committed `Unknown` is what execution recovers from.
 
-**Queries.** `ask` is read-only, idempotent and retried like a data read. Its two forms (order
-by command id; a report of open orders, executions since a cutoff, positions and cash) return
-`VenueFact::Order`, `ReconciliationRow` and `ReconciliationEnd` carrying the observation cutoff.
-The end of a report states [completeness for each kind](#execution-lifecycle-and-dispatch). "Not found" is
-reported as absence proof only when the connector declares in its `Behaviour` that its lookup
-sees every order it ever accepted; otherwise it is reported as "not seen", which execution
-treats as unknown.
+**No retry of a send.** A timed-out `send` is never repeated by the client, and the node sends no
+unseen command again either (see [Not built yet](#not-built-yet)). The command id is passed as an
+idempotency key that the connector must honour, so a resend with the same ids is safe to attempt.
+**Why:** two layers that both retry cannot be reasoned about, and the engine is the one that
+holds the reservation and the record.
+
+**Queries.** `ask` is read-only; a failed read is tried again as `query_retry` says, a `busy`
+answer is waited out, and `query_timeout` bounds all of it. It reads `query_endpoint`, or
+`endpoint` if that is absent. Its two forms are one order by command id, and a report of open
+orders, executions since a cutoff, positions and cash balances, ending with the observation
+cutoff. The end states [completeness for each kind](#execution-lifecycle-and-dispatch): a kind
+whose read fails, or that leaves a record out, is not complete, and then a missing row does not
+mean zero and the node does not agree.
+
+What a query does not tell the node:
+
+- A lookup reports no outcome of a cancel or modify command, and no rejection. Only the broker
+  statuses that mean accepted, filled or cancelled conclude anything.
+- A record that lacks what a fact needs is left out with a fault. A position is named only
+  through `orders_client.contracts`.
+- A failed question gives no fact, only a `QueryFault`. The fault channel holds 64; further
+  faults are counted and dropped. Keep your own time limit.
+- A commission in an execution answer is dropped.
+
+**Who declares the venue's behaviour.** The connector reports none. You declare it in the
+manifest, twice: `orders_client.behaviour`, which the query client follows, and
+`execution.venues[].behaviour`, which the execution engine reads. Each has `duplicate_send` and
+`absence_is_final`, and `OrdersClient::connect` refuses a manifest where they differ. "Not found"
+is reported as absence proof only with `absence_is_final`; set it only for a connector whose
+lookup sees every order it ever accepted. Otherwise a lookup that finds nothing is a fault and the
+command stays unknown.
 
 **Bounded questions.** At most `orders_client.query_limit` questions (8 unless set) are
 outstanding at the connector. The others wait, with their ids, and are asked when there is room;
@@ -2442,27 +2465,24 @@ raises no notice of the node itself: the composition, the program that wires the
 load and turns it into one. A fault never means that the venue does not have the order. The
 simulated venue's query port keeps the same bound.
 
-**The connector's contract (what the connector must do).** These are requirements a connector
-must meet to be used with the client; the venue contract suite checks them against the client
-and a fake connector, and a connector author can run the same checks:
+**The connector's contract (what the connector must do).** The connector is not part of this
+repository. To be used with the client it must:
 
-- a write is idempotent on the command id: a second call with the same id and body returns the
-  first answer; the same id with a different body is refused (`conflict`), never executed;
-- a write call returns only after the connector has durably recorded the command (so a
-  connector crash cannot lose a command it acknowledged), or answers `unknown`;
-- the connector never changes an order unless it was started with read-write access
-  (`venue-access`): in read-only mode its write routes do not exist.
+- carry out a place for the venue, account and instrument it names;
+- be idempotent on the command id: a second call with the same id and body returns the first
+  answer; the same id with a different body is refused (`conflict`), never executed;
+- answer a write only after it has durably recorded the command, or answer `unknown`;
+- never change an order unless it was started with read-write access (`venue-access`): in
+  read-only mode its write routes do not exist.
+
+The [`connector-client` README](../rust/crates/connector-client/README.md#what-a-connector-must-do)
+lists the rest, and its `contract` module (feature `test-support`) checks a connector against
+it and against the venue contract suite. A check sees a durable record only as far as the
+connector's `restart` reaches.
 
 **Configuration.** The `orders_client` settings are in the
 [`connector-client`](../rust/crates/connector-client/config-schema.json) schema. The expected
-access is checked against what the connector reports at start-up and refused on mismatch; the
-venue's declared `Behaviour` is copied into the manifest as the proof's setting.
-
-**Contract tests.** The venue contract suite of the proof (ids, fill sums, limit price, cancel,
-refusal, unknown-outcome and reconciliation) run against `connector-client` talking to an
-in-process fake connector; plus the mapping table above as a table-driven test of every
-transport event, a write attempted against a read-only connector refused at start-up, an
-idempotent resend returning the first answer, and a conflicting body refused.
+access is checked against what the connector reports at start-up and refused on mismatch.
 
 ### The connector link: facts and liveness
 
@@ -2470,17 +2490,25 @@ The connector is a separate process (see [The venue link in the slow
 profile](#the-venue-link-in-the-slow-profile)). Three paths run between it and the node:
 
 1. **Commands and questions: HTTP,** by the clients above.
-2. **Facts: a message broker.** Acknowledgements, fills, cancellations, fees and session
-   changes are published by the connector as `contracts` envelopes and consumed by `facts-nats`,
-   which implements `Inbound` for the node bridge. The transport identity is bound to the
-   authenticated publisher, so the source tag is never read from the payload. A delivery is
-   acknowledged to the broker only after the journal has committed it (the bridge's rule), and a
-   redelivery returns the original turn's result. A message that cannot be decoded is parked and
-   committed as a fault, never dropped or acknowledged unseen.
-3. **Liveness: the existing `session` crate,** over its Unix-socket transport when the
-   connector is on the same host, mapped to `SessionStatus` facts. A lost session halts the node
-   until a reconciliation agrees and an operator releases the hold ([holds](#controls-permission-procedure-and-evidence));
-   it is not itself a reason to resend or cancel.
+2. **Facts: a message broker** (NATS JetStream). A connector publishes what the broker says as
+   `contracts` envelopes, and `facts-nats` consumes them as the `Inbound` of the node bridge. The
+   source tag is bound to the publisher's subject, never read from the payload, so the broker
+   must permit each publisher its own subject and nothing else. A delivery is acknowledged only
+   after the journal has committed it, and a redelivery returns the original turn's result. A
+   message that cannot be decoded, or arrives on a subject no publisher has, is parked and
+   committed as a fault, which halts the node.
+3. **Liveness: the `session` crate,** over its Unix-socket transport, so only with the connector
+   on the same host, mapped to `SessionStatus` facts for `session.venue`. A lost session, or a
+   first attempt that fails, halts the node until the session is up again, a reconciliation
+   started after that agrees with no order of unknown outcome, and an operator releases the hold
+   ([holds](#controls-permission-procedure-and-evidence)). It is not itself a reason to resend or
+   cancel.
+
+**The translation is yours.** An `order.*` event names only its client order id (and, for a fill,
+the execution, quantity, price and time). The function you give `FactsInbound` supplies the
+account, instrument, side and currency and builds the node's fact; this repository ships none for
+order or session events. `approval_http::approval_input` does it for approvals. **No fee comes
+through these adapters:** `contracts` has no fee event, and the query client drops commissions.
 
 **Why separate facts from the command response.** The HTTP answer says only whether *delivery*
 succeeded; the broker's view of the order arrives asynchronously, may arrive before the HTTP
@@ -2507,90 +2535,95 @@ itself.
   a stream has asked for its last expected bar, beside the expected-bar and freshness timers that
   already restrict. Only dropping its client is not reported.
 
+**What each liveness setting bounds.** `session.heartbeat` sets the interval: a connector that
+is silent for 2.4 intervals is lost. `session.timeout` bounds only the logon of each connection.
+The logout timeout, the clock tolerance of the session and the transport settings keep their
+defaults and cannot be set.
+
 **Configuration.** The `facts` settings are in the
 [`facts-nats`](../rust/crates/facts-nats/config-schema.json) schema and the `session` settings
-in the [`connector-client`](../rust/crates/connector-client/config-schema.json) schema. A
-publisher that is not listed is parked.
-
-**Contract tests.** The `Inbound` contract of the bridge against `facts-nats` with an
-in-process test broker: redelivery after a crash between commit and acknowledgement, an
-unauthenticated or unknown publisher parked, a malformed envelope parked, and a reordered pair
-handled by the node's own rules; liveness: lost and restored sessions produce the right facts.
+in the [`connector-client`](../rust/crates/connector-client/config-schema.json) schema.
 
 ### Postgres store and projections
 
-The journal's durable storage is the existing `journal-postgres` (append and read, exclusive
-writer, snapshots, the transactional inbox receipt and the delivery projection). This step adds
-no write path to it.
+The journal's durable storage is `journal-postgres` (append and read, exclusive writer,
+snapshots, the transactional inbox receipt and the delivery projection). Its writer holds an
+advisory lock per stream and never reconnects: a lost connection ends it. It refuses a server
+with `fsync` or `full_page_writes` off.
 
-**Read-side projections** (`projections-postgres`): tables of current positions, working
-orders, executions, fees and holds for people and tools to query. **Why separate:** the journal
-is the single authority; a projection is a *derived, rebuildable* read model that a human or a
-report reads, never something an engine reads back. The projector tails committed records by
-position, applies each in one transaction together with its own progress cursor, and can be
-dropped and rebuilt from the journal at any time. If it falls behind or fails the node is
-unaffected and the lag is a metric. Nothing reads a projection to make a trading decision.
+**Read-side projections** (`projections-postgres`): tables of current positions, orders,
+executions, fees and holds for people and tools to query. **Why separate:** the journal is the
+single authority; a projection is a *derived, rebuildable* read model that a human or a report
+reads, never something an engine reads back. The projector tails committed records by position,
+applies whole turns in one transaction together with its own progress cursor, and can be dropped
+and rebuilt from the journal at any time. If it falls behind or fails the node is unaffected;
+`Projector::lag` says how far behind it is, and nothing exports it as a metric. Nothing reads a
+projection to make a trading decision.
 
 **Failure.** A projector crash resumes from its stored cursor; applying a record twice is
-harmless because every row is keyed by the record's stream position. A schema it does not
-recognise stops the projector with a coded error rather than skipping records.
+harmless because each row is keyed by what it describes, carries its journal position and keeps
+the highest. A record it cannot decode stops the projector with a coded error rather than being
+skipped.
 
-**Configuration.** The projector's settings are in the
+**Configuration and setup.** The projector's settings are in the
 [`projections-postgres`](../rust/crates/projections-postgres/config-schema.json) schema. The
-store's connection secret is read from a file or the process environment, never printed. A turn
-is never split, so a turn with more records than a batch is applied alone in its own
-transaction.
-
-**Migrations** are explicit, versioned and applied by a separate command run by an owner role;
-the node's role cannot alter schema. The node refuses to start against a schema version it does
-not recognise. **Contract tests:** run against a real Postgres in CI: rebuild equals
-incremental, crash between apply and cursor, duplicate record, unknown schema version,
-role without schema rights refused.
+store has no settings: your program opens the connection and passes it to
+`PostgresJournal::open`. The migrations are SQL constants that your migration runner applies
+under an owner role; there is no migration command. The
+[`journal-postgres`](../rust/crates/journal-postgres/README.md) and
+[`projections-postgres`](../rust/crates/projections-postgres/README.md) READMEs give the order
+and the grants for roles without schema rights; creating the roles is the deployment's job. Both
+adapters refuse a schema version they do not know. **Neither is built with TLS** (see
+[Security](#security-of-each-link)).
 
 ### Notifier and approval ports
 
 **Notices (out).** A notice is a committed output (severity, stable code, scope, correlation
-ids). It is delivered by the existing delivery projection to a *destination*; `notify-http` is
-one: it posts one JSON document per notice to a configured URL. The notice's stable id makes
-delivery at-least-once and safe to repeat; the receiver deduplicates by that id. The node
-never waits for a notice: a failing destination delays only its own delivery progress and
-raises its own lag metric. The payload carries codes and ids only, no venue text, account
-numbers, quantities or prices beyond what the notice's definition lists.
+ids). `notify-http` is a destination for it: `Notifier::post` posts one JSON document to a
+configured URL, once. **Nothing delivers notices by itself:** your program reads the pending
+obligations of the delivery projection, posts them and settles them, including one below
+`notify.min_severity`, which is not sent. The notice's stable id makes delivery at-least-once and
+safe to repeat; the receiver deduplicates by that id. The node never waits for a notice: a failing
+destination delays only its own delivery progress. There is no lag metric for it. The payload
+carries codes and ids only, no venue text, account numbers, quantities or prices.
 
-**Approvals (in).** `approval-http` is a small endpoint that authenticates an operator,
-turns one request into an approval envelope (decision, request id, scope, principal tag,
-expiry) and publishes it to the facts broker under its own authenticated publisher identity.
-It then reaches the node by the same `Inbound` path as a fact, so the inbox gives it
-exactly-once admission and controls decides validity against current state. The endpoint
-holds no approval state and decides nothing: it cannot approve a stale, expired or already
-decided request, because controls refuses those. **Why through the bridge:** a second input
-path with its own deduplication would be a second place where an approval could be applied
-twice.
+**Approvals (in).** `approval-http` is a small endpoint that verifies an operator's signature,
+turns one request into an `approval.decided` envelope (decision, request id, scope, principal tag,
+validity) and publishes it to the facts broker under its own publisher identity. It then reaches
+the node by the same `Inbound` path as a fact, so the inbox admits it once and controls decides
+validity against current state. The endpoint holds no approval state and decides nothing: it
+cannot approve a stale, expired or already decided request, because controls refuses those. **Why
+through the bridge:** a second input path with its own deduplication would be a second place where
+an approval could be applied twice. **Whoever can publish on the endpoint's subject can approve,**
+so give that right to its broker account alone.
+
+**Replay of a request.** A request is accepted while it has not expired and its signing time is at
+most `approval.max_age` old and 5 seconds ahead. Nonces are kept in memory, so after a restart a
+young enough request is accepted again; it makes the same envelope, which the inbox admits once. A
+decision that states no validity is valid for `approval.validity` (300 s) after it was signed. The
+endpoint takes bodies up to 4096 bytes, 32 connections and 4096 remembered nonces.
 
 **Failure.** An unreachable endpoint means approvals do not arrive and waiting orders expire
-by their own deadline; nothing is released by default. An accepted request that cannot be
-published is answered with an error, never "ok".
+by their own deadline; nothing is released by default. A request that cannot be published is
+answered with an error, never success.
 
 **Configuration.** The `notify` settings are in the
 [`notify-http`](../rust/crates/notify-http/config-schema.json) schema and the `approval`
 settings in the [`approval-http`](../rust/crates/approval-http/config-schema.json) schema. The
 node's `controls.principals` still decides an approver's rights.
 
-**Contract tests.** Notices: stable id on repeat, destination failure not stalling the turn,
-payload field allow-list. Approvals: unauthenticated, expired, replayed and wrong-scope
-requests refused, a duplicate admitted once, a request for another principal's scope refused.
-
 ### Audit log
 
 **What it is.** An append-only, ordered record of every control-relevant event for review:
-approvals and their dispositions, hold changes and releases, operator commands, mandatory
-control findings, configuration manifests and notice sends, each with principal, time, scope
-and causal ids.
+approvals and their dispositions, hold changes and releases, operator commands, control
+findings, control decisions other than a pass, configuration manifests and notices committed for
+delivery (not their sending), each with time, causal ids and, where the record has them, principal
+and scope.
 
 **Why a projection, not a second writer.** The journal already records every input and output
 in order. A second log written beside it could disagree with it and could succeed when the
-journal failed. The audit log is therefore derived from the journal by the same projector as
-above, restricted to a fixed list of record kinds, and stored in its own table with a hash
+journal failed. The audit log is therefore derived from the journal by a projector of its own,
+`AuditProjector`, restricted to a fixed list of record kinds, and stored in its own table with a hash
 chain: each row stores the hash of the previous row and of its own content. **What this gives:**
 a reader can detect an edited, removed or reordered row. **What it does not give:** protection
 against someone who can rewrite the whole table; for that the chain head can be exported
@@ -2630,122 +2663,127 @@ into the node's arrivals, subscribes controls to venue inputs, passes each
 `node::audit_log_health` reading to `ControlsState::audit_log`, and releases the startup hold
 only after the monitor's first healthy reading. Without this nothing places the hold.
 
+**The running check is partial.** Each step compares only the end of the chain with its head, so
+an edited older row is found by `audit-verify` (or `verify_audit_log`) alone, which nothing
+schedules. Run it on a schedule. A break it finds places the hold only if its role may write the
+head, where the monitor reads it.
+
 **Configuration.** `audit.enabled` (`false`), `audit.kinds` (the fixed default list; narrowing
 it is refused), `audit.export_head` (a destination or none; none by default),
-`audit.max_lag` (positive; required
-when the audit log is enabled).
-
-**Contract tests.** Rebuild yields identical hashes; a changed, removed or swapped row is
-found; a record kind outside the list never appears; the log of a replayed run equals the live
-log; a stopped projection, a failed chain check and a lag beyond `audit.max_lag` each place a
-hold through controls, and the hold clears only when the cause does.
+`audit.max_lag` (positive; required when the audit log is enabled).
 
 ### Closing-price source
 
-**Port.** An `Arrivals` source of daily `Bar` inputs under its **own** source tag, so the
-cross-source detector (E20) can compare it with the broker's bar of the same instrument and
-day. **The source is reference-only:** its bars are never eligible for valuation, risk or order
-pricing, only for that comparison. The first adapter, `closes-file`, reads a file of daily closes (instrument, date, close,
-optionally volume) at a configured path, which any provider's export or a scheduled download can
-produce. **Why a file first:** it needs no provider-specific code, no credentials in the core
-and no network from the node, and it is replayable. A provider-specific adapter is a user's
-adapter behind the same port.
+**Port.** An `Arrivals` source of daily bar observations under its **own** source tag, so the
+cross-source detector can compare it with the broker's bar of the same instrument and day.
+**The source is reference-only:** valuation, risk and order pricing read only an instrument's
+reference stream, and the source refuses to start if one names its tag. **Strategy callbacks
+still receive its bars,** so a strategy must pass over the ones that carry this tag. The adapter,
+`closes-file`, reads a CSV file of daily closes (instrument, date, close, optionally volume) at a
+configured path, which any provider's export or a scheduled download can produce. **Why a file:**
+it needs no provider-specific code, no credentials in the core and no network from the node, and
+it is replayable. A provider-specific adapter is yours, behind the same port.
 
-**Failure.** A missing, unreadable or unparseable file is a coded fault for the stream, not an
-empty answer; a row that fails a validator is refused with its row number. A missing close at
-its grace deadline is `SourceMissing` from the data engine and a hold from controls, exactly as
-for any other source. The adapter never copies a close from another source and never
-back-fills.
+**Failure.** A missing file, an unreadable one or one that is not that CSV is a coded fault, not
+an empty answer; a bad row is left out with its line number. A missing close at its grace deadline is
+`SourceMissing` from the data engine and a hold from controls, as for any other source. The
+adapter never copies a close from another source. One price becomes the bar's open, high, low and
+close. A later change to a close already sent is a conflict and the first is kept. At start
+nothing older than the latest bar closed by then is sent.
 
 **Configuration.** `closes.path`, `closes.source_tag`, `closes.instruments` (symbol →
-instrument), `closes.field` (`close`), `closes.poll_interval` (positive), `closes.max_rows`
+instrument), `closes.field` (the column), `closes.poll_interval` (positive), `closes.max_rows`
 (positive). All required except the interval's default (60 s).
-
-**Contract tests.** A made-up file read to exact decimals; a duplicate day with the same value
-admitted once, with a different value refused as a conflict; a row for an unknown instrument
-refused; a file replaced mid-read not half-read (read-then-validate whole file); a divergence
-beyond the threshold and a missing close reaching the E20 findings in a replay; a run in which
-only this source has a bar shows valuation, risk and order pricing refusing it and using none of
-its values.
 
 ### Security of each link
 
 | Link | Who may call | Secrets (held outside the core) | What a failure reveals |
 |---|---|---|---|
-| Node → connector, reads | the node's client credential | a token or client certificate from a file path in the configuration | a status and stable code; no broker text, no account ids |
+| Node → connector, reads | the node's client credential | a bearer token from a file path | a status and stable code; no broker text, no account ids |
 | Node → connector, writes | the same, **and** only when the connector runs read-write | the same | the same; a read-only connector has no write routes (404, not a refusal) |
-| Connector → message broker | a publisher identity per connector | broker credential from a file path | a broker error is logged with a code, not the payload |
-| Message broker → node | transport identity bound to a configured source tag | consumer credential from a file path | an unknown publisher is parked with the tag only |
-| Operator → approval endpoint | a configured credential; requests are signed and carry an expiry and a nonce | verification keys from a file path | `unauthorised` for every cause: no hint which part failed |
-| Node → Postgres | the node's own database role, without schema rights | connection secret from a file path or the process environment | statement errors carry a code; the connection string is never printed |
-| Node → notifier | the destination's own scheme | a token from a file path | a status code; payloads hold codes and ids only |
+| Connector ↔ node, liveness | processes of the same user, on the Unix socket | none: there is no token | the session ends and the node is told it is down |
+| Connector → message broker | a publisher identity per connector | broker credential from a file path | the connector's own concern |
+| Message broker → node | transport identity bound to a configured source tag | consumer credential from a file path | an unknown publisher is parked under a configured tag |
+| Operator → approval endpoint | a configured key; requests are signed and carry an expiry and a nonce | public verification keys from a file path | `unauthorised` for every refused request: no hint which part failed |
+| Node → Postgres | the node's own database role, without schema rights | the connection your program opens | statement errors carry a code |
+| Node → notifier | whoever holds the destination's token | a token from a file path | a status code; payloads hold codes and ids only |
 
-Common rules: loopback or a Unix socket by default; any other address needs TLS, and the
-configuration refuses a non-loopback plaintext endpoint at start-up. A credential comparison is
-constant-time. Secrets are read once at start from a file whose mode the process checks, are
-never part of the journal, a manifest, a log line or an error, and configuration printing
-masks them. Decoders refuse unknown fields; sizes and counts are bounded before allocation.
-The wire types carry no float anywhere an amount or a price could be. Adapters never log a
-payload; they log codes and ids.
+Rules of the HTTP and message-broker links: `http` and `nats` are accepted only to loopback, any
+other address needs TLS, and a plaintext address elsewhere is refused at start-up. The connector's
+HTTP links take no Unix socket and no client certificate. The approval endpoint serves plain HTTP
+on loopback only; reach it from elsewhere through a TLS proxy. The liveness link's accepting side
+checks that the socket's directory has mode 0700; the node's side does not.
+
+Two limits to know:
+
+- **The Postgres adapters are built without TLS** and check no database address. A connection is
+  plaintext unless your program enables a TLS feature of `sqlx` and asks for TLS; `audit-verify`
+  as built here cannot use it.
+- **The notifier honours the proxy variables of the environment,** unlike the connector clients.
+  With a proxy set that does not exclude the receiver, a notice and its token may go to the proxy,
+  also for a plain-`http` loopback URL.
+
+Secrets are read once at start from a file whose mode the adapter checks, and are never part of
+the journal, a manifest or an error. Decoders refuse unknown fields; sizes and counts are bounded.
+The wire types carry no float anywhere an amount or a price could be. The adapters write no log.
 
 ### First contents of the new crates
 
-**`connector-wire`** holds the types of the two connector interfaces and nothing else: the
-execution interface (positions, account, open orders, executions, order lookup, errors) and the
-data interface (bar request and answer, contract details, trading hours). Amounts, prices and
-quantities are exact decimals, never floats; decoders refuse unknown fields; the path carries a
-version. It has golden fixtures of made-up data.
+**`connector-wire`** holds the types of the three connector interfaces and nothing else: the
+execution interface (positions, account, open orders, executions, order lookup, errors), the data
+interface (daily bar request and answer, contract details, trading hours) and the orders interface
+(commands and the connector's access). Amounts, prices and quantities are exact decimals, never
+floats; decoders refuse unknown fields; the path carries a version. It has golden fixtures of
+made-up data.
 
 **`ibkr-mapping`** holds the pure mapping of broker records to those wire types (decimals read
-from the broker's float fields, account amounts through `money`), the pacing state machine for
-historical-data limits, the conversion of trading-hours text to typed sessions, and the
-history-request window computation. It performs no I/O and takes time as an input. Its tests use
-made-up records.
+from the broker's float fields, account amounts through `money`), the pacing state machine, the
+conversion of trading-hours text to typed sessions, and the history-request window computation.
+It performs no I/O and takes time as an input. Its tests use made-up records. Its pacing values
+for historical bars are 6 requests per 2 s, 60 per 10 min and 15 s between identical requests; for
+contract details, 20 per 10 s.
 
 Code that exists outside this repository is published only on the maintainer's explicit go
 (decision 1), file by file, after each file is checked for anything that names a deployment
-and with made-up fixtures. The slices that would hold it are marked **go**. The core never gains
-a dependency on code outside it. A user without a broker connector can still run everything but
-live trading, by the proof's simulated venue.
+and with made-up fixtures. The core never gains a dependency on code outside it. A user without a
+broker connector can still run everything but live trading, by the proof's simulated venue.
 
 ### Implementation slices
 
-Each row is intended for one pull request. `Blocked by` names slices here or in the
-[Engine](#engine-implementation-slices) and [Proof](#proof-slices) tables; `Touches` names
-crates. An `N` name is a part of the node ([its table](#implementation-slices)). Slices marked
-**go** need the maintainer's go before code from outside this repository is published.
-Each slice adding a setting updates the README configuration reference and the check on it.
+Where each adapter lives. Test paths are relative to `rust/crates` unless they start with `rust/`.
+The Postgres tests, the broker tests of `facts-nats` and the acceptance run need services and are
+ignored by default.
 
-| Slice | Result | Blocked by | Touches |
+| Part | Crate | What it does | Held by |
 |---|---|---|---|
-| A1: connector wire types (**go**) | The two interfaces' types with exact decimals, `deny_unknown_fields`, version path, made-up golden fixtures | decision 1 | `connector-wire` (new) |
-| A2: broker mapping (**go**) | Pure mapping, pacing, hours and window code with made-up fixtures | A1 | `ibkr-mapping` (new) |
-| A3: orders client | `OrdersPort` over HTTP, auth, the result mapping table, the fake connector | A1, N21 | `connector-client` (new) |
-| A4: query client | `VenueQueries` and the absence-proof rule from `Behaviour` | A3, P6 | `connector-client` |
-| A5: venue contract run | The proof's suite against A3/A4 with the fake connector; the connector contract tests | A4, P6a | `connector-client`, `venue-contract` |
-| A6: data client | `Arrivals` source of bars, pacing-aware, `IngressCounter` | A1, E1 | `connector-client` |
-| A7: facts consumer | `Inbound` over the message broker, publisher binding, parking | A1, N20 | `facts-nats` (new) |
-| A8: liveness | `session` to `SessionStatus` mapping | A3, E13 | `connector-client` |
-| A9: projections | Read-side tables and the rebuildable projector | N19 | `projections-postgres` (new) |
-| A10: audit log | Chained audit table from the projector, verify command | A9 | `projections-postgres` |
-| A11: notifier | `notify-http` destination, stable ids, allow-list payload | N19 | `notify-http` (new) |
-| A12: approval endpoint | Authenticated, signed, expiring request to approval envelope | N20, E10 | `approval-http` (new) |
-| A13: closing prices | `closes-file` source and the divergence replay test | E1, E20 | `closes-file` (new) |
-| A14: gateway and connector (**go**) | SDK-based source and router, if decision 2 says so | A2, A5 | `ibkr-gateway`, `ibkr-connector` (new) |
-| A15: adapters acceptance | One end-to-end run with the fake connector, a test broker and Postgres: send, unknown, query, fact, approval, notice, audit | A5, A7, A10, A11, A12, A13 | tests, docs |
+| Wire types | `connector-wire` | The three interfaces, exact decimals, unknown fields refused | `connector-wire/tests/golden.rs`, `connector-wire/tests/refusals.rs` |
+| Broker mapping | `ibkr-mapping` | Pure mapping, pacing, hours and history window | `ibkr-mapping/tests/execution.rs`, `ibkr-mapping/tests/pacing.rs` |
+| Orders client | `connector-client` | `OrdersPort` over HTTP, auth, the result mapping, the fake connector | `connector-client/tests/orders_client.rs` |
+| Query client | `connector-client` | `VenueQueries`, absence proof, bounded questions | `connector-client/tests/query_client.rs` |
+| Connector checks | `connector-client`, `venue-contract` | The connector contract and the venue suite | `connector-client/tests/connector_contract.rs` |
+| Data client | `connector-client` | Daily bars on the expected schedule | `connector-client/tests/data_client.rs` |
+| Liveness | `connector-client` | `session` to `SessionStatus` | `connector-client/tests/liveness.rs` |
+| Facts consumer | `facts-nats` | `Inbound` over NATS JetStream, publisher binding, parking | `facts-nats/tests/contract.rs`, `facts-nats/tests/jetstream.rs` |
+| Projections | `projections-postgres` | Read-side tables and the rebuildable projector | `projections-postgres/tests/postgres.rs` |
+| Audit log | `projections-postgres` | Chained table, `audit-verify`, the monitor and its hold | `projections-postgres/tests/postgres.rs`, `projections-postgres/tests/audit_verify.rs` |
+| Notifier | `notify-http` | One post per notice, stable ids, allow-list payload | `notify-http/tests/post.rs`, `notify-http/tests/node_turn.rs` |
+| Approval endpoint | `approval-http` | Signed, expiring request to approval envelope | `approval-http/tests/endpoint.rs` |
+| Closing prices | `closes-file` | File source and the divergence replay | `closes-file/tests/source.rs`, `closes-file/tests/replay.rs` |
+| Acceptance | `rust/tests` | Send, unknown, query, fact, approval, notice and audit together | `rust/tests/adapters.rs`, `rust/tests/production.rs` |
 
 ### Maintainer decisions
 
 These are the maintainer's; each has a default so work can start.
 
-1. Whether any code from outside this repository is published, and which (default: only the pure
-   modules of A1 and A2, file by file after a check and with made-up fixtures; publishing needs
-   the explicit go).
+1. Whether any code from outside this repository is published, and which (default: only the wire
+   types and the pure broker mapping, file by file after a check and with made-up fixtures;
+   publishing needs the explicit go).
 2. Whether the SDK-based gateway source and the connector's routes are in scope too (default:
-   not now, so A14 stays unscheduled).
+   not now, so the gateway and connector are [not built](#not-built-yet)).
 3. The broker for the first adapter set (default: IBKR, see [Not built yet](#not-built-yet)).
 4. The credential scheme for the connector links: a bearer token over loopback or a Unix socket
-   (default), or mutual TLS across hosts.
+   (default), or mutual TLS across hosts. Main has the bearer token only; the Unix socket and
+   mutual TLS are [not built](#not-built-yet).
 5. The message broker for facts (default: NATS JetStream, which `outbox` already uses).
 6. Whether projections and the audit log are public crates (default: yes) and whether the
    projection tables' schema is a documented public contract (default: yes, versioned).
@@ -2768,25 +2806,25 @@ These are the maintainer's; each has a default so work can start.
   designed; the first version assumes one node per connector.
 - Is an external anchor for the audit chain worth its operating cost for the first users?
 - How is the broker's own end-of-day statement brought in as evidence for reconciliation? It is
-  an accounting input (E23), and this design adds no adapter for it yet.
-
-The tests listed are requirements
-for the slices above, not tests claimed to exist.
+  an accounting input, and no adapter brings it in.
 
 ## The data port
 
-There is one way for market data to come in: the data port delivers typed events (bar, quote,
-trade, instrument). Validators run at the door, and the cache is what strategies read. No engine
-queries a database or a venue for market data.
+There is one way for market data to come in: an `Arrivals` source hands the node market-data
+inputs, an observation or a recovery baseline of a bar, quote or trade with its stream metadata,
+or the selection of an instrument revision loaded at start-up. The data engine's validators run
+at the door, and strategies read what it admitted. No engine queries a database or a venue for
+market data. The shipped sources deliver daily bars only
+([data client](#broker-data-client), [closing prices](#closing-price-source)).
 
 ## The venue link in the slow profile
 
-The connector is a separate process that holds the venue connection.
+The connector is a separate process that holds the venue connection. This repository has its
+clients and its [contract](#broker-orders-client), not the connector itself.
 
-- Commands and questions go to the connector over HTTP, and its write routes authenticate the
-  caller.
+- Commands and questions go to the connector over HTTP, with the node's bearer token.
 - Facts (acknowledgements, fills, cancellations) come back over a message broker.
-- The session between the two (the `session` crate) carries liveness only.
+- The session between the two (the `session` crate) carries liveness only, on one host.
 
 ## Order of work
 
@@ -3136,11 +3174,21 @@ never been released.
 
 ## Not built yet
 
-What the sections that describe main name and main does not have:
+What this page names and main does not have:
 
 - **A broker connector and gateway.** `connector-client`, `connector-wire` and `ibkr-mapping` (the
   first broker is IBKR) are here; the process that holds a venue session is not. Without one,
   live trading needs your own, behind the same interfaces.
+- **A program that composes the adapters into a node**, and with it the translation of a
+  connector's order and session events, the notice delivery loop and a scheduled full check of the
+  audit chain.
+- **Market data other than daily bars from a shipped source:** no intraday bar, quote or trade.
+- **A fee or commission from a connector.**
+- **A Unix socket or client certificate for the connector's HTTP links**, and a liveness link
+  across hosts.
+- **TLS built into the Postgres adapters**, and a migration command.
+- **A lag metric for projections or notices.**
+- **Bringing in the broker's end-of-day statement.**
 - **An orders port for shadow running**, one that sends nothing.
 - **An operator adapter** that produces operator inputs, such as the release of a hold.
 - **State migration** between manifests, for a change of configuration, calendar, instruments,

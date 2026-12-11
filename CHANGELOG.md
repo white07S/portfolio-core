@@ -6,6 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Docs: the architecture document's adapter, data port and venue link sections describe what is on
+  main, and the page as a whole now does. Limits a user should know: no shipped program composes
+  the adapters into a node, the only shipped market data is daily bars, no fee comes from a
+  connector, the PostgreSQL adapters are built without TLS, the notifier honours proxy variables,
+  nothing delivers notices or schedules the full audit chain check by itself, a command the client
+  reports as not sent is taken as unknown, and the connector links take a bearer token only. The
+  slice table is replaced by a table of where each adapter lives and which test holds it.
 - Docs: the architecture document's proof and base types sections describe what is on main, with
   the limits a user should know: a backtest delays what the venue reports but not order entry, it
   does not hold orders to their session, closing-auction fills ignore the bar's volume, events of
