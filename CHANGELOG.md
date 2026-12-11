@@ -10,6 +10,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   diagrams show the turn and its commit, the trading state and its holds, the order lifecycle, an
   order's path through risk, controls' clearance and final barrier, and the dispatch guard, the
   backtest, and the venue link.
+- Docs site: its check also refuses a flow drawn as a chain of arrows on one line of a text block.
 
 ## [0.2.0]
 

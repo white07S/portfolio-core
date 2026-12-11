@@ -124,6 +124,14 @@ class Diagrams(unittest.TestCase):
                 self.assertIn("drawn in text", self.problems(f"```text\n{drawing}\n```\n")[0])
         self.assertEqual(self.problems("```\nfn size(book: &Book) -> u64\n```\n"), [])
 
+    def test_a_chain_of_arrows_on_one_line_beside_other_text_is_named(self):
+        block = "step(state, input) -> (state, outputs)\n\nadmit -> step -> append -> commit\n   no I/O"
+        self.assertIn("drawn in text", self.problems(f"```text\n{block}\n```\n")[0])
+        hyphens = "data-engine -> risk-engine -> controls-engine"
+        self.assertIn("drawn in text", self.problems(f"```text\n{hyphens}\n```\n")[0])
+        signatures = "fn size(book: &Book) -> u64\nfn step(state: State) -> (State, Outputs)"
+        self.assertEqual(self.problems(f"```text\n{signatures}\n```\n"), [])
+
     def test_a_mermaid_block_that_does_not_parse_is_named(self):
         self.assertEqual(self.problems('```mermaid\nflowchart LR\n  a["x"] -- y --> b\n```\n'), [])
         found = self.problems("```mermaid\nflowchart LR\n  a -->\n```\n")

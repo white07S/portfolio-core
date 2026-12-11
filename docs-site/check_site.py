@@ -27,8 +27,12 @@ OUT = HERE / "out"
 CONTENT = HERE / "content"
 # Box-drawing characters, arrowheads and ASCII arrows with a shaft of two or more.
 DRAWING = re.compile("[\u2500-\u25ff]|--+>|<--+")
+# A name in a drawing: words, also with a slash, a dot, a hyphen or a backtick.
+NAME, ARROW = r"(?:[\w /.`]|-(?!>))+", r"(?:->|=>|\u2192)"
 # A whole block that is only names joined by arrows, such as `a -> b -> c`.
-CHAIN = re.compile(r"[\w /]+(?:(?:->|=>|\u2192)[\w /]+)+")
+CHAIN = re.compile(f"{NAME}(?:{ARROW}{NAME})+")
+# One line of a block that joins three or more names so, beside other text such as a signature.
+LINE_CHAIN = re.compile(f"{NAME}(?:{ARROW}{NAME}){{2,}}")
 VERBATIM = ("code", "pre", "script", "style")  # where a backtick is meant to show
 PHONE, DESKTOP = 390, 1912  # CSS pixels
 SMALLEST = 12  # CSS pixels, a diagram's text on the screen
@@ -126,7 +130,9 @@ def diagram_problems(content):
                 charts.append({"page": name, "chart": token.content})
             elif language in ("", "text") and (
                     DRAWING.search(token.content)
-                    or CHAIN.fullmatch(" ".join(token.content.split()))):
+                    or CHAIN.fullmatch(" ".join(token.content.split()))
+                    or any(LINE_CHAIN.fullmatch(" ".join(line.split()))
+                           for line in token.content.splitlines())):
                 yield f"{name}: a diagram drawn in text; write it as a mermaid block"
     if charts:
         parsed = subprocess.run(["node", HERE / "parse_mermaid.mjs"], input=json.dumps(charts),
