@@ -31,6 +31,9 @@ use crate::settings::RetrySettings;
 /// The account value that is a currency's cash.
 const CASH_TAG: &str = "TotalCashValue";
 
+/// The currency of a value that totals the account in its base currency.
+const BASE_CURRENCY: &str = "BASE";
+
 /// The longest answer that is read: one list of one account.
 const MAX_ANSWER: usize = 4 * 1024 * 1024;
 
@@ -300,12 +303,15 @@ impl Link {
         }))
     }
 
-    /// The cash rows of an account's values. An account with no cash value at all has had no
-    /// cash read, which is one `None`.
+    /// The cash rows of an account's values. A value in [`BASE_CURRENCY`] is a total, not a
+    /// balance in a currency. An account with no cash value in a named currency has had no cash
+    /// read, which is one `None`.
     fn cash(&self, account: &str, values: &[AccountValue]) -> Vec<Option<ReconciliationRow>> {
         let mut values = values
             .iter()
-            .filter(|value| value.account == account && value.tag == CASH_TAG)
+            .filter(|value| {
+                value.account == account && value.tag == CASH_TAG && value.currency != BASE_CURRENCY
+            })
             .peekable();
         if values.peek().is_none() {
             return vec![None];
@@ -323,8 +329,8 @@ impl Link {
                         value.amount,
                         currency,
                     )))),
-                    // No cash in a currency is the same as no row for it. `BASE` names none.
-                    None if value.amount == Decimal::ZERO && value.currency != "BASE" => None,
+                    // No cash in a currency is the same as no row for it.
+                    None if value.amount == Decimal::ZERO => None,
                     None => Some(None),
                 }
             })

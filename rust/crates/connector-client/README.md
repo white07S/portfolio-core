@@ -65,9 +65,10 @@ node as an input.
 - A position is named by `orders_client.contracts`, a list of `{conid, instrument}`, empty by
   default. A holding of a contract not listed, or in another currency than its instrument
   settles in, leaves positions incomplete. A zero quantity gives no row.
-- A cash balance is the account's `TotalCashValue` in one currency. Cash is incomplete if the
-  account has no such value, or if a value that is not zero names `BASE` or a currency that no
-  instrument of the set settles in.
+- A cash balance is the account's `TotalCashValue` in one currency. A value in `BASE` is the
+  total in the account's base currency: it gives no row and does not count. Cash is incomplete
+  if the account has no value in a named currency, or if one that is not zero names a currency
+  that no instrument of the set settles in.
 - An order or execution that lacks what a fact needs (`phase`, `instrument`, `executed_at`, a
   filled amount, a client order id) is left out with the fault `LeftOut`, and a report that
   leaves one out is not complete in that kind. A lookup that leaves out an execution does not tell the order

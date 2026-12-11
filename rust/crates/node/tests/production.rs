@@ -12,6 +12,7 @@
 )]
 
 mod chain;
+mod connector;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -23,6 +24,7 @@ use chain::market::{CONTINUOUS, ns};
 use chain::{
     GRACE_MS, MONITOR, Setup, compose, controls_config, data, ms, policies, risk_config, state_config, usd,
 };
+use connector::Connector;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use controls_engine::{
     ApprovalStatus, ControlsState, DecisionCode, Emitters, PlaceError, Reason as HoldReason, ReleaseRule,
@@ -502,6 +504,26 @@ impl Run {
             command: OperatorCommand::Reconcile { scope },
         };
         (request_id, self.step(now, Input::Operator(asked)))
+    }
+
+    /// A report of `scope` that the shipped query client reads from `connector` and answers at
+    /// `now`.
+    fn report_from(&mut self, connector: &Connector, scope: orders::Scope, now: i64) -> Outputs {
+        let (_, mut outputs) = self.ask_report(scope, now);
+        let query = facts(&outputs)
+            .find_map(|fact| {
+                if let Fact::VenueQuery(query) = fact {
+                    Some(*query)
+                } else {
+                    None
+                }
+            })
+            .expect("the node asks the venue");
+        for fact in connector.answer(query, ms(now)) {
+            outputs.extend(self.step(now, Input::Venue(fact)));
+        }
+        self.finish_report(scope, now);
+        outputs
     }
 
     /// The venue's rows and end marker of the report `request_id`.
@@ -1182,33 +1204,55 @@ fn refused_with(outputs: &Outputs, why: DecisionCode) {
     assert!(decisions(outputs).contains(&why), "{outputs:?}");
 }
 
+/// A restarted node whose second account the connector has reported.
+fn reconciling(mut run: Run, connector: &Connector) -> Run {
+    run = run.restart();
+    run.start(400);
+    connector.cash("A2", 1_000);
+    run.report_from(connector, other_account(), 405);
+    run
+}
+
 #[test]
 fn a_start_up_hold_needs_positions_and_cash_read_whole() {
-    let mut run = Run::active().restart();
-    run.start(400);
-    run.report(other_account(), 0, 1_000, 405);
     let refused = DecisionCode::ReleaseStartupNotReconciled;
-    // The venue holds a position the book does not.
-    let outputs = format!("{:?}", run.report(account(), 3, 1_000, 410));
+    // The venue holds a position the empty book does not.
+    let connector = Connector::start();
+    let mut run = reconciling(Run::active(), &connector);
+    connector.cash("A1", 1_000);
+    connector.position("A1", 3);
+    let outputs = format!("{:?}", run.report_from(&connector, account(), 410));
     assert!(outputs.contains("Differs"), "{outputs}");
     refused_with(&run.release_startup(411), refused);
-    // A kind that was not read says nothing by omitting its rows.
-    let whole = Completeness::ALL;
-    let partial = [
-        Completeness {
-            positions: false,
-            ..whole
-        },
-        Completeness { cash: false, ..whole },
-    ];
-    for (at, complete) in (420..).step_by(10).zip(partial) {
-        run.report_of(account(), 0, 1_000, &[], at, complete, at);
-        refused_with(&run.release_startup(at + 1), refused);
+    run.assert_restarts_alike();
+
+    // A route that fails says nothing by omitting its rows, though no row differs.
+    for path in ["/v1/positions", "/v1/account"] {
+        let connector = Connector::start();
+        let mut run = reconciling(Run::active(), &connector);
+        connector.cash("A1", 1_000);
+        connector.fail(path);
+        run.report_from(&connector, account(), 410);
+        refused_with(&run.release_startup(411), refused);
         run.assert_restarts_alike();
+        // Read whole the next time, the same books agree.
+        run.report_from(&connector, account(), 420);
+        run.release_startup(421);
+        assert_eq!(run.trading(), TradingState::Active, "{path}");
     }
-    // Positions and cash that match, both read whole.
-    run.report(account(), 0, 1_000, 450);
-    run.release_startup(451);
+}
+
+#[test]
+fn a_funded_book_agrees_with_the_query_clients_report() {
+    let connector = Connector::start();
+    // The book bought 10 at 10 of its 1000.
+    let mut run = reconciling(holding(), &connector);
+    connector.cash("A1", 900);
+    connector.position("A1", 10);
+    connector.execution("A1", "a", "exec-1", 10, "1970-01-01T00:00:00.201Z");
+    let outputs = format!("{:?}", run.report_from(&connector, account(), 410));
+    assert!(!outputs.contains("Differs"), "{outputs}");
+    run.release_startup(411);
     assert_eq!(run.trading(), TradingState::Active);
     run.assert_restarts_alike();
 }

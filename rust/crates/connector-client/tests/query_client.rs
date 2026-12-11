@@ -332,6 +332,11 @@ async fn a_report_lists_the_accounts_rows_and_ends_complete() {
         .connector
         .account_value(value("TotalCashValue", 0, "CHF"))
         .await;
+    // The total over the currencies, which is no balance of its own.
+    setup
+        .connector
+        .account_value(value("TotalCashValue", 950, "BASE"))
+        .await;
     setup.client.ask(report_query());
     let row = setup.answer().await;
     let VenueFact::ReconciliationRow {
@@ -501,9 +506,21 @@ async fn a_holding_or_cash_that_cannot_be_told_leaves_its_kind_incomplete() {
     foreign.connector.position(held).await;
     foreign
         .connector
-        .account_value(value("TotalCashValue", 5, "BASE"))
+        .account_value(value("TotalCashValue", 5, "CHF"))
         .await;
     assert_eq!(foreign.report_end().await, (0, expected));
+
+    // A total in the base currency says nothing of any currency's cash.
+    let mut total = setup(|_| {}).await;
+    total
+        .connector
+        .account_value(value("TotalCashValue", 0, "BASE"))
+        .await;
+    let expected = Completeness {
+        cash: false,
+        ..Completeness::ALL
+    };
+    assert_eq!(total.report_end().await, (0, expected));
 }
 
 #[tokio::test]

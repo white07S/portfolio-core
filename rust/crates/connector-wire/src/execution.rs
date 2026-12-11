@@ -53,7 +53,8 @@ pub struct AccountValue {
     pub tag: String,
     #[serde(with = "decimal")]
     pub amount: Decimal,
-    /// A currency code, or `BASE` for the account's base currency.
+    /// A currency code, or `BASE`: the value is then the connector's total over the account in
+    /// its base currency, beside the values of each currency, and not a balance in a currency.
     pub currency: String,
 }
 

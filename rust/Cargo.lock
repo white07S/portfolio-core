@@ -1739,6 +1739,8 @@ dependencies = [
  "bus",
  "cache",
  "clock",
+ "connector-client",
+ "connector-wire",
  "contracts",
  "controls-engine",
  "data-engine",
@@ -1748,6 +1750,7 @@ dependencies = [
  "journal",
  "market-data",
  "money",
+ "node-runtime",
  "orders",
  "portfolio",
  "portfolio-engine",
@@ -1757,8 +1760,11 @@ dependencies = [
  "serde",
  "serde_json",
  "strategy-engine",
+ "tempfile",
  "thiserror",
  "timers",
+ "tokio",
+ "venue-access",
 ]
 
 [[package]]
