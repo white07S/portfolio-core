@@ -1518,3 +1518,34 @@ fn an_operators_command_needs_one_of_its_roles_at_one_of_its_scopes() {
     // One scope of several is enough.
     assert!(may(HALTER, HaltCancel, &[node, acme]));
 }
+
+#[test]
+fn the_stream_remembers_that_its_startup_hold_was_released() {
+    let mut state = ControlsState::try_new(&config(4)).unwrap();
+    assert!(!state.startup_released());
+    // A refused release is not a release.
+    let id = startup_id(&state);
+    assert!(state.release_by_operator(id, OPERATOR, at(1)).result.is_err());
+    assert!(!state.startup_released());
+    ready(&mut state);
+    assert!(state.release_by_operator(id, OPERATOR, at(2)).result.is_ok());
+    assert!(state.startup_released());
+
+    // Starting again places the hold again; the opening stays over.
+    state.apply_startup_hold(at(3)).unwrap();
+    assert!(state.startup_released());
+
+    // It survives a snapshot and a restart, and a copy.
+    let snapshot = snap(&mut state);
+    let (restored, _) = ControlsState::restore(&config(4), &snapshot).unwrap();
+    assert!(restored.startup_released());
+    let mut copy = ControlsState::try_new(&config(4)).unwrap();
+    copy.copy_from(&state);
+    assert!(copy.startup_released());
+    let (fresh, _) = ControlsState::restore(
+        &config(4),
+        &snap(&mut ControlsState::try_new(&config(4)).unwrap()),
+    )
+    .unwrap();
+    assert!(!fresh.startup_released());
+}
