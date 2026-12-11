@@ -12,14 +12,28 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-/// At most `max` admitted requests in any span of `per`.
-#[derive(Debug, Clone, Copy)]
+/// At most `max` admitted requests in any span of `per`. Both must be above zero for a
+/// [`Pacer`] to take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limit {
     pub max: usize,
     pub per: Duration,
 }
 
+/// A [`Limit`] no pacer is built with: a `max` of zero allows no request, and a `per` of zero
+/// spans no time, so it would hold none back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("invalid pacing limit of {} requests per {:?}: both must be above zero", .0.max, .0.per)]
+pub struct InvalidLimit(pub Limit);
+
 /// Admits requests one by one against a set of [`Limit`]s and a gap between identical requests.
+///
+/// A request must satisfy every limit. An empty list sets no limit on the number of requests: only
+/// the gap between identical requests then applies, and with a zero gap every request is admitted.
+///
+/// Each limit keeps the times of at most `max` requests. Identical requests are remembered only
+/// for the gap, so the limits also bound how many kinds are held; with an empty list that is every
+/// distinct kind admitted within the gap.
 #[derive(Debug)]
 pub struct Pacer {
     limits: Vec<(Limit, VecDeque<Duration>)>,
@@ -30,8 +44,19 @@ pub struct Pacer {
 impl Pacer {
     /// A pacer with the given limits; `identical_gap` is the least time between two requests of
     /// the same kind (zero for none).
-    #[must_use]
-    pub fn new(limits: &[Limit], identical_gap: Duration) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidLimit`] names the first limit whose `max` or `per` is zero.
+    pub fn new(limits: &[Limit], identical_gap: Duration) -> Result<Self, InvalidLimit> {
+        if let Some(limit) = limits.iter().find(|l| l.max == 0 || l.per.is_zero()) {
+            return Err(InvalidLimit(*limit));
+        }
+        Ok(Self::checked(limits, identical_gap))
+    }
+
+    /// For limits known to be valid: those [`Self::new`] has checked, and the presets.
+    fn checked(limits: &[Limit], identical_gap: Duration) -> Self {
         Self {
             limits: limits.iter().map(|l| (*l, VecDeque::new())).collect(),
             identical_gap,
@@ -42,7 +67,7 @@ impl Pacer {
     /// The broker's limits for historical bars.
     #[must_use]
     pub fn historical() -> Self {
-        Self::new(
+        Self::checked(
             &[
                 Limit {
                     max: 6,
@@ -60,7 +85,7 @@ impl Pacer {
     /// Contract details have no published limit besides the gateway's message rate; a modest one.
     #[must_use]
     pub fn contract_details() -> Self {
-        Self::new(
+        Self::checked(
             &[Limit {
                 max: 20,
                 per: Duration::from_secs(10),
@@ -124,5 +149,28 @@ impl Pacer {
             hits.pop_back();
         }
         self.last_of_kind.remove(kind);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_requests_do_not_grow_the_history() {
+        let limit = |max, secs| Limit {
+            max,
+            per: Duration::from_secs(secs),
+        };
+        let gap = Duration::from_secs(15);
+        let Ok(mut p) = Pacer::new(&[limit(3, 10), limit(50, 600)], gap) else {
+            unreachable!("both limits are above zero");
+        };
+        for i in 0..10_000 {
+            let _ = p.admit(Duration::ZERO, &format!("k{i}"));
+        }
+        let kept: Vec<usize> = p.limits.iter().map(|(_, hits)| hits.len()).collect();
+        assert_eq!(kept, [3, 3]);
+        assert_eq!(p.last_of_kind.len(), 3);
     }
 }
