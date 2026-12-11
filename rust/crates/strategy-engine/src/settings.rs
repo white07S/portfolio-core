@@ -13,7 +13,9 @@ use crate::{NOTIFICATION_TIMER, StrategyTag};
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AccountSettings {
+    /// Venue id.
     pub venue: String,
+    /// Account id.
     pub account: String,
 }
 
@@ -36,12 +38,18 @@ pub struct CapacitySettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RegistrationSettings {
+    /// The compact identity of the strategy; unique.
     pub tag: u16,
     /// The name of the implementation the application composes for this tag.
     pub implementation: String,
+    /// The version of the implementation.
     pub version: u32,
+    /// Version of the layout of the strategy's state bytes; a snapshot of another version is
+    /// refused.
     pub state_schema_version: u32,
+    /// The venue and account pairs the strategy may trade in; not empty.
     pub accounts: Vec<AccountSettings>,
+    /// The ids of the instruments the strategy may trade and receives data for; not empty.
     pub instruments: Vec<String>,
     /// Whether the strategy may propose closing-auction orders.
     #[serde(default)]
@@ -57,6 +65,7 @@ pub struct RegistrationSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// The registered strategies, in ascending tag order; empty is observation-only operation.
     pub registrations: Vec<RegistrationSettings>,
 }
 

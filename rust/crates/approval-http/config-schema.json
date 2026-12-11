@@ -138,21 +138,25 @@
       "type": "object",
       "properties": {
         "account": {
+          "description": "Account id; for `account`.",
           "type": [
             "string",
             "null"
           ]
         },
         "instrument": {
+          "description": "Instrument id; for `instrument`.",
           "type": [
             "string",
             "null"
           ]
         },
         "scope": {
+          "description": "What the scope covers; it needs the fields named for it, and no others.",
           "$ref": "#/$defs/ScopeName"
         },
         "strategy": {
+          "description": "Strategy registration number; for `strategy`.",
           "type": [
             "integer",
             "null"
@@ -162,6 +166,7 @@
           "minimum": 0
         },
         "venue": {
+          "description": "Venue id; for `account`.",
           "type": [
             "string",
             "null"

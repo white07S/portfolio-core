@@ -115,10 +115,15 @@ pub enum ScopeName {
 #[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct ScopeSettings {
+    /// What the scope covers; it needs the fields named for it, and no others.
     pub scope: ScopeName,
+    /// Venue id; for `account`.
     pub venue: Option<String>,
+    /// Account id; for `account`.
     pub account: Option<String>,
+    /// Strategy registration number; for `strategy`.
     pub strategy: Option<u16>,
+    /// Instrument id; for `instrument`.
     pub instrument: Option<String>,
 }
 

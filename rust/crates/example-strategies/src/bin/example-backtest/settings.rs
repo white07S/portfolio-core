@@ -18,8 +18,11 @@ use strategy_engine::{
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Room {
+    /// The most turns the run may commit.
     turns: usize,
+    /// Room for the encoded documents of the turns, in bytes.
     bytes: usize,
+    /// The most commands the run may send.
     obligations: usize,
 }
 
@@ -177,14 +180,23 @@ mod tests {
     #[schemars(deny_unknown_fields)]
     #[expect(dead_code, reason = "read only to describe the settings in a schema")]
     struct Crossover {
+        /// Venue of the account to trade.
         venue: String,
+        /// Account to trade; the registration must list it.
         account: String,
+        /// Instrument to trade; the registration must list it.
         instrument: String,
+        /// Number of closes in the fast mean, at least 1, as text.
         fast: String,
+        /// Number of closes in the slow mean, more than `fast`, as text.
         slow: String,
+        /// Quantity to buy, an exact decimal above zero, as text.
         quantity: String,
+        /// Session of the calendar whose continuous phase the orders are for, as text.
         session: String,
+        /// Occurrence of that session, as text.
         occurrence: String,
+        /// Nanoseconds an order may work, above zero, as text.
         order_ttl: String,
     }
 
@@ -192,15 +204,25 @@ mod tests {
     #[schemars(deny_unknown_fields)]
     #[expect(dead_code, reason = "read only to describe the settings in a schema")]
     struct Reversion {
+        /// Venue of the account to trade.
         venue: String,
+        /// Account to trade; the registration must list it.
         account: String,
+        /// Instrument to trade; the registration must list it.
         instrument: String,
+        /// Number of quote midpoints in the mean, at least 2, as text.
         window: String,
+        /// Price of one tick, an exact decimal above zero, as text.
         tick: String,
+        /// Ticks the ask must be more than below the mean to buy, at least 0, as text.
         ticks: String,
+        /// Quantity to buy, an exact decimal above zero, as text.
         quantity: String,
+        /// Session of the calendar whose continuous phase the orders are for, as text.
         session: String,
+        /// Occurrence of that session, as text.
         occurrence: String,
+        /// Nanoseconds an order may work, above zero, as text.
         order_ttl: String,
     }
 

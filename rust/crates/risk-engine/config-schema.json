@@ -5,6 +5,7 @@
   "type": "object",
   "properties": {
     "capacity": {
+      "description": "Limits checked at startup.",
       "$ref": "#/$defs/CapacitySettings"
     },
     "policies": {
@@ -33,16 +34,19 @@
       "type": "object",
       "properties": {
         "positions": {
+          "description": "The most strategy and instrument pairs with booked totals; positive.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
         },
         "reservations": {
+          "description": "The most working-order reservations held at once; a full table refuses a new order.\nPositive.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
         },
         "windows": {
+          "description": "The usage windows, at most one per scope; may be empty.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/WindowSettings"
@@ -65,9 +69,11 @@
           "type": "string"
         },
         "currency": {
+          "description": "Currency code.",
           "type": "string"
         },
         "scale": {
+          "description": "Decimal places the currency settles in.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -84,12 +90,14 @@
       "type": "object",
       "properties": {
         "notional": {
+          "description": "The gross value cap per currency over positions and reservations; a currency not listed\nallows none.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/CurrencyAmount"
           }
         },
         "quantity": {
+          "description": "The largest absolute endpoint of an instrument's possible position, from positions and\nreservations, as decimal text.",
           "type": "string"
         }
       },
@@ -110,16 +118,18 @@
       "type": "object",
       "properties": {
         "notional": {
+          "description": "The most absolute order value admitted per currency in the window; a currency not listed\nallows none.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/CurrencyAmount"
           }
         },
         "quantity": {
+          "description": "The most quantity admitted per instrument in the window, this order included, as decimal\ntext.",
           "type": "string"
         },
         "window": {
-          "description": "Nanoseconds.",
+          "description": "Nanoseconds of the rolling window; positive, and kept by a usage window of the same scope.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -144,71 +154,87 @@
       "type": "object",
       "properties": {
         "account": {
+          "description": "Account id; for `account`.",
           "type": [
             "string",
             "null"
           ]
         },
         "allowed_order_types": {
+          "description": "The order kinds allowed; empty denies every order.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/OrderKindSetting"
           }
         },
         "allowed_phases": {
+          "description": "The execution phases allowed; empty denies every order.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/PhaseKind"
           }
         },
         "collar_distance": {
+          "description": "The largest absolute distance of a limit price from the reference price, zero or above, as\ndecimal text.",
           "type": "string"
         },
         "instrument": {
+          "description": "Instrument id; for `instrument`.",
           "type": [
             "string",
             "null"
           ]
         },
         "instruments": {
+          "description": "The instruments the rule covers; an order for an instrument no rule covers is refused. Not\nempty.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "max_exposure": {
+          "description": "Caps on the worst case of positions and reservations.",
           "$ref": "#/$defs/ExposureSettings"
         },
         "max_order_notional": {
+          "description": "The largest absolute price times quantity of one order, per currency; a currency not listed\nallows none.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/CurrencyAmount"
           }
         },
         "max_order_quantity": {
+          "description": "The largest quantity of one order, zero or above, as decimal text.",
           "type": "string"
         },
         "max_position": {
+          "description": "The largest absolute position per instrument, zero or above, as decimal text.",
           "type": "string"
         },
         "period": {
+          "description": "Caps on the quantity and value admitted in a rolling window, this order included.",
           "$ref": "#/$defs/PeriodSettings"
         },
         "position_rule": {
+          "description": "`long_only` keeps the position at or above zero even if every open sell fills; `long_short`\nallows a short one.",
           "$ref": "#/$defs/PositionRuleSetting"
         },
         "rate": {
+          "description": "The most admissions in a rolling window, this one included.",
           "$ref": "#/$defs/RateSettings"
         },
         "rule": {
+          "description": "The rule number, unique; named in every refusal it causes.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "scope": {
+          "description": "What the rule covers; it needs the fields named for it, and no others.",
           "$ref": "#/$defs/ScopeKind"
         },
         "strategy": {
+          "description": "Strategy registration number; for `strategy`.",
           "type": [
             "integer",
             "null"
@@ -218,6 +244,7 @@
           "minimum": 0
         },
         "venue": {
+          "description": "Venue id; for `account`.",
           "type": [
             "string",
             "null"
@@ -252,12 +279,13 @@
       "type": "object",
       "properties": {
         "max": {
+          "description": "The most admissions in the window, this one included.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "window": {
-          "description": "Nanoseconds.",
+          "description": "Nanoseconds of the rolling window; positive, and kept by a usage window of the same scope.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -270,7 +298,7 @@
       ]
     },
     "ScopeKind": {
-      "description": "Which scope a window covers; the fields it needs are named in [`WindowSettings`].",
+      "description": "How wide a rule or a window is.",
       "type": "string",
       "enum": [
         "node",
@@ -284,32 +312,37 @@
       "type": "object",
       "properties": {
         "account": {
+          "description": "Account id; for `account`.",
           "type": [
             "string",
             "null"
           ]
         },
         "entries": {
+          "description": "The most unexpired admissions; a full window refuses, nothing is evicted. Positive.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
         },
         "instrument": {
+          "description": "Instrument id; for `instrument`.",
           "type": [
             "string",
             "null"
           ]
         },
         "retention": {
-          "description": "Nanoseconds.",
+          "description": "Nanoseconds an admission stays; the longest window that can be asked about. Positive.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "scope": {
+          "description": "What the window covers; it needs the fields named for it, and no others.",
           "$ref": "#/$defs/ScopeKind"
         },
         "strategy": {
+          "description": "Strategy registration number; for `strategy`.",
           "type": [
             "integer",
             "null"
@@ -319,6 +352,7 @@
           "minimum": 0
         },
         "venue": {
+          "description": "Venue id; for `account`.",
           "type": [
             "string",
             "null"

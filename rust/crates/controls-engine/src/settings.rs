@@ -29,9 +29,15 @@ use crate::state::{Config, InvalidConfig};
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Every control and risk rule, one entry each; it holds each mandatory control exactly once.
     pub register: Vec<ControlSettings>,
+    /// The authenticated principals and their rights; one must be able to release a hold at node
+    /// scope.
     pub principals: Vec<PrincipalSettings>,
+    /// The storage reserved at startup; a full table refuses or fails the turn.
     pub capacity: CapacitySettings,
+    /// Read-only detectors, none when absent, each with a detective register entry that `controls`
+    /// enforces.
     #[serde(default)]
     pub detectors: Vec<DetectorSettings>,
     /// Nanoseconds a mandatory control's or a detector's timer may fire late before the node is
@@ -59,6 +65,8 @@ pub enum PolicySetting {
 #[serde(deny_unknown_fields)]
 pub struct ApprovalPolicySettings {
     pub scope: ScopeSettings,
+    /// `each_order` approves every order, `each_activation` the scope's current permission epoch,
+    /// `none` removes this step only, never a mandatory hold or check.
     pub policy: PolicySetting,
 }
 
@@ -117,14 +125,19 @@ pub enum BarFieldSetting {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PriceComparisonSettings {
-    /// The two source stream tags.
+    /// The two distinct source stream tags compared, each with a bar stream of the instrument and
+    /// interval in `data.streams`.
     pub sources: [u16; 2],
+    /// Instrument id.
     pub instrument: String,
+    /// The number of the bar interval compared.
     pub bar_interval: u16,
+    /// The bar price compared.
     pub field: BarFieldSetting,
-    /// A decimal price distance; a larger one is a divergence.
+    /// A price distance as decimal text, zero or above; a larger one is a finding, an equal one
+    /// passes.
     pub threshold: String,
-    /// Nanoseconds after the expected close.
+    /// Nanoseconds after the expected close at which a pair without two usable bars is a finding.
     pub grace: u64,
 }
 
@@ -133,16 +146,26 @@ pub struct PriceComparisonSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DetectorSettings {
+    /// The id of the detector's register entry.
     pub id: u32,
+    /// The name of the implementation your application registers, or the built-in
+    /// `cross_source_price`.
     pub implementation: String,
+    /// What the detector sees and may restrict; `node` covers everything; not empty.
     pub scopes: Vec<ScopeSettings>,
+    /// The kinds of fact that run the detector; needed unless its register entry runs on a timer.
     #[serde(default)]
     pub subscriptions: Vec<FactSetting>,
+    /// Immutable named strings the implementation reads.
     #[serde(default)]
     pub parameters: BTreeMap<String, String>,
+    /// Version of the layout of the detector's state; a snapshot of another version is refused.
     pub state_schema_version: u32,
+    /// The strictest hold the detector's findings may ask for.
     pub restriction: RestrictionSetting,
+    /// How the detector's holds are released.
     pub release: ReleaseSetting,
+    /// The storage preallocated for the detector.
     pub capacity: DetectorCapacitySettings,
     /// Required for the `cross_source_price` implementation and refused for any other.
     pub price_comparison: Option<PriceComparisonSettings>,
@@ -204,11 +227,13 @@ pub enum TriggerSetting {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LastTestSettings {
+    /// The test's identity.
     pub test: u32,
-    /// The control version that was tested.
+    /// The control version that was tested; a pass for another version is not evidence.
     pub version: u32,
+    /// The result of the test.
     pub passed: bool,
-    /// Unix nanoseconds.
+    /// When the test ran, in Unix nanoseconds.
     pub at: i64,
 }
 
@@ -216,20 +241,34 @@ pub struct LastTestSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ControlSettings {
+    /// The control's number, unique.
     pub id: u32,
+    /// Your number of the risk the control covers.
     pub risk: u32,
+    /// Whether the control stops an action or finds a condition.
     pub kind: ControlTypeSetting,
+    /// Tag of the accountable owner; zero is no owner and is refused.
     pub owner: u32,
+    /// The engine that enforces the control; a mandatory control is enforced by `controls`.
     pub enforcer: EnforcerSetting,
+    /// Marks the entry as one of the six mandatory preventative controls.
     pub mandatory: Option<MandatorySetting>,
+    /// For a pre-trade rule that risk enforces: its rule number, so the register covers it; once
+    /// per rule.
     pub risk_rule: Option<u32>,
+    /// When the control runs.
     pub trigger: TriggerSetting,
-    /// Nanoseconds; for a timer trigger only.
+    /// Nanoseconds between runs; for a `timer` trigger only, and required there; positive.
     pub period: Option<u64>,
+    /// Number of the schema of the evidence the control leaves; positive.
     pub evidence_schema: u32,
+    /// Version of the evidence schema; positive.
     pub evidence_version: u32,
+    /// The implementation version of the control that is configured.
     pub version: u32,
+    /// Whether activation needs a passing test of `version`; mandatory controls always do.
     pub required: bool,
+    /// The last test of one version of the control; absent is not tested.
     pub last_test: Option<LastTestSettings>,
 }
 
@@ -260,10 +299,15 @@ pub enum ScopeKind {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ScopeSettings {
+    /// What the scope covers; it needs the fields named for it, and no others.
     pub scope: ScopeKind,
+    /// Venue id; for `account`.
     pub venue: Option<String>,
+    /// Account id; for `account`.
     pub account: Option<String>,
+    /// Strategy registration number; for `strategy`.
     pub strategy: Option<u16>,
+    /// Instrument id; for `instrument`.
     pub instrument: Option<String>,
 }
 
@@ -271,8 +315,11 @@ pub struct ScopeSettings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PrincipalSettings {
+    /// The principal's tag, unique.
     pub tag: u16,
+    /// What the principal may do; not empty.
     pub roles: Vec<RoleSetting>,
+    /// Where the roles apply; `node` covers every scope, any other only itself; not empty.
     pub scopes: Vec<ScopeSettings>,
 }
 
