@@ -6,6 +6,13 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Docs: the architecture document's data, strategy, risk and controls sections describe what is
+  on main, with the limits a user should know: nothing of controls runs before a strategy but the
+  strategy's own view of node and strategy holds, a strategy chooses unique client order ids and
+  cannot modify an order, an operator's release names a hold's source, scope and reason rather
+  than its id, no recovery evidence is checked for a finding's hold, test evidence is declared
+  and not verified, and control evidence names no order. Their slices are replaced by a table of
+  where each part lives and which test holds it.
 - `connector-client`, `sim-venue`, `node-runtime`: questions to the venue are bounded and their
   failures kept. At most `orders_client.query_limit` (8 unless set) are outstanding; the others
   wait, in order, instead of each starting a task. `waiting()` says how many, and
