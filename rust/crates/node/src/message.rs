@@ -473,6 +473,13 @@ pub enum Fact {
     Data(DataFact),
     /// An ordinary refusal, such as an order that fails a risk check.
     Rejected(TurnError),
+    /// The check that refused an order, and the limit where it has one. It stands beside the
+    /// order's [`Fact::Rejected`] or, for an approved order, its [`Fact::ApprovalRecheckFailed`].
+    RiskRefused {
+        strategy: ids::StrategyTag,
+        client_order_id: ClientOrderId,
+        refusal: risk_engine::RuleRefusal,
+    },
     /// A limit that is already broken.
     Breach {
         breach: risk_engine::Breach,

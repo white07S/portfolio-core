@@ -32,7 +32,7 @@ use portfolio_engine::{
     FeeChange, ForeignClass, MovementChange, PortfolioChange, Refused, ReportFinding, ReportResult,
     ReportSummary,
 };
-use risk_engine::{Breach, Measure, Reference, RuleId, Unit};
+use risk_engine::{Breach, Check, Measure, Measurement, Reference, RuleId, RuleRefusal, Unit};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use timers::{Generation, TimerFired, TimerId};
@@ -1763,6 +1763,30 @@ enum MeasureDef {
 enum UnitData {
     Quantity,
     Money(#[serde(with = "currency")] Currency),
+    Price(#[serde(with = "currency")] Currency),
+    Count,
+}
+
+impl From<Unit> for UnitData {
+    fn from(unit: Unit) -> Self {
+        match unit {
+            Unit::Quantity => Self::Quantity,
+            Unit::Money(currency) => Self::Money(currency),
+            Unit::Price(currency) => Self::Price(currency),
+            Unit::Count => Self::Count,
+        }
+    }
+}
+
+impl From<UnitData> for Unit {
+    fn from(unit: UnitData) -> Self {
+        match unit {
+            UnitData::Quantity => Self::Quantity,
+            UnitData::Money(currency) => Self::Money(currency),
+            UnitData::Price(currency) => Self::Price(currency),
+            UnitData::Count => Self::Count,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1803,10 +1827,7 @@ through!(
         measured: breach.measured,
         partial: breach.partial,
         cap: breach.cap,
-        unit: match breach.unit {
-            Unit::Quantity => UnitData::Quantity,
-            Unit::Money(currency) => UnitData::Money(currency),
-        },
+        unit: breach.unit.into(),
         reference: breach.reference.map(|reference| ReferenceData {
             price: reference.price,
             revision: reference.revision,
@@ -1820,10 +1841,7 @@ through!(
         measured: data.measured,
         partial: data.partial,
         cap: data.cap,
-        unit: match data.unit {
-            UnitData::Quantity => Unit::Quantity,
-            UnitData::Money(currency) => Unit::Money(currency),
-        },
+        unit: data.unit.into(),
         reference: data.reference.map(|reference| Reference {
             price: reference.price,
             revision: reference.revision,
@@ -1832,10 +1850,92 @@ through!(
 );
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "Check", rename_all = "snake_case")]
+enum CheckDef {
+    InstrumentNotAllowed,
+    OrderTypeNotAllowed,
+    PhaseNotAllowed,
+    InstrumentRule,
+    PositionRule,
+    CashLimit,
+    OrderSize,
+    PeriodSize,
+    ReferenceUnavailable,
+    PriceCollar,
+    OrderRate,
+    ExposureLimit,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeasurementData {
+    #[serde(with = "decimal")]
+    measured: Decimal,
+    partial: bool,
+    #[serde(with = "decimal")]
+    cap: Decimal,
+    unit: UnitData,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct ScopeData(#[serde(with = "ScopeDef")] Scope);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleRefusalData {
+    #[serde(with = "CheckDef")]
+    check: Check,
+    rule: Option<u32>,
+    scope: Option<ScopeData>,
+    measurement: Option<MeasurementData>,
+    unmarked: Option<InstrumentId>,
+}
+
+through!(
+    rule_refusal,
+    RuleRefusal,
+    RuleRefusalData,
+    |refusal| RuleRefusalData {
+        check: refusal.check,
+        rule: refusal.rule.map(|rule| rule.0),
+        scope: refusal
+            .scope
+            .map(|scope| ScopeData(crate::controls::scope(scope))),
+        measurement: refusal.measurement.map(|found| MeasurementData {
+            measured: found.measured,
+            partial: found.partial,
+            cap: found.cap,
+            unit: found.unit.into(),
+        }),
+        unmarked: refusal.unmarked,
+    },
+    |data| Ok(RuleRefusal {
+        check: data.check,
+        rule: data.rule.map(RuleId),
+        scope: data.scope.map(|scope| crate::risk_scope(scope.0)),
+        measurement: data.measurement.map(|found| Measurement {
+            measured: found.measured,
+            partial: found.partial,
+            cap: found.cap,
+            unit: found.unit.into(),
+        }),
+        unmarked: data.unmarked,
+    })
+);
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "Fact", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum FactDef {
     Data(#[serde(with = "DataFactDef")] DataFact),
     Rejected(#[serde(with = "TurnErrorDef")] TurnError),
+    RiskRefused {
+        #[serde(with = "StrategyTagDef")]
+        strategy: StrategyTag,
+        client_order_id: ClientOrderId,
+        #[serde(with = "rule_refusal")]
+        refusal: RuleRefusal,
+    },
     Breach {
         #[serde(with = "breach")]
         breach: Breach,

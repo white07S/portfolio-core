@@ -6,6 +6,28 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `risk-engine`, `node`: a refusal by risk says which limit refused the order. `RuleRefusal` has
+  the new fields `scope` and `measurement` (measured value, cap and unit), and the node publishes
+  it as the new `Fact::RiskRefused`, beside `risk_refused` or the failed recheck of an approved
+  order.
+  **Migration:** set the two fields where you build a `RuleRefusal`. Add arms for
+  `Fact::RiskRefused` and for `Unit::Price` and `Unit::Count`, and subscribe to
+  `Tag::RiskRefusedFact` to hear of it. `Denial` is large enough for clippy's
+  `result_large_err`.
+- `risk-engine`, `node`: an order needs a node rule or a rule of its account that covers its
+  instrument. A strategy or instrument rule alone now refuses it as `instrument_not_allowed`, and
+  `Production::try_new` refuses such a registration as `ProductionError::NoBaselinePolicy`.
+  **Migration:** add a node or account rule for every account and instrument a registration may
+  trade. `Policies::has_baseline` says whether one exists.
+- `controls-engine`, `node`: the chain enforces the policies the controls configuration was
+  checked against, which it now keeps (`controls_engine::Config::policies`).
+  **Migration:** remove the `policies` argument of `Production::try_new`.
+- `node`: risk's failures are no longer all `capacity_reached`: an amount that does not fit is
+  `arithmetic_overflow` and a state that contradicts the node is the new `Code::RiskState`
+  (`risk_state`). A recheck of an approved order that risk cannot judge rolls the turn back
+  instead of withdrawing the request.
+  **Migration:** add a `RiskState` arm where you match `Code`. A journal holding a risk refusal
+  does not replay to the same outputs.
 - `controls-engine`, `node`: every operator command is refused unless its principal holds the
   role for it in the command's scope. Before, a cancel and a reconciliation ran for any
   principal. A refusal is journalled as the new `Fact::OperatorRefused`, with the principal, the

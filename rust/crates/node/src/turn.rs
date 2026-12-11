@@ -494,6 +494,7 @@ fn breach_cause(fact: &Fact) -> Option<BreachCause> {
             DataFact::Rejected(_) | DataFact::Refused(_) | DataFact::Quality(_) | DataFact::Recovered(_),
         )
         | Fact::Rejected(_)
+        | Fact::RiskRefused { .. }
         | Fact::Breach { .. }
         | Fact::Order(_)
         | Fact::AccountingRefused(_)

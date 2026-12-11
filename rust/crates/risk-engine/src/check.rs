@@ -1,5 +1,10 @@
 //! The ordered checks of one new order, and the single step that reserves it.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "a refusal names its limit by value: boxing it would allocate in the turn"
+)]
+
 use clock::Timestamp;
 use ids::{InstrumentId, StrategyTag};
 use instruments::InstrumentSpec;
@@ -8,6 +13,7 @@ use portfolio::Book;
 use rust_decimal::Decimal;
 use strategy_engine::Proposal;
 
+use crate::breach::Unit;
 use crate::holdings::{Holdings, Order, Reach, add, sub};
 use crate::passed::{Decision, PassedOrder};
 use crate::policy::{OrderKind, Policies, Policy, PositionRule, RuleId};
@@ -85,6 +91,18 @@ impl Check {
     }
 }
 
+/// A value a rule judged, and the cap it is past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Measurement {
+    /// What the order would have made of the measure.
+    pub measured: Decimal,
+    /// Whether `measured` is only the known part of a gross value: an instrument has no
+    /// reference, so the total is at least this.
+    pub partial: bool,
+    pub cap: Decimal,
+    pub unit: Unit,
+}
+
 /// The first check an order failed. Nothing was reserved or counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuleRefusal {
@@ -92,6 +110,10 @@ pub struct RuleRefusal {
     /// The rule whose limit it broke; none when no rule covers the order or the check is not
     /// a rule's (cash, the reference price).
     pub rule: Option<RuleId>,
+    /// The scope of that rule, or the account whose cash was short.
+    pub scope: Option<RiskScope>,
+    /// The value past its cap; none for a check that measures nothing.
+    pub measurement: Option<Measurement>,
     /// An instrument without an eligible reference that made an aggregate unknown. The caller
     /// halts it and requests reduce-only for the affected scopes.
     pub unmarked: Option<InstrumentId>,
@@ -113,10 +135,29 @@ impl From<money::MoneyError> for Denial {
     }
 }
 
+/// A refusal by a check that measures nothing.
 fn refuse<T>(check: Check, policy: Option<&Policy>) -> Result<T, Denial> {
     Err(Denial::Rule(RuleRefusal {
         check,
         rule: policy.map(|policy| policy.rule),
+        scope: policy.map(|policy| policy.scope),
+        measurement: None,
+        unmarked: None,
+    }))
+}
+
+/// A refusal by a cap of `policy`.
+fn over<T>(check: Check, policy: &Policy, measured: Decimal, cap: Decimal, unit: Unit) -> Result<T, Denial> {
+    Err(Denial::Rule(RuleRefusal {
+        check,
+        rule: Some(policy.rule),
+        scope: Some(policy.scope),
+        measurement: Some(Measurement {
+            measured,
+            partial: false,
+            cap,
+            unit,
+        }),
         unmarked: None,
     }))
 }
@@ -138,6 +179,8 @@ enum Gross {
         /// The first instrument whose missing reference is a defect; none when every gap is a
         /// closed stream.
         unmarked: Option<InstrumentId>,
+        /// The known part of the total with the order.
+        known_after: Notional,
         own_before: Notional,
         own_after: Notional,
     },
@@ -187,6 +230,7 @@ impl Scene<'_> {
         Ok(if others.unknown {
             Gross::Unknown {
                 unmarked: others.defect,
+                known_after: others.known.checked_add(own_after)?,
                 own_before,
                 own_after,
             }
@@ -243,7 +287,7 @@ impl Scene<'_> {
     fn run(&self, policies: &Policies, charged: bool) -> Result<(bool, Option<InstrumentId>), Denial> {
         let proposal = self.proposal;
         let covering = || policies.covering(&self.owner);
-        if covering().next().is_none() {
+        if !policies.has_baseline(self.owner.account, &self.owner.instrument) {
             return refuse(Check::InstrumentNotAllowed, None);
         }
         if let Some(policy) = covering().find(|policy| !policy.order_kinds.contains(&OrderKind::Limit)) {
@@ -287,15 +331,13 @@ impl Scene<'_> {
             let after = self.reach(policy.scope, true)?;
             let long_only_broken =
                 policy.position_rule == PositionRule::LongOnly && after.low < Decimal::ZERO;
-            if long_only_broken
-                || !within(
-                    after.worst(),
-                    before.worst(),
-                    policy.max_position.to_decimal(),
-                    reduces,
-                )
-            {
-                return refuse(Check::PositionRule, Some(policy));
+            if long_only_broken {
+                let short = -after.low;
+                return over(Check::PositionRule, policy, short, Decimal::ZERO, Unit::Quantity);
+            }
+            let cap = policy.max_position.to_decimal();
+            if !within(after.worst(), before.worst(), cap, reduces) {
+                return over(Check::PositionRule, policy, after.worst(), cap, Unit::Quantity);
             }
         }
         Ok(())
@@ -322,21 +364,36 @@ impl Scene<'_> {
         let cash = self.holdings.cash(self.owner.account, self.currency)?;
         let available = sub(sub(cash.booked, cash.waiting)?, cash.reserved)?;
         if debit > available {
-            return refuse(Check::CashLimit, None);
+            return Err(Denial::Rule(RuleRefusal {
+                check: Check::CashLimit,
+                rule: None,
+                scope: Some(RiskScope::Account(self.owner.account)),
+                measurement: Some(Measurement {
+                    measured: add(add(cash.waiting, cash.reserved)?, debit)?,
+                    partial: false,
+                    cap: cash.booked,
+                    unit: Unit::Money(self.currency),
+                }),
+                unmarked: None,
+            }));
         }
         Ok(())
     }
 
     fn sizes(&self, policies: &Policies) -> Result<(), Denial> {
         let value = self.order_value()?;
+        let quantity = self.proposal.quantity.to_decimal();
         for policy in policies.covering(&self.owner) {
-            let over_quantity = self.proposal.quantity.to_decimal() > policy.max_order_quantity.to_decimal();
-            let over_value = policy
-                .max_order_notional
-                .get(self.currency)
-                .is_none_or(|cap| value > cap);
-            if over_quantity || over_value {
-                return refuse(Check::OrderSize, Some(policy));
+            let max = policy.max_order_quantity.to_decimal();
+            if quantity > max {
+                return over(Check::OrderSize, policy, quantity, max, Unit::Quantity);
+            }
+            // A currency that is not listed has no capacity.
+            let cap = policy.max_order_notional.get(self.currency);
+            if cap.is_none_or(|cap| value > cap) {
+                let cap = cap.unwrap_or(Notional::ZERO).to_decimal()?;
+                let unit = Unit::Money(self.currency);
+                return over(Check::OrderSize, policy, value.to_decimal()?, cap, unit);
             }
         }
         Ok(())
@@ -366,13 +423,21 @@ impl Scene<'_> {
                 .quantity
                 .checked_add(Size::from_decimal(self.proposal.quantity.to_decimal())?)?;
             let notional = used.notional.checked_add(value)?;
-            let over_value = policy
-                .period
-                .notional
-                .get(self.currency)
-                .is_none_or(|cap| notional > cap);
-            if quantity > policy.period.quantity || over_value {
-                return refuse(Check::PeriodSize, Some(policy));
+            if quantity > policy.period.quantity {
+                let max = policy.period.quantity.to_decimal();
+                return over(
+                    Check::PeriodSize,
+                    policy,
+                    quantity.to_decimal(),
+                    max,
+                    Unit::Quantity,
+                );
+            }
+            let cap = policy.period.notional.get(self.currency);
+            if cap.is_none_or(|cap| notional > cap) {
+                let cap = cap.unwrap_or(Notional::ZERO).to_decimal()?;
+                let unit = Unit::Money(self.currency);
+                return over(Check::PeriodSize, policy, notional.to_decimal()?, cap, unit);
             }
         }
         Ok(())
@@ -387,7 +452,13 @@ impl Scene<'_> {
             .covering(&self.owner)
             .find(|policy| distance > policy.collar_distance.to_decimal())
         {
-            Some(policy) => refuse(Check::PriceCollar, Some(policy)),
+            Some(policy) => over(
+                Check::PriceCollar,
+                policy,
+                distance,
+                policy.collar_distance.to_decimal(),
+                Unit::Price(self.currency),
+            ),
             None => Ok(()),
         }
     }
@@ -402,7 +473,15 @@ impl Scene<'_> {
                 self.currency,
             )?;
             if used.admissions >= usize::try_from(policy.rate.max).map_err(|_| Refusal::Arithmetic)? {
-                return refuse(Check::OrderRate, Some(policy));
+                let with_this = used.admissions.checked_add(1).ok_or(Refusal::Arithmetic)?;
+                let measured = u64::try_from(with_this).map_err(|_| Refusal::Arithmetic)?;
+                return over(
+                    Check::OrderRate,
+                    policy,
+                    measured.into(),
+                    policy.rate.max.into(),
+                    Unit::Count,
+                );
             }
         }
         Ok(())
@@ -417,22 +496,43 @@ impl Scene<'_> {
         for policy in policies.covering(&self.owner) {
             let before = self.reach(policy.scope, false)?.worst();
             let after = self.reach(policy.scope, true)?.worst();
-            if !within(after, before, policy.max_exposure.quantity.to_decimal(), reduces) {
-                return refuse(Check::ExposureLimit, Some(policy));
+            let cap = policy.max_exposure.quantity.to_decimal();
+            if !within(after, before, cap, reduces) {
+                return over(Check::ExposureLimit, policy, after, cap, Unit::Quantity);
             }
+            let unit = Unit::Money(self.currency);
+            let gross = self.gross(policy.scope, reference)?;
             let Some(cap) = policy.max_exposure.notional.get(self.currency) else {
-                return refuse(Check::ExposureLimit, Some(policy));
+                // No capacity in this currency, whatever the total comes to.
+                let (known, partial) = match gross {
+                    Gross::Known { after, .. } => (after, false),
+                    Gross::Unknown { known_after, .. } => (known_after, true),
+                };
+                return Err(Denial::Rule(RuleRefusal {
+                    check: Check::ExposureLimit,
+                    rule: Some(policy.rule),
+                    scope: Some(policy.scope),
+                    measurement: Some(Measurement {
+                        measured: known.to_decimal()?,
+                        partial,
+                        cap: Decimal::ZERO,
+                        unit,
+                    }),
+                    unmarked: None,
+                }));
             };
-            match self.gross(policy.scope, reference)? {
+            match gross {
                 Gross::Known { before, after } => {
                     if !within(after, before, cap, reduces) {
-                        return refuse(Check::ExposureLimit, Some(policy));
+                        let (after, cap) = (after.to_decimal()?, cap.to_decimal()?);
+                        return over(Check::ExposureLimit, policy, after, cap, unit);
                     }
                 }
                 Gross::Unknown {
                     unmarked,
                     own_before,
                     own_after,
+                    ..
                 } => {
                     // The total cannot be known, so only a proven non-increase may pass: the
                     // unknown contributions are untouched because they are other instruments.
@@ -440,6 +540,8 @@ impl Scene<'_> {
                         return Err(Denial::Rule(RuleRefusal {
                             check: Check::ReferenceUnavailable,
                             rule: Some(policy.rule),
+                            scope: Some(policy.scope),
+                            measurement: None,
                             unmarked,
                         }));
                     }

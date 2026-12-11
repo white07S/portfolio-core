@@ -638,6 +638,8 @@ async fn a_close_alone_is_never_a_reference_price() {
         Err(Denial::Rule(RuleRefusal {
             check: Check::ReferenceUnavailable,
             rule: None,
+            scope: None,
+            measurement: None,
             unmarked,
         }))
     };

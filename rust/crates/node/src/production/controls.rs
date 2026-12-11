@@ -270,6 +270,7 @@ impl<S: Strategy> Production<S> {
             }
             Fact::Data(_)
             | Fact::Rejected(_)
+            | Fact::RiskRefused { .. }
             | Fact::Breach { .. }
             | Fact::Fee(_)
             | Fact::Movement(_)

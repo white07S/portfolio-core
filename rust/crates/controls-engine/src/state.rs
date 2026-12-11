@@ -34,6 +34,8 @@ static NEXT_PARTITION: AtomicU64 = AtomicU64::new(1);
 pub struct Config {
     register: Arc<Register>,
     principals: Arc<Principals>,
+    /// The rules the register was checked against.
+    policies: Arc<Policies>,
     holds: NonZeroUsize,
     detectors: Arc<Detectors>,
     approvals: Arc<Approvals>,
@@ -76,6 +78,7 @@ impl Config {
         Ok(Self {
             register,
             principals,
+            policies: Arc::new(policies.clone()),
             holds,
             detectors: Arc::default(),
             approvals: Arc::default(),
@@ -136,6 +139,12 @@ impl Config {
     #[must_use]
     pub fn principals(&self) -> &Principals {
         &self.principals
+    }
+
+    /// The rules the register was checked against, which risk must enforce.
+    #[must_use]
+    pub fn policies(&self) -> &Arc<Policies> {
+        &self.policies
     }
 
     #[must_use]

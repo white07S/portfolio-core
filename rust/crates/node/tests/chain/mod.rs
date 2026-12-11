@@ -201,6 +201,11 @@ pub(crate) fn risk_config() -> risk_engine::Config {
 }
 
 pub(crate) fn controls_config(setup: Setup) -> controls_engine::Config {
+    controls_config_with(setup, &policies())
+}
+
+/// The same configuration, checked against `checked`.
+pub(crate) fn controls_config_with(setup: Setup, checked: &Policies) -> controls_engine::Config {
     let activation = ApprovalRule {
         scope: RiskScope::Node,
         policy: ApprovalPolicy::EachActivation,
@@ -234,7 +239,7 @@ pub(crate) fn controls_config(setup: Setup) -> controls_engine::Config {
         Arc::new(Register::new(register).unwrap()),
         Arc::new(common::principals()),
         NonZeroUsize::new(8).unwrap(),
-        &policies(),
+        checked,
     )
     .unwrap()
     .with_approvals(approvals);
@@ -425,7 +430,6 @@ pub(crate) fn compose<S: Strategy>(
     let chain = Production::try_new(
         &state,
         bundle.unwrap_or(emitters),
-        policies(),
         vec![(common::ME, strategy)],
         setup.audit.then_some(MONITOR),
     )

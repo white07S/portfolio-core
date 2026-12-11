@@ -33,6 +33,10 @@ pub enum Measure {
 pub enum Unit {
     Quantity,
     Money(Currency),
+    /// A distance between prices, in the currency of the instrument.
+    Price(Currency),
+    /// A number of admissions.
+    Count,
 }
 
 /// The reference price an instrument's measure was judged beside.

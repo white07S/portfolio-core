@@ -6,6 +6,10 @@
     clippy::arithmetic_side_effects,
     reason = "tests fail by panicking and use small invented numbers"
 )]
+#![expect(
+    clippy::result_large_err,
+    reason = "a refusal names its limit by value, as the engine returns it"
+)]
 
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -1005,7 +1009,21 @@ fn an_instrument_rule_counts_its_own_instrument_only() {
     // Ten of OTHER are 500: with them counted, the order's 600 would pass the cap of 1000.
     f.hold("OTHER", OrderSide::Buy, "10", "50");
     f.unmark("OTHER");
-    f.pass(1, &proposal("o1", "ACME", OrderSide::Buy, "6", "100"));
+    // Reserved directly: an instrument rule alone admits no order.
+    f.state
+        .reserve(&risk_engine::NewReservation {
+            order: ClientOrderId::new("o1").unwrap(),
+            owner: Owner {
+                account: account(),
+                strategy: ME,
+                instrument: instrument("ACME"),
+            },
+            side: OrderSide::Buy,
+            currency: usd(),
+            quantity: qty("6"),
+            limit_price: price("100"),
+        })
+        .unwrap();
     assert_eq!(f.excesses(), []);
 }
 
@@ -1124,4 +1142,58 @@ fn a_copied_partition_finds_the_same_and_judging_changes_and_allocates_nothing()
     assert_eq!(f.excesses(), []);
     f.state.copy_from(&copy);
     assert_eq!(f.excesses(), found);
+}
+
+#[test]
+fn a_refusal_names_its_rule_scope_value_and_cap() {
+    let measured = |change: fn(&mut Policy), quantity: &str, limit: &str| {
+        let mut policy = policy();
+        change(&mut policy);
+        let result = fixture_with(policy).admit(1, &proposal("a", "ACME", OrderSide::Buy, quantity, limit));
+        let Err(Denial::Rule(refusal)) = result else {
+            panic!("expected a rule refusal, got {result:?}")
+        };
+        assert_eq!(
+            (refusal.rule, refusal.scope),
+            (Some(RuleId(1)), Some(RiskScope::Node))
+        );
+        let found = refusal.measurement.expect("a measured value");
+        (refusal.check, found.measured, found.cap, found.unit)
+    };
+    assert_eq!(
+        measured(|policy| policy.max_order_quantity = size("5"), "6", "100"),
+        (Check::OrderSize, dec("6"), dec("5"), Unit::Quantity)
+    );
+    assert_eq!(
+        measured(|policy| policy.max_order_notional = cap("500"), "6", "100"),
+        (Check::OrderSize, dec("600"), dec("500"), Unit::Money(usd()))
+    );
+    assert_eq!(
+        measured(|policy| policy.collar_distance = price("1"), "1", "102"),
+        (Check::PriceCollar, dec("2"), dec("1"), Unit::Price(usd()))
+    );
+    assert_eq!(
+        measured(|policy| policy.rate.max = 0, "1", "100"),
+        (Check::OrderRate, dec("1"), dec("0"), Unit::Count)
+    );
+    assert_eq!(
+        measured(|policy| policy.max_exposure.notional = cap("500"), "6", "100"),
+        (Check::ExposureLimit, dec("600"), dec("500"), Unit::Money(usd()))
+    );
+}
+
+#[test]
+fn a_narrower_rule_alone_admits_no_order() {
+    for scope in [RiskScope::Strategy(ME), RiskScope::Instrument(instrument("ACME"))] {
+        let mut rule = policy();
+        rule.scope = scope;
+        let mut config = config();
+        config.windows[0].scope = scope;
+        let mut fixture = fixture();
+        fixture.state = RiskState::try_new(&config).unwrap();
+        fixture.policies = Policies::new(1, vec![rule], &config).unwrap();
+        assert!(!fixture.policies.has_baseline(account(), &instrument("ACME")));
+        let order = proposal("a", "ACME", OrderSide::Buy, "1", "100");
+        assert_eq!(check_of(fixture.admit(1, &order)), Check::InstrumentNotAllowed);
+    }
 }

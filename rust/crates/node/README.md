@@ -122,8 +122,8 @@ banks.commit();
 ## The production chain
 
 `ProductionChain` and `Production` compose the six engines of this workspace, so you need not
-write `Engines` yourself. You supply the strategy implementations, the configuration of each
-partition and the policies:
+write `Engines` yourself. You supply the strategy implementations and the configuration of each
+partition; the controls configuration carries the risk policies:
 
 ```rust,ignore
 let (controls, emitters) = controls.issue_emitters(); // the one bundle of this node
@@ -131,7 +131,6 @@ let state = StateConfig { timers, calendars, data, strategy, risk, controls, exe
 let engines = Production::try_new(
     &state,
     emitters,
-    policies,                       // the ones the controls configuration was checked against
     vec![(StrategyTag(1), strategy)], // ascending tags
     Some(audit_monitor_tag),        // `None` while the audit log is off
 )?;
@@ -194,8 +193,18 @@ What it does in a turn:
 
 Limits of this composition: one venue (a second one, among the books or in `execution.venues`,
 is refused as `TooManyVenues`); at most `MAX_PRODUCTION_BOOKS` (16) books; a strategy's modify
-intent is refused as `unsupported_intent`; a risk refusal is published as `risk_refused` without
-the rule's number.
+intent is refused as `unsupported_intent`.
+
+Risk enforces the policies the controls configuration was checked against
+(`controls_engine::Config::policies`). `try_new` refuses a registration that may trade an
+instrument on an account no node or account rule covers (`NoBaselinePolicy`).
+
+A risk refusal is published as `risk_refused`, followed by `Fact::RiskRefused` with the check, the
+rule and its scope, and the measured value, cap and unit where the check has them. An approved
+order that fails its recheck publishes the same fact beside `ApprovalRecheckFailed`. When risk
+cannot judge an order at all, the turn is rolled back: `capacity_reached` for a full table,
+`arithmetic_overflow` for an amount that does not fit, `risk_state` for a state that contradicts
+the node.
 
 The chain is `Durable`: the commit runner drives it, and `node_runtime::restore` rebuilds it from
 its latest snapshot and the turns after it, or from the journal alone. Give it the same

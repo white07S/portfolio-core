@@ -963,13 +963,17 @@ mutation. Risk does not call a venue, decide whether a session is open or grant 
 
 Limits are records with a stable rule id and one scope: node, venue/account, strategy or
 instrument. All matching records apply, in scope order then rule-id order; a narrower record
-cannot override a broader one. Every enabled account/instrument needs an explicit baseline
-policy; missing coverage prevents startup. Scope records must agree on units. Quantities are
+cannot override a broader one. Every enabled account/instrument, which is every account and
+instrument a strategy registration may trade, needs an explicit baseline policy: a node record or
+a record of that account that covers the instrument. Missing coverage prevents startup, and a
+strategy or instrument record alone admits no order (`InstrumentNotAllowed`). The chain enforces
+the policies the control register was checked against. Scope records must agree on units. Quantities are
 per instrument; cash/notional aggregates are per currency, with no implicit FX conversion.
 The first model uses unit-multiplier instruments supported by the book. Derivative margin,
 cross-currency netting and portfolio offsets require a separate valuation design.
 
-Checks run in this order; the first failure returns its code and rule id. For a quantity or
+Checks run in this order; the first failure returns its code and, where a record or a number
+decided it, the rule id, scope, measured value, cap and unit. For a quantity or
 price change, evaluate the complete proposed order, not just its delta.
 
 | Rule | Calculation | Refusal |
@@ -1053,7 +1057,10 @@ Book actual fees and withdrawals even
 when they breach a limit, then restrict trading; never refuse an evidenced cash debit to keep
 the risk projection within a cap. A breach report names
 rule id, scope, measured value, cap, unit, reference and cause. An ordinary refused proposal
-emits the same evidence without imposing a hold on otherwise valid trading.
+emits the same evidence without imposing a hold on otherwise valid trading, as does an approved
+order that fails its recheck. A failure of risk's state, capacity or arithmetic is not a refusal:
+it rolls the turn back, also in a recheck, as `risk_state`, `capacity_reached` or
+`arithmetic_overflow`.
 
 **Tests:** each boundary at/above/below its cap; all matching scopes; no mutation on refusal;
 two intents competing for the last capacity; opposite orders and two reducing orders; signed

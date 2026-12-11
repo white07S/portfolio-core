@@ -22,6 +22,26 @@ pub(super) fn full(_: QueueFull) -> TurnError {
     failed(Code::CapacityReached)
 }
 
+/// The code of an operation risk could not do: a full table, an amount that does not fit, or a
+/// state that contradicts the rest of the node.
+pub(super) fn risk_code(refusal: Refusal) -> Code {
+    match refusal {
+        Refusal::ReservationsFull
+        | Refusal::PositionsFull
+        | Refusal::UsageFull
+        | Refusal::GenerationExhausted => Code::CapacityReached,
+        Refusal::Arithmetic => Code::ArithmeticOverflow,
+        Refusal::DuplicateReservation
+        | Refusal::UnknownReservation
+        | Refusal::ModifyPending
+        | Refusal::NoModifyPending
+        | Refusal::TimeRegression
+        | Refusal::UnknownWindow
+        | Refusal::WindowTooLong
+        | Refusal::UnknownBook => Code::RiskState,
+    }
+}
+
 pub(super) fn data(
     received: &ReceivedInput,
     event: Event<'_>,
@@ -75,7 +95,7 @@ impl<S> Production<S> {
         let Event::Fact(fact) = event else {
             return Ok(());
         };
-        let refused = |_: Refusal| failed(Code::CapacityReached);
+        let refused = |error: Refusal| failed(risk_code(error));
         match fact {
             Fact::Portfolio(change) => {
                 let outcome = state
@@ -131,13 +151,18 @@ impl<S> Production<S> {
                 {
                     match self.judge(received, state, views, strategy, &proposal, Some(generation))? {
                         Ok(passed) => out.passed(Passed::Order(passed)),
-                        Err(_) => out.recheck_failed(proposal.client_order_id),
+                        Err(Denial::Rule(rule)) => out
+                            .recheck_failed(proposal.client_order_id)
+                            .and_then(|()| out.risk_refused(strategy, proposal.client_order_id, rule)),
+                        // Risk could not judge it: nothing of this turn is kept.
+                        Err(Denial::State(error)) => return Err(refused(error)),
                     }
                     .map_err(full)?;
                 }
             }
             Fact::Data(_)
             | Fact::Rejected(_)
+            | Fact::RiskRefused { .. }
             | Fact::Breach { .. }
             | Fact::Fee(_)
             | Fact::Movement(_)
@@ -238,12 +263,13 @@ impl<S> Production<S> {
                             halt_unmarked(&mut out, instrument)?;
                         }
                         out.rejected(refusal(Code::RiskRefused, strategy, id))
+                            .and_then(|()| out.risk_refused(strategy, id, rule))
                     }
                     // The id is of an order that is still open.
                     Err(Denial::State(Refusal::DuplicateReservation)) => {
                         out.rejected(refusal(Code::OrderContradiction, strategy, id))
                     }
-                    Err(Denial::State(_)) => return Err(failed(Code::CapacityReached)),
+                    Err(Denial::State(error)) => return Err(failed(risk_code(error))),
                 }
             }
             // Execution replaces no order yet.
@@ -520,4 +546,23 @@ pub(super) fn continuation(execution: &ExecutionState, portfolio: &PortfolioStat
     orders
         .or_else(books)
         .map(|(request_id, scope)| LifecycleInput::ReportContinue { request_id, scope })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_risk_failure_is_capacity_only_when_something_is_full() {
+        for (refusal, code) in [
+            (Refusal::ReservationsFull, Code::CapacityReached),
+            (Refusal::UsageFull, Code::CapacityReached),
+            (Refusal::Arithmetic, Code::ArithmeticOverflow),
+            (Refusal::UnknownReservation, Code::RiskState),
+            (Refusal::UnknownBook, Code::RiskState),
+            (Refusal::UnknownWindow, Code::RiskState),
+        ] {
+            assert_eq!(risk_code(refusal), code, "{refusal:?}");
+        }
+    }
 }

@@ -188,6 +188,7 @@ pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<
             OutputData::Fact(
                 Fact::Data(_)
                 | Fact::Rejected(_)
+                | Fact::RiskRefused { .. }
                 | Fact::Order(_)
                 | Fact::Portfolio(_)
                 | Fact::Fee(_)

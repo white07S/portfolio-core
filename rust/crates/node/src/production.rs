@@ -16,6 +16,7 @@ mod guard;
 mod strategy;
 mod trading;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use cache::{Read, Write};
@@ -124,6 +125,13 @@ pub enum ProductionError {
     MissingControl,
     #[error("strategies must be given once each, in ascending tag order")]
     StrategyOrder,
+    /// A strategy may trade the instrument on the account, and no rule of the node or of the
+    /// account covers it.
+    #[error("no node or account risk rule covers {instrument:?} for {account:?}")]
+    NoBaselinePolicy {
+        account: orders::Scope,
+        instrument: ids::InstrumentId,
+    },
     #[error("the memory for the configured capacities cannot be reserved")]
     Capacity,
 }
@@ -153,6 +161,28 @@ fn only_venue(state: &StateConfig<ProductionChain>) -> Result<Option<VenueId>, P
     Ok(first)
 }
 
+/// Every account and instrument a registration may trade needs a rule of the node or of the
+/// account. Ids that are not ids are left to the node, which refuses them.
+fn baseline_covered(
+    policies: &Policies,
+    strategy: &strategy_engine::Settings,
+) -> Result<(), ProductionError> {
+    for registration in &strategy.registrations {
+        for account in &registration.accounts {
+            let Ok(account) = orders::Scope::new(&account.venue, &account.account) else {
+                continue;
+            };
+            let instruments = registration.instruments.iter();
+            for instrument in instruments.filter_map(|id| ids::InstrumentId::new(id).ok()) {
+                if !policies.has_baseline(account, &instrument) {
+                    return Err(ProductionError::NoBaselinePolicy { account, instrument });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The six engines as a node calls them. `S` is your strategy implementation; one type serves
 /// every registration, so make it an enum to run more than one kind.
 ///
@@ -160,11 +190,11 @@ fn only_venue(state: &StateConfig<ProductionChain>) -> Result<Option<VenueId>, P
 /// holds it places and buffers it refills in each call.
 #[derive(Debug)]
 pub struct Production<S> {
-    policies: Policies,
+    policies: Arc<Policies>,
     strategies: Vec<(StrategyTag, S)>,
     /// The definitions the data engine was configured with, which risk prices against.
-    revisions: std::sync::Arc<[data_engine::Revision]>,
-    calendar: std::sync::Arc<timers::Calendar>,
+    revisions: Arc<[data_engine::Revision]>,
+    calendar: Arc<timers::Calendar>,
     /// The holds control's emitter: engine faults, cash and overdue fees.
     holds: Emitter,
     rules: Vec<(RuleId, Emitter)>,
@@ -179,8 +209,8 @@ pub struct Production<S> {
 }
 
 impl<S: Strategy> Production<S> {
-    /// Compose the chain over `state`, whose controls configuration issued `emitters`.
-    /// `policies` are the ones that configuration was checked against, and `strategies` hold the
+    /// Compose the chain over `state`, whose controls configuration issued `emitters`. Risk
+    /// enforces the rules that configuration was checked against, and `strategies` hold the
     /// implementation of each registration. With `audit_monitor`, the audit log is enabled:
     /// start its monitor under that source tag, which no other input may use. Trading then
     /// stays halted until the monitor's first healthy reading.
@@ -190,7 +220,6 @@ impl<S: Strategy> Production<S> {
     pub fn try_new(
         state: &StateConfig<ProductionChain>,
         mut emitters: Emitters,
-        policies: Policies,
         strategies: Vec<(StrategyTag, S)>,
         audit_monitor: Option<SourceTag>,
     ) -> Result<Self, ProductionError> {
@@ -204,6 +233,8 @@ impl<S: Strategy> Production<S> {
         if !state.controls.is_issued() {
             return Err(ProductionError::UnissuedControls);
         }
+        let policies = Arc::clone(state.controls.policies());
+        baseline_covered(&policies, &state.strategy)?;
         let register = state.controls.register();
         let control = |mandatory| {
             register
@@ -235,8 +266,8 @@ impl<S: Strategy> Production<S> {
             approval_control: control(Mandatory::Approval)?,
             audit_monitor,
             venue,
-            revisions: std::sync::Arc::clone(&state.data.revisions),
-            calendar: std::sync::Arc::clone(&state.data.calendar),
+            revisions: Arc::clone(&state.data.revisions),
+            calendar: Arc::clone(&state.data.calendar),
             marks: reserved(instruments)?,
             orders: reserved(state.execution.capacity.orders)?,
             attribution: reserved(state.risk.positions.get())?,
@@ -248,7 +279,7 @@ impl<S: Strategy> Production<S> {
     /// The dispatch guard of this chain, for the runtime that sends its commands.
     #[must_use]
     pub fn dispatch_guard(&self) -> ProductionGuard {
-        ProductionGuard::new(std::sync::Arc::clone(&self.calendar), self.policies.version())
+        ProductionGuard::new(Arc::clone(&self.calendar), self.policies.version())
     }
 
     /// What each engine of the production chain receives. The turn's fixed order does the rest:
@@ -432,7 +463,7 @@ impl<S: Strategy> Engines<ProductionChain> for Production<S> {
                     full |= out.excess(cause, excess, views.controls.get()).is_err();
                 })
         })
-        .map_err(|_| failed(Code::ArithmeticOverflow))?;
+        .map_err(|error| failed(trading::risk_code(error)))?;
         if full {
             return Err(failed(Code::CapacityReached));
         }

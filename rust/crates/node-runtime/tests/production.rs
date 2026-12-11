@@ -20,7 +20,7 @@ use chain::{Setup, data, ms};
 use contracts::{ClientOrderId, CommandId};
 use controls_engine::{Reason as HoldReason, TradingState};
 use execution_engine::SendState;
-use harness::{BUY_NOW, Process, commands, filled, limits, run};
+use harness::{BUY_NOW, LARGE_NOW, Process, commands, filled, limits, run};
 use journal::{Codec, Frame, Journal as _, MemoryStore, RecordSeq};
 use money::{Quantity, Size};
 use node::{
@@ -29,6 +29,7 @@ use node::{
 };
 use node_runtime::{Dispatched, Query, RequestError, RestoreFrom, SendResult, Transport};
 use orders::{CommandOutcome, OrderEvent, Status};
+use risk_engine::{Check, RiskScope};
 use rust_decimal::Decimal;
 
 /// A history with a snapshot in its middle: orders before and after it, and a fill.
@@ -504,4 +505,35 @@ fn a_refused_operator_command_is_read_back_from_the_journal() {
             .count();
         assert_eq!(held, 1, "{record:?}");
     }
+}
+
+#[test]
+fn the_journal_says_which_limit_refused_an_order() {
+    let mut process = Process::active();
+    assert_eq!(commands(&process.quote(200, LARGE_NOW)), 0);
+
+    let turns = journalled(process.runner.journal_mut());
+    let refusals: Vec<_> = turns
+        .iter()
+        .flat_map(|turn| turn.outputs())
+        .filter_map(|output| {
+            if let OutputData::Fact(Fact::RiskRefused { refusal, .. }) = output.payload() {
+                Some(*refusal)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let [refusal] = refusals.as_slice() else {
+        panic!("one refusal: {refusals:?}")
+    };
+    assert_eq!(
+        (refusal.check, refusal.rule, refusal.scope),
+        (Check::CashLimit, None, Some(RiskScope::Account(account())))
+    );
+    let found = refusal.measurement.expect("a measured value");
+    assert_eq!(
+        (found.measured, found.cap),
+        (Decimal::from(2000), Decimal::from(1000))
+    );
 }

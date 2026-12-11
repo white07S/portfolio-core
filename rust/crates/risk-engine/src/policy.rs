@@ -165,6 +165,16 @@ impl Policies {
         self.rules.iter().map(|policy| policy.rule)
     }
 
+    /// Whether a rule of the node or of `account` covers `instrument`. Without one, an order
+    /// for it is refused: a strategy or instrument rule alone admits nothing.
+    #[must_use]
+    pub fn has_baseline(&self, account: orders::Scope, instrument: &InstrumentId) -> bool {
+        self.rules.iter().any(|policy| {
+            (policy.scope == RiskScope::Node || policy.scope == RiskScope::Account(account))
+                && policy.instruments.contains(instrument)
+        })
+    }
+
     pub(crate) fn rules(&self) -> impl Iterator<Item = &Policy> {
         self.rules.iter()
     }

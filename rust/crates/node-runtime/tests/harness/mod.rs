@@ -59,6 +59,9 @@ pub(crate) const BUY_NOW: &str = "9.99";
 pub(crate) const SELL_NOW: &str = "9.98";
 pub(crate) const AUCTION_NOW: &str = "9.97";
 pub(crate) const REOPENED_NOW: &str = "9.96";
+/// A buy of [`LARGE`], which costs more than the book's cash.
+pub(crate) const LARGE_NOW: &str = "9.95";
+const LARGE: i64 = 200;
 
 /// A strategy that decides from its input and its own saved byte alone, so that a replay
 /// proposes what the live run did.
@@ -81,7 +84,7 @@ impl Strategy for Quoted {
             return Ok(());
         };
         let at = |text: &str| bid == Price::from_decimal(text.parse().unwrap()).unwrap();
-        let (side, phase) = if at(BUY_NOW) {
+        let (side, phase) = if at(BUY_NOW) || at(LARGE_NOW) {
             (OrderSide::Buy, CONTINUOUS)
         } else if at(SELL_NOW) {
             (OrderSide::Sell, CONTINUOUS)
@@ -99,7 +102,7 @@ impl Strategy for Quoted {
             account: account(),
             instrument: quote.header.instrument,
             side,
-            quantity: Quantity::from_decimal(Decimal::ONE).unwrap(),
+            quantity: Quantity::from_decimal(Decimal::from(if at(LARGE_NOW) { LARGE } else { 1 })).unwrap(),
             // A sale priced above the reference is not proved to reduce anything.
             limit: Price::from_decimal(Decimal::from(if side == OrderSide::Sell { 9 } else { 10 })).unwrap(),
             phase,

@@ -396,7 +396,6 @@ impl NodeSetup {
         let chain = Production::try_new(
             &state,
             emitters,
-            policies,
             strategies,
             self.settings.audit_monitor.map(SourceTag::new),
         )

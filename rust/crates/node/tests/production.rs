@@ -22,7 +22,8 @@ use cache::{Read, Write};
 use chain::common::{self, APPROVER, DESK, ELSEWHERE, HALTER, OPERATOR, RELEASER, account, instrument};
 use chain::market::{CONTINUOUS, ns};
 use chain::{
-    GRACE_MS, MONITOR, Setup, compose, controls_config, data, ms, policies, risk_config, state_config, usd,
+    GRACE_MS, MONITOR, Setup, compose, controls_config, controls_config_with, data, ms, risk_config,
+    state_config, usd,
 };
 use connector::Connector;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
@@ -47,7 +48,7 @@ use node::{
 use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{Balance, ExecutionFee, ReportedPosition};
 use portfolio_engine::PortfolioState;
-use risk_engine::{RiskScope, RiskState};
+use risk_engine::{Check, Policies, RiskScope, RiskState, RuleRefusal};
 use rust_decimal::Decimal;
 use strategy_engine::{
     Context, Emitter as Out, Intent, OrderFact, Proposal, Strategy, StrategyFault, StrategyState,
@@ -730,6 +731,7 @@ fn decisions(outputs: &Outputs) -> Vec<DecisionCode> {
             Fact::Evidence(evidence) => Some(evidence.decision),
             Fact::Data(_)
             | Fact::Rejected(_)
+            | Fact::RiskRefused { .. }
             | Fact::Breach { .. }
             | Fact::Order(_)
             | Fact::Portfolio(_)
@@ -1013,7 +1015,82 @@ fn every_end_of_an_approval_leaves_no_order_waiting() {
     let outputs = run.answer(asked, true, 1_305);
     assert!(commands(&outputs).is_empty());
     assert!(facts(&outputs).any(|fact| matches!(fact, Fact::ApprovalRecheckFailed { .. })));
+    assert_eq!(risk_refusal(&outputs).check, Check::PriceCollar);
     closed(&run, "moved");
+}
+
+fn risk_refusal(outputs: &Outputs) -> RuleRefusal {
+    facts(outputs)
+        .find_map(|fact| {
+            if let Fact::RiskRefused { refusal, .. } = fact {
+                Some(*refusal)
+            } else {
+                None
+            }
+        })
+        .expect("a risk refusal")
+}
+
+#[test]
+fn a_recheck_risk_cannot_judge_rolls_the_turn_back_under_its_own_code() {
+    let setup = Setup {
+        each_order: true,
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    let asked = request(&run.propose("a", 1, 200));
+
+    // The same node, with a saved risk partition that has lost the order's reservation.
+    let text = String::from_utf8(document(&run.node)).unwrap();
+    let (head, tail) = text.split_once("\"reservations\":[").expect("the list");
+    let (_, tail) = tail.split_once("],\"positions\"").expect("the next field");
+    let bytes = format!("{head}\"reservations\":[],\"positions\"{tail}").into_bytes();
+    let mut scratch = vec![0; bytes.len()];
+    let snapshot = decode_snapshot::<node::NodeData<ProductionChain>>(codec(), &bytes, &mut scratch).unwrap();
+    run.node.restore(SAVED_STREAM, SAVED_MANIFEST, &snapshot).unwrap();
+
+    let approval = Approval {
+        request_id: asked.request_id,
+        approved: true,
+        scope: asked.scope,
+        principal: APPROVER,
+        expires_at: ms(700),
+    };
+    let (outputs, disposition) = run.apply(SourceTag::new(1), 201, Input::Approval(approval));
+    assert_ne!(disposition, Disposition::Applied);
+    assert!(commands(&outputs).is_empty());
+    assert!(
+        outputs.iter().any(|output| matches!(
+            output,
+            OutputData::HoldRequest(hold) if *hold == HoldRequest::fault(Code::RiskState)
+        ) || matches!(
+            output,
+            OutputData::Fact(Fact::Rejected(error)) if error.code == Code::RiskState
+        )),
+        "{outputs:?}"
+    );
+    assert_eq!(run.status("a"), Some(Status::WaitingForApproval));
+}
+
+#[test]
+fn a_registration_without_a_node_or_account_rule_does_not_start() {
+    let mut policy = common::policy(1);
+    policy.scope = RiskScope::Strategy(common::ME);
+    let mut config = risk_config();
+    config.windows[0].scope = policy.scope;
+    let narrow = Policies::new(7, vec![policy], &config).unwrap();
+    let (controls, emitters) = controls_config_with(Setup::default(), &narrow).issue_emitters();
+    let state = state_config(Setup::default(), controls);
+    let strategies = vec![(common::ME, Scripted::default())];
+    let refused = Production::try_new(&state, emitters, strategies, None);
+    assert!(
+        matches!(
+            refused,
+            Err(ProductionError::NoBaselinePolicy { account: of, instrument: id })
+                if of == account() && id == instrument("ACME")
+        ),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -1525,7 +1602,7 @@ fn a_second_venue_is_refused_and_another_venues_session_does_not_count() {
     book.venue = ids::VenueId::new("V2").unwrap();
     state.portfolio.books.push(book);
     let strategies = vec![(common::ME, Scripted::default())];
-    let refused = Production::try_new(&state, emitters, policies(), strategies, None);
+    let refused = Production::try_new(&state, emitters, strategies, None);
     assert!(matches!(refused, Err(ProductionError::TooManyVenues)));
 
     let mut run = Run::new(Setup::default());

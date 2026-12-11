@@ -566,6 +566,22 @@ fn every_kind_of_output_reads_back() {
         Fact::Data(DataFact::Accepted(bar())),
         Fact::Data(DataFact::Rejected(error)),
         Fact::Rejected(error),
+        Fact::RiskRefused {
+            strategy: ids::StrategyTag(1),
+            client_order_id: order_id(),
+            refusal: risk_engine::RuleRefusal {
+                check: risk_engine::Check::PriceCollar,
+                rule: Some(risk_engine::RuleId(1)),
+                scope: Some(risk_engine::RiskScope::Account(account())),
+                measurement: Some(risk_engine::Measurement {
+                    measured: Decimal::ONE,
+                    partial: false,
+                    cap: Decimal::ZERO,
+                    unit: risk_engine::Unit::Price(Currency::new("USD", 2).unwrap()),
+                }),
+                unmarked: None,
+            },
+        },
         Fact::Order(OrderChange {
             client_order_id: order_id(),
             status: Status::PartiallyFilled,

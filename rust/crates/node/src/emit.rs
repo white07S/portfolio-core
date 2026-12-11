@@ -281,6 +281,20 @@ impl<C: Chain> RiskEmitter<'_, C> {
         self.queue.push(Message::Fact(Fact::Rejected(error)))
     }
 
+    /// The check and limit that refused an order.
+    pub fn risk_refused(
+        &mut self,
+        strategy: ids::StrategyTag,
+        client_order_id: ClientOrderId,
+        refusal: risk_engine::RuleRefusal,
+    ) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::RiskRefused {
+            strategy,
+            client_order_id,
+            refusal,
+        }))
+    }
+
     /// One excess of [`risk_engine::RiskState::breaches`]: the report of a broken limit, and the
     /// request for reduce-only at its scope. A value that cannot be known has no report: it asks
     /// for a halt of the instrument without a reference and reduce-only at the rule's scope.

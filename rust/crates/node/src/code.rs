@@ -76,13 +76,15 @@ pub enum Code {
     ReportCurrency,
     /// An order failed one of risk's checks.
     RiskRefused,
+    /// Risk's state does not allow what the turn asked of it.
+    RiskState,
     /// What a committed command was cleared on has changed since.
     StaleClearance,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -125,6 +127,7 @@ impl Code {
         Self::ReportCurrency,
         Self::RiskRefused,
         Self::StaleClearance,
+        Self::RiskState,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -172,6 +175,7 @@ impl Code {
             Self::ReportForeignScope => "report_foreign_scope",
             Self::ReportCurrency => "report_currency",
             Self::RiskRefused => "risk_refused",
+            Self::RiskState => "risk_state",
             Self::StaleClearance => "stale_clearance",
         }
     }

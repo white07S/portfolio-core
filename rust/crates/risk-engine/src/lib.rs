@@ -4,7 +4,8 @@
 //! # Deciding an order
 //!
 //! [`RiskState::admit`] runs the [`Check`]s in their fixed order against every [`Policy`] that
-//! covers the order and returns the first failure with its rule number, or reserves the order's
+//! covers the order and returns the first failure with its rule number, its scope and, where the
+//! check measures something, the value and the cap, or reserves the order's
 //! worst case, charges its admission and returns a [`PassedOrder`], in one step. Only that
 //! function builds a `PassedOrder`; it carries the proposal with its execution phase and session,
 //! the reservation generation, the rule version, the reference revision, the decision time and
@@ -37,9 +38,10 @@
 //! reports them and restricts trading. [`RiskState::stands`] says whether such a restriction may
 //! be lifted again.
 //!
-//! Not part of this step: modifications, which build on the reservation operations below, and
-//! the coverage check that every enabled account and instrument has a rule, which needs the
-//! node's composition.
+//! Every order needs a baseline: a rule of the node or of its account that covers its
+//! instrument ([`Policies::has_baseline`]). A strategy or instrument rule only narrows.
+//!
+//! Not part of this step: modifications, which build on the reservation operations below.
 //!
 //! [`RiskState`] is a [`cache::State`] partition. Everything is sized by [`Config`] when it is
 //! built, nothing grows afterwards, and [`cache::State::copy_from`] replaces all of it without
@@ -95,7 +97,7 @@ mod state;
 mod usage;
 
 pub use breach::{Breach, Excess, Measure, Reference, Unit};
-pub use check::{Check, Denial, Mark, RuleRefusal, View};
+pub use check::{Check, Denial, Mark, Measurement, RuleRefusal, View};
 pub use config::{
     CapacitySettings, Config, InvalidConfig, InvalidPolicy, PolicyError, PolicySettings, ScopeKind, Settings,
     WindowConfig, WindowSettings, scope_of,
