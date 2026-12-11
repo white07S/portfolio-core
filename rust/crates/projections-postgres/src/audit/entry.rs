@@ -197,6 +197,7 @@ pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<
                 | Fact::AccountingRefused(_)
                 | Fact::TimerScheduled(_)
                 | Fact::TimerCancelled(_)
+                | Fact::TimerRearmed(_)
                 | Fact::Command { .. }
                 | Fact::Reconciliation { .. }
                 | Fact::BookReport(_)

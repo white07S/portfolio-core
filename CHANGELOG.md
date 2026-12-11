@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node`, `controls-engine`: a failed timer turn no longer leaves the node halted for the life of
+  its journal. A reconciliation asked for after the failure that agrees arms the suspended timers
+  again from the current time, each published as the new `Fact::TimerRearmed`, and the fault hold
+  can then be released. A rearmed timer fires once, not once for each deadline it missed.
+  `data_engine::timer_rearmed`, `StrategyState::timer_rearmed` and `ControlsState::timer_rearmed`
+  tell each owner the new deadline.
+  **Migration:** add arms for `Fact::TimerRearmed` and `TimerRequest::Rearm` where you match
+  them. A composition of your own subscribes timer owners to `Tag::TimerRearmedFact`, and calls
+  `ControlsEmitter::rearm_suspended_timers` on its own evidence of reconciliation. A journal in
+  which a reconciliation followed a failed timer turn does not replay to the same outputs.
 - `risk-engine`, `node`: a refusal by risk says which limit refused the order. `RuleRefusal` has
   the new fields `scope` and `measurement` (measured value, cap and unit), and the node publishes
   it as the new `Fact::RiskRefused`, beside `risk_refused` or the failed recheck of an approved

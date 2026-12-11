@@ -53,6 +53,7 @@ use rust_decimal::Decimal;
 use strategy_engine::{
     Context, Emitter as Out, Intent, OrderFact, Proposal, Strategy, StrategyFault, StrategyState,
 };
+use timers::{TimerFired, TimerId};
 
 type Outputs = Vec<OutputData<CommandData>>;
 
@@ -130,6 +131,7 @@ impl Strategy for Scripted {
 enum Fail {
     Sweep,
     Data,
+    Strategy,
     Controls,
     Fill,
     /// After the other engines have done their work.
@@ -167,6 +169,7 @@ impl Engines<ProductionChain> for Chain {
     }
     fn strategy(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, StrategyState>,
         d: StrategyViews<'_, ProductionChain>, e: StrategyEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.fails(Fail::Strategy)?;
         self.chain.strategy(a, b, c, d, e)
     }
     fn disposition(&mut self, a: &ReceivedInput, b: &OrderChange, c: Write<'_, StrategyState>,
@@ -589,11 +592,16 @@ impl Run {
     /// A report of the first account that lists these orders as the node holds them, and its
     /// opening cash.
     fn report_listing(&mut self, orders: &[&str], now: i64) -> CommandId {
+        self.listing(orders, now).0
+    }
+
+    /// [`Self::report_listing`] with the outputs of its turns.
+    fn listing(&mut self, orders: &[&str], now: i64) -> (CommandId, Outputs) {
         let mut rows: Vec<ReconciliationRow> = orders.iter().map(|id| self.order_row(id)).collect();
         rows.push(ReconciliationRow::Cash(Balance::new(Decimal::from(1_000), usd())));
-        let (request_id, _) = self.ask_report(account(), now);
-        self.answer_rows(request_id, account(), rows, now, Completeness::ALL, now);
-        request_id
+        let (request_id, mut outputs) = self.ask_report(account(), now);
+        outputs.extend(self.answer_rows(request_id, account(), rows, now, Completeness::ALL, now));
+        (request_id, outputs)
     }
 
     fn order_row(&self, id: &str) -> ReconciliationRow {
@@ -742,6 +750,7 @@ fn decisions(outputs: &Outputs) -> Vec<DecisionCode> {
             | Fact::BookDifference(_)
             | Fact::TimerScheduled(_)
             | Fact::TimerCancelled(_)
+            | Fact::TimerRearmed(_)
             | Fact::Hold(_)
             | Fact::Command { .. }
             | Fact::Reconciliation { .. }
@@ -1569,6 +1578,100 @@ fn a_failed_input_stays_unresolved_until_a_report_asked_for_after_it() {
     run.assert_restarts_alike();
 }
 
+fn rearmed(outputs: &Outputs) -> Vec<TimerFired> {
+    facts(outputs)
+        .filter_map(|fact| {
+            if let Fact::TimerRearmed(armed) = fact {
+                return Some(*armed);
+            }
+            None
+        })
+        .collect()
+}
+
+#[test]
+fn a_reconciliation_rearms_the_data_timer_and_the_fault_hold_is_released() {
+    let setup = Setup {
+        quote_max_age_ms: Some(1_000),
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    run.quote(200);
+    let failed = run.fail_timer(Fail::Data, 1_201);
+    assert_eq!(failed.scheduled_at, ms(1_200));
+    // A quote while the timer is suspended asks for a deadline the timer refuses.
+    run.quote(1_210);
+    refused_with(&run.release_fault(1_220), DecisionCode::ReleaseFaultNotReconciled);
+
+    let armed = run.reconcile_listing(&[], 1_300);
+    let [armed] = armed[..] else {
+        panic!("one timer is armed again: {armed:?}")
+    };
+    assert_eq!(armed.timer_id, failed.timer_id);
+    assert_ne!(armed.generation, failed.generation);
+    // From the current time, not from the deadline it missed.
+    assert!(armed.scheduled_at > ms(1_301));
+    assert_eq!(run.suspended(), []);
+    refused_with(&run.release_fault(1_320), DecisionCode::HoldReleased);
+    assert_eq!(run.trading(), TradingState::Active);
+
+    // It fires once, then follows the quote of 1210 ms to its expiry.
+    run.step(1_330, Input::Timer(armed));
+    assert_eq!(run.trading(), TradingState::Active);
+    let Selection::Timer(next) = run.node.select(ms(2_300), false) else {
+        panic!("the staleness timer is armed")
+    };
+    assert_eq!((next.timer_id, next.scheduled_at), (failed.timer_id, ms(2_210)));
+    let outputs = run.step(2_300, Input::Timer(next));
+    assert!(
+        outputs.iter().any(|output| matches!(
+            output,
+            OutputData::HoldRequest(request)
+                if request.source == Engine::Data && request.reason == Reason::Fault(Code::StaleData)
+        )),
+        "{outputs:?}"
+    );
+    run.assert_restarts_alike();
+}
+
+#[test]
+fn a_rearmed_approval_timer_expires_the_request_it_missed() {
+    let setup = Setup {
+        each_order: true,
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    let asked = request(&run.propose("a", 1, 200));
+    let due = asked.expires_at.unix_nanos() / 1_000_000;
+    // Earlier timers, if any, run on time.
+    while let Selection::Timer(fired) = run.node.select(ms(due - 1), false) {
+        run.step(due - 1, Input::Timer(fired));
+    }
+    run.fail_timer(Fail::Controls, due);
+    let armed = run.reconcile_listing(&[], due + 100);
+    assert_eq!(armed.len(), 1);
+    let outputs = run.step(due + 110, Input::Timer(armed[0]));
+    assert!(
+        facts(&outputs).any(|fact| matches!(fact, Fact::Approval(approval)
+            if approval.request_id == asked.request_id && approval.status != ApprovalStatus::Pending)),
+        "{outputs:?}"
+    );
+    run.assert_restarts_alike();
+}
+
+#[test]
+fn a_rearmed_notification_timer_tells_the_strategy_what_waited() {
+    let mut run = Run::working(Setup::default());
+    run.venue_order("a", OrderEvent::Cancelled, 300);
+    let told = run.script.0.borrow().told.len();
+    run.fail_timer(Fail::Strategy, 301);
+    let armed = run.reconcile_listing(&["b"], 310);
+    assert_eq!(armed.len(), 1);
+    run.step(320, Input::Timer(armed[0]));
+    assert!(run.script.0.borrow().told.len() > told);
+    run.assert_restarts_alike();
+}
+
 #[test]
 fn each_activation_needs_the_approved_activation() {
     for audit in [false, true] {
@@ -2109,6 +2212,32 @@ impl Run {
             event,
         };
         self.step(now, Input::Venue(fact));
+    }
+
+    /// The timer due at `now`, whose turn is made to fail at `at`; it stays suspended.
+    fn fail_timer(&mut self, at: Fail, now: i64) -> TimerFired {
+        let Selection::Timer(fired) = self.node.select(ms(now), false) else {
+            panic!("a timer is due")
+        };
+        self.fail(at, now, Input::Timer(fired));
+        assert_eq!(self.suspended(), [fired.timer_id]);
+        fired
+    }
+
+    fn suspended(&self) -> Vec<TimerId> {
+        self.node.read(|state| {
+            let views = state.get().views();
+            let held = views.kernel.get().timers.iter().filter(|entry| entry.suspended);
+            held.map(|entry| entry.timer.timer_id).collect()
+        })
+    }
+
+    /// Both accounts reconciled at `now`; the firings the turns armed again.
+    fn reconcile_listing(&mut self, listed: &[&str], now: i64) -> Vec<TimerFired> {
+        let mut outputs = self.report(other_account(), 0, 1_000, now);
+        assert_eq!(rearmed(&outputs), [], "one account is not enough");
+        outputs = self.listing(listed, now + 1).1;
+        rearmed(&outputs)
     }
 
     /// A restart from genesis, and one from a snapshot at every turn end, reach this state.

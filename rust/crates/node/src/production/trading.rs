@@ -49,8 +49,13 @@ pub(super) fn data(
     mut out: DataEmitter<'_, ProductionChain>,
 ) -> Result<(), TurnError> {
     let (source, now) = (received.source, received.now);
-    let Event::Input(input) = event else {
-        return Ok(());
+    let input = match event {
+        Event::Input(input) => input,
+        Event::Fact(Fact::TimerRearmed(armed)) if armed.timer_id == data_timer(0) => {
+            data_engine::timer_rearmed(state, armed.scheduled_at);
+            return Ok(());
+        }
+        Event::Fact(_) => return Ok(()),
     };
     match input {
         Input::Market(MarketData::Observation(observation)) => {
@@ -171,6 +176,7 @@ impl<S> Production<S> {
             | Fact::BookDifference(_)
             | Fact::TimerScheduled(_)
             | Fact::TimerCancelled(_)
+            | Fact::TimerRearmed(_)
             | Fact::Hold(_)
             | Fact::Command { .. }
             | Fact::Reconciliation { .. }

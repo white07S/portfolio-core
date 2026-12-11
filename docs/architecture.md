@@ -234,8 +234,8 @@ silently treated as applied. This also covers a fill that cannot be booked. Only
 explicit reconciliation input may retry it after the cause is resolved.
 For a failed timer turn, the reserved fault transition also suspends that timer generation;
 otherwise an overdue timer would be selected and fail forever. Its suspended status is durable
-and rearming requires a later reconciliation input. No business effect from the failed turn is
-kept.
+and rearming requires a later reconciliation input
+([the rule](#rearming-a-suspended-timer)). No business effect from the failed turn is kept.
 
 While append/commit is in flight, new arrivals wait in a bounded ingress queue; they do not run
 against candidate state and are not acknowledged. Backpressure reaches the adapters. A source
@@ -1189,6 +1189,17 @@ suspended timer. An input is unresolved from the turn that did not apply it unti
 the order report of every account agree with a report asked for after that turn (strictly after,
 by the clock's readings), with no order of unknown outcome. An operator cannot approve away an
 unresolved fault.
+
+#### Rearming a suspended timer
+
+A reconciliation rearms the suspended timers when, for every account, the books agree with a
+report asked for after the fault hold was last placed and execution's own comparison of that
+report ended complete and agreeing. An order of unknown outcome does not hold this back; it
+still holds the release back. Controls asks for it when either comparison ends, and the node
+arms each suspended timer at the next instant after that turn's time, with a new generation, so
+it fires once however many deadlines it missed. Each is published as a `TimerRearmed` fact, from
+which its owner takes the deadline to expect. A strategy that tried to move or cancel the timer
+while it was suspended was refused, and gets this firing.
 
 Approval policy is one explicit choice for each trading scope: `EachOrder`, `EachActivation`
 or `None`; overlapping policies use the stricter order in that list. `None` removes discretionary

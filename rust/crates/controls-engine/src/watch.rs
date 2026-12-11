@@ -176,6 +176,20 @@ impl ControlsState {
         Ok(())
     }
 
+    /// The timer of `control`, suspended by a failed turn, is armed again at `deadline`: that is
+    /// the firing to accept from now on. `approvals` says that `control` is the approval control.
+    pub fn timer_rearmed(&mut self, control: ControlId, approvals: bool, deadline: Timestamp) {
+        if approvals {
+            self.approvals.armed = Some(deadline);
+        } else if let Some(slot) = self
+            .detectors
+            .position(control)
+            .and_then(|at| self.slots.get_mut(at))
+        {
+            slot.armed = Some(deadline);
+        }
+    }
+
     /// The timer of detector `control` fired. A firing later than the configured lateness is
     /// also a critical finding of that detector, which halts the node until an operator releases
     /// it. The timer is rearmed one period from `now`.

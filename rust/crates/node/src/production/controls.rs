@@ -131,14 +131,41 @@ pub(super) fn missing_role(
     }
 }
 
-/// Whether what a failed turn lost at `since` is made good: every account's books and orders
-/// agree with a report asked for after it, and no order's outcome is unknown.
-fn inputs_resolved(portfolio: &PortfolioState, execution: &ExecutionState, since: Timestamp) -> bool {
+/// Whether a reconciliation asked for after `since` has ended complete and agreeing: every
+/// account's books and orders agree with such a report.
+fn agreed_since(portfolio: &PortfolioState, execution: &ExecutionState, since: Timestamp) -> bool {
     portfolio
         .books()
         .all(|book| portfolio.reconciliation_started_since(book.scope(), since))
         && orders_agree(portfolio, execution, |agreement| agreement.requested_at > since)
-        && !execution.orders().any(outcome_unknown)
+}
+
+/// Whether what a failed turn lost at `since` is made good: a reconciliation asked for after it
+/// agrees, and no order's outcome is unknown.
+fn inputs_resolved(portfolio: &PortfolioState, execution: &ExecutionState, since: Timestamp) -> bool {
+    agreed_since(portfolio, execution, since) && !execution.orders().any(outcome_unknown)
+}
+
+/// Ask for the timers that failed turns suspended to be armed again, once a reconciliation asked
+/// for after the latest failure agrees.
+fn rearm_after_fault(
+    state: &ControlsState,
+    views: &ControlsViews<'_, ProductionChain>,
+    out: &mut Out<'_>,
+) -> Result<(), TurnError> {
+    if !views.kernel.get().timers.iter().any(|entry| entry.suspended) {
+        return Ok(());
+    }
+    // The fault hold stands while a timer is suspended, and each failure places it again.
+    let failed_at = state
+        .holds()
+        .find(|hold| matches!(hold.key.reason(), HoldReason::Fault(_)))
+        .map(|hold| hold.updated_at);
+    let (portfolio, execution) = (views.portfolio.get(), views.execution.get());
+    if failed_at.is_some_and(|since| agreed_since(portfolio, execution, since)) {
+        out.rearm_suspended_timers().map_err(full)?;
+    }
+    Ok(())
 }
 
 /// Whether the node has reconciled since `since`: the books of every account agree with a
@@ -268,6 +295,15 @@ impl<S: Strategy> Production<S> {
                     None => Ok(()),
                 }
             }
+            // Either comparison can be the one that ends last.
+            Fact::Reconciliation { .. } | Fact::BookReport(_) => rearm_after_fault(state, views, out),
+            Fact::TimerRearmed(armed) => {
+                if let Some(control) = controls_timer_owner(armed.timer_id) {
+                    let approvals = control == self.approval_control;
+                    state.timer_rearmed(control, approvals, armed.scheduled_at);
+                }
+                Ok(())
+            }
             Fact::Data(_)
             | Fact::Rejected(_)
             | Fact::RiskRefused { .. }
@@ -275,12 +311,10 @@ impl<S: Strategy> Production<S> {
             | Fact::Fee(_)
             | Fact::Movement(_)
             | Fact::AccountingRefused(_)
-            | Fact::BookReport(_)
             | Fact::BookDifference(_)
             | Fact::TimerScheduled(_)
             | Fact::TimerCancelled(_)
             | Fact::Command { .. }
-            | Fact::Reconciliation { .. }
             | Fact::Finding(_)
             | Fact::Evidence(_)
             | Fact::Approval(_)

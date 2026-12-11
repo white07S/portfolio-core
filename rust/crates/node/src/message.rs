@@ -498,6 +498,8 @@ pub enum Fact {
     BookDifference(ReportFinding),
     TimerScheduled(TimerFired),
     TimerCancelled(TimerFired),
+    /// A timer a failed turn had suspended is armed again; its owner expects this firing.
+    TimerRearmed(TimerFired),
     Hold(HoldChange),
     /// An operator's command was refused: its principal lacks the role for it in its scope.
     OperatorRefused {
@@ -604,6 +606,8 @@ pub enum TimerRequest {
     Cancel {
         id: TimerId,
     },
+    /// Arm every suspended timer again, from the current time.
+    Rearm,
 }
 
 /// What the bus carries within a turn.

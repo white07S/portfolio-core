@@ -898,13 +898,14 @@ pub fn report_timer<O: Output>(
     let Some((held, _)) = state.held_and_scratch(book) else {
         return Ok(());
     };
-    if held
-        .reports
-        .agreement
-        .is_some_and(|agreement| agreement.expires <= now)
-    {
-        held.reports.agreement = None;
-        out.alert(*held.book.scope(), Alert::Report(ReportFault::Stale))?;
+    match held.reports.agreement {
+        Some(agreement) if agreement.expires <= now => {
+            held.reports.agreement = None;
+            out.alert(*held.book.scope(), Alert::Report(ReportFault::Stale))?;
+        }
+        // Fired early, as a rearmed timer does: the agreement has still to expire.
+        Some(agreement) => out.report_timer(book, agreement.expires)?,
+        None => {}
     }
     Ok(())
 }

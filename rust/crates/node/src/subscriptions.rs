@@ -41,9 +41,10 @@ pub enum Tag {
     UnplacedFact,
     OperatorRefusedFact,
     RiskRefusedFact,
+    TimerRearmedFact,
 }
 
-const TAGS: usize = Tag::RiskRefusedFact as usize + 1;
+const TAGS: usize = Tag::TimerRearmedFact as usize + 1;
 
 /// Delivery order: a subscriber's place is its position here.
 const ORDER: [Engine; 7] = [
@@ -81,6 +82,7 @@ impl Tag {
             Fact::AccountingRefused(_) => Self::AccountingRefusedFact,
             Fact::TimerScheduled(_) => Self::TimerScheduledFact,
             Fact::TimerCancelled(_) => Self::TimerCancelledFact,
+            Fact::TimerRearmed(_) => Self::TimerRearmedFact,
             Fact::Hold(_) => Self::HoldFact,
             Fact::Command { .. } => Self::CommandFact,
             Fact::Reconciliation { .. } => Self::ReconciliationFact,
@@ -126,7 +128,12 @@ impl Subscriptions {
     pub fn subscribe(&mut self, tag: Tag, engine: Engine) -> Result<(), SubscriptionError> {
         let allowed = matches!(
             tag,
-            Tag::DataFact | Tag::PortfolioFact | Tag::FeeFact | Tag::MovementFact | Tag::TimerInput
+            Tag::DataFact
+                | Tag::PortfolioFact
+                | Tag::FeeFact
+                | Tag::MovementFact
+                | Tag::TimerInput
+                | Tag::TimerRearmedFact
         );
         if engine == Engine::Strategy && !allowed {
             return Err(SubscriptionError::NotForStrategy { tag });

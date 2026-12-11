@@ -163,6 +163,12 @@ pub fn check<O: Output>(
     rearm(state, now, out)
 }
 
+/// The engine's timer, suspended by a failed turn, is armed again at `deadline`. Its firing is
+/// a [`check`] like any other, which asks for the next one.
+pub fn timer_rearmed(mut state: Write<'_, DataState>, deadline: Timestamp) {
+    state.get_mut().armed = Some(deadline);
+}
+
 /// The hold a freshness verdict asks for, if any. Closed asks for none. A bar that is late has
 /// already asked as a missing bar.
 pub(crate) fn freshness_cause(freshness: Freshness, age_rule: bool) -> Option<Cause> {

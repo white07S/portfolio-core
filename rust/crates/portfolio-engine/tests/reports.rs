@@ -776,7 +776,10 @@ fn an_agreement_expires_at_the_maximum_age_from_its_cutoff() {
     // A cutoff ahead of this node's clock does not stretch it.
     assert_eq!(subject.report(&[cash(1_000)], 2_000, 1_500), ReportResult::Agreed);
     assert_eq!(subject.seen.timer, Some((0, at(2_500))));
+    // A firing before the expiry, as of a rearmed timer, asks for the expiry again.
+    subject.seen.timer = None;
     report_timer(&mut subject.state, 0, at(2_499), &mut subject.seen).unwrap();
+    assert_eq!(subject.seen.timer, Some((0, at(2_500))));
     assert!(subject.reconciled() && subject.seen.alerts.is_empty());
     report_timer(&mut subject.state, 0, at(2_500), &mut subject.seen).unwrap();
     assert!(!subject.reconciled());

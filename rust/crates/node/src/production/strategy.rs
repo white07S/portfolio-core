@@ -16,6 +16,7 @@ use crate::{
     Code, DataFact, Event, Fact, Input, OrderChange, ReceivedInput, StrategyEmitter, StrategyViews,
     TurnError, fee_owner,
 };
+use timers::TimerId;
 
 fn failure<E>(error: Error<E>) -> TurnError {
     failed(match error {
@@ -63,6 +64,14 @@ fn trading(controls: &controls_engine::ControlsState, tag: StrategyTag) -> Tradi
     }
 }
 
+/// The strategy and its own number of a strategy's node timer id.
+fn strategy_timer_of(id: TimerId) -> Result<(StrategyTag, u16), TurnError> {
+    // The lower half of a node timer id is the engine's own number.
+    let number =
+        u32::try_from(id.get() & u64::from(u32::MAX)).map_err(|_| failed(Code::InvariantViolation))?;
+    Ok(split_timer_number(number))
+}
+
 impl<S: Strategy> Production<S> {
     pub(super) fn run_strategies(
         &mut self,
@@ -72,6 +81,13 @@ impl<S: Strategy> Production<S> {
         views: &StrategyViews<'_, ProductionChain>,
         mut out: StrategyEmitter<'_, ProductionChain>,
     ) -> Result<(), TurnError> {
+        if let Event::Fact(Fact::TimerRearmed(armed)) = event {
+            if is_strategy_timer(armed.timer_id) {
+                let (tag, local) = strategy_timer_of(armed.timer_id)?;
+                state.get_mut().timer_rearmed(tag, local, armed.scheduled_at);
+            }
+            return Ok(());
+        }
         let execution = views.execution.get();
         let mut only = None;
         let told = match event {
@@ -82,10 +98,7 @@ impl<S: Strategy> Production<S> {
             },
             Event::Fact(Fact::Movement(change)) => Told::Movement(change),
             Event::Input(Input::Timer(fired)) if is_strategy_timer(fired.timer_id) => {
-                // The lower half of a node timer id is the engine's own number.
-                let number = u32::try_from(fired.timer_id.get() & u64::from(u32::MAX))
-                    .map_err(|_| failed(Code::InvariantViolation))?;
-                let (tag, local) = split_timer_number(number);
+                let (tag, local) = strategy_timer_of(fired.timer_id)?;
                 only = Some(tag);
                 Told::Timer {
                     local,

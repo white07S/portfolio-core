@@ -290,10 +290,24 @@ impl<S: Strategy> Production<S> {
     pub fn subscriptions() -> Result<Subscriptions, SubscriptionError> {
         use Engine::{Controls, Data, Execution, Portfolio, Risk, Strategy as Strategies};
         let table: [(Engine, &[Tag]); 6] = [
-            (Data, &[Tag::MarketInput, Tag::TimerInput, Tag::LifecycleInput]),
+            (
+                Data,
+                &[
+                    Tag::MarketInput,
+                    Tag::TimerInput,
+                    Tag::LifecycleInput,
+                    Tag::TimerRearmedFact,
+                ],
+            ),
             (
                 Strategies,
-                &[Tag::DataFact, Tag::FeeFact, Tag::MovementFact, Tag::TimerInput],
+                &[
+                    Tag::DataFact,
+                    Tag::FeeFact,
+                    Tag::MovementFact,
+                    Tag::TimerInput,
+                    Tag::TimerRearmedFact,
+                ],
             ),
             (
                 Risk,
@@ -318,6 +332,9 @@ impl<S: Strategy> Production<S> {
                     Tag::RecheckFact,
                     Tag::UnplacedFact,
                     Tag::HoldFact,
+                    Tag::ReconciliationFact,
+                    Tag::BookReportFact,
+                    Tag::TimerRearmedFact,
                 ],
             ),
             (

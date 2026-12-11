@@ -189,6 +189,14 @@ timer_methods!(StrategyEmitter, strategy_timer);
 timer_methods!(ControlsEmitter, controls_timer);
 timer_methods!(DataEmitter, data_timer);
 
+impl<C: Chain> ControlsEmitter<'_, C> {
+    /// Ask the node to arm every suspended timer again. Call it only on evidence that what the
+    /// failed turns lost is made good. With none suspended it does nothing.
+    pub fn rearm_suspended_timers(&mut self) -> Result<(), QueueFull> {
+        self.queue.push(Message::Timer(TimerRequest::Rearm))
+    }
+}
+
 /// Declares an emitter with what every engine may do: ask for a hold and give notice.
 macro_rules! emitter {
     ($(#[$meta:meta])* $name:ident, $engine:ident) => {

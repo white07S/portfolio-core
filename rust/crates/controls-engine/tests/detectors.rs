@@ -278,6 +278,13 @@ fn timers_are_owned_rearmed_and_lateness_halts() {
     state.arm_detectors(&data, at(101), &mut sink).unwrap();
     assert_eq!(sink.timers, [(ControlId(20), at(110))]);
 
+    // Armed again after a failed turn: only the new firing is accepted.
+    state.timer_rearmed(ControlId(20), false, at(105));
+    assert_eq!(
+        state.fire_detector(ControlId(20), at(110), &data, at(110), &mut sink),
+        Err(WatchError::UnknownTimer)
+    );
+    state.timer_rearmed(ControlId(20), false, at(110));
     assert_eq!(
         state.fire_detector(ControlId(20), at(109), &data, at(110), &mut sink),
         Err(WatchError::UnknownTimer)

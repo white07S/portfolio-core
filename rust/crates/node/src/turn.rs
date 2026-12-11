@@ -14,7 +14,7 @@ use cache::{Banks, Read, Write};
 use clock::Timestamp;
 use journal::{Disposition, RecordSeq, TurnId};
 use orders::Execution;
-use timers::{TimerError, TimerFired};
+use timers::{TimerError, TimerFired, Timers};
 
 use portfolio_engine::Output as _;
 
@@ -502,6 +502,7 @@ fn breach_cause(fact: &Fact) -> Option<BreachCause> {
         | Fact::BookDifference(_)
         | Fact::TimerScheduled(_)
         | Fact::TimerCancelled(_)
+        | Fact::TimerRearmed(_)
         | Fact::Hold(_)
         | Fact::Command { .. }
         | Fact::Reconciliation { .. }
@@ -683,6 +684,7 @@ impl<N: Chain + Partitions> Turn<N> {
         let mut kernel = state.kernel();
         let timers = &mut kernel.get_mut().timers;
         let changed = match request {
+            TimerRequest::Rearm => return self.rearm(now, timers),
             TimerRequest::Schedule { id, deadline } => timers
                 .schedule(id, deadline, now)
                 .map(|armed| Some(Fact::TimerScheduled(armed))),
@@ -702,6 +704,22 @@ impl<N: Chain + Partitions> Turn<N> {
             Some(fact) => self.mailbox.kernel_fact(fact).map_err(full),
             None => Ok(()),
         }
+    }
+
+    /// Arm every suspended timer at the next instant after `now`: it fires once, however many
+    /// deadlines it missed, and its owner goes on from there.
+    fn rearm(&mut self, now: Timestamp, timers: &mut Timers) -> Result<(), TurnError> {
+        let deadline = now.plus(Duration::from_nanos(1));
+        // In the entries' order, not the heap's, so replay gives out the same generations.
+        while let Some(entry) = timers.iter().filter(|entry| entry.suspended).min() {
+            let armed = timers
+                .rearm(entry.timer.timer_id, deadline, now)
+                .map_err(|_| failure(Code::CapacityReached))?;
+            self.mailbox
+                .kernel_fact(Fact::TimerRearmed(armed))
+                .map_err(full)?;
+        }
+        Ok(())
     }
 
     /// Deliver until the queue is empty, breadth first.
@@ -833,6 +851,9 @@ impl<N: Chain + Partitions> Turn<N> {
                     match event {
                         Event::Fact(Fact::Data(DataFact::Rejected(_) | DataFact::Refused(_))) => continue,
                         Event::Input(Input::Timer(fired)) if !is_strategy_timer(fired.timer_id) => {
+                            continue;
+                        }
+                        Event::Fact(Fact::TimerRearmed(armed)) if !is_strategy_timer(armed.timer_id) => {
                             continue;
                         }
                         Event::Input(_) | Event::Fact(_) => {}

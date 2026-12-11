@@ -258,6 +258,25 @@ fn a_valid_callback_emits_with_the_registered_tag_and_owns_its_timer() {
         (StrategyTag(2), 7)
     );
 
+    // Armed again after a failed turn: the new firing is the strategy's, the old one is not.
+    state.timer_rearmed(StrategyTag(2), 0, at(160));
+    state.timer_rearmed(StrategyTag(2), 9, at(160));
+    let timers = state.strategy(StrategyTag(2)).unwrap().timers;
+    assert_eq!(timers, [Some(at(160)), None]);
+    assert_eq!(
+        fire(
+            &mut state,
+            2,
+            0,
+            150,
+            160,
+            Trading::Open,
+            &mut Recorder::default()
+        ),
+        Err(Error::UnknownTimer)
+    );
+    state.timer_rearmed(StrategyTag(2), 0, at(150));
+
     let mut out = Recorder::default();
     fire(&mut state, 2, 0, 150, 150, Trading::Open, &mut out).unwrap();
     assert_eq!(counts(&state, 2), [1, 1, 0]);

@@ -7,7 +7,7 @@ mod recover;
 mod settings;
 mod state;
 
-pub use admit::{Output, admit, check, select_revision};
+pub use admit::{Output, admit, check, select_revision, timer_rearmed};
 pub use record::{
     Admitted, BarInterval, Cause, Continuity, Defects, Freshness, MissingRange, Observation, QualityChange,
     Recovered, Refusal, Rejection, StreamKey, StreamKind, Value,

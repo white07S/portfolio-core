@@ -1951,6 +1951,7 @@ pub(crate) enum FactDef {
     BookDifference(#[serde(with = "ReportFindingDef")] ReportFinding),
     TimerScheduled(#[serde(with = "TimerFiredDef")] TimerFired),
     TimerCancelled(#[serde(with = "TimerFiredDef")] TimerFired),
+    TimerRearmed(#[serde(with = "TimerFiredDef")] TimerFired),
     Hold(#[serde(with = "HoldChangeDef")] HoldChange),
     OperatorRefused {
         command_id: CommandId,

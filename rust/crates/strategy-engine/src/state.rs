@@ -7,7 +7,7 @@ use ids::ClientOrderId;
 use orders::Status;
 
 use crate::settings::{Parameters, Tables};
-use crate::{Settings, SettingsError, StrategyTag};
+use crate::{NOTIFICATION_TIMER, Settings, SettingsError, StrategyTag};
 
 /// An order fact a strategy learns of after the fact, in the next turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +176,29 @@ impl StrategyState {
     #[must_use]
     pub fn strategy(&self, tag: StrategyTag) -> Option<StrategyView<'_>> {
         self.strategies().find(|view| view.tag == tag)
+    }
+
+    /// The timer `local` of strategy `tag`, suspended by a failed turn, is armed again at
+    /// `deadline`: that is the firing to accept from now on, even if the strategy has since
+    /// asked to move or cancel it, which a suspended timer refuses. Nothing changes for a timer
+    /// that is not registered.
+    pub fn timer_rearmed(&mut self, tag: StrategyTag, local: u16, deadline: Timestamp) {
+        let Some(index) = self.tables.index(tag) else {
+            return;
+        };
+        if local == NOTIFICATION_TIMER {
+            if let Some(meta) = self.meta.get_mut(index) {
+                meta.notify = Some(deadline);
+            }
+        } else if let Some(slot) = self
+            .tables
+            .registrations
+            .get(index)
+            .and_then(|registration| self.timers.get_mut(registration.timers.clone()))
+            .and_then(|timers| timers.get_mut(usize::from(local)))
+        {
+            *slot = Some(deadline);
+        }
     }
 
     /// Replace everything with the saved strategies, which must be exactly the registered ones.
