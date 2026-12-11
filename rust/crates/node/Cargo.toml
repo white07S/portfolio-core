@@ -32,8 +32,14 @@ timers.workspace = true
 
 [dev-dependencies]
 allocation-counter.workspace = true
+connector-client = { path = "../connector-client", features = ["test-support"] }
+connector-wire = { path = "../connector-wire" }
+node-runtime = { path = "../node-runtime" }
 proptest.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time"] }
+venue-access = { path = "../venue-access" }
 
 [lints]
 workspace = true

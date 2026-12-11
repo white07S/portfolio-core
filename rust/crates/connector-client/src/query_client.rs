@@ -2,12 +2,13 @@
 
 mod answer;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use clock::Clock;
+use ids::InstrumentId;
 use instruments::InstrumentSet;
 use node::Query;
 use node_runtime::{QueryAnswer, VenueQueries};
@@ -37,6 +38,8 @@ pub enum QueryConnectError {
     BadRetry,
     #[error("orders_client.auth.token_file is unreadable, readable by others, empty or not a valid token")]
     BadToken,
+    #[error("orders_client.contracts repeats a conid or instrument, or names an unknown instrument")]
+    BadContracts,
     #[error("the HTTP client could not be built")]
     Client,
     #[error("the client must be started inside a Tokio runtime")]
@@ -74,9 +77,9 @@ pub enum QueryFaultKind {
     Refused,
     #[error("the connector's answer was malformed, too long or about something else")]
     BadAnswer,
-    /// An order or execution lacks something a fact needs. A report that leaves one out is not
-    /// complete.
-    #[error("an order or execution of the answer cannot be told as a fact and was left out")]
+    /// An order, execution, position or cash balance lacks something a fact needs, or a report's
+    /// account has no cash value. A report is then not complete in that kind.
+    #[error("a part of the answer is missing or cannot be told as a fact and was left out")]
     LeftOut,
 }
 
@@ -86,6 +89,9 @@ pub enum QueryFaultKind {
 /// [`QueryClient::start`] ran on. The parts of one answer come out together, in order. A
 /// question that cannot be answered gives no part, only a [`QueryFault`]: keep your own time
 /// limit.
+///
+/// A report reads open orders, executions, positions and the account's values, and says of each
+/// kind whether it is complete. A kind whose read fails is not, and gives a [`QueryFault`].
 ///
 /// "Not found" becomes [`node::VenueFact::CommandNotFound`] only if
 /// `orders_client.behaviour.absence_is_final` is set. Otherwise it is
@@ -122,6 +128,7 @@ impl QueryClient {
         if !settings.query_retry.is_valid() {
             return Err(QueryConnectError::BadRetry);
         }
+        let contracts = contracts(settings, &instruments)?;
         let authorization = read_token(&settings.auth.token_file)?;
         let time_limit = Duration::from_millis(settings.query_timeout);
         let link = Link {
@@ -131,6 +138,7 @@ impl QueryClient {
             retry: settings.query_retry,
             behaviour: Behaviour::from(settings.behaviour),
             instruments,
+            contracts,
             clock,
         };
         let (faults, receiver) = mpsc::channel(FAULTS);
@@ -145,6 +153,24 @@ impl QueryClient {
         };
         Ok((client, receiver))
     }
+}
+
+/// `orders_client.contracts` by contract id.
+fn contracts(
+    settings: &OrdersClientSettings,
+    instruments: &InstrumentSet,
+) -> Result<BTreeMap<i32, InstrumentId>, QueryConnectError> {
+    let mut named = BTreeSet::new();
+    let mut contracts = BTreeMap::new();
+    for contract in &settings.contracts {
+        if instruments.get(&contract.instrument).is_none()
+            || !named.insert(contract.instrument)
+            || contracts.insert(contract.conid, contract.instrument).is_some()
+        {
+            return Err(QueryConnectError::BadContracts);
+        }
+    }
+    Ok(contracts)
 }
 
 impl VenueQueries for QueryClient {

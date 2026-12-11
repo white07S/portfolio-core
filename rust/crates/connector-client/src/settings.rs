@@ -76,6 +76,23 @@ pub struct OrdersClientSettings {
     pub query_retry: RetrySettings,
     /// What the venue behind the connector guarantees.
     pub behaviour: BehaviourSetting,
+    /// The instrument of each contract the account may hold, by which queries name the
+    /// connector's positions. A holding of a contract not listed leaves a report's positions
+    /// incomplete.
+    #[serde(default)]
+    pub contracts: Vec<ContractSetting>,
+}
+
+/// One entry of `orders_client.contracts`. Unknown keys are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct ContractSetting {
+    /// The connector's contract id.
+    pub conid: i32,
+    /// The node's instrument.
+    #[cfg_attr(test, schemars(with = "String"))]
+    pub instrument: InstrumentId,
 }
 
 /// [`venue_contract::Behaviour`] as the manifest writes it. Unknown keys are refused.

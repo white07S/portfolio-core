@@ -516,8 +516,10 @@ The portfolio engine compares a venue's report with the books
   Subscribe `Engine::Portfolio` to `Tag::QueryFact`, `Tag::VenueInput`, `Tag::TimerInput` and
   `Tag::LifecycleInput`.
 - Give each `VenueFact::ReconciliationRow` to `report_row` through `account_row`, and the end
-  marker to `report_end` through `account_end`; the venue's one `complete` flag covers positions,
-  cash and executions.
+  marker to `report_end` through `account_end`. The end marker's `Completeness` says of orders,
+  executions, positions and cash, each by itself, whether the report lists them all. The books
+  take the last three and agree only where all three are listed; execution takes orders and
+  executions.
 - On `LifecycleInput::ReportContinue` call `report_continue`. A timer named by
   `report_timer_book` goes to `report_timer`.
 - `BookAccounting` is the `AccountAccounting` that controls reads before it releases an overdue

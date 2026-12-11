@@ -1300,8 +1300,12 @@ initiates the send without an intervening turn; it alone wraps an eligible commi
 in the unforgeable dispatch capability accepted by the orders port. Transport results return
 as inputs. The guard writes no state and emits no uncommitted business fact.
 
-**Reconciliation** stages bounded order rows and an end marker for one request/scope/cutoff,
-including an explicit completeness assertion. Missing/incomplete reports keep state unknown.
+**Reconciliation** stages bounded rows of four kinds (open orders, executions of the window
+asked for, positions and cash balances) and an end marker for one request/scope/cutoff. The end
+marker asserts completeness of each kind separately: execution takes orders and executions, the
+books take executions, positions and cash. A kind that was not read, whose read failed or that
+left a row out is not complete, and in it a missing row means nothing, not zero. Missing/incomplete
+reports keep state unknown.
 Compare both directions: unexpected venue orders, missing local working orders, mismatched
 quantities/phase/session and unresolved commands all produce findings. Absence from a list alone is not a
 cancel; query the order/command and missing executions. Record every row and disposition, and
@@ -2159,8 +2163,9 @@ contract below). **Why:** two layers that both retry cannot be reasoned about, a
 is the one that holds the reservation and the record.
 
 **Queries.** `ask` is read-only, idempotent and retried like a data read. Its two forms (order
-by command id; open orders and recent executions since a cutoff) return `VenueFact::Order`,
-`ReconciliationRow` and `ReconciliationEnd` carrying the observation cutoff. "Not found" is
+by command id; a report of open orders, executions since a cutoff, positions and cash) return
+`VenueFact::Order`, `ReconciliationRow` and `ReconciliationEnd` carrying the observation cutoff.
+The end of a report states [completeness for each kind](#execution-lifecycle-and-dispatch). "Not found" is
 reported as absence proof only when the connector declares in its `Behaviour` that its lookup
 sees every order it ever accepted; otherwise it is reported as "not seen", which execution
 treats as unknown.

@@ -55,6 +55,7 @@ impl<H: VenueHarness> Run<'_, H> {
                 other @ (Answer::NotFound { .. }
                 | Answer::OpenOrder { .. }
                 | Answer::Execution { .. }
+                | Answer::Holding { .. }
                 | Answer::End { .. }) => {
                     Err(self.fail(format!("a command the venue took was answered {other:?}")))
                 }
@@ -140,10 +141,12 @@ impl<H: VenueHarness> Run<'_, H> {
                     request_id,
                     execution,
                 } if request_id == request => report.executions.push(execution),
+                Answer::Holding { request_id } if request_id == request => {}
                 other @ (Answer::Fact { .. }
                 | Answer::NotFound { .. }
                 | Answer::OpenOrder { .. }
                 | Answer::Execution { .. }
+                | Answer::Holding { .. }
                 | Answer::End { .. }) => {
                     return Err(self.fail(format!("a report holds {other:?}")));
                 }

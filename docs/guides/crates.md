@@ -113,7 +113,7 @@ What connects the node to things outside it, through ports (interfaces the node 
   path;
 - `connector-client`: the node's clients of a broker connector (the separate process that holds a
   broker's session): sending orders over HTTP, with the rules that decide when an outcome is
-  unknown, asking the venue about them, daily bars, a liveness link that reports a lost session,
+  unknown, asking the venue about them and about the account's positions and cash, daily bars, a liveness link that reports a lost session,
   and a fake connector for tests
   ([contract](../../rust/crates/connector-client/README.md));
 - `facts-nats`: a connector's facts from NATS JetStream into the node's inbox bridge, each bound

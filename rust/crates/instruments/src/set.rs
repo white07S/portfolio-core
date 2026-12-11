@@ -54,6 +54,11 @@ impl InstrumentSet {
             .and_then(|index| self.entries.get(index))
     }
 
+    /// The entries in id order.
+    pub fn iter(&self) -> impl Iterator<Item = &Instrument> {
+        self.entries.iter()
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()

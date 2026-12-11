@@ -25,7 +25,7 @@ use instruments::{InstrumentSpec, PriceSign};
 use journal::RecordSeq;
 use market_data::{Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity};
-use node::{ReconciliationRow, VenueFact};
+use node::{Completeness, ReconciliationRow, VenueFact};
 use node_runtime::{OrdersPort, Query, QueryAnswer, VenueQueries};
 use node_runtime::{SendResult, Transport};
 use orders::{Command, CommandOutcome, OrderEvent, PlaceOrder, Scope};
@@ -154,7 +154,7 @@ fn answer(part: QueryAnswer) -> Answer {
         } => Answer::End {
             request_id,
             rows,
-            complete,
+            complete: complete.orders && complete.executions,
             cutoff,
         },
         other => panic!("the venue answered {other:?}"),
@@ -598,7 +598,12 @@ fn a_query_for_another_account_finds_nothing_and_an_incomplete_empty_report() {
             report[..],
             [VenueFact::ReconciliationEnd {
                 rows: 0,
-                complete: false,
+                complete: Completeness {
+                    orders: false,
+                    executions: false,
+                    positions: false,
+                    cash: false,
+                },
                 ..
             }]
         ),

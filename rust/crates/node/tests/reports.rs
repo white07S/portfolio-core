@@ -83,7 +83,7 @@ fn end(rows: u64, cutoff: i64, now: i64) -> ReceivedInput {
         scope: account(),
         rows,
         cutoff: at(cutoff),
-        complete: true,
+        complete: node::Completeness::ALL,
     };
     arrived(Input::Venue(fact), now)
 }

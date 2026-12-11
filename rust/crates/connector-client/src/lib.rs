@@ -20,6 +20,7 @@ pub use liveness::{LivenessClient, LivenessStartError};
 pub use orders_client::{ConnectError, OrdersClient};
 pub use query_client::{QueryClient, QueryConnectError, QueryFault, QueryFaultKind};
 pub use settings::{
-    AccessSetting, Auth, BarsOfSetting, BehaviourSetting, ConnectorClientSettings, DataClientSettings,
-    DataStreamSettings, DuplicateSendSetting, OrdersClientSettings, RetrySettings, SessionSettings,
+    AccessSetting, Auth, BarsOfSetting, BehaviourSetting, ConnectorClientSettings, ContractSetting,
+    DataClientSettings, DataStreamSettings, DuplicateSendSetting, OrdersClientSettings, RetrySettings,
+    SessionSettings,
 };

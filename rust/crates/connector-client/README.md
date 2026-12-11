@@ -48,7 +48,7 @@ node as an input.
 | Question | Reads | Facts |
 |---|---|---|
 | one command | `/v1/orders/by-client-id/{id}` | the order's acknowledgement, fills and cancellation, or `CommandNotFound` |
-| a report | `/v1/open-orders`, `/v1/executions?since=` | a row for each open order and execution of the account, then the end |
+| a report | `/v1/open-orders`, `/v1/executions?since=`, `/v1/positions`, `/v1/account` | a row for each open order, execution, position and cash balance of the account, then the end |
 
 - **Absence.** A "no such order" answer is `CommandNotFound` only if
   `behaviour.absence_is_final` is set. Otherwise it gives no fact, only the fault `NotSeen`,
@@ -59,9 +59,19 @@ node as an input.
   status concludes nothing. A lookup does not say what became of a modify or cancel command, so
   no command is reported confirmed or refused.
 - The cutoff of an answer is the time it was asked.
+- A report's end says of orders, executions, positions and cash whether it lists them all. A
+  kind whose read fails is not complete and gives a fault; the others are still reported. In a
+  kind that is not complete a missing row does not mean zero, and the node does not agree.
+- A position is named by `orders_client.contracts`, a list of `{conid, instrument}`, empty by
+  default. A holding of a contract not listed, or in another currency than its instrument
+  settles in, leaves positions incomplete. A zero quantity gives no row.
+- A cash balance is the account's `TotalCashValue` in one currency. A value in `BASE` is the
+  total in the account's base currency: it gives no row and does not count. Cash is incomplete
+  if the account has no value in a named currency, or if one that is not zero names a currency
+  that no instrument of the set settles in.
 - An order or execution that lacks what a fact needs (`phase`, `instrument`, `executed_at`, a
   filled amount, a client order id) is left out with the fault `LeftOut`, and a report that
-  leaves one out ends incomplete. A lookup that leaves out an execution does not tell the order
+  leaves one out is not complete in that kind. A lookup that leaves out an execution does not tell the order
   as cancelled, so the order stays open in the node until every fill can be told.
 - A failed read is tried again as `query_retry` says, a `busy` answer is waited out, and
   `query_timeout` bounds all of it. A question that fails gives no answer, only a fault: keep
@@ -186,6 +196,9 @@ assert_eq!(venue_contract::run_all::<ConnectorVenue<MyConnector>>(&setup), []);
 let faults = venue_contract::run_faults::<ConnectorVenue<MyConnector>>(&setup);
 let recovery = venue_contract::run_recovery::<ConnectorVenue<MyConnector>>(&setup);
 ```
+
+The checks fail on any fault of a report. So the account needs a `TotalCashValue`, and
+`orders_client.contracts` must name every contract it holds.
 
 The write checks see a durable record only as far as `restart` does: it has to kill the
 process, not stop it cleanly. A fault your broker cannot inject skips the checks that need it,

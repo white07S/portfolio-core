@@ -96,7 +96,8 @@ let finished = backtest::run(Backtest {
 - **Start.** The run starts the node at `start` and reports the venue session connected. After
   the first event with which every instrument's reference is usable (or closed), it sends
   `Reconcile` for the account and then releases the start-up hold, as `operator`. The venue
-  holds no cash, so that one report is completed with the book's opening cash.
+  holds no cash, so that one report is completed with the book's opening cash, and says that
+  its positions (none, before any order) and cash are complete.
 - **End.** After the last event the run goes on until the venue has nothing left to report and
   no order of it is working, which is at the latest the last order deadline. Timers alone do
   not keep it going.

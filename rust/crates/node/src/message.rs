@@ -99,6 +99,30 @@ pub enum ReconciliationRow {
     Execution(Execution),
 }
 
+/// Which kinds of a venue's report list everything the venue holds, each asserted on its own.
+/// A kind that was not read, or that left a row out, is not complete.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Completeness {
+    /// Every open order is listed.
+    pub orders: bool,
+    /// Every execution of the window asked for is listed.
+    pub executions: bool,
+    /// Every position is listed, so that an omitted one is zero.
+    pub positions: bool,
+    /// The same for cash.
+    pub cash: bool,
+}
+
+impl Completeness {
+    /// Every kind is listed whole.
+    pub const ALL: Self = Self {
+        orders: true,
+        executions: true,
+        positions: true,
+        cash: true,
+    };
+}
+
 /// What a venue, or the link to it, reports. Ids and coded reasons, never venue text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VenueFact {
@@ -120,8 +144,8 @@ pub enum VenueFact {
         rows: u64,
         /// When the venue observed what the report says.
         cutoff: Timestamp,
-        /// The venue asserts that the report is complete.
-        complete: bool,
+        /// What the venue asserts is complete.
+        complete: Completeness,
     },
     /// The answer to a question about one command: at `observed_at` the venue had not seen it.
     /// An order it has seen is reported by [`Self::Order`] facts instead.

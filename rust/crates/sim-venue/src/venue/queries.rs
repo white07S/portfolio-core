@@ -4,7 +4,7 @@ use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId};
 use ids::VenueOrderId;
 use money::Size;
-use node::{ReconciliationRow, VenueFact};
+use node::{Completeness, ReconciliationRow, VenueFact};
 use node_runtime::Query;
 use orders::{OrderEvent, Scope};
 
@@ -170,7 +170,13 @@ impl SimVenue {
             scope,
             rows,
             cutoff: now,
-            complete: served,
+            // It reports no holdings: it holds no cash, and takes no account's holdings over.
+            complete: Completeness {
+                orders: served,
+                executions: served,
+                positions: false,
+                cash: false,
+            },
         });
         Ok(facts)
     }
