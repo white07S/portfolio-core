@@ -298,9 +298,7 @@ fn answer(part: node_runtime::QueryAnswer) -> Answer {
                 request_id,
                 execution,
             },
-            other @ (ReconciliationRow::Position(_) | ReconciliationRow::Cash(_)) => {
-                panic!("a report row of {other:?}")
-            }
+            ReconciliationRow::Position(_) | ReconciliationRow::Cash(_) => Answer::Holding { request_id },
         },
         (
             _,
@@ -314,7 +312,7 @@ fn answer(part: node_runtime::QueryAnswer) -> Answer {
         ) => Answer::End {
             request_id,
             rows,
-            complete,
+            complete: complete.orders && complete.executions,
             cutoff,
         },
         (query, fact) => panic!("{query:?} was answered {fact:?}"),

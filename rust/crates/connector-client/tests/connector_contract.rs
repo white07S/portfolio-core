@@ -21,7 +21,7 @@ use connector_client::fake::{FakeConnector, Script};
 use connector_client::{
     AccessSetting, Auth, BehaviourSetting, DuplicateSendSetting, OrdersClientSettings, RetrySettings,
 };
-use connector_wire::execution::{Execution as WireExecution, Order, OrderPhase, Side};
+use connector_wire::execution::{AccountValue, Execution as WireExecution, Order, OrderPhase, Side};
 use connector_wire::orders::CommandRequest;
 use contracts::{ClientOrderId, OrderSide};
 use ids::{PhaseId, SessionId};
@@ -295,15 +295,25 @@ struct Fake<const FINAL: bool, const FORGETS: bool = false> {
     broker: Arc<Mutex<Broker>>,
     access: Access,
     token: String,
+    account: String,
     _dir: TempDir,
 }
 
 /// A fake connector in front of `broker`.
-async fn connector(access: Access, broker: &Arc<Mutex<Broker>>) -> FakeConnector {
+async fn connector(access: Access, account: &str, broker: &Arc<Mutex<Broker>>) -> FakeConnector {
     let connector = FakeConnector::start(access, TOKEN).await.unwrap();
     let behind = Arc::clone(broker);
     connector
         .broker(move |request| behind.try_lock().unwrap().take(request))
+        .await;
+    // An account without a cash value has had no cash read, which is a fault of the report.
+    connector
+        .account_value(AccountValue {
+            account: account.to_owned(),
+            tag: "TotalCashValue".to_owned(),
+            amount: Decimal::from(1_000),
+            currency: "USD".to_owned(),
+        })
         .await;
     connector
 }
@@ -328,8 +338,10 @@ impl<const FINAL: bool, const FORGETS: bool> ConnectorUnderTest for Fake<FINAL, 
             received: 0,
             armed: None,
         }));
+        let account = setup.scope.account().as_str().to_owned();
         Self {
-            connector: runtime.block_on(connector(access, &broker)),
+            connector: runtime.block_on(connector(access, &account, &broker)),
+            account,
             broker,
             access,
             token: token.to_str().unwrap().to_owned(),
@@ -351,6 +363,7 @@ impl<const FINAL: bool, const FORGETS: bool> ConnectorUnderTest for Fake<FINAL, 
             query_timeout: 5000,
             query_endpoint: None,
             query_retry: RetrySettings::default(),
+            contracts: Vec::new(),
             behaviour: BehaviourSetting {
                 // What the connector's contract requires of it, whatever its broker does.
                 duplicate_send: DuplicateSendSetting::Idempotent,
@@ -362,7 +375,7 @@ impl<const FINAL: bool, const FORGETS: bool> ConnectorUnderTest for Fake<FINAL, 
     fn restart(&mut self, runtime: &Runtime) {
         runtime.block_on(async {
             if FORGETS {
-                self.connector = connector(self.access, &self.broker).await;
+                self.connector = connector(self.access, &self.account, &self.broker).await;
             } else {
                 self.connector.restart().await.unwrap();
             }

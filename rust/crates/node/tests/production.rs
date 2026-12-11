@@ -35,12 +35,12 @@ use market_data::SourceTag;
 use money::{Price, Quantity};
 use node::{
     AUDIT_LOG_VENUE, AccountingInput, Approval, ApprovalFact, Books, BreachCause, Cleared, Code, CommandData,
-    ControlsEmitter, ControlsViews, DataEmitter, DataViews, DispatchGuard as _, Eligibility, Engine, Engines,
-    Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input, LifecycleInput, MarketData,
-    Node, OperatorCommand, OperatorInput, OrderChange, OutputData, Passed, Persist, PortfolioEmitter,
-    PortfolioViews, Production, ProductionChain, ProductionError, Reason, ReceivedInput, ReconciliationRow,
-    RiskEmitter, RiskViews, Scope, Selection, StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict,
-    Views, decode_snapshot,
+    Completeness, ControlsEmitter, ControlsViews, DataEmitter, DataViews, DispatchGuard as _, Eligibility,
+    Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input,
+    LifecycleInput, MarketData, Node, OperatorCommand, OperatorInput, OrderChange, OutputData, Passed,
+    Persist, PortfolioEmitter, PortfolioViews, Production, ProductionChain, ProductionError, Reason,
+    ReceivedInput, ReconciliationRow, RiskEmitter, RiskViews, Scope, Selection, StrategyEmitter,
+    StrategyViews, TurnError, VenueFact, Verdict, Views, decode_snapshot,
 };
 use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{Balance, ExecutionFee, ReportedPosition};
@@ -471,7 +471,7 @@ impl Run {
 
     /// A report of `account`'s cash and position, asked for, observed and ended at `now`.
     fn report(&mut self, scope: orders::Scope, position: i64, cash: i64, now: i64) -> Outputs {
-        self.report_of(scope, position, cash, &[], now, true, now)
+        self.report_of(scope, position, cash, &[], now, Completeness::ALL, now)
     }
 
     #[allow(clippy::too_many_arguments, reason = "one report, spelled out")]
@@ -482,7 +482,7 @@ impl Run {
         cash: i64,
         executions: &[Execution],
         cutoff: i64,
-        complete: bool,
+        complete: Completeness,
         now: i64,
     ) -> Outputs {
         let (request_id, mut outputs) = self.ask_report(scope, now);
@@ -514,7 +514,7 @@ impl Run {
         cash: i64,
         executions: &[Execution],
         cutoff: i64,
-        complete: bool,
+        complete: Completeness,
         now: i64,
     ) -> Outputs {
         let held = (position != 0).then(|| {
@@ -539,7 +539,7 @@ impl Run {
         scope: orders::Scope,
         rows: Vec<ReconciliationRow>,
         cutoff: i64,
-        complete: bool,
+        complete: Completeness,
         now: i64,
     ) -> Outputs {
         let mut outputs = Outputs::new();
@@ -569,7 +569,7 @@ impl Run {
         let mut rows: Vec<ReconciliationRow> = orders.iter().map(|id| self.order_row(id)).collect();
         rows.push(ReconciliationRow::Cash(Balance::new(Decimal::from(1_000), usd())));
         let (request_id, _) = self.ask_report(account(), now);
-        self.answer_rows(request_id, account(), rows, now, true, now);
+        self.answer_rows(request_id, account(), rows, now, Completeness::ALL, now);
         request_id
     }
 
@@ -1129,19 +1129,27 @@ fn an_overdue_fee_is_released_only_on_the_books_own_evidence() {
     let executions = [filled("a", "exec-1", 10, 201), filled("b", "exec-2", 1, 411)];
     let cash = 1_000 - 100 - 10 - 1;
     // Incomplete, unaligned, another account's and different reports release nothing.
-    run.report_of(account(), 11, cash, &executions, 420, false, 420);
+    run.report_of(
+        account(),
+        11,
+        cash,
+        &executions,
+        420,
+        Completeness::default(),
+        420,
+    );
     refused(&mut run, Unreconciled, 421);
-    run.report_of(account(), 11, cash, &executions, 250, true, 430);
+    run.report_of(account(), 11, cash, &executions, 250, Completeness::ALL, 430);
     refused(&mut run, Unreconciled, 431);
     run.report(other_account(), 0, 1_000, 440);
     refused(&mut run, Unreconciled, 441);
-    run.report_of(account(), 11, cash + 5, &executions, 450, true, 450);
+    run.report_of(account(), 11, cash + 5, &executions, 450, Completeness::ALL, 450);
     refused(&mut run, Unreconciled, 451);
     // A good one, made out of date by a later input.
-    run.report_of(account(), 11, cash, &executions, 460, true, 460);
+    run.report_of(account(), 11, cash, &executions, 460, Completeness::ALL, 460);
     run.step(461, fee("fee-2", "exec-1", 1, 459));
     refused(&mut run, Unreconciled, 462);
-    run.report_of(account(), 11, cash - 1, &executions, 470, true, 470);
+    run.report_of(account(), 11, cash - 1, &executions, 470, Completeness::ALL, 470);
     let (stands, decided) = release(&mut run, 471);
     assert!(
         !stands && decided.contains(&DecisionCode::HoldReleased),
@@ -1172,6 +1180,37 @@ fn an_emitter_of_another_bundle_places_no_hold() {
 
 fn refused_with(outputs: &Outputs, why: DecisionCode) {
     assert!(decisions(outputs).contains(&why), "{outputs:?}");
+}
+
+#[test]
+fn a_start_up_hold_needs_positions_and_cash_read_whole() {
+    let mut run = Run::active().restart();
+    run.start(400);
+    run.report(other_account(), 0, 1_000, 405);
+    let refused = DecisionCode::ReleaseStartupNotReconciled;
+    // The venue holds a position the book does not.
+    let outputs = format!("{:?}", run.report(account(), 3, 1_000, 410));
+    assert!(outputs.contains("Differs"), "{outputs}");
+    refused_with(&run.release_startup(411), refused);
+    // A kind that was not read says nothing by omitting its rows.
+    let whole = Completeness::ALL;
+    let partial = [
+        Completeness {
+            positions: false,
+            ..whole
+        },
+        Completeness { cash: false, ..whole },
+    ];
+    for (at, complete) in (420..).step_by(10).zip(partial) {
+        run.report_of(account(), 0, 1_000, &[], at, complete, at);
+        refused_with(&run.release_startup(at + 1), refused);
+        run.assert_restarts_alike();
+    }
+    // Positions and cash that match, both read whole.
+    run.report(account(), 0, 1_000, 450);
+    run.release_startup(451);
+    assert_eq!(run.trading(), TradingState::Active);
+    run.assert_restarts_alike();
 }
 
 #[test]
@@ -1348,7 +1387,7 @@ fn a_failed_input_stays_unresolved_until_a_report_asked_for_after_it() {
     let (earlier, _) = run.ask_report(account(), 290);
     Held::Fault.place(&mut run, 300);
     // Its cutoff is after the fault, but it was asked for before.
-    run.answer_report(earlier, account(), 0, 1_000, &[], 305, true, 305);
+    run.answer_report(earlier, account(), 0, 1_000, &[], 305, Completeness::ALL, 305);
     run.report(other_account(), 0, 1_000, 310);
     refused_with(
         &run.release_fault(311),
@@ -1986,8 +2025,17 @@ fn a_lost_session_is_released_only_on_a_reconciliation_asked_for_after_the_recon
     // A reconnect alone releases nothing.
     let refused = DecisionCode::ReleaseInterruptionNotReconciled;
     refused_with(&session.release(&mut run, 222), refused);
-    run.answer_report(first, account(), 0, 1_000, &[], 223, true, 223);
-    run.answer_report(second, other_account(), 0, 1_000, &[], 223, true, 223);
+    run.answer_report(first, account(), 0, 1_000, &[], 223, Completeness::ALL, 223);
+    run.answer_report(
+        second,
+        other_account(),
+        0,
+        1_000,
+        &[],
+        223,
+        Completeness::ALL,
+        223,
+    );
     refused_with(&session.release(&mut run, 224), refused);
 
     // A second loss after the reconnect starts over.
@@ -2020,8 +2068,17 @@ fn a_gap_is_released_only_on_a_reconciliation_asked_for_after_the_last_gap() {
     let (first, _) = run.ask_report(account(), 201);
     let (second, _) = run.ask_report(other_account(), 201);
     gap.strike(&mut run, 205);
-    run.answer_report(first, account(), 0, 1_000, &[], 206, true, 206);
-    run.answer_report(second, other_account(), 0, 1_000, &[], 206, true, 206);
+    run.answer_report(first, account(), 0, 1_000, &[], 206, Completeness::ALL, 206);
+    run.answer_report(
+        second,
+        other_account(),
+        0,
+        1_000,
+        &[],
+        206,
+        Completeness::ALL,
+        206,
+    );
     run.venue_session("V1", true, 207);
     run.venue_session("V2", true, 207);
     refused_with(&gap.release(&mut run, 208), refused);
@@ -2053,8 +2110,17 @@ fn a_reconciliation_asked_for_at_the_reading_of_the_interruption_does_not_count(
         // Asked for at that reading, in later turns, and answered at the next one.
         let (first, _) = run.ask_report(account(), 200);
         let (second, _) = run.ask_report(other_account(), 200);
-        run.answer_report(first, account(), 0, 1_000, &[], 201, true, 201);
-        run.answer_report(second, other_account(), 0, 1_000, &[], 201, true, 201);
+        run.answer_report(first, account(), 0, 1_000, &[], 201, Completeness::ALL, 201);
+        run.answer_report(
+            second,
+            other_account(),
+            0,
+            1_000,
+            &[],
+            201,
+            Completeness::ALL,
+            201,
+        );
         refused_with(
             &interruption.release(&mut run, 201),
             DecisionCode::ReleaseInterruptionNotReconciled,

@@ -376,7 +376,7 @@ impl Process {
             scope,
             rows: count,
             cutoff: ms(at),
-            complete: true,
+            complete: node::Completeness::ALL,
         };
         self.step(at, Input::Venue(end));
     }

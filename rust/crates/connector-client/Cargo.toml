@@ -25,6 +25,7 @@ journal.workspace = true
 node = { path = "../node" }
 node-runtime = { path = "../node-runtime" }
 orders.workspace = true
+portfolio = { path = "../portfolio" }
 session.workspace = true
 session-uds = { path = "../session-uds" }
 rust_decimal.workspace = true

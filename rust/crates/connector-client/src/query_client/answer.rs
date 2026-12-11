@@ -5,18 +5,22 @@ use std::time::Duration;
 
 use clock::{Clock, Timestamp};
 use connector_wire::execution::{
-    Execution as WireExecution, ExecutionError, Executions, OpenOrders, Order, OrderLookup, Side,
+    AccountSummary, AccountValue, Execution as WireExecution, ExecutionError, Executions, OpenOrders, Order,
+    OrderLookup, Position, Positions, Side,
 };
 use contracts::OrderSide;
-use ids::{ClientOrderId, CommandId, ExecutionId, PhaseId, SessionId, VenueOrderId};
+use ids::{ClientOrderId, CommandId, ExecutionId, InstrumentId, PhaseId, SessionId, VenueOrderId};
 use instruments::InstrumentSet;
 use money::{Price, Quantity, Size};
-use node::{Query, ReconciliationRow, VenueFact};
+use node::{Completeness, Query, ReconciliationRow, VenueFact};
 use node_runtime::QueryAnswer;
 use orders::{Execution, Fill, OrderEvent, Scope};
+use portfolio::{Balance, ReportedPosition};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Url};
+use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use venue_contract::Behaviour;
 
 use super::{QueryFault, QueryFaultKind};
@@ -24,8 +28,51 @@ use crate::http::{bounded_body, route};
 use crate::retry::{Failure, retrying};
 use crate::settings::RetrySettings;
 
-/// The longest answer that is read: the open orders or recent executions of one account.
+/// The account value that is a currency's cash.
+const CASH_TAG: &str = "TotalCashValue";
+
+/// The longest answer that is read: one list of one account.
 const MAX_ANSWER: usize = 4 * 1024 * 1024;
+
+/// A report being put together, kind by kind.
+struct Report<P> {
+    part: P,
+    query: Query,
+    answered: Answered,
+}
+
+impl<P: Fn(ReconciliationRow) -> QueryAnswer> Report<P> {
+    /// Takes the rows of one kind from its list, `None` for each that cannot be told, and says
+    /// whether the kind is complete.
+    fn kind<L>(
+        &mut self,
+        list: Result<L, QueryFaultKind>,
+        rows: impl FnOnce(&L) -> Vec<Option<ReconciliationRow>>,
+    ) -> bool {
+        let query = self.query;
+        let list = match list {
+            Ok(list) => list,
+            Err(kind) => {
+                self.answered.faults.push(QueryFault { query, kind });
+                return false;
+            }
+        };
+        let mut complete = true;
+        for row in rows(&list) {
+            match row {
+                Some(row) => self.answered.parts.push((self.part)(row)),
+                None => {
+                    complete = false;
+                    self.answered.faults.push(QueryFault {
+                        query,
+                        kind: QueryFaultKind::LeftOut,
+                    });
+                }
+            }
+        }
+        complete
+    }
+}
 
 /// What one question came to.
 #[derive(Debug, Default)]
@@ -50,6 +97,7 @@ pub(super) struct Link {
     pub(super) retry: RetrySettings,
     pub(super) behaviour: Behaviour,
     pub(super) instruments: Arc<InstrumentSet>,
+    pub(super) contracts: BTreeMap<i32, InstrumentId>,
     pub(super) clock: Arc<dyn Clock + Send + Sync>,
 }
 
@@ -153,6 +201,8 @@ impl Link {
         Ok(answered)
     }
 
+    /// Each kind is read and judged by itself: a read that fails leaves only its own kind
+    /// incomplete.
     async fn report(
         &self,
         query: Query,
@@ -164,59 +214,121 @@ impl Link {
         let url = |name| route(&self.endpoint, name).map_err(|_| QueryFaultKind::Refused);
         let since = jiff::Timestamp::from_nanosecond(i128::from(since.unix_nanos()))
             .map_err(|_| QueryFaultKind::Refused)?;
-        let mut executions = url("executions")?;
-        executions
+        let mut executions_url = url("executions")?;
+        executions_url
             .query_pairs_mut()
             .append_pair("since", &since.to_string());
-        // A list has no "not found".
-        let open: OpenOrders = self
-            .read(&url("open-orders")?)
-            .await?
-            .ok_or(QueryFaultKind::Refused)?;
-        let done: Executions = self.read(&executions).await?.ok_or(QueryFaultKind::Refused)?;
         let account = scope.account();
-        let orders = open
-            .orders
-            .iter()
-            .filter(|order| order.account == account.as_str())
-            .map(order_row);
-        let executions = done
-            .executions
-            .iter()
-            .filter(|fill| fill.account == account.as_str())
-            .map(|fill| self.execution(scope, fill).map(ReconciliationRow::Execution));
+        let account = account.as_str();
+        let mut report = Report {
+            part: |row| QueryAnswer {
+                query,
+                observed_at: cutoff,
+                fact: VenueFact::ReconciliationRow {
+                    request_id,
+                    scope,
+                    row,
+                },
+            },
+            query,
+            answered: Answered::default(),
+        };
 
-        let mut answered = Answered::default();
-        let part = |fact| QueryAnswer {
+        let orders = self.list::<OpenOrders>(&url("open-orders")?).await;
+        let orders = report.kind(orders, |list| {
+            list.orders
+                .iter()
+                .filter(|order| order.account == account)
+                .map(order_row)
+                .collect()
+        });
+        let executions = self.list::<Executions>(&executions_url).await;
+        let executions = report.kind(executions, |list| {
+            list.executions
+                .iter()
+                .filter(|fill| fill.account == account)
+                .map(|fill| self.execution(scope, fill).map(ReconciliationRow::Execution))
+                .collect()
+        });
+        let positions = self.list::<Positions>(&url("positions")?).await;
+        let positions = report.kind(positions, |list| {
+            list.positions
+                .iter()
+                // A closed holding is the same as one not listed.
+                .filter(|held| held.account == account && !held.quantity.is_zero())
+                .map(|held| self.position(held))
+                .collect()
+        });
+        let values = self.list::<AccountSummary>(&url("account")?).await;
+        let cash = report.kind(values, |summary| self.cash(account, &summary.values));
+
+        let mut answered = report.answered;
+        let rows = u64::try_from(answered.parts.len()).map_err(|_| QueryFaultKind::BadAnswer)?;
+        answered.parts.push(QueryAnswer {
             query,
             observed_at: cutoff,
-            fact,
-        };
-        let mut rows = 0_u64;
-        for row in orders.chain(executions) {
-            let Some(row) = row else {
-                answered.faults.push(QueryFault {
-                    query,
-                    kind: QueryFaultKind::LeftOut,
-                });
-                continue;
-            };
-            rows = rows.saturating_add(1);
-            answered.parts.push(part(VenueFact::ReconciliationRow {
+            fact: VenueFact::ReconciliationEnd {
                 request_id,
                 scope,
-                row,
-            }));
-        }
-        let complete = answered.faults.is_empty();
-        answered.parts.push(part(VenueFact::ReconciliationEnd {
-            request_id,
-            scope,
-            rows,
-            cutoff,
-            complete,
-        }));
+                rows,
+                cutoff,
+                complete: Completeness {
+                    orders,
+                    executions,
+                    positions,
+                    cash,
+                },
+            },
+        });
         Ok(answered)
+    }
+
+    /// One list. It has no "not found".
+    async fn list<A: DeserializeOwned>(&self, url: &Url) -> Result<A, QueryFaultKind> {
+        self.read(url).await?.ok_or(QueryFaultKind::Refused)
+    }
+
+    /// A holding as a report row, or `None` if its contract is not configured or its currency is
+    /// not the instrument's.
+    fn position(&self, held: &Position) -> Option<ReconciliationRow> {
+        let instrument = *self.contracts.get(&held.conid)?;
+        let currency = self.instruments.get(&instrument)?.spec.settlement();
+        (currency.code() == held.currency).then_some(ReconciliationRow::Position(ReportedPosition {
+            instrument,
+            quantity: held.quantity,
+            currency,
+        }))
+    }
+
+    /// The cash rows of an account's values. An account with no cash value at all has had no
+    /// cash read, which is one `None`.
+    fn cash(&self, account: &str, values: &[AccountValue]) -> Vec<Option<ReconciliationRow>> {
+        let mut values = values
+            .iter()
+            .filter(|value| value.account == account && value.tag == CASH_TAG)
+            .peekable();
+        if values.peek().is_none() {
+            return vec![None];
+        }
+        values
+            .filter_map(|value| {
+                // A currency's scale is known from the instruments that settle in it.
+                let currency = self
+                    .instruments
+                    .iter()
+                    .map(|instrument| instrument.spec.settlement())
+                    .find(|currency| currency.code() == value.currency);
+                match currency {
+                    Some(currency) => Some(Some(ReconciliationRow::Cash(Balance::new(
+                        value.amount,
+                        currency,
+                    )))),
+                    // No cash in a currency is the same as no row for it. `BASE` names none.
+                    None if value.amount == Decimal::ZERO && value.currency != "BASE" => None,
+                    None => Some(None),
+                }
+            })
+            .collect()
     }
 
     /// `/v1/orders/by-client-id/{id}`.

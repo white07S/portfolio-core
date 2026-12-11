@@ -11,7 +11,7 @@ use portfolio_engine::{Confirmation, FeeChange, PortfolioState, ReportEnd, Repor
 
 use clock::Timestamp;
 
-use crate::{Code, Engine, HoldRequest, Query, Reason, ReconciliationRow, Scope};
+use crate::{Code, Completeness, Engine, HoldRequest, Query, Reason, ReconciliationRow, Scope};
 
 /// The strategy whose order the fee's execution filled, for
 /// [`strategy_engine::Event::Fee`]. `None` while the fee waits, or when the partition no longer
@@ -98,14 +98,14 @@ pub fn account_row(row: &ReconciliationRow) -> ReportRow {
 }
 
 /// The end marker of a report as the books take it, for [`portfolio_engine::report_end`]. The
-/// venue's one assertion of completeness covers positions, cash and the execution window.
+/// books compare positions, cash and the execution window, each by its own assertion.
 #[must_use]
-pub fn account_end(rows: u64, cutoff: Timestamp, complete: bool) -> ReportEnd {
+pub fn account_end(rows: u64, cutoff: Timestamp, complete: Completeness) -> ReportEnd {
     ReportEnd {
         rows,
         cutoff,
-        positions_complete: complete,
-        cash_complete: complete,
-        executions_complete: complete,
+        positions_complete: complete.positions,
+        cash_complete: complete.cash,
+        executions_complete: complete.executions,
     }
 }

@@ -2,7 +2,9 @@ use clock::Timestamp;
 use market_data::SourceTag;
 use serde::{Deserialize, Serialize};
 
-use crate::{Invalid, ManifestId, RecordSeq, SourceKey, StreamId, TurnId, Version, wire};
+use crate::{
+    Invalid, ManifestId, MessageVersion, RecordSeq, SchemaVersion, SourceKey, StreamId, TurnId, Version, wire,
+};
 
 /// Stable wire roles, independent of Rust discriminants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,7 +19,7 @@ pub enum RecordKind {
 #[serde(deny_unknown_fields)]
 struct RecordData<P> {
     format_version: Version,
-    message_version: Version,
+    message_version: MessageVersion,
     kind: RecordKind,
     stream_id: StreamId,
     seq: RecordSeq,
@@ -50,8 +52,8 @@ impl<P> Record<P> {
         payload: P,
     ) -> Result<Self, Invalid> {
         Ok(Self(RecordData {
-            format_version: Version,
-            message_version: Version,
+            format_version: SchemaVersion,
+            message_version: SchemaVersion,
             kind: RecordKind::Input,
             stream_id,
             seq,
@@ -72,8 +74,8 @@ impl<P> Record<P> {
         }
         let offset = index.checked_add(1).ok_or(Invalid::Exhausted)?;
         Ok(Self(RecordData {
-            format_version: Version,
-            message_version: Version,
+            format_version: SchemaVersion,
+            message_version: SchemaVersion,
             kind: RecordKind::Output,
             stream_id: input.stream_id(),
             seq: input.seq().checked_add(offset)?,
@@ -219,7 +221,7 @@ impl<I, O> Turn<I, O> {
             end: input.seq().checked_add(output_count)?,
         };
         let turn = Self(TurnData {
-            format_version: Version,
+            format_version: SchemaVersion,
             kind: TurnKind::Turn,
             manifest_id,
             input,

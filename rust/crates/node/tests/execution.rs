@@ -248,7 +248,7 @@ impl Engines<Test> for Wired {
             })) => {
                 let end = ReportEnd {
                     rows: *rows,
-                    complete: *complete,
+                    complete: complete.orders && complete.executions,
                     cutoff: *cutoff,
                 };
                 state.report_end(*request_id, *scope, end, &mut out)
@@ -685,7 +685,7 @@ fn a_lost_reply_and_its_report_are_recovered_through_whole_turns() {
         scope: account(),
         rows: 1,
         cutoff: ns(2_000_000),
-        complete: true,
+        complete: node::Completeness::ALL,
     });
     let produced = outputs(&mut restored, &end, &mut wired);
     // One row or order a turn: the listed row now, the partition's order in the next.

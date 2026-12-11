@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{BuildId, Invalid, ManifestId, RecordSeq, StreamId, Version};
+use crate::{BuildId, Invalid, ManifestId, RecordSeq, SchemaVersion, StreamId, Version};
 
 /// The composed startup data. Each parameter is a strict, version-1 durable DTO, not live state.
 /// Collections use ordered arrays; their ordering is part of the schema supplied by the caller.
@@ -41,8 +41,8 @@ impl<C, D, L, B, K> Manifest<C, D, L, B, K> {
     #[must_use]
     pub fn new(stream_id: StreamId, manifest_id: ManifestId, data: ManifestData<C, D, L, B, K>) -> Self {
         Self {
-            format_version: Version,
-            manifest_version: Version,
+            format_version: SchemaVersion,
+            manifest_version: SchemaVersion,
             kind: ManifestKind::Manifest,
             stream_id,
             manifest_id,
@@ -94,8 +94,8 @@ impl<S> Snapshot<S> {
             return Err(Invalid::ZeroPosition);
         }
         Ok(Self(SnapshotData {
-            format_version: Version,
-            state_version: Version,
+            format_version: SchemaVersion,
+            state_version: SchemaVersion,
             kind: SnapshotKind::Snapshot,
             stream_id,
             manifest_id,

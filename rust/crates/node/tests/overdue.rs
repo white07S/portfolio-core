@@ -918,7 +918,7 @@ impl Run {
             scope,
             rows: count,
             cutoff: ms(now),
-            complete: true,
+            complete: node::Completeness::ALL,
         };
         self.step(now, Input::Venue(end));
         halts + self.composed.halts

@@ -6,6 +6,22 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `connector-client`: a report now reads the connector's positions and account routes, so the
+  books can agree with a funded or invested account, and an empty book no longer agrees with an
+  account that holds positions.
+- `node`: the end of a report states completeness separately for orders, executions, positions
+  and cash (`Completeness`), and the books do not agree unless executions, positions and cash are
+  all complete. `VenueFact::ReconciliationEnd::complete` and `account_end` take a `Completeness`.
+  `orders_client.contracts`, `QueryConnectError::BadContracts`, `InstrumentSet::iter` and
+  `venue_contract::Answer::Holding` are new. The simulated venue reports no positions and no cash
+  and says so. The journal's `message_version` is 2.
+  **Migration:** a journal written by an earlier version is refused, so start a new one. List the
+  instrument of each contract the account may hold in `orders_client.contracts`. A connector's
+  execution interface must serve `/v1/positions` and `/v1/account`. Make
+  `execution.capacity.report_rows` and `portfolio.capacity.report_rows` hold the position and
+  cash rows too. A venue adapter of your own sets each flag only for what it read, and
+  `OrdersClientSettings` built in code needs `contracts`.
+
 - `node`, `controls-engine`, `execution-engine`: the start-up hold and the fault hold are
   released only when execution's own order report of every account ended complete and agreeing,
   on the same report the books last agreed with, and the fault hold also only on a report asked

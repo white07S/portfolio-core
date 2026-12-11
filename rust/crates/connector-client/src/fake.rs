@@ -9,7 +9,10 @@ use connector_wire::data::{
     ApiError, ContractDetails, ContractQuery, DailyBar, DailyBars, DailyBarsRequest, TradingHours,
     TradingHoursRequest,
 };
-use connector_wire::execution::{Execution, ExecutionError, Executions, OpenOrders, Order, OrderLookup};
+use connector_wire::execution::{
+    AccountSummary, AccountValue, Execution, ExecutionError, Executions, OpenOrders, Order, OrderLookup,
+    Position, Positions,
+};
 use connector_wire::orders::{AccessReport, CommandAccepted, CommandError, CommandRequest};
 use contracts::{CommandId, RejectCode};
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -61,7 +64,11 @@ struct State {
     /// What the execution interface answers from.
     orders: Vec<Order>,
     executions: Vec<Execution>,
+    positions: Vec<Position>,
+    values: Vec<AccountValue>,
     read_script: VecDeque<DataScript>,
+    /// Entries for the next read of one path, which go before `read_script`.
+    path_script: Vec<(String, DataScript)>,
     /// The path, with its query, of every read received.
     reads: Vec<String>,
 }
@@ -140,6 +147,16 @@ impl FakeConnector {
         self.shared.state.lock().await.executions.push(execution);
     }
 
+    /// Holds `position`, which the position list answers from.
+    pub async fn position(&self, position: Position) {
+        self.shared.state.lock().await.positions.push(position);
+    }
+
+    /// Holds `value`, which the account summary answers from.
+    pub async fn account_value(&self, value: AccountValue) {
+        self.shared.state.lock().await.values.push(value);
+    }
+
     /// Replaces every held order and execution.
     pub async fn replace_book(&self, orders: Vec<Order>, executions: Vec<Execution>) {
         let mut state = self.shared.state.lock().await;
@@ -151,6 +168,13 @@ impl FakeConnector {
     /// once.
     pub async fn read_script(&self, script: DataScript) {
         self.shared.state.lock().await.read_script.push_back(script);
+    }
+
+    /// Queues what happens to a coming read of `path`, such as `/v1/positions`; each entry is
+    /// used once.
+    pub async fn path_script(&self, path: &str, script: DataScript) {
+        let mut state = self.shared.state.lock().await;
+        state.path_script.push((path.to_owned(), script));
     }
 
     /// The path, with its query, of every read of the execution interface.
@@ -262,14 +286,22 @@ async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Reply {
 const LOOKUP: &str = "/v1/orders/by-client-id/";
 
 fn is_read(path: &str) -> bool {
-    matches!(path, "/v1/open-orders" | "/v1/executions") || path.starts_with(LOOKUP)
+    matches!(
+        path,
+        "/v1/open-orders" | "/v1/executions" | "/v1/positions" | "/v1/account"
+    ) || path.starts_with(LOOKUP)
 }
 
 /// The execution interface. Ids are matched as the path writes them, without decoding.
 async fn read(shared: &Shared, path: &str, target: String) -> Reply {
     let mut state = shared.state.lock().await;
     state.reads.push(target);
-    match state.read_script.pop_front() {
+    let scripted = state
+        .path_script
+        .iter()
+        .position(|(scripted, _)| scripted == path)
+        .map(|at| state.path_script.remove(at).1);
+    match scripted.or_else(|| state.read_script.pop_front()) {
         Some(DataScript::Busy(retry_after_ms)) => {
             let busy = ExecutionError::Busy { retry_after_ms };
             return json(busy.status(), &busy);
@@ -284,6 +316,14 @@ async fn read(shared: &Shared, path: &str, target: String) -> Reply {
     if path == "/v1/open-orders" {
         let orders = state.orders.clone();
         return json(200, &OpenOrders { orders });
+    }
+    if path == "/v1/positions" {
+        let positions = state.positions.clone();
+        return json(200, &Positions { positions });
+    }
+    if path == "/v1/account" {
+        let values = state.values.clone();
+        return json(200, &AccountSummary { values });
     }
     let Some(id) = path.strip_prefix(LOOKUP) else {
         let executions = state.executions.clone();

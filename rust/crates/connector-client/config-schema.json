@@ -88,6 +88,26 @@
         "duplicate_send"
       ]
     },
+    "ContractSetting": {
+      "description": "One entry of `orders_client.contracts`. Unknown keys are refused.",
+      "type": "object",
+      "properties": {
+        "conid": {
+          "description": "The connector's contract id.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "instrument": {
+          "description": "The node's instrument.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "conid",
+        "instrument"
+      ]
+    },
     "DataClientSettings": {
       "description": "The `data_client` settings. Unknown keys are refused. Durations are in milliseconds.",
       "type": "object",
@@ -239,6 +259,14 @@
         "behaviour": {
           "description": "What the venue behind the connector guarantees.",
           "$ref": "#/$defs/BehaviourSetting"
+        },
+        "contracts": {
+          "description": "The instrument of each contract the account may hold, by which queries name the\nconnector's positions. A holding of a contract not listed leaves a report's positions\nincomplete.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ContractSetting"
+          }
         },
         "endpoint": {
           "description": "Where the connector's order interface is.",

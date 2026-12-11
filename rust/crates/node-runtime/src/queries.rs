@@ -30,9 +30,11 @@ pub struct QueryAnswer {
 /// - [`Query::Command`]: the order's [`VenueFact::Order`] and [`VenueFact::Execution`] facts,
 ///   under the ids of the question, or [`VenueFact::CommandNotFound`] with the time the venue
 ///   looked. A repeated fact is expected; the node's engines tell it from a new one.
-/// - [`Query::Report`]: one [`VenueFact::ReconciliationRow`] for each open order and each
-///   execution since the cutoff, then a [`VenueFact::ReconciliationEnd`] with the row count, the
-///   time the venue looked and whether the report is complete. All carry the request id.
+/// - [`Query::Report`]: one [`VenueFact::ReconciliationRow`] for each open order, each
+///   execution since the cutoff, each position and each cash balance, then a
+///   [`VenueFact::ReconciliationEnd`] with the row count, the time the venue looked and, for each
+///   of the four kinds, whether it is complete ([`node::Completeness`]). Set a kind complete only
+///   if it was read whole. All carry the request id.
 pub trait VenueQueries {
     /// Starts asking. Must not block: no turn runs meanwhile.
     fn ask(&mut self, query: Query);

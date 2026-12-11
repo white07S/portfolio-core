@@ -41,6 +41,7 @@ fn settings(endpoint: &str, files: &Files) -> OrdersClientSettings {
         query_timeout: 2000,
         query_endpoint: None,
         query_retry: RetrySettings::default(),
+        contracts: Vec::new(),
         behaviour: BehaviourSetting {
             duplicate_send: DuplicateSendSetting::Idempotent,
             absence_is_final: false,

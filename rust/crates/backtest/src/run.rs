@@ -377,6 +377,7 @@ where
             request_id,
             scope,
             rows,
+            complete,
             ..
         } = &mut fact
             && let Some(waiting) = &mut self.reconciling
@@ -391,6 +392,9 @@ where
                 self.ready.push_back((source, Input::Venue(row)));
                 *rows = rows.saturating_add(1);
             }
+            // Before any order the account holds no position and the cash the book opened with.
+            complete.positions = true;
+            complete.cash = true;
             waiting.ended = true;
         }
         self.ready.push_back((source, Input::Venue(fact)));

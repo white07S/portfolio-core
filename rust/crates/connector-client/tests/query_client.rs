@@ -11,14 +11,14 @@ use std::time::Duration;
 use clock::{RealClock, Timestamp};
 use connector_client::fake::{DataScript, FakeConnector};
 use connector_client::{
-    AccessSetting, Auth, BehaviourSetting, DuplicateSendSetting, OrdersClientSettings, QueryClient,
-    QueryConnectError, QueryFault, QueryFaultKind, RetrySettings,
+    AccessSetting, Auth, BehaviourSetting, ContractSetting, DuplicateSendSetting, OrdersClientSettings,
+    QueryClient, QueryConnectError, QueryFault, QueryFaultKind, RetrySettings,
 };
-use connector_wire::execution::{Execution, Order, OrderPhase, Side};
+use connector_wire::execution::{AccountValue, Execution, Order, OrderPhase, Position, Side};
 use contracts::{ClientOrderId, CommandId, ExecutionPhase, InstrumentId};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
 use money::Currency;
-use node::{Query, ReconciliationRow, VenueFact};
+use node::{Completeness, Query, ReconciliationRow, VenueFact};
 use node_runtime::{QueryAnswer, VenueQueries as _};
 use orders::{OrderEvent, Scope};
 use rust_decimal::Decimal;
@@ -53,6 +53,10 @@ fn settings(endpoint: &str, dir: &TempDir) -> OrdersClientSettings {
             min_backoff: 1,
             max_backoff: 5,
         },
+        contracts: vec![ContractSetting {
+            conid: 1001,
+            instrument: InstrumentId::new("ACME").unwrap(),
+        }],
         behaviour: BehaviourSetting {
             duplicate_send: DuplicateSendSetting::Idempotent,
             absence_is_final: false,
@@ -181,6 +185,27 @@ fn execution(client_order_id: &str) -> Execution {
     }
 }
 
+fn position(conid: i32, quantity: i64) -> Position {
+    Position {
+        account: "ACC-1".to_owned(),
+        conid,
+        symbol: "ACME".to_owned(),
+        sec_type: "STK".to_owned(),
+        currency: "USD".to_owned(),
+        quantity: Decimal::from(quantity),
+        average_cost: Decimal::TEN,
+    }
+}
+
+fn value(tag: &str, amount: i64, currency: &str) -> AccountValue {
+    AccountValue {
+        account: "ACC-1".to_owned(),
+        tag: tag.to_owned(),
+        amount: Decimal::from(amount),
+        currency: currency.to_owned(),
+    }
+}
+
 fn order_event(fact: &VenueFact) -> &OrderEvent {
     let VenueFact::Order { event, .. } = fact else {
         panic!("not an order fact: {fact:?}");
@@ -290,6 +315,23 @@ async fn a_report_lists_the_accounts_rows_and_ends_complete() {
     other.account = "ACC-2".to_owned();
     setup.connector.order(other).await;
     setup.connector.execution(execution("ORDER-1")).await;
+    setup.connector.position(position(1001, 4)).await;
+    setup.connector.position(position(2002, 0)).await;
+    let mut elsewhere = position(1001, 7);
+    elsewhere.account = "ACC-2".to_owned();
+    setup.connector.position(elsewhere).await;
+    setup
+        .connector
+        .account_value(value("TotalCashValue", 950, "USD"))
+        .await;
+    setup
+        .connector
+        .account_value(value("BuyingPower", 3800, "USD"))
+        .await;
+    setup
+        .connector
+        .account_value(value("TotalCashValue", 0, "CHF"))
+        .await;
     setup.client.ask(report_query());
     let row = setup.answer().await;
     let VenueFact::ReconciliationRow {
@@ -307,6 +349,28 @@ async fn a_report_lists_the_accounts_rows_and_ends_complete() {
             ..
         }
     ));
+    let VenueFact::ReconciliationRow {
+        row: ReconciliationRow::Position(held),
+        ..
+    } = setup.answer().await.fact
+    else {
+        panic!("then the position");
+    };
+    assert_eq!(
+        (held.instrument.as_str(), held.quantity),
+        ("ACME", Decimal::from(4))
+    );
+    let VenueFact::ReconciliationRow {
+        row: ReconciliationRow::Cash(balance),
+        ..
+    } = setup.answer().await.fact
+    else {
+        panic!("then the cash");
+    };
+    assert_eq!(
+        (balance.currency().code(), balance.amount()),
+        ("USD", Decimal::from(950))
+    );
     let VenueFact::ReconciliationEnd {
         rows,
         complete,
@@ -316,10 +380,15 @@ async fn a_report_lists_the_accounts_rows_and_ends_complete() {
     else {
         panic!("the end comes last");
     };
-    assert_eq!((rows, complete, cutoff), (2, true, row.observed_at));
+    assert_eq!((rows, complete, cutoff), (4, Completeness::ALL, row.observed_at));
     assert_eq!(
         setup.connector.reads().await,
-        ["/v1/open-orders", "/v1/executions?since=1970-01-01T00%3A00%3A00Z"]
+        [
+            "/v1/open-orders",
+            "/v1/executions?since=1970-01-01T00%3A00%3A00Z",
+            "/v1/positions",
+            "/v1/account"
+        ]
     );
 }
 
@@ -337,11 +406,104 @@ async fn a_row_that_cannot_be_told_leaves_the_report_incomplete() {
         setup.answer().await.fact,
         VenueFact::ReconciliationEnd {
             rows: 0,
-            complete: false,
+            complete: Completeness {
+                orders: false,
+                executions: false,
+                positions: true,
+                cash: false,
+            },
             ..
         }
     ));
     assert_eq!(setup.faults.recv().await.unwrap().kind, QueryFaultKind::LeftOut);
+}
+
+impl Setup {
+    /// The end of a report: its row count and what it says is complete.
+    async fn report_end(&mut self) -> (u64, Completeness) {
+        self.client.ask(report_query());
+        loop {
+            if let VenueFact::ReconciliationEnd { rows, complete, .. } = self.answer().await.fact {
+                return (rows, complete);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_route_leaves_only_its_own_kind_incomplete() {
+    let mut setup = setup(|_| {}).await;
+    setup
+        .connector
+        .account_value(value("TotalCashValue", 950, "USD"))
+        .await;
+    assert_eq!(setup.report_end().await, (1, Completeness::ALL));
+    for (path, rows, expected) in [
+        (
+            "/v1/open-orders",
+            1,
+            Completeness {
+                orders: false,
+                ..Completeness::ALL
+            },
+        ),
+        (
+            "/v1/executions",
+            1,
+            Completeness {
+                executions: false,
+                ..Completeness::ALL
+            },
+        ),
+        (
+            "/v1/positions",
+            1,
+            Completeness {
+                positions: false,
+                ..Completeness::ALL
+            },
+        ),
+        (
+            "/v1/account",
+            0,
+            Completeness {
+                cash: false,
+                ..Completeness::ALL
+            },
+        ),
+    ] {
+        let script = DataScript::Raw {
+            status: 502,
+            body: String::new(),
+        };
+        setup.connector.path_script(path, script).await;
+        assert_eq!(setup.report_end().await, (rows, expected), "{path}");
+        assert_eq!(setup.faults.recv().await.unwrap().kind, QueryFaultKind::Refused);
+    }
+}
+
+#[tokio::test]
+async fn a_holding_or_cash_that_cannot_be_told_leaves_its_kind_incomplete() {
+    // A contract that is not configured, and an account with no cash value.
+    let mut unknown = setup(|_| {}).await;
+    unknown.connector.position(position(2002, 1)).await;
+    let expected = Completeness {
+        positions: false,
+        cash: false,
+        ..Completeness::ALL
+    };
+    assert_eq!(unknown.report_end().await, (0, expected));
+
+    // Another currency than the instrument's, and cash in one no instrument settles in.
+    let mut foreign = setup(|_| {}).await;
+    let mut held = position(1001, 1);
+    held.currency = "CHF".to_owned();
+    foreign.connector.position(held).await;
+    foreign
+        .connector
+        .account_value(value("TotalCashValue", 5, "BASE"))
+        .await;
+    assert_eq!(foreign.report_end().await, (0, expected));
 }
 
 #[tokio::test]
@@ -371,7 +533,13 @@ async fn start_is_refused_for_each_bad_setting() {
     no_time.query_timeout = 0;
     let mut no_attempt = good.clone();
     no_attempt.query_retry.max_attempts = 0;
+    let mut unknown = good.clone();
+    unknown.contracts[0].instrument = InstrumentId::new("OTHER").unwrap();
+    let mut twice = good.clone();
+    twice.contracts.push(twice.contracts[0]);
     for (settings, expected) in [
+        (unknown, QueryConnectError::BadContracts),
+        (twice, QueryConnectError::BadContracts),
         (elsewhere, QueryConnectError::PlaintextNotLoopback),
         (no_time, QueryConnectError::ZeroTimeout),
         (no_attempt, QueryConnectError::BadRetry),

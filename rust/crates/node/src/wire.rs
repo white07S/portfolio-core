@@ -36,10 +36,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use timers::{Generation, TimerFired, TimerId};
 
 use crate::{
-    Approval, ApprovalFact, BreachCause, Code, CommandResult, Correlation, DataFact, Engine, Evidence, Fact,
-    Finding, HoldChange, HoldRequest, Input, LifecycleInput, MarketData, Notice, OperatorCommand,
-    OperatorInput, OrderChange, PrincipalTag, Reason, ReconciliationResult, ReconciliationRow, Restriction,
-    Scope, Severity, StrategyTag, TradingState, TurnError, VenueFact,
+    Approval, ApprovalFact, BreachCause, Code, CommandResult, Completeness, Correlation, DataFact, Engine,
+    Evidence, Fact, Finding, HoldChange, HoldRequest, Input, LifecycleInput, MarketData, Notice,
+    OperatorCommand, OperatorInput, OrderChange, PrincipalTag, Reason, ReconciliationResult,
+    ReconciliationRow, Restriction, Scope, Severity, StrategyTag, TradingState, TurnError, VenueFact,
 };
 
 /// A [`Code`] as its [`Code::wire_name`].
@@ -601,6 +601,15 @@ enum ReconciliationRowDef {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "Completeness", deny_unknown_fields)]
+struct CompletenessDef {
+    orders: bool,
+    executions: bool,
+    positions: bool,
+    cash: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "OrderEvent", rename_all = "snake_case", deny_unknown_fields)]
 enum OrderEventDef {
     Acknowledged,
@@ -659,7 +668,8 @@ enum VenueFactDef {
         rows: u64,
         #[serde(with = "timestamp")]
         cutoff: Timestamp,
-        complete: bool,
+        #[serde(with = "CompletenessDef")]
+        complete: Completeness,
     },
     CommandNotFound {
         #[serde(with = "account")]

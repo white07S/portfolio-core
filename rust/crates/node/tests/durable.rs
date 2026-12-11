@@ -407,7 +407,7 @@ fn inputs() -> Vec<Input> {
                 scope: account(),
                 rows: 4,
                 cutoff: Timestamp::from_unix_nanos(7),
-                complete: true,
+                complete: node::Completeness::ALL,
             },
             VenueFact::CommandNotFound {
                 scope: account(),

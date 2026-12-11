@@ -162,8 +162,11 @@ pub enum Answer {
         request_id: CommandId,
         execution: Execution,
     },
-    /// The end of a report: how many rows it has, whether the venue asserts it is complete, and
-    /// when the venue looked.
+    /// A report's row for a position or a cash balance, which the suite counts and does not
+    /// read.
+    Holding { request_id: CommandId },
+    /// The end of a report: how many rows it has, whether the venue asserts that it lists every
+    /// open order and execution, and when the venue looked.
     End {
         request_id: CommandId,
         rows: u64,

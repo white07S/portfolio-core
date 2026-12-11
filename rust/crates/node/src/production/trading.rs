@@ -378,7 +378,7 @@ pub(super) fn execution(
             } => {
                 let end = ReportEnd {
                     rows: *rows,
-                    complete: *complete,
+                    complete: complete.orders && complete.executions,
                     cutoff: *cutoff,
                 };
                 state.report_end(*request_id, *scope, end, &mut out)

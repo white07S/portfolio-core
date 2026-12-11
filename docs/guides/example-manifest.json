@@ -172,7 +172,8 @@
     "query_timeout": 10000,
     "query_endpoint": "http://127.0.0.1:9002",
     "query_retry": {"max_attempts": 3, "min_backoff": 1000, "max_backoff": 30000},
-    "behaviour": {"duplicate_send": "idempotent", "absence_is_final": false}
+    "behaviour": {"duplicate_send": "idempotent", "absence_is_final": false},
+    "contracts": [{"conid": 1001, "instrument": "ACME"}]
   },
   "data_client": {
     "endpoint": "http://127.0.0.1:9001",

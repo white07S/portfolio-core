@@ -37,19 +37,19 @@ pub enum Invalid {
     Footer,
     #[error("a byte limit must be positive and the turn capacity must fit journal positions")]
     Limits,
-    #[error("unsupported schema version (expected 1)")]
+    #[error("unsupported schema version")]
     Version,
 }
 
-/// Serialized as the explicit integer 1; never defaulted on a missing field.
+/// Serialized as the explicit integer `N`; never defaulted on a missing field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
-struct Version;
+struct SchemaVersion<const N: u32>;
 
-impl TryFrom<u32> for Version {
+impl<const N: u32> TryFrom<u32> for SchemaVersion<N> {
     type Error = Invalid;
     fn try_from(value: u32) -> Result<Self, Invalid> {
-        if value == 1 {
+        if value == N {
             Ok(Self)
         } else {
             Err(Invalid::Version)
@@ -57,8 +57,13 @@ impl TryFrom<u32> for Version {
     }
 }
 
-impl From<Version> for u32 {
-    fn from(_: Version) -> Self {
-        1
+impl<const N: u32> From<SchemaVersion<N>> for u32 {
+    fn from(_: SchemaVersion<N>) -> Self {
+        N
     }
 }
+
+/// The version of the records' layout, and of manifests and snapshots.
+type Version = SchemaVersion<1>;
+/// The version of the messages a record's payload carries.
+type MessageVersion = SchemaVersion<2>;
