@@ -136,10 +136,6 @@ against them and stops them.
 over its adapters: an order is approved through the approval endpoint, sent to a fake connector
 that loses its answer, asked about, filled over the broker, noticed and written to the audit log.
 
-The same package's [`production.rs`](rust/tests/production.rs) runs the production chain and its
-dispatch guard with the shipped orders client against the fake connector: an order that is sent and
-filled, and one the guard holds back. It needs no services, so `cargo test` runs it.
-
 ## How it works
 
 Events pass through a fixed chain of engines, the parts of the node that each make one kind of
