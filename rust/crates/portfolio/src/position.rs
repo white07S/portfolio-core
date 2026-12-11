@@ -71,6 +71,16 @@ impl Position {
         self.lots.iter().map(|lot| (lot.quantity, lot.price))
     }
 
+    /// Whether the position holds exactly the lots of `adopted`, oldest first and of one sign.
+    pub(crate) fn holds(&self, adopted: &[crate::AdoptedLot]) -> bool {
+        self.lots.len() == adopted.len()
+            && self.lots.iter().zip(adopted).all(|(lot, adopted)| {
+                lot.price == adopted.cost
+                    && lot.quantity == adopted.quantity.abs()
+                    && self.quantity.is_sign_negative() == adopted.quantity.is_sign_negative()
+            })
+    }
+
     /// The cost basis of a position of `quantity` held in `lots`, refusing lots that are not
     /// positive or do not add up to the quantity, and more than `limit` of them.
     pub(crate) fn basis_of(

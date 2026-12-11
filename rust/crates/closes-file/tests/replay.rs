@@ -562,6 +562,7 @@ fn consumers(runner: &Subject, limit: &str) -> (Result<(), DecisionCode>, [Resul
                 movements: [],
                 fee_totals: [],
                 movement_totals: [],
+                adoptions: [],
             },
         )
         .unwrap();

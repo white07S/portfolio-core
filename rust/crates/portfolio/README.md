@@ -67,13 +67,13 @@ different contents under the same key are a conflict. A fill the order or the bo
 leaves both unchanged and the id new; keep the input and error
 in the caller's unapplied event log and halt/reconcile. This library has no durable storage.
 Persist accepted events atomically with the application's state, and replay them in their
-original acceptance order, with the same opening cash. Existing positions are adopted by
-replaying their fills, each with its order.
+original acceptance order, with the same opening cash. Positions the account already holds,
+whose fills are not known, are [adopted](#adopting-existing-positions).
 
 A snapshot reader can instead call `Book::restore` with saved cash, for each position its
 `quantity`, `realized_profit` and `lots` (`RestoredPosition`; the cost basis follows from the
 lots), and a `RestoredAccounting`: `saved_fees()` with the admission time and deadline of each
-waiting one, `movements()`, `applied_fees()` and `movement_totals()`. It checks the limits, the
+waiting one, `movements()`, `applied_fees()`, `movement_totals()` and `adoptions()`. It checks the limits, the
 order of the identities, that the lots add up and that the saved movements, and the saved fees
 that are not waiting, add up to the totals; a refusal changes nothing. Cash and realized profit
 are taken as saved. `net_income(currency)` is realized profit less applied
@@ -89,6 +89,32 @@ opening cash. All operations use `money`'s exact checked arithmetic. Overflow or
 rounding is refused; **there is no rounding site in this crate**. `Balance` holds unrounded
 currency-aware totals; the caller uses `Money::settle(total, currency, explicit_mode)` at its
 settlement boundary. A currency code must keep the same scale throughout a book.
+
+## Adopting existing positions
+
+`Book::adopt(&adoption, &spec)` takes the lots an account already holds in one instrument, as a
+position without a fill history. An `Adoption` has the book's scope, the instrument, an
+`EvidenceId` for the record that shows the holding, an optional owning `StrategyTag` and the
+lots, oldest first: each an `AdoptedLot` with a signed quantity and a unit cost. It changes the
+position and its lots only. Cash, realized profit, orders and executions are untouched, except
+that a book without a balance in the instrument's settlement currency gets one with zero in it,
+because a position needs a currency to be held in.
+
+It is all or nothing, and a refusal changes nothing:
+
+| Adoption | Result |
+|---|---|
+| Lots none, a zero one, of both signs, or a quantity off the lot grid of `spec` | `ApplyError::InvalidAdoption` |
+| The book holds a lot of the instrument | `ApplyError::PositionHeld` |
+| More lots than `Limits::lots_per_position`, or no room for another position | `ApplyError::CapacityReached` |
+| New | `Applied`; the cost basis is the lots' |
+| Same evidence, same contents, and the position still holds those lots | `Duplicate`: nothing changes |
+| Same evidence, other contents | `ApplyError::AccountingConflict`; the original stands |
+
+Unit costs are the record's own and are checked against nothing but being prices. The book does
+not know whether it is the opening of an account: the caller decides when to accept an adoption.
+It remembers each applied adoption's evidence id, instrument and owner, at most one per position
+of the limit, and they are part of copy, restore and equality.
 
 ## Fees
 

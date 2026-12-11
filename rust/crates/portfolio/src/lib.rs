@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod adoption;
 mod book;
 mod change;
 mod fee;
@@ -7,6 +8,7 @@ mod movement;
 mod position;
 mod reconcile;
 
+pub use adoption::{AdoptedLot, Adoption, AdoptionDisposition, AdoptionRecord};
 pub use book::{Book, Limits, RestoredAccounting, RestoredFee, RestoredPosition, RestoredWaiting};
 pub use change::{FeeChange, MovementChange};
 pub use fee::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
@@ -76,6 +78,13 @@ pub enum ApplyError {
     DuplicateCurrency,
     #[error("a fee amount must not be negative")]
     InvalidFee,
+    /// The lots of an adoption are none, are zero, mix long and short, are off the instrument's
+    /// lot grid, or the instrument settles in another currency than its position.
+    #[error("an adoption's lots are not valid for the instrument")]
+    InvalidAdoption,
+    /// An adoption needs an instrument of which the book holds no lot.
+    #[error("the book already holds a lot of the instrument")]
+    PositionHeld,
     #[error("a cash movement is zero or its sign does not fit its kind")]
     InvalidCashMovement,
     /// The input is dated after `now`. Submit it again once it is effective.
