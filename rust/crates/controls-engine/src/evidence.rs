@@ -69,11 +69,16 @@ pub enum DecisionCode {
     ReleaseLimitBroken,
     /// The startup hold stays while the audit log is not watched or not healthy.
     ReleaseStartupAuditLog,
+    /// The lost session's hold stays until the venue session is up again.
+    ReleaseSessionNotRestored,
+    /// The hold of a lost session or an ingress gap stays until a reconciliation asked for after
+    /// it agrees, with no order of unknown outcome.
+    ReleaseInterruptionNotReconciled,
 }
 
 impl DecisionCode {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 41] = [
         Self::Permitted,
         Self::Held,
         Self::ReduceOnlyHeld,
@@ -113,6 +118,8 @@ impl DecisionCode {
         Self::ReleaseAccountNotReconciled,
         Self::ReleaseLimitBroken,
         Self::ReleaseStartupAuditLog,
+        Self::ReleaseSessionNotRestored,
+        Self::ReleaseInterruptionNotReconciled,
     ];
 
     /// The name under which the code is persisted. A new meaning gets a new code.
@@ -158,6 +165,8 @@ impl DecisionCode {
             Self::ReleaseAccountNotReconciled => "release_account_not_reconciled",
             Self::ReleaseLimitBroken => "release_limit_broken",
             Self::ReleaseStartupAuditLog => "release_startup_audit_log",
+            Self::ReleaseSessionNotRestored => "release_session_not_restored",
+            Self::ReleaseInterruptionNotReconciled => "release_interruption_not_reconciled",
         }
     }
 }

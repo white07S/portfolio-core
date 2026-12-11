@@ -16,8 +16,8 @@ use crate::detectors::Detectors;
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
 use crate::gate::{FaultGate, FaultPrerequisite, StartupGate, StartupPrerequisite};
 use crate::hold::{
-    CountersExhausted, Emitter, Emitters, FAULT, Hold, HoldChange, HoldId, HoldKey, HoldRequest, Holds,
-    HoldsSnapshot, InvalidSnapshot, Reason, ReleaseRule, Restriction, STARTUP, Source, TradingState,
+    CountersExhausted, Emitter, Emitters, FAULT, GAP, Hold, HoldChange, HoldId, HoldKey, HoldRequest, Holds,
+    HoldsSnapshot, InvalidSnapshot, Reason, ReleaseRule, Restriction, SESSION, STARTUP, Source, TradingState,
 };
 use crate::principals::{Principals, Role};
 use crate::register::{ControlId, Mandatory, Register};
@@ -215,6 +215,10 @@ pub enum ReleaseError {
     /// its rule is broken or unknown at its scope.
     #[error("the limit is still broken, or its value cannot be known")]
     LimitBroken,
+    #[error("the venue session has not been restored since it was last lost")]
+    SessionNotRestored,
+    #[error("no reconciliation asked for since the interruption agrees, or an order is unknown")]
+    InterruptionNotReconciled,
 }
 
 impl From<ReleaseError> for DecisionCode {
@@ -249,6 +253,8 @@ impl From<ReleaseError> for DecisionCode {
             ReleaseError::FeesUnresolved => Self::ReleaseFeesUnresolved,
             ReleaseError::AccountNotReconciled => Self::ReleaseAccountNotReconciled,
             ReleaseError::LimitBroken => Self::ReleaseLimitBroken,
+            ReleaseError::SessionNotRestored => Self::ReleaseSessionNotRestored,
+            ReleaseError::InterruptionNotReconciled => Self::ReleaseInterruptionNotReconciled,
         }
     }
 }
@@ -341,6 +347,8 @@ pub struct ControlsSnapshot {
     pub last_runs: Vec<LastRun>,
     pub startup: StartupGate,
     pub fault: FaultGate,
+    /// When the venue session was first reported up since it was last lost.
+    pub session_restored: Option<Timestamp>,
     /// In ascending detector id order.
     pub detectors: Vec<DetectorSlot>,
     pub next_finding: u64,
@@ -371,6 +379,7 @@ pub struct ControlsState {
     pub(crate) last_runs: Vec<LastRun>,
     pub(crate) startup: StartupGate,
     fault: FaultGate,
+    session_restored: Option<Timestamp>,
     pub(crate) detectors: Arc<Detectors>,
     /// Beside each detector.
     pub(crate) slots: Vec<DetectorSlot>,
@@ -381,12 +390,13 @@ pub struct ControlsState {
     image: ControlsSnapshot,
 }
 
-fn startup_request() -> HoldRequest {
+/// A node-wide halt of the kernel's, which only an operator releases.
+fn kernel_halt(reason: Reason) -> HoldRequest {
     HoldRequest {
         key: HoldKey {
             source: Source::Kernel,
             scope: RiskScope::Node,
-            reason: Reason::Startup,
+            reason,
         },
         restriction: Restriction::Halt,
         release: ReleaseRule::Operator,
@@ -436,7 +446,11 @@ impl State for ControlsState {
             .map_err(|_| InvalidConfig::CapacityTooLarge)?;
         last_runs.resize(config.register.controls().len(), LastRun::default());
         holds
-            .place_reserved(STARTUP, startup_request(), Timestamp::from_unix_nanos(i64::MIN))
+            .place_reserved(
+                STARTUP,
+                kernel_halt(Reason::Startup),
+                Timestamp::from_unix_nanos(i64::MIN),
+            )
             .map_err(|_| InvalidConfig::Counters)?;
         let slots = detector_slots(&config.detectors).ok_or(InvalidConfig::CapacityTooLarge)?;
         let approvals =
@@ -465,6 +479,7 @@ impl State for ControlsState {
             last_runs: last_runs.clone(),
             startup: StartupGate::default(),
             fault: FaultGate::default(),
+            session_restored: None,
         };
         Ok(Self {
             partition: config.partition,
@@ -477,6 +492,7 @@ impl State for ControlsState {
             last_runs,
             startup: StartupGate::default(),
             fault: FaultGate::default(),
+            session_restored: None,
             detectors: Arc::clone(&config.detectors),
             slots,
             outcomes,
@@ -490,6 +506,7 @@ impl State for ControlsState {
         self.last_runs.copy_from_slice(&source.last_runs);
         self.startup = source.startup;
         self.fault = source.fault;
+        self.session_restored = source.session_restored;
         copy_slots(&mut self.slots, &source.slots);
         self.next_finding = source.next_finding;
         self.approvals.copy_from(&source.approvals);
@@ -563,7 +580,10 @@ impl ControlsState {
         if request.key.source != emitter.source() {
             return Err(PlaceError::ForeignRequest);
         }
-        if matches!(request.key.reason, Reason::Startup | Reason::Fault(_)) {
+        if matches!(
+            request.key.reason,
+            Reason::Startup | Reason::Fault(_) | Reason::SessionLost | Reason::IngressGap
+        ) {
             return Err(PlaceError::KernelOnly);
         }
         if request.key.reason == Reason::Kill {
@@ -798,14 +818,88 @@ impl ControlsState {
     }
 
     /// The kernel starts or stops: place the node-wide start-up halt again, in its reserved
-    /// slot, and require every start-up prerequisite anew.
+    /// slot, and require every start-up prerequisite anew. A venue session reported up before
+    /// no longer counts as restored.
     ///
     /// # Errors
     /// [`CountersExhausted`] when a hold id or the epoch cannot advance. Nothing changes.
     pub fn apply_startup_hold(&mut self, now: Timestamp) -> Result<HoldChange, CountersExhausted> {
-        let change = self.holds.place_reserved(STARTUP, startup_request(), now)?;
+        let change = self
+            .holds
+            .place_reserved(STARTUP, kernel_halt(Reason::Startup), now)?;
         self.startup = StartupGate::default();
+        self.session_restored = None;
         Ok(change)
+    }
+
+    /// The session with the node's venue was lost: place its node-wide halt in its reserved
+    /// slot, or update it. The release then needs the session up again.
+    ///
+    /// # Errors
+    /// [`CountersExhausted`] when a hold id or the epoch cannot advance. Nothing changes.
+    pub fn apply_session_loss(&mut self, now: Timestamp) -> Result<HoldChange, CountersExhausted> {
+        let change = self
+            .holds
+            .place_reserved(SESSION, kernel_halt(Reason::SessionLost), now)?;
+        self.session_restored = None;
+        Ok(change)
+    }
+
+    /// The session with the node's venue is up. After a loss this is where the reconciliation
+    /// its release needs may begin; it releases nothing.
+    pub fn record_session_restored(&mut self, now: Timestamp) {
+        if self.holds.reserved(SESSION).is_some() {
+            self.session_restored.get_or_insert(now);
+        }
+    }
+
+    /// Inbound deliveries were lost: place the ingress gap's node-wide halt in its reserved
+    /// slot, or update it.
+    ///
+    /// # Errors
+    /// [`CountersExhausted`] when a hold id or the epoch cannot advance. Nothing changes.
+    pub fn apply_gap_hold(&mut self, now: Timestamp) -> Result<HoldChange, CountersExhausted> {
+        self.holds
+            .place_reserved(GAP, kernel_halt(Reason::IngressGap), now)
+    }
+
+    /// An operator releases the hold `id` of a lost session or an ingress gap. It needs the
+    /// release role at the node and, for a lost session, the session reported up since the last
+    /// loss. `reconciled` is asked whether a reconciliation that started after the given time
+    /// (that report, or the last gap) agrees, with no order of unknown outcome.
+    pub fn release_interruption(
+        &mut self,
+        id: HoldId,
+        principal: PrincipalTag,
+        reconciled: impl FnOnce(Timestamp) -> bool,
+        now: Timestamp,
+    ) -> ReleaseDecision {
+        let result = match self.holds.find(id) {
+            None => Err(ReleaseError::UnknownHold),
+            Some(hold) if !matches!(hold.key.reason, Reason::SessionLost | Reason::IngressGap) => {
+                Err(ReleaseError::WrongRule)
+            }
+            Some(hold)
+                if !self
+                    .principals
+                    .allows(principal, Role::ReleaseHold, hold.key.scope) =>
+            {
+                Err(ReleaseError::NotAuthorised)
+            }
+            Some(hold) => {
+                let since = if hold.key.reason == Reason::SessionLost {
+                    self.session_restored.ok_or(ReleaseError::SessionNotRestored)
+                } else {
+                    Ok(hold.updated_at)
+                };
+                since.and_then(|since| {
+                    reconciled(since)
+                        .then_some(())
+                        .ok_or(ReleaseError::InterruptionNotReconciled)
+                })
+            }
+        };
+        self.finish_release(id, result, now)
     }
 
     /// A turn failed with `code`: place the node-wide fault halt in its reserved slot, or update
@@ -842,7 +936,9 @@ impl ControlsState {
             | Reason::Kill
             | Reason::FeeOverdue
             | Reason::Breach
-            | Reason::AuditLog => None,
+            | Reason::AuditLog
+            | Reason::SessionLost
+            | Reason::IngressGap => None,
         }
     }
 
@@ -931,7 +1027,9 @@ impl ControlsState {
                 | Reason::Shutdown
                 | Reason::Finding(_)
                 | Reason::TimerLate => Ok(()),
-                Reason::Breach | Reason::AuditLog => Err(ReleaseError::WrongRule),
+                Reason::Breach | Reason::AuditLog | Reason::SessionLost | Reason::IngressGap => {
+                    Err(ReleaseError::WrongRule)
+                }
                 Reason::Kill => Err(ReleaseError::SweepIncomplete),
                 Reason::FeeOverdue => Err(ReleaseError::WrongRule),
             },
@@ -951,6 +1049,9 @@ impl ControlsState {
         let result = allowed.and_then(|()| self.holds.remove(id).ok_or(ReleaseError::UnknownHold));
         if matches!(result, Ok(change) if matches!(change.hold.key.reason, Reason::Fault(_))) {
             self.fault = FaultGate::default();
+        }
+        if matches!(result, Ok(change) if change.hold.key.reason == Reason::SessionLost) {
+            self.session_restored = None;
         }
         let (kind, decision) = match result {
             Ok(_) => (EvidenceKind::Release, DecisionCode::HoldReleased),
@@ -999,6 +1100,7 @@ impl ControlsState {
         out.last_runs.clone_from(&self.last_runs);
         out.startup = self.startup;
         out.fault = self.fault;
+        out.session_restored = self.session_restored;
         if out.detectors.len() == self.slots.len() {
             // Keeps each detector's storage, which cloning a slot would not.
             copy_slots(&mut out.detectors, &self.slots);
@@ -1064,6 +1166,7 @@ impl ControlsState {
         self.last_runs.copy_from_slice(&snapshot.last_runs);
         self.startup = snapshot.startup;
         self.fault = snapshot.fault;
+        self.session_restored = snapshot.session_restored;
         copy_slots(&mut self.slots, &snapshot.detectors);
         self.approvals.slots.clone_from(&snapshot.approvals);
         self.approvals.next = snapshot.next_approval;

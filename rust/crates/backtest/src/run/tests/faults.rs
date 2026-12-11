@@ -282,6 +282,9 @@ fn a_fill_lost_with_the_session_is_not_booked() {
     assert!(trace.executions.is_empty());
     assert_eq!(trace.cash, "1000");
     assert_eq!(trace.orders.first(), Some(&("buy", Status::PendingNew)));
+    // The loss halts the run: nothing is placed after it, and the reconnect releases nothing.
+    assert_eq!(trace.orders.len(), 1);
+    assert!(trace.held.contains(&HoldReason::SessionLost), "{:?}", trace.held);
 }
 
 #[test]

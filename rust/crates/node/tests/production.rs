@@ -474,6 +474,15 @@ impl Run {
         complete: bool,
         now: i64,
     ) -> Outputs {
+        let (request_id, mut outputs) = self.ask_report(scope, now);
+        outputs.extend(self.answer_report(
+            request_id, scope, position, cash, executions, cutoff, complete, now,
+        ));
+        outputs
+    }
+
+    /// The operator asks for a report of `scope`.
+    fn ask_report(&mut self, scope: orders::Scope, now: i64) -> (CommandId, Outputs) {
         self.reports += 1;
         let request_id = CommandId::new(format!("report-{}", self.reports)).unwrap();
         let asked = OperatorInput {
@@ -481,7 +490,23 @@ impl Run {
             principal: OPERATOR,
             command: OperatorCommand::Reconcile { scope },
         };
-        let mut outputs = self.step(now, Input::Operator(asked));
+        (request_id, self.step(now, Input::Operator(asked)))
+    }
+
+    /// The venue's rows and end marker of the report `request_id`.
+    #[allow(clippy::too_many_arguments, reason = "one report, spelled out")]
+    fn answer_report(
+        &mut self,
+        request_id: CommandId,
+        scope: orders::Scope,
+        position: i64,
+        cash: i64,
+        executions: &[Execution],
+        cutoff: i64,
+        complete: bool,
+        now: i64,
+    ) -> Outputs {
+        let mut outputs = Outputs::new();
         let held = (position != 0).then(|| {
             ReconciliationRow::Position(ReportedPosition {
                 instrument: instrument("ACME"),
@@ -1603,4 +1628,208 @@ fn a_restored_node_goes_on_alike_and_allocates_nothing_in_a_turn() {
         live.apply(SourceTag::new(1), at, input);
     }
     assert_eq!(document(&restored.node), document(&live.node));
+}
+
+/// The two interruptions a started node halts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Interruption {
+    Session,
+    Gap,
+}
+
+impl Interruption {
+    fn reason(self) -> Reason {
+        match self {
+            Self::Session => Reason::SessionLost,
+            Self::Gap => Reason::IngressGap,
+        }
+    }
+
+    fn strike(self, run: &mut Run, now: i64) -> Outputs {
+        match self {
+            Self::Session => run.venue_session("V1", false, now),
+            Self::Gap => {
+                let source = SourceTag::new(1);
+                run.step(now, Input::Lifecycle(LifecycleInput::IngressGap { source }))
+            }
+        }
+    }
+
+    fn release(self, run: &mut Run, now: i64) -> Outputs {
+        run.release(Engine::Kernel, Scope::Node, self.reason(), now)
+    }
+}
+
+impl Run {
+    fn venue_session(&mut self, venue: &str, connected: bool, now: i64) -> Outputs {
+        let venue = ids::VenueId::new(venue).unwrap();
+        self.step(now, Input::Venue(VenueFact::SessionStatus { venue, connected }))
+    }
+
+    fn reconcile(&mut self, now: i64) {
+        self.report(account(), 0, 1_000, now);
+        self.report(other_account(), 0, 1_000, now + 1);
+    }
+
+    fn venue_order(&mut self, id: &str, event: OrderEvent, now: i64) {
+        let fact = VenueFact::Order {
+            scope: account(),
+            client_order_id: ClientOrderId::new(id).unwrap(),
+            event,
+        };
+        self.step(now, Input::Venue(fact));
+    }
+
+    /// A restart from genesis, and one from a snapshot at every turn end, reach this state.
+    fn assert_restarts_alike(&self) {
+        let expected = document(&self.node);
+        assert_eq!(document(&self.restart().node), expected);
+        for end in 1..=self.log.len() {
+            let mut before = Run::new(self.setup);
+            before.log = self.log[..end].to_vec();
+            let bytes = document(&before.restart().node);
+            let mut scratch = vec![0; bytes.len()];
+            let snapshot =
+                decode_snapshot::<node::NodeData<ProductionChain>>(codec(), &bytes, &mut scratch).unwrap();
+            let mut after = Run::new(self.setup);
+            after.turns = u64::try_from(end).unwrap();
+            after
+                .node
+                .restore(SAVED_STREAM, SAVED_MANIFEST, &snapshot)
+                .unwrap();
+            for (now, source, input, wish) in &self.log[end..] {
+                after.script.0.borrow_mut().next = *wish;
+                after.apply(*source, *now, input.clone());
+            }
+            assert_eq!(document(&after.node), expected, "snapshot after turn {end}");
+        }
+    }
+}
+
+fn halted_for(run: &Run, interruption: Interruption) -> bool {
+    let reason = match interruption {
+        Interruption::Session => HoldReason::SessionLost,
+        Interruption::Gap => HoldReason::IngressGap,
+    };
+    run.trading() == TradingState::Halted && run.holds().contains(&reason)
+}
+
+#[test]
+fn a_lost_session_or_a_gap_halts_new_exposure_and_lets_a_cancel_pass() {
+    for interruption in [Interruption::Session, Interruption::Gap] {
+        let mut run = Run::active();
+        let place = command(&run.propose("a", 1, 200));
+        assert_eq!(guarded(&run, &place, 200, false), Ok(()));
+
+        interruption.strike(&mut run, 205);
+        assert!(halted_for(&run, interruption), "{interruption:?}");
+        assert_eq!(guarded(&run, &place, 205, false), Err(Code::TradingHalted));
+        let proposed = run.propose("b", 1, 210);
+        assert!(commands(&proposed).is_empty(), "{proposed:?}");
+        let cancel = OperatorCommand::Cancel {
+            client_order_id: ClientOrderId::new("a").unwrap(),
+        };
+        let cancel = command(&run.operator(cancel, 215));
+        assert!(matches!(cancel, CommandData::Cancel { .. }));
+        assert_eq!(guarded(&run, &cancel, 215, false), Ok(()));
+        run.assert_restarts_alike();
+    }
+}
+
+#[test]
+fn a_lost_session_is_released_only_on_a_reconciliation_asked_for_after_the_reconnect() {
+    let session = Interruption::Session;
+    let mut run = Run::active();
+    let place = command(&run.propose("a", 1, 200));
+    session.strike(&mut run, 205);
+    run.venue_order("a", OrderEvent::Acknowledged, 206);
+
+    // Neither another venue's session nor the audit log's says anything of this one.
+    run.venue_session("V2", true, 207);
+    run.audit(true, 208);
+    // Reconciliation alone is not enough without the session.
+    run.reconcile(210);
+    refused_with(
+        &session.release(&mut run, 212),
+        DecisionCode::ReleaseSessionNotRestored,
+    );
+
+    // Asked for before the reconnect, though observed and ended after it.
+    let (first, _) = run.ask_report(account(), 220);
+    let (second, _) = run.ask_report(other_account(), 220);
+    run.venue_session("V1", true, 221);
+    // A reconnect alone releases nothing.
+    let refused = DecisionCode::ReleaseInterruptionNotReconciled;
+    refused_with(&session.release(&mut run, 222), refused);
+    run.answer_report(first, account(), 0, 1_000, &[], 223, true, 223);
+    run.answer_report(second, other_account(), 0, 1_000, &[], 223, true, 223);
+    refused_with(&session.release(&mut run, 224), refused);
+
+    // A second loss after the reconnect starts over.
+    run.reconcile(230);
+    session.strike(&mut run, 240);
+    refused_with(
+        &session.release(&mut run, 241),
+        DecisionCode::ReleaseSessionNotRestored,
+    );
+    run.venue_session("V1", true, 242);
+    refused_with(&session.release(&mut run, 243), refused);
+    // Another venue's loss does not.
+    run.reconcile(250);
+    run.venue_session("V2", false, 252);
+    assert!(halted_for(&run, session));
+    run.assert_restarts_alike();
+
+    refused_with(&session.release(&mut run, 260), DecisionCode::HoldReleased);
+    assert_eq!(run.trading(), TradingState::Active);
+    assert_eq!(guarded(&run, &place, 260, false), Err(Code::StaleClearance));
+    run.assert_restarts_alike();
+}
+
+#[test]
+fn a_gap_is_released_only_on_a_reconciliation_asked_for_after_the_last_gap() {
+    let gap = Interruption::Gap;
+    let refused = DecisionCode::ReleaseInterruptionNotReconciled;
+    let mut run = Run::active();
+    run.propose("a", 1, 200);
+    let (first, _) = run.ask_report(account(), 201);
+    let (second, _) = run.ask_report(other_account(), 201);
+    gap.strike(&mut run, 205);
+    run.answer_report(first, account(), 0, 1_000, &[], 206, true, 206);
+    run.answer_report(second, other_account(), 0, 1_000, &[], 206, true, 206);
+    run.venue_session("V1", true, 207);
+    run.venue_session("V2", true, 207);
+    refused_with(&gap.release(&mut run, 208), refused);
+
+    // The place has had no answer: its outcome is unknown.
+    run.reconcile(210);
+    refused_with(&gap.release(&mut run, 212), refused);
+    run.venue_order("a", OrderEvent::Acknowledged, 213);
+
+    run.reconcile(220);
+    gap.strike(&mut run, 230);
+    refused_with(&gap.release(&mut run, 231), refused);
+    run.reconcile(240);
+    run.assert_restarts_alike();
+
+    refused_with(&gap.release(&mut run, 250), DecisionCode::HoldReleased);
+    assert_eq!(run.trading(), TradingState::Active);
+    run.assert_restarts_alike();
+}
+
+#[test]
+fn a_restart_keeps_the_hold_and_forgets_the_reconnect() {
+    let session = Interruption::Session;
+    let mut run = Run::active();
+    session.strike(&mut run, 200);
+    run.venue_session("V1", true, 201);
+    run.reconcile(210);
+
+    let mut run = run.restart();
+    run.step(300, Input::Lifecycle(LifecycleInput::Start));
+    assert!(halted_for(&run, session));
+    refused_with(
+        &session.release(&mut run, 301),
+        DecisionCode::ReleaseSessionNotRestored,
+    );
 }

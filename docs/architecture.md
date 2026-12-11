@@ -180,7 +180,9 @@ The state is the strictest of the active **holds**. A hold has:
   operator releases it through the approvals port, and the release is recorded.
 
 Any part may ask for a hold. Only controls places and releases one, and its check before the send
-enforces it. The node starts halted. Holds are journal records, so a restart never clears one.
+enforces it. The node starts halted. A lost venue session or an ingress gap halts it again until a
+reconciliation agrees and an operator releases that hold. Holds are journal records, so a restart
+never clears one.
 
 ## The journal
 
@@ -1149,7 +1151,19 @@ clear any gap/conflict hold. Conflicts, gaps without recovery evidence, unknown 
 overdue fees and reconciliation differences require explicit recovery evidence and operator release. A strategy
 hold request defaults to operator release. The start-up hold is node-scoped, halted and
 operator-released only after complete order/position/cash reconciliation, usable data/session
-state and the configured activation approval. The sticky kernel fault hold occupies the
+state and the configured activation approval.
+
+A lost venue session (`SessionStatus { connected: false }` of the node's venue) and an
+`IngressGap` each place a node-scoped, halted, operator-released hold of their own, in a
+reserved slot; it advances the permission epoch, so a place cleared before it does not leave.
+Releasing the session's hold needs the session reported up since the last loss (and since the
+last `Start`), then a reconciliation of every account asked for after that report which agrees,
+and no order of unknown outcome. The gap's hold needs the same of a reconciliation asked for
+after the last gap. A further loss or gap moves that point forward. Neither time, a restart,
+another venue's or the audit log's status, nor a reconnect alone releases either hold, and
+nothing is resent or cancelled because of one.
+
+The sticky kernel fault hold occupies its
 reserved slot and additionally requires resolution of every relevant `NotApplied` input and
 suspended timer. An operator cannot approve away an unresolved fault.
 
@@ -1861,7 +1875,7 @@ conditions the engines claim to handle:
 | `Duplicate` | Repeats an execution identically, later |
 | `Conflict` | Repeats an execution id with different contents |
 | `FeeBeforeFill` | Sends the fee fact before its fill |
-| `Disconnect` | A `SessionStatus` loss and recovery, with facts lost in between left to a reconciliation answer |
+| `Disconnect` | A `SessionStatus` loss and recovery, with facts lost in between left to a reconciliation answer; the loss halts the node until its hold is released |
 | `CancelRace` | The order fills while a cancel is in flight |
 
 **Queries.** Unknown outcomes need a read-only question to the venue. Today the design
@@ -2229,18 +2243,20 @@ profile](#the-venue-link-in-the-slow-profile)). Three paths run between it and t
    redelivery returns the original turn's result. A message that cannot be decoded is parked and
    committed as a fault, never dropped or acknowledged unseen.
 3. **Liveness: the existing `session` crate,** over its Unix-socket transport when the
-   connector is on the same host, mapped to `SessionStatus` facts. A lost session is a fact the
-   engines turn into a hold; it is not itself a reason to resend or cancel.
+   connector is on the same host, mapped to `SessionStatus` facts. A lost session halts the node
+   until a reconciliation agrees and an operator releases the hold ([holds](#controls-permission-procedure-and-evidence));
+   it is not itself a reason to resend or cancel.
 
 **Why separate facts from the command response.** The HTTP answer says only whether *delivery*
 succeeded; the broker's view of the order arrives asynchronously, may arrive before the HTTP
 answer, and may arrive after a timed-out answer. One path for facts, whatever caused them, means
 the portfolio and execution engines see a late fill the same way they see a normal one.
 
-**Failure.** If the broker connection drops, the bridge raises its gap latch
-(`IngressGap`) and execution's reconciliation runs when the link returns; the adapter does not
-guess what was missed. If the message broker is down, the node does not trade (no facts can
-return), and commands already in flight remain `Unknown` until a query or a fact resolves them.
+**Failure.** If the connection to the message broker drops, the bridge raises its gap latch
+(`IngressGap`), whose hold halts the node; a reconciliation asked for afterwards and an
+operator's release resume it. The adapter does not guess what was missed. While the broker is
+down no facts can return, and commands already in flight remain `Unknown` until a query or a
+fact resolves them.
 
 **Configuration.**
 

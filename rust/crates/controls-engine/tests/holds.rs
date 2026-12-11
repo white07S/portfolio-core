@@ -876,7 +876,7 @@ fn a_snapshot_restores_holds_epochs_runs_and_prerequisites() {
         InvalidSnapshot::Counters
     );
     let mut bad = snapshot.clone();
-    bad.holds.slots.swap(0, 2);
+    bad.holds.slots.swap(0, 4);
     assert_eq!(
         ControlsState::restore(&config(3), &bad).map(|_| ()).unwrap_err(),
         InvalidSnapshot::ReservedSlot
@@ -915,8 +915,8 @@ fn a_snapshot_with_ids_that_could_repeat_is_refused() {
 
     // Two holds with one id.
     let mut bad = snapshot;
-    let first = bad.holds.slots[2].unwrap().id;
-    bad.holds.slots[3].as_mut().unwrap().id = first;
+    let first = bad.holds.slots[4].unwrap().id;
+    bad.holds.slots[5].as_mut().unwrap().id = first;
     assert_eq!(
         ControlsState::restore(&config(3), &bad).map(|_| ()).unwrap_err(),
         InvalidSnapshot::Duplicate

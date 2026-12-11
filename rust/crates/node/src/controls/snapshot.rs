@@ -69,6 +69,8 @@ enum ReasonDef {
     FeeOverdue,
     Breach,
     AuditLog,
+    SessionLost,
+    IngressGap,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -257,6 +259,8 @@ struct SnapshotDef {
     startup: StartupGate,
     #[serde(with = "FaultGateDef")]
     fault: FaultGate,
+    #[serde(with = "option")]
+    session_restored: Option<Timestamp>,
     #[serde(with = "list")]
     detectors: Vec<DetectorSlot>,
     next_finding: u64,

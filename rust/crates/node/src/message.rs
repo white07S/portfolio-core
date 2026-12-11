@@ -296,6 +296,10 @@ pub enum Reason {
     },
     /// The audit log is stopped, broken or too far behind.
     AuditLog,
+    /// The session with the node's venue was lost.
+    SessionLost,
+    /// Inbound deliveries were lost.
+    IngressGap,
 }
 
 /// A request that controls turns, or does not turn, into a hold.

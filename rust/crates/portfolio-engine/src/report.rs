@@ -211,6 +211,8 @@ pub struct Comparing {
 /// The last agreement of an account, until its age runs out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Agreement {
+    /// When the report that agreed was asked for.
+    pub requested_at: Timestamp,
     pub cutoff: Timestamp,
     /// The cutoff, or the time it was concluded if the venue's clock is ahead.
     pub as_of: Timestamp,
@@ -398,6 +400,15 @@ impl PortfolioState {
         self.held(account)
             .and_then(|held| held.reports.agreement)
             .is_some_and(|agreement| !agreement.voided && agreement.as_of > since)
+    }
+
+    /// [`Self::reconciled_since`] for a report that was also asked for after `since`.
+    #[must_use]
+    pub fn reconciliation_started_since(&self, account: &Scope, since: Timestamp) -> bool {
+        self.held(account)
+            .and_then(|held| held.reports.agreement)
+            .is_some_and(|agreement| agreement.requested_at > since)
+            && self.reconciled_since(account, since)
     }
 }
 
@@ -665,6 +676,7 @@ pub fn report_continue<O: Output>(
     };
     if result == ReportResult::Agreed {
         held.reports.agreement = Some(Agreement {
+            requested_at: session.requested_at,
             cutoff: comparing.cutoff,
             as_of,
             expires,

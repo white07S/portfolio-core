@@ -61,6 +61,12 @@ pub enum Reason {
     /// The audit log is stopped, broken or too far behind: the holds control's node-wide halt,
     /// placed and released only by [`crate::ControlsState::audit_log`].
     AuditLog,
+    /// The session with the node's venue was lost: the kernel's node-wide halt, released only by
+    /// [`crate::ControlsState::release_interruption`].
+    SessionLost,
+    /// Inbound deliveries were lost: the kernel's node-wide halt, released only by
+    /// [`crate::ControlsState::release_interruption`].
+    IngressGap,
 }
 
 /// How a hold ends: its condition clears, or an authorised operator releases it. Ordered from
@@ -288,7 +294,9 @@ pub struct HoldChange {
 
 pub(crate) const STARTUP: usize = 0;
 pub(crate) const FAULT: usize = 1;
-const RESERVED: usize = 2;
+pub(crate) const SESSION: usize = 2;
+pub(crate) const GAP: usize = 3;
+const RESERVED: usize = 4;
 
 /// A hold that was released, kept so that a clearance given before it stays stale: the scope it
 /// covered and the epoch of its last restrictive change.
@@ -320,7 +328,7 @@ pub struct CountersExhausted;
 /// Everything in the table of holds, as plain data for a durable snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HoldsSnapshot {
-    /// The startup slot, the fault slot, then the ordinary slots.
+    /// The startup, fault, lost session and ingress gap slots, then the ordinary slots.
     pub slots: Vec<Option<Hold>>,
     /// Beside each slot: the hold last released from it.
     pub released: Vec<Option<Released>>,
@@ -336,8 +344,8 @@ fn covers(hold: RiskScope, subject: RiskScope) -> bool {
     hold == RiskScope::Node || hold == subject
 }
 
-/// The holds in force. The two reserved slots, for the startup hold and the kernel's fault hold,
-/// are apart from the room for ordinary holds, so neither can be crowded out.
+/// The holds in force. The reserved slots, for the kernel's startup, fault, lost session and
+/// ingress gap holds, are apart from the room for ordinary holds, so none can be crowded out.
 #[derive(Debug)]
 pub(crate) struct Holds {
     slots: Vec<Option<Hold>>,
@@ -431,7 +439,15 @@ impl Holds {
             let fits = match at {
                 STARTUP => kernel && hold.key.reason == Reason::Startup,
                 FAULT => kernel && matches!(hold.key.reason, Reason::Fault(_)),
-                _ => !kernel && !matches!(hold.key.reason, Reason::Startup | Reason::Fault(_)),
+                SESSION => kernel && hold.key.reason == Reason::SessionLost,
+                GAP => kernel && hold.key.reason == Reason::IngressGap,
+                _ => {
+                    !kernel
+                        && !matches!(
+                            hold.key.reason,
+                            Reason::Startup | Reason::Fault(_) | Reason::SessionLost | Reason::IngressGap
+                        )
+                }
             };
             // Only a control halts an account for an overdue fee.
             let fits = fits

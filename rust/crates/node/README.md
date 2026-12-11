@@ -161,6 +161,16 @@ What it does in a turn:
   a report whose cutoff is after the hold was last placed, and no order's outcome is unknown (a
   place not yet answered, or a command of unknown outcome). A report restored by a restart, or
   made before the fault, releases nothing.
+- **A lost session or an ingress gap** halts the node: `SessionStatus { connected: false }` of
+  the node's venue places `Reason::SessionLost`, and `LifecycleInput::IngressGap` places
+  `Reason::IngressGap`, both `Engine::Kernel` holds at `Scope::Node`. No place is cleared or
+  dispatched; cancels are not blocked, and nothing is resent or cancelled by itself. A
+  `ReleaseHold` is refused until, for the session, the venue is reported connected again since
+  the last loss and the last `Start` (`release_session_not_restored`), and, for both, every
+  account's books agree with a report asked for after that report (for the gap, after the last
+  gap), with no order of unknown outcome (`release_interruption_not_reconciled`). Ask for that
+  report with `OperatorCommand::Reconcile`. A session that is not up when the node starts counts
+  as lost.
 - **Activation** (releasing the start-up hold) requires that reconciliation, a usable or closed
   reference for every instrument, a connected session as last reported by
   `VenueFact::SessionStatus`, the approved activation of every scope with `EachActivation`, and,

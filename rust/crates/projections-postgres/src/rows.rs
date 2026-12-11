@@ -208,6 +208,8 @@ fn reason(reason: Reason) -> String {
         Reason::Shutdown => "shutdown".to_owned(),
         Reason::Kill => "kill".to_owned(),
         Reason::AuditLog => "audit_log".to_owned(),
+        Reason::SessionLost => "session_lost".to_owned(),
+        Reason::IngressGap => "ingress_gap".to_owned(),
         Reason::Breach { rule } => {
             rule.map_or_else(|| "breach:cash".to_owned(), |rule| format!("breach:{rule}"))
         }

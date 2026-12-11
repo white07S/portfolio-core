@@ -897,6 +897,8 @@ enum ReasonDef {
     Finding { control: u32, number: Option<u16> },
     Breach { rule: Option<u32> },
     AuditLog,
+    SessionLost,
+    IngressGap,
 }
 
 /// The version-1 form of a [`HoldRequest`].

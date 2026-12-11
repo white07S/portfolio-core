@@ -607,7 +607,8 @@ impl<N: Chain + Partitions> Turn<N> {
         }
     }
 
-    /// A node that starts, stops or hears of a parked input asks controls for a node-wide halt.
+    /// A node that starts, stops, loses inbound deliveries or hears of a parked input asks
+    /// controls for a node-wide halt.
     /// None of these holds expires.
     fn lifecycle(&mut self, input: LifecycleInput) -> Result<(), TurnError> {
         let reason = match input {
@@ -624,8 +625,8 @@ impl<N: Chain + Partitions> Turn<N> {
                 self.mailbox.kernel_notice(notice).map_err(full)?;
                 Reason::Fault(code)
             }
-            LifecycleInput::IngressGap { .. }
-            | LifecycleInput::DeliveryCheck { .. }
+            LifecycleInput::IngressGap { .. } => Reason::IngressGap,
+            LifecycleInput::DeliveryCheck { .. }
             | LifecycleInput::DeliveryFailed { .. }
             | LifecycleInput::ReportContinue { .. }
             | LifecycleInput::SweepContinue => return Ok(()),

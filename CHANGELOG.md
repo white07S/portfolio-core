@@ -6,6 +6,18 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node`, `controls-engine`: a lost venue session or an ingress gap now halts the node until it
+  is reconciled and an operator releases the hold
+  ([the rule](rust/crates/node/README.md#the-production-chain)). Before, an active node went on
+  placing orders. The holds are `Reason::SessionLost` and `Reason::IngressGap`; cancels are not
+  blocked. `portfolio-engine` adds `PortfolioState::reconciliation_started_since`, and
+  `Agreement` and `ControlsSnapshot` gain `requested_at` and `session_restored`.
+  **Migration:** a node now halts on a lost session or an ingress gap: after either, wait for
+  the session to be up, send `OperatorCommand::Reconcile` for every account and release the hold
+  with `OperatorCommand::ReleaseHold`. A session that is not up when the node starts halts it
+  too. Handle the new variants in exhaustive matches on `Reason`, `DecisionCode` and
+  `ReleaseError`. Controls and portfolio state saved by an earlier version is refused, so start
+  a new journal.
 - Every setting in the `config-schema.json` files has a description with its meaning, unit and
   effect, and the configuration reference check fails for a setting without one.
   **Migration:** none; types, defaults and bounds are unchanged.

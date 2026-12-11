@@ -201,6 +201,8 @@ fn reason(source: Source, reason: HoldReason) -> Reason {
         HoldReason::Kill => Reason::Kill,
         HoldReason::FeeOverdue => Reason::Fault(Code::FeeExecutionOverdue),
         HoldReason::AuditLog => Reason::AuditLog,
+        HoldReason::SessionLost => Reason::SessionLost,
+        HoldReason::IngressGap => Reason::IngressGap,
         HoldReason::Breach => Reason::Breach {
             rule: match source {
                 Source::Limit(rule) => Some(rule.0),
@@ -295,7 +297,9 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
                 | HoldReason::Kill
                 | HoldReason::FeeOverdue
                 | HoldReason::Breach
-                | HoldReason::AuditLog => None,
+                | HoldReason::AuditLog
+                | HoldReason::SessionLost
+                | HoldReason::IngressGap => None,
             },
             restriction: restriction(record.restriction),
             observed: record.observed,

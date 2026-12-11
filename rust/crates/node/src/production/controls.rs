@@ -110,10 +110,18 @@ impl<S: Strategy> Production<S> {
             Event::Input(Input::Venue(VenueFact::SessionStatus { venue, connected })) => {
                 if venue.as_str() != AUDIT_LOG_VENUE {
                     // Another venue's session says nothing about this node's.
-                    if self.venue == Some(*venue) {
-                        state.record_startup(StartupPrerequisite::SessionUsable, *connected);
+                    if self.venue != Some(*venue) {
+                        return Ok(());
                     }
-                    return Ok(());
+                    state.record_startup(StartupPrerequisite::SessionUsable, *connected);
+                    if *connected {
+                        state.record_session_restored(now);
+                        return Ok(());
+                    }
+                    let placed = state
+                        .apply_session_loss(now)
+                        .map_err(|_| failed(Code::CapacityReached))?;
+                    return out.hold_changed(change(placed)).map_err(full);
                 }
                 match self
                     .audit_monitor
@@ -353,6 +361,16 @@ impl<S: Strategy> Production<S> {
             | HoldReason::Finding(_)
             | HoldReason::TimerLate
             | HoldReason::AuditLog => state.release_by_operator(id, principal, now),
+            HoldReason::SessionLost | HoldReason::IngressGap => {
+                let execution = views.execution.get();
+                let reconciled = |since| {
+                    portfolio
+                        .books()
+                        .all(|book| portfolio.reconciliation_started_since(book.scope(), since))
+                        && !execution.orders().any(outcome_unknown)
+                };
+                state.release_interruption(id, principal, reconciled, now)
+            }
         };
         released(decision, out)
     }
@@ -439,7 +457,9 @@ impl<S: Strategy> Production<S> {
                     return out.hold_changed(changed).map_err(full);
                 }
                 Reason::Startup | Reason::Shutdown => state.apply_startup_hold(now).map_err(exhausted)?,
-                Reason::Strategy
+                Reason::IngressGap => state.apply_gap_hold(now).map_err(exhausted)?,
+                Reason::SessionLost
+                | Reason::Strategy
                 | Reason::Operator
                 | Reason::Kill
                 | Reason::Finding { .. }
