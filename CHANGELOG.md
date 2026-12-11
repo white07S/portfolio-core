@@ -6,6 +6,20 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `operator-http`: new crate, the operator port over HTTP. `Endpoint` takes `POST /commands`: a
+  signed request carrying a halt, kill, cancel, reconcile or release-hold command becomes an
+  `operator.command` envelope on the facts broker, and `operator_input` turns it into the node's
+  operator input behind `facts-nats`. The principal's tag is the credential's. Adds the
+  `operator.*` settings (README configuration reference). **Migration:** none; give the endpoint
+  its own broker account, as the right to publish on its subject is the right to halt, cancel and
+  release holds.
+- `signed-http`: new crate, what `approval-http` and `operator-http` share: the signature, age and
+  nonce rules, the loopback-only server, and the publish to the broker. `approval-http` keeps its
+  behaviour, settings and tests; `BrokerSettings`, `ScopeName`, `ScopeSettings`, `Publish`,
+  `PublishError` and `Refused` are now defined there and re-exported by it.
+- `contracts`: new event `operator.command` (`OperatorCommanded`, `OperatorCommand`,
+  `OperatorScope`, `AccountScope`, `HoldSource`, `HoldReason`). **Migration:** a reader that
+  matches `Event` exhaustively adds the variant.
 - Docs: the Architecture page opens with an overview diagram and a map of its sections. Six more
   diagrams show the turn and its commit, the trading state and its holds, the order lifecycle, an
   order's path through risk, controls' clearance and final barrier, and the dispatch guard, the

@@ -1,17 +1,12 @@
 //! The signed request, and the approval envelope it becomes. Time is an argument.
 
-use std::fmt::Write as _;
-
 use contracts::{ApprovalDecided, ApprovalScope, CommandId, Envelope, Event, EventId};
-use ring::digest::{SHA256, digest};
-use ring::signature::{ED25519, UnparsedPublicKey};
 use risk_engine::RiskScope;
 use serde::Deserialize;
 
-use crate::settings::{Checked, Principal};
+use signed_http::{Accepted, acceptable_until, content_id, covers, verify};
 
-/// How far ahead of this clock a signer's clock may be, in milliseconds.
-const MAX_AHEAD_MS: i64 = 5_000;
+use crate::settings::{Checked, Principal};
 
 /// What an operator signs: the exact bytes of this JSON object.
 #[derive(Deserialize)]
@@ -30,15 +25,6 @@ struct Request {
     valid_until_ms: Option<i64>,
 }
 
-/// A request that passed every check but replay.
-pub(crate) struct Accepted {
-    pub(crate) credential: String,
-    pub(crate) nonce: String,
-    /// The last time at which the request's age lets it be accepted.
-    pub(crate) acceptable_until_ms: i64,
-    pub(crate) envelope: Envelope,
-}
-
 /// The envelope of `body`, if `credential` signed it, it is in time and its scope is one of the
 /// credential's. Why it is not is never said.
 ///
@@ -55,19 +41,18 @@ pub(crate) fn accept(
         .principals
         .iter()
         .find(|principal| principal.name == credential)?;
-    UnparsedPublicKey::new(&ED25519, &principal.key)
-        .verify(body, signature)
-        .ok()?;
+    if !verify(&principal.key, body, signature) {
+        return None;
+    }
     let request: Request = serde_json::from_slice(body).ok()?;
-    let nonce_length = request.nonce.len();
-    let in_time = request.signed_at_ms <= now_ms.checked_add(MAX_AHEAD_MS)?
-        && now_ms.checked_sub(request.signed_at_ms)? <= checked.max_age_ms
-        && now_ms < request.expires_at_ms;
-    if request.version != 1
-        || !(16..=64).contains(&nonce_length)
-        || !in_time
-        || !may_name(principal, &request.scope)?
-    {
+    let acceptable_until_ms = acceptable_until(
+        checked.max_age_ms,
+        now_ms,
+        &request.nonce,
+        request.signed_at_ms,
+        request.expires_at_ms,
+    )?;
+    if request.version != 1 || !may_name(principal, &request.scope)? {
         return None;
     }
     let valid_until_ms = match request.valid_until_ms {
@@ -87,11 +72,11 @@ pub(crate) fn accept(
             expires_at_ns: valid_until_ms.checked_mul(1_000_000)?,
         }),
     };
-    envelope.id = content_id(&envelope)?;
+    envelope.id = content_id("approval", &envelope)?;
     Some(Accepted {
         credential: principal.name.clone(),
         nonce: request.nonce,
-        acceptable_until_ms: request.signed_at_ms.checked_add(checked.max_age_ms)?,
+        acceptable_until_ms,
         envelope,
     })
 }
@@ -105,18 +90,5 @@ fn may_name(principal: &Principal, scope: &ApprovalScope) -> Option<bool> {
         ApprovalScope::Strategy { strategy } => RiskScope::Strategy(ids::StrategyTag(*strategy)),
         ApprovalScope::Instrument { instrument } => RiskScope::Instrument(*instrument),
     };
-    Some(
-        principal
-            .scopes
-            .iter()
-            .any(|held| *held == RiskScope::Node || *held == wanted),
-    )
-}
-
-fn content_id(envelope: &Envelope) -> Option<EventId> {
-    let mut id = "approval-".to_owned();
-    for byte in digest(&SHA256, envelope.encode().ok()?.as_bytes()).as_ref() {
-        write!(id, "{byte:02x}").ok()?;
-    }
-    EventId::new(id).ok()
+    Some(covers(&principal.scopes, &wanted))
 }

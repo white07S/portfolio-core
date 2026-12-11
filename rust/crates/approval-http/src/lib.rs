@@ -3,7 +3,6 @@
 mod endpoint;
 mod input;
 mod request;
-mod server;
 mod settings;
 
 pub use endpoint::{Endpoint, Publish, PublishError, Refused};

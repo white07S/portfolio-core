@@ -125,6 +125,11 @@ What connects the node to things outside it, through ports (interfaces the node 
   decimals, request pacing, trading hours and history windows, with made-up fixtures; no I/O;
 - `approval-http`: the approvals port over HTTP: signed, expiring operator requests become
   approval envelopes on the message broker ([request and security](../../rust/crates/approval-http/README.md));
+- `operator-http`: the operator port over HTTP: signed, expiring operator commands (halt, kill,
+  cancel, reconcile, release a hold) become command envelopes on the message broker
+  ([request and security](../../rust/crates/operator-http/README.md));
+- `signed-http`: what `approval-http` and `operator-http` share: the signature, age and nonce
+  rules, the loopback-only server and the publish to the broker;
 - `notify-http`: sends each of the node's notices to a URL you configure, as one JSON document;
   the node never waits for it ([contract](../../rust/crates/notify-http/README.md)).
 

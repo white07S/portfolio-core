@@ -1,16 +1,13 @@
 //! The `approval` section of a node's manifest.
 
-use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt as _;
-
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use contracts::{Source, Subject};
-use risk_engine::{RiskScope, scope_of};
+use risk_engine::RiskScope;
 use serde::Deserialize;
-
-/// Largest `max_age` and `validity`, so that times computed from them stay representable.
-const MAX_PERIOD_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+pub use signed_http::{BrokerSettings, ScopeName, ScopeSettings};
+use signed_http::{
+    SettingError, check_broker, check_listen, check_publisher, credential_name_ok, period, read_key,
+};
+use std::net::SocketAddr;
 
 /// A refused setting, named by its option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -72,19 +69,6 @@ pub struct Settings {
     pub publish_timeout: u64,
 }
 
-/// How to reach the message broker; for [`facts_nats::NatsPublisher::connect`].
-#[derive(Debug, Clone, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
-#[serde(deny_unknown_fields)]
-pub struct BrokerSettings {
-    /// The broker's addresses.
-    pub urls: Vec<String>,
-    /// The user name; without it the secret is used as a token.
-    pub user: Option<String>,
-    /// A file holding the password of `user`, or the token, readable by its owner only.
-    pub secret_file: Option<String>,
-}
-
 /// One signing key and what it stands for.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
@@ -98,33 +82,6 @@ pub struct Credential {
     pub principal_tag: u16,
     /// The scopes this credential may name in a request; `node` lets it name any.
     pub scopes: Vec<ScopeSettings>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
-#[serde(rename_all = "snake_case")]
-pub enum ScopeName {
-    Node,
-    Account,
-    Strategy,
-    Instrument,
-}
-
-/// A scope, written as in `controls.principals`.
-#[derive(Debug, Clone, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
-#[serde(deny_unknown_fields)]
-pub struct ScopeSettings {
-    /// What the scope covers; it needs the fields named for it, and no others.
-    pub scope: ScopeName,
-    /// Venue id; for `account`.
-    pub venue: Option<String>,
-    /// Account id; for `account`.
-    pub account: Option<String>,
-    /// Strategy registration number; for `strategy`.
-    pub strategy: Option<u16>,
-    /// Instrument id; for `instrument`.
-    pub instrument: Option<String>,
 }
 
 fn default_max_age() -> u64 {
@@ -163,28 +120,21 @@ impl Settings {
     /// Checks every setting and reads the key files. The broker's secret file is read when the
     /// publisher connects.
     pub(crate) fn check(&self) -> Result<Checked, ConfigError> {
-        let listen: SocketAddr = self.listen.parse().map_err(|_| ConfigError::BadListen)?;
-        if !listen.ip().is_loopback() {
-            return Err(ConfigError::PlaintextNotLoopback);
-        }
+        let listen = check_listen(&self.listen)?;
         if self.publish_timeout == 0 {
             return Err(ConfigError::BadDuration);
         }
         let max_age_ms = period(self.max_age)?;
         let validity_ms = period(self.validity)?;
-        let source = Source::new(self.publisher.as_str()).map_err(|_| ConfigError::BadPublisher)?;
-        let subject = Subject::new(self.subject.as_str()).map_err(|_| ConfigError::BadPublisher)?;
-        if subject.as_str().split('.').any(str::is_empty) {
-            return Err(ConfigError::BadPublisher);
-        }
-        facts_nats::requires_tls(&self.broker.urls).map_err(|_| ConfigError::BadBroker)?;
-        if self.broker.user.is_some() && self.broker.secret_file.is_none() {
-            return Err(ConfigError::BadBroker);
-        }
+        let (source, subject) = check_publisher(&self.publisher, &self.subject)?;
+        check_broker(
+            &self.broker.urls,
+            self.broker.user.as_deref(),
+            self.broker.secret_file.as_deref(),
+        )?;
         let mut principals: Vec<Principal> = Vec::with_capacity(self.principals.len());
         for credential in &self.principals {
-            if credential.name.is_empty()
-                || !credential.name.bytes().all(|byte| byte.is_ascii_graphic())
+            if !credential_name_ok(&credential.name)
                 || credential.scopes.is_empty()
                 || principals.iter().any(|other| other.name == credential.name)
             {
@@ -215,40 +165,17 @@ impl Settings {
     }
 }
 
-fn period(milliseconds: u64) -> Result<i64, ConfigError> {
-    i64::try_from(milliseconds)
-        .ok()
-        .filter(|_| (1..=MAX_PERIOD_MS).contains(&milliseconds))
-        .ok_or(ConfigError::BadDuration)
-}
-
-impl ScopeSettings {
-    fn checked(&self) -> Option<RiskScope> {
-        let kind = match self.scope {
-            ScopeName::Node => risk_engine::ScopeKind::Node,
-            ScopeName::Account => risk_engine::ScopeKind::Account,
-            ScopeName::Strategy => risk_engine::ScopeKind::Strategy,
-            ScopeName::Instrument => risk_engine::ScopeKind::Instrument,
-        };
-        scope_of(kind, &self.venue, &self.account, self.strategy, &self.instrument)
+impl From<SettingError> for ConfigError {
+    fn from(error: SettingError) -> Self {
+        match error {
+            SettingError::BadListen => Self::BadListen,
+            SettingError::PlaintextNotLoopback => Self::PlaintextNotLoopback,
+            SettingError::BadKey => Self::BadKey,
+            SettingError::BadDuration => Self::BadDuration,
+            SettingError::BadPublisher => Self::BadPublisher,
+            SettingError::BadBroker => Self::BadBroker,
+        }
     }
-}
-
-fn read_key(path: &str) -> Result<Vec<u8>, ConfigError> {
-    // A public key is no secret, but whoever can write it can approve.
-    let mode = std::fs::metadata(path)
-        .map_err(|_| ConfigError::BadKey)?
-        .permissions()
-        .mode();
-    if mode & 0o022 != 0 {
-        return Err(ConfigError::BadKey);
-    }
-    let text = std::fs::read_to_string(path).map_err(|_| ConfigError::BadKey)?;
-    let key = STANDARD.decode(text.trim()).map_err(|_| ConfigError::BadKey)?;
-    if key.len() != 32 {
-        return Err(ConfigError::BadKey);
-    }
-    Ok(key)
 }
 
 #[cfg(test)]
