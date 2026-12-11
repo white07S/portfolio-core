@@ -1155,8 +1155,8 @@ state and the configured activation approval.
 
 For the start-up hold and the fault hold, reconciliation means, for every account: the books
 agree with a report whose cutoff is after the hold was last placed, execution's own comparison
-of its latest order report ended complete and agreeing with such a cutoff, and no order's outcome
-is unknown. A comparison that has not ended, one that ended incomplete (dropped rows included)
+of its latest order report ended complete and agreeing with such a cutoff, both on the same report
+(by its request id), and no order's outcome is unknown. A comparison that has not ended, one that ended incomplete (dropped rows included)
 and one that differs are evidence for nothing, whatever the books say; the refusal is
 `release_order_report_not_agreed`. Execution compares one report at a time, and a new request
 ends the pending one incomplete.

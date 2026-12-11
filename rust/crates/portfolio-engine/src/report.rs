@@ -211,6 +211,8 @@ pub struct Comparing {
 /// The last agreement of an account, until its age runs out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Agreement {
+    /// The report that agreed.
+    pub request_id: CommandId,
     /// When the report that agreed was asked for.
     pub requested_at: Timestamp,
     pub cutoff: Timestamp,
@@ -676,6 +678,7 @@ pub fn report_continue<O: Output>(
     };
     if result == ReportResult::Agreed {
         held.reports.agreement = Some(Agreement {
+            request_id,
             requested_at: session.requested_at,
             cutoff: comparing.cutoff,
             as_of,

@@ -78,6 +78,8 @@ pub(crate) struct Setup {
     pub(crate) report_rows: Option<usize>,
     /// The most rows and orders execution compares in a turn; 8 if not set.
     pub(crate) report_step: Option<usize>,
+    /// The most steps of one report's comparison the books take in a turn; 8 if not set.
+    pub(crate) comparison_step: Option<usize>,
 }
 
 /// The sources of the two bar streams.
@@ -389,7 +391,7 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
         "waiting_fee_capacity": 2,
         "fee_execution_grace": GRACE_MS * 1_000_000,
         "report_max_age": 100_000_000_000_u64,
-        "capacity": {"report_rows": 8, "comparison_step": 8, "foreign_evidence": 4}
+        "capacity": {"report_rows": 8, "comparison_step": setup.comparison_step.unwrap_or(8), "foreign_evidence": 4}
     }))
     .unwrap();
     StateConfig {

@@ -134,6 +134,7 @@ enum StageDef {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedAgreement {
+    request_id: CommandId,
     #[serde(with = "timestamp")]
     requested_at: Timestamp,
     #[serde(with = "timestamp")]
@@ -413,6 +414,7 @@ impl SavedReports {
             }),
         });
         self.agreement = report.agreement.map(|agreement| SavedAgreement {
+            request_id: agreement.request_id,
             requested_at: agreement.requested_at,
             cutoff: agreement.cutoff,
             as_of: agreement.as_of,
@@ -477,6 +479,7 @@ impl SavedReports {
             latest_effective: self.latest_effective,
             session,
             agreement: self.agreement.map(|agreement| Agreement {
+                request_id: agreement.request_id,
                 requested_at: agreement.requested_at,
                 cutoff: agreement.cutoff,
                 as_of: agreement.as_of,

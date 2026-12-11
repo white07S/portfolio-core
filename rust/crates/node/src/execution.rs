@@ -491,6 +491,7 @@ struct SavedComparison {
 struct SavedAgreement {
     #[serde(with = "account")]
     scope: orders::Scope,
+    request_id: CommandId,
     #[serde(with = "timestamp")]
     requested_at: Timestamp,
     #[serde(with = "timestamp")]
@@ -601,6 +602,7 @@ impl Persist for ExecutionState {
         data.report_agreements
             .extend(self.report_agreements().map(|held| SavedAgreement {
                 scope: held.scope,
+                request_id: held.request_id,
                 requested_at: held.requested_at,
                 cutoff: held.cutoff,
             }));
@@ -647,6 +649,7 @@ impl Persist for ExecutionState {
             .map_err(|_| StateRefused)?;
         let agreements = data.report_agreements.iter().map(|held| ReportAgreement {
             scope: held.scope,
+            request_id: held.request_id,
             requested_at: held.requested_at,
             cutoff: held.cutoff,
         });

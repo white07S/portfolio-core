@@ -144,6 +144,8 @@ pub struct PendingReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReportAgreement {
     pub scope: Scope,
+    /// The report that agreed.
+    pub request_id: CommandId,
     /// When it was asked for.
     pub requested_at: Timestamp,
     /// The cutoff its end marker gave.

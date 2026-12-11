@@ -158,7 +158,7 @@ cutoff show as differences. One turn emits at most `report_step` times
 `report_pending`: size the node's `messages` and `outputs` for that, or the turn fails.
 
 `ExecutionState::report_agreement` is the evidence that an account's latest report ended
-complete and agreeing, with when it was asked for and its cutoff. It is gone as soon as another
+complete and agreeing, with its request id, when it was asked for and its cutoff. It is gone as soon as another
 report of the account is asked for. At most `MAX_REPORT_AGREEMENTS` accounts are remembered; one
 more forgets the one asked for longest ago. A snapshot keeps them.
 

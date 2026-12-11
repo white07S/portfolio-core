@@ -82,16 +82,19 @@ fn outcome_unknown(tracked: &Tracked) -> bool {
                 .any(unknown))
 }
 
-/// Whether execution's own order report of every account agrees and is late enough for
-/// `since_then`.
+/// Whether, for every account, execution's own order report agrees, is the very report the books
+/// last agreed with, and is late enough for `since_then`. Halves of two reports are no evidence.
 fn orders_agree(
     portfolio: &PortfolioState,
     execution: &ExecutionState,
     since_then: impl Fn(ReportAgreement) -> bool,
 ) -> bool {
-    portfolio
-        .books()
-        .all(|book| execution.report_agreement(book.scope()).is_some_and(&since_then))
+    portfolio.books().all(|book| {
+        let books = portfolio.report(book.scope()).and_then(|report| report.agreement);
+        execution.report_agreement(book.scope()).is_some_and(|orders| {
+            books.is_some_and(|books| books.request_id == orders.request_id) && since_then(orders)
+        })
+    })
 }
 
 /// Whether what a failed turn lost at `since` is made good: every account's books and orders

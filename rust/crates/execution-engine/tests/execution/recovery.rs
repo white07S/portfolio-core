@@ -366,6 +366,7 @@ fn only_the_latest_report_of_an_account_leaves_an_agreement() {
     run(&mut state, "r-1", &rows, end(2), &mut out);
     let agreed = ReportAgreement {
         scope: account(),
+        request_id: command_id("r-1"),
         requested_at: ms(0),
         cutoff: ms(0),
     };

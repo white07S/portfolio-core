@@ -165,7 +165,9 @@ What it does in a turn:
   report of every account ended complete and agreeing, with a cutoff after the hold was last
   placed (`release_order_report_not_agreed`). A report that is still being compared, that
   dropped rows beyond `execution.capacity.report_rows` or that differs counts for nothing, even
-  where the books agree. Execution compares one report at a time and asking for another ends the
+  where the books agree. It must also be the report the books last agreed with, by its request
+  id: the books' agreement with one report and execution's with another are evidence for nothing.
+  Execution compares one report at a time and asking for another ends the
   earlier one incomplete, so wait for each account's result before asking for the next.
 - **Failed inputs**, for the fault hold: every account's books and order report agree with a
   report asked for after the turn that last failed (`release_fault_inputs_unresolved`). A report

@@ -297,7 +297,9 @@ impl Run {
     /// Both accounts reconciled, then the operator's release.
     fn activate(&mut self, now: i64) -> Outputs {
         self.report(account(), 0, 1_000, now);
+        self.finish_report(account(), now);
         self.report(other_account(), 0, 1_000, now + 1);
+        self.finish_report(other_account(), now + 1);
         self.release_startup(now + 2)
     }
 
@@ -584,6 +586,23 @@ impl Run {
                 phase: order.phase(),
             }
         })
+    }
+
+    fn books_comparing(&self, scope: orders::Scope) -> bool {
+        self.node.read(|state| {
+            let portfolio = state.get().views().portfolio;
+            let report = portfolio.get().report(&scope);
+            report.is_some_and(|report| report.view.is_some())
+        })
+    }
+
+    /// Takes the turns the latest report asked for, one of `scope`, has left to compare.
+    fn finish_report(&mut self, scope: orders::Scope, now: i64) {
+        let request_id = CommandId::new(format!("report-{}", self.reports)).unwrap();
+        while self.comparing() || self.books_comparing(scope) {
+            let next = LifecycleInput::ReportContinue { request_id, scope };
+            self.step(now, Input::Lifecycle(next));
+        }
     }
 
     fn comparing(&self) -> bool {
@@ -1280,6 +1299,44 @@ fn a_report_with_dropped_rows_releases_no_hold_though_the_books_agree() {
         run.venue_order("b", OrderEvent::Cancelled, 330);
         run.report_listing(&["a"], 340);
         refused_with(&held.release(&mut run, 341), DecisionCode::HoldReleased);
+        assert_eq!(run.trading(), TradingState::Active, "{held:?}");
+        run.assert_restarts_alike();
+    }
+}
+
+#[test]
+fn halves_of_two_reports_release_no_hold() {
+    for held in [Held::Startup, Held::Fault] {
+        let setup = Setup {
+            report_rows: Some(1),
+            comparison_step: Some(1),
+            ..Setup::default()
+        };
+        let mut run = Run::working(setup);
+        held.place(&mut run, 300);
+        run.report(other_account(), 0, 1_000, 310);
+        run.finish_report(other_account(), 310);
+        // The first report agrees with the books and overflows execution.
+        run.report_listing(&["a", "b"], 320);
+        run.finish_report(account(), 321);
+        refused_with(
+            &held.release(&mut run, 322),
+            DecisionCode::ReleaseOrderReportNotAgreed,
+        );
+
+        // The second one ends execution's comparison while its book comparison is pending.
+        run.venue_order("b", OrderEvent::Cancelled, 330);
+        run.report_listing(&["a"], 340);
+        assert!(!run.comparing());
+        assert!(run.books_comparing(account()));
+        refused_with(
+            &held.release(&mut run, 341),
+            DecisionCode::ReleaseOrderReportNotAgreed,
+        );
+        run.assert_restarts_alike();
+
+        run.finish_report(account(), 350);
+        refused_with(&held.release(&mut run, 351), DecisionCode::HoldReleased);
         assert_eq!(run.trading(), TradingState::Active, "{held:?}");
         run.assert_restarts_alike();
     }

@@ -247,6 +247,7 @@ impl ExecutionState {
         if result == ReportResult::Agreed {
             self.remember(ReportAgreement {
                 scope,
+                request_id,
                 requested_at: report.requested_at,
                 cutoff: cursor.cutoff,
             });
