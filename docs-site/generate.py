@@ -1,7 +1,8 @@
 """Write the site's pages into `content/` from the repository's own documentation.
 
-Sources: README.md, docs/architecture.md, CHANGELOG.md, each crate's README.md and each
-config-schema.json. Pages are plain Markdown (`.md`), not MDX, so text such as `<=` or `{` stays
+Sources: README.md, the guides it links to under docs/guides/, docs/architecture.md,
+CHANGELOG.md, each crate's README.md and each config-schema.json. A README section that has a
+guide of the same name is a summary: the guide is the section's page. Pages are plain Markdown (`.md`), not MDX, so text such as `<=` or `{` stays
 text. A relative link or anchor becomes a site route, or a link to the file in the repository
 where no page exists for it. A link to a file or heading that does not exist stops the run.
 """
@@ -30,7 +31,8 @@ import check_config_reference as reference  # noqa: E402
 
 REPOSITORY = os.environ.get("DOCS_REPOSITORY_URL", "https://github.com/white07S/portfolio-core")
 # README sections listed under the Guides tab, by sidebar group; the others are Documentation.
-GUIDES = {"Get started": ["quick-start"], "Run it": ["configuration", "deployment", "contributing"]}
+GUIDES = {"Get started": ["quick-start"], "Run it": ["configuration", "deployment", "contributing", "extending"]}
+GUIDE_FOLDER = "docs/guides"
 # Fence tags that rustdoc reads as Rust.
 RUSTDOC = {"rust", "compile_fail", "should_panic", "no_run", "ignore"}
 ID_MARK = "HEADINGID{}END"
@@ -77,6 +79,22 @@ def sections(tokens, level):
     return parts
 
 
+def linked_guides(source, tokens, folder):
+    """The Markdown files in `folder` that `tokens`, written in `source`, link to, in order."""
+    found = []
+    for token in tokens:
+        for child in token.children or []:
+            if child.type != "link_open":
+                continue
+            url = urlsplit(child.attrGet("href"))
+            if url.scheme or url.netloc or not url.path:
+                continue
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(source), url.path))
+            if posixpath.dirname(target) == folder and target.endswith(".md"):
+                found.append(target)
+    return list(dict.fromkeys(found))
+
+
 def split_title(tokens):
     """The level-1 heading's text and everything else."""
     for index, token in enumerate(tokens):
@@ -91,6 +109,7 @@ class Site:
         self.environments = {}
         self.anchors = {}  # source path -> {anchor: route with fragment}
         self.routes = {}  # source path -> route of the file's first page
+        self.summaries = []  # (source, tokens) of sections without a page, whose links must hold
 
     def read(self, source):
         environment = {}
@@ -117,18 +136,43 @@ class Site:
         first = next((token for token in tokens if token.type == "heading_open"), None)
         self.anchors[source][first.attrGet("id")] = self.routes[source]
 
-    def split(self, source, intro_file, file_of):
-        """One page for the text before the first level-2 heading and one for each such heading."""
+    def guide(self, file_of, source):
+        self.whole(file_of(posixpath.splitext(posixpath.basename(source))[0]), source)
+
+    def split(self, source, intro_file, file_of, guides=None):
+        """One page for the text before the first level-2 heading and one for each such heading.
+
+        With `guides`, a folder, each guide there that the text or a section links to is a page
+        too, after it. A section whose guide has its name gets no page of its own: links to its
+        heading open the guide.
+        """
         tokens = self.read(source)
         title, body = split_title(tokens)
         (_, _, intro), *rest = sections(body, 2)
         self.add(Page(intro_file, source, title, intro))
         self.anchors[source][tokens[0].attrGet("id")] = self.routes[source]
         files = []
+
+        def add_guides(linked):
+            for guide in linked:
+                if guide not in self.routes:
+                    self.guide(file_of, guide)
+                    files.append(self.pages[-1].file)
+
+        add_guides(linked_guides(source, intro, guides))
         for heading, inline, content in rest:
-            file = file_of(heading.attrGet("id"))
-            self.add(Page(file, source, title_of(inline), content, promote=1), heading)
-            files.append(file)
+            slug = heading.attrGet("id")
+            linked = linked_guides(source, content, guides)
+            own = f"{guides}/{slug}.md"
+            if own in linked:
+                add_guides([own])
+                self.anchors[source][slug] = self.routes[own]
+                self.summaries.append((source, content))
+            else:
+                file = file_of(slug)
+                self.add(Page(file, source, title_of(inline), content, promote=1), heading)
+                files.append(file)
+            add_guides(linked)
         return files
 
     def link(self, source, href):
@@ -153,6 +197,13 @@ class Site:
             raise ValueError(f"{source}: dead link '{href}'")
         kind = "tree" if (ROOT / target).is_dir() else "blob"
         return f"{REPOSITORY}/{kind}/main/{target}" + (f"#{url.fragment}" if url.fragment else "")
+
+    def check_summaries(self):
+        for source, tokens in self.summaries:
+            for token in tokens:
+                for child in token.children or []:
+                    if child.type == "link_open":
+                        self.link(source, child.attrGet("href"))
 
     def render(self, page):
         ids = []
@@ -251,7 +302,8 @@ def main():
     guides = {slug for group in GUIDES.values() for slug in group}
     readme = site.split(
         "README.md", f"{documentation}/index",
-        lambda slug: f"guides/{slug}" if slug in guides else f"{documentation}/{slug}")
+        lambda slug: f"guides/{slug}" if slug in guides else f"{documentation}/{slug}",
+        guides=GUIDE_FOLDER)
     concepts = f"{documentation}/concepts"
     architecture = site.split("docs/architecture.md", f"{concepts}/index",
                               lambda slug: f"{concepts}/{slug}")
@@ -260,6 +312,7 @@ def main():
     for crate in crates:
         site.whole(f"reference/{crate}", f"rust/crates/{crate}/README.md")
 
+    site.check_summaries()
     shutil.rmtree(CONTENT, ignore_errors=True)
     for page in site.pages:
         write(page.file, page.title, site.render(page))

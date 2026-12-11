@@ -48,7 +48,8 @@ source document.
 
 | Source | Pages |
 |---|---|
-| `README.md` | the landing page (the text before the first section); one page per section, under Guides (Quick start, Configuration, Deployment, Contributing) or Documentation (the rest) |
+| `README.md` | the landing page (the text before the first section); a page for each section that has no guide of its own: Quick start and Configuration under Guides, Versioning and Licence under Documentation |
+| `docs/guides/*.md` that `README.md` links to | one page per guide, under Guides (Deployment, Extending, Contributing) or Documentation (the rest). A guide named like a README section is that section's page |
 | `docs/architecture.md` | Concepts: an overview and one page per top-level section |
 | `rust/crates/*/README.md` | Reference: one page per crate |
 | `rust/crates/*/config-schema.json` | Reference: one settings page per schema: key, type, required, bounds and meaning |
@@ -71,8 +72,8 @@ the check.
 
 ## Where things are
 
-- `generate.py`: sources to `content/`. A new README section goes under Documentation unless
-  `GUIDES` lists it.
+- `generate.py`: sources to `content/`. A new README section or guide goes under Documentation
+  unless `GUIDES` lists it.
 - `app/global.css`: the accent colour, one pair of tokens for the light and the dark scheme
   (`app/icon.svg` repeats the light mark colour, as an icon cannot read the tokens).
 - `components.tsx`: the cards on the landing page.

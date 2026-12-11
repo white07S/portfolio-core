@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- The README is short: its long sections are now guides under [`docs/guides/`](docs/guides/),
+  with new ones that list the [extension points](docs/guides/extending.md) and the
+  [crates](docs/guides/crates.md). Quick start and Configuration are unchanged. On the
+  documentation site, existing pages keep their addresses. **Migration:** none; documentation only.
 - `node`, `controls-engine`: a lost venue session or an ingress gap now halts the node until it
   is reconciled and an operator releases the hold
   ([the rule](rust/crates/node/README.md#the-production-chain)). Before, an active node went on
