@@ -110,7 +110,6 @@ fn a_limit_of_zero_requests_or_zero_time_is_refused_by_name() {
 fn many_requests_at_one_reading_admit_no_more_than_the_tightest_limit() {
     let limits = [Limit { max: 3, per: s(10) }, Limit { max: 50, per: s(600) }];
     let mut p = Pacer::new(&limits, s(15)).unwrap();
-    // Only an admitted request is kept, so this bounds the history too.
     let admitted = (0..10_000)
         .filter(|i| p.admit(s(0), &format!("k{i}")).is_ok())
         .count();

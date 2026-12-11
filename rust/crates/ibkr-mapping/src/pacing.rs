@@ -151,3 +151,26 @@ impl Pacer {
         self.last_of_kind.remove(kind);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_requests_do_not_grow_the_history() {
+        let limit = |max, secs| Limit {
+            max,
+            per: Duration::from_secs(secs),
+        };
+        let gap = Duration::from_secs(15);
+        let Ok(mut p) = Pacer::new(&[limit(3, 10), limit(50, 600)], gap) else {
+            unreachable!("both limits are above zero");
+        };
+        for i in 0..10_000 {
+            let _ = p.admit(Duration::ZERO, &format!("k{i}"));
+        }
+        let kept: Vec<usize> = p.limits.iter().map(|(_, hits)| hits.len()).collect();
+        assert_eq!(kept, [3, 3]);
+        assert_eq!(p.last_of_kind.len(), 3);
+    }
+}
