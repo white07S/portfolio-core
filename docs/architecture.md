@@ -1,6 +1,6 @@
 # Architecture
 
-portfolio-core is a framework for building a **trading node**: a program that takes in market
+Portfolio Core is a framework for building a **trading node**: a program that takes in market
 data, runs a strategy, checks what the strategy wants against limits and controls, sends the
 orders that pass to a venue, and keeps the books. The framework supplies the loop, the engines
 and the safety rules. Your program supplies the strategy, the configuration and any adapter it

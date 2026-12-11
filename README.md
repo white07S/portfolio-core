@@ -1,4 +1,4 @@
-# portfolio-core
+# Portfolio Core
 
 A framework in Rust for building a **trading node**: one process that takes in market data, runs
 your strategy (the code that decides what to trade), checks its orders against risk limits and

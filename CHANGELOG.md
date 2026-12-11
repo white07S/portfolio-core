@@ -11,6 +11,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   order's path through risk, controls' clearance and final barrier, and the dispatch guard, the
   backtest, and the venue link.
 - Docs site: its check also refuses a flow drawn as a chain of arrows on one line of a text block.
+- Docs: in titles and prose the project is written Portfolio Core; the repository and its address
+  keep `portfolio-core`.
 
 ## [0.2.0]
 

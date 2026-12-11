@@ -6,7 +6,7 @@ import { source } from '@/lib/source';
 import './global.css';
 
 export const metadata: Metadata = {
-  title: { default: 'portfolio-core', template: '%s · portfolio-core' },
+  title: { default: 'Portfolio Core', template: '%s · Portfolio Core' },
 };
 
 const search = { type: 'static' as const, api: `${process.env.NEXT_PUBLIC_BASE_PATH}/api/search` };
@@ -19,7 +19,7 @@ export default function Layout({ children }: { children: ReactNode }) {
           <DocsLayout
             tree={source.getPageTree()}
             tabMode="navbar"
-            nav={{ mode: 'top', title: 'portfolio-core' }}
+            nav={{ mode: 'top', title: 'Portfolio Core' }}
             githubUrl="https://github.com/white07S/portfolio-core"
           >
             {children}
