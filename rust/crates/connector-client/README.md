@@ -81,8 +81,11 @@ At most `query_limit` questions, 8 unless set, are outstanding at the connector.
 place until `poll_answer` has taken it, so keep polling while questions are open. Further ones
 wait, in the order asked, and their `query_timeout` starts when they are asked of the connector;
 all are kept, so the wait has no bound of its own. `waiting()` says how many wait, and
-`load()` gives a `tokio::sync::watch` receiver of `QueryLoad`: the number waiting, how often the
-bound was reached, and `faults_lost`.
+`load()` gives a `tokio::sync::watch` receiver of `QueryLoad`: `waiting`, `limit_reached` and
+`faults_lost`. `limit_reached` is the signal of backpressure: it counts each time a question has
+to wait because every place is taken and none was waiting yet. Taking the last place with nobody
+waiting is not counted. The client raises no notice of the node itself: the program that composes
+the node awaits the receiver and turns it into one.
 
 Every question ends in its answer or in a fault with its query. A task that panics or is
 cancelled gives the fault `Failed`. The fault channel holds 64; a fault that does not fit is not

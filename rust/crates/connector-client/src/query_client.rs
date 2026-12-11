@@ -92,8 +92,9 @@ pub enum QueryFaultKind {
 pub struct QueryLoad {
     /// Questions waiting for room at the connector.
     pub waiting: usize,
-    /// How often `orders_client.query_limit` was reached: counted when a question has to wait
-    /// while none did.
+    /// The signal of backpressure: counted each time a question has to wait because every place
+    /// of `orders_client.query_limit` is taken and none was waiting yet. Taking the last place
+    /// with nobody waiting is not counted.
     pub limit_reached: u64,
     /// Faults that did not fit in the fault channel, or found it closed. Their questions failed
     /// too, though which they were is not kept.
@@ -181,8 +182,9 @@ impl QueryClient {
         Ok((client, receiver))
     }
 
-    /// The client's [`QueryLoad`], which changes as it does: await it to be told that the limit
-    /// was reached or a fault was lost.
+    /// The client's [`QueryLoad`], which changes as it does: await it to be told that a question
+    /// has to wait or a fault was lost. The client raises no notice of the node itself; the
+    /// program that composes the node turns this into one.
     #[must_use]
     pub fn load(&self) -> watch::Receiver<QueryLoad> {
         self.load.subscribe()

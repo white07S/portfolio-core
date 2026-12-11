@@ -9,8 +9,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `connector-client`, `sim-venue`, `node-runtime`: questions to the venue are bounded and their
   failures kept. At most `orders_client.query_limit` (8 unless set) are outstanding; the others
   wait, in order, instead of each starting a task. `waiting()` says how many, and
-  `QueryClient::load` also how often the bound was reached and how many faults did not fit in the
-  fault channel, which were dropped without a trace before. A task that panics or is cancelled
+  `QueryClient::load` also how often questions began to wait because every place was taken, and
+  how many faults did not fit in the fault channel, which were dropped without a trace before.
+  The program that composes the node turns this into a notice. A task that panics or is cancelled
   now gives the new fault `QueryFaultKind::Failed` instead of nothing. `venue-contract` checks the
   bound.
   **Migration:** implement `VenueQueries::waiting` in your own query port (`QueryAdmission` keeps

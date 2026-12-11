@@ -2336,8 +2336,12 @@ treats as unknown.
 outstanding at the connector. The others wait, with their ids, and are asked when there is room;
 `query_timeout` starts then. Every question ends in its answer or in a fault that names it, also
 when the task asking it panics or is cancelled. The client's load says how many wait, how often
-the bound was reached and how many faults did not fit in the fault channel. A fault never means
-that the venue does not have the order. The simulated venue's query port keeps the same bound.
+questions began to wait and how many faults did not fit in the fault channel. The second is the
+signal of backpressure: it counts each time a question has to wait because every place is taken
+and none was waiting yet, not the moment the last place is taken with nobody waiting. The client
+raises no notice of the node itself: the composition, the program that wires the node, awaits the
+load and turns it into one. A fault never means that the venue does not have the order. The
+simulated venue's query port keeps the same bound.
 
 **The connector's contract (what the connector must do).** These are requirements a connector
 must meet to be used with the client; the venue contract suite checks them against the client
