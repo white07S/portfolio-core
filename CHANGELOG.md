@@ -12,7 +12,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   limits included: no input retries a turn that was not applied, orders cannot be modified,
   shutdown sends no order command, a stuck publication places no hold, and no snapshot is taken
   unless you ask or a shutdown drains in time. It lists why a runner stops and what to do, and
-  the node's slice table is now "Where each part lives".
+  the node's slice table now says where each part lives and which test holds it.
 - Docs: the architecture document's overview, order of work and crate sketch describe what is on
   main, with its limits (no state migration between manifests, no shipped operator adapter) and a
   "Not built yet" list. The `node` and `node-runtime` READMEs are corrected on releasing the fault

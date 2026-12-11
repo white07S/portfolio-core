@@ -643,9 +643,9 @@ journal with the build that recorded it. Divergence is never silently accepted.
 The replay tests (`node-runtime/tests/replay/mod.rs`) run made-up traces with market data, an
 order, fills, a duplicate and a conflicting execution, a timer, a hold and its approval, replayed
 from genesis and from a mid-trace snapshot, with stops before append, after commit before release
-and after publish before its progress mark. `node-runtime/tests/acceptance.rs` does the same
-restarts for the production chain. They use fake ports and the in-memory journal, so they do not
-prove physical durability.
+and after publish before its progress mark. `node-runtime/tests/acceptance.rs` restarts the
+production chain from a snapshot and from genesis, without those interrupted stops. Both use fake
+ports and the in-memory journal, so they do not prove physical durability.
 
 ### Errors and holds
 
@@ -831,10 +831,10 @@ The choices above are what main does. These stay open:
 - What per-venue resend/reconciliation guarantees can adapters offer for unknown commands?
   Until their contract tests prove them, unknown means halt and reconcile.
 
-### Where each part lives
+### Implementation slices
 
-Test paths are relative to `rust/crates`. The `journal-postgres` tests need a database and are
-ignored by default.
+Where each part of the node lives. Test paths are relative to `rust/crates`. The
+`journal-postgres` tests need a database and are ignored by default.
 
 | Crate | What it does | A test that holds it |
 |---|---|---|
@@ -2159,7 +2159,7 @@ No change to the journal format, the message size budget or the turn is needed.
 
 Each row is one pull request. `Blocked by` names slices of this table or of the
 [Engine](#engine-implementation-slices) table; `Touches`
-names crates. An `N` name is a part of the node ([where each part lives](#where-each-part-lives)).
+names crates. An `N` name is a part of the node ([its table](#implementation-slices)).
 
 | Slice | Result | Blocked by | Touches |
 |---|---|---|---|
@@ -2602,7 +2602,8 @@ live trading, by the proof's simulated venue.
 
 Each row is intended for one pull request. `Blocked by` names slices here or in the
 [Engine](#engine-implementation-slices) and [Proof](#proof-slices) tables; `Touches` names
-crates. An `N` name is a part of the node ([where each part lives](#where-each-part-lives)). Slices marked **go** need the maintainer's go before code from outside this repository is published.
+crates. An `N` name is a part of the node ([its table](#implementation-slices)). Slices marked
+**go** need the maintainer's go before code from outside this repository is published.
 Each slice adding a setting updates the README configuration reference and the check on it.
 
 | Slice | Result | Blocked by | Touches |
