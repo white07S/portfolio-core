@@ -54,7 +54,8 @@ mod name;
 
 pub use envelope::{DecodeError, Envelope};
 pub use events::{
-    ApprovalDecided, ApprovalScope, Event, GatewayLoginChanged, LoginState, LogoutReason, OrderAcknowledged,
+    AccountScope, ApprovalDecided, ApprovalScope, Event, GatewayLoginChanged, HoldReason, HoldSource,
+    LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope, OrderAcknowledged,
     OrderCancel, OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected,
     OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
     SessionPeerStatusChanged,
