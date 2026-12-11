@@ -24,11 +24,15 @@ use std::task::{Context, Poll, Waker};
 use crate::chain::common::{OPERATOR, account, instrument};
 use crate::chain::market::{AUCTION, CONTINUOUS, ns};
 use crate::chain::{REOPENED, Setup, compose, data, ms, usd};
+use cache::{Read, Write};
 use clock::{Clock, Timestamp};
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+use controls_engine::ControlsState;
 use controls_engine::{Reason as HoldReason, TradingState};
+use data_engine::DataState;
 use data_engine::Value;
 use execution_engine::SendState;
+use execution_engine::{Command, ExecutionState};
 use journal::{
     BuildId, Capacity, Codec, Destination, Disposition, Limits, Manifest, ManifestData, ManifestId,
     MemoryStore, StreamId,
@@ -36,8 +40,12 @@ use journal::{
 use market_data::{Header, Quote};
 use money::{Price, Quantity, Size};
 use node::{
-    CommandData, DurableTurn, Engine, Input, MarketData, Node, OperatorCommand, OperatorInput, OutputData,
-    Production, ProductionChain, ProductionGuard, Reason, ReconciliationRow, Scope, SourceTag, VenueFact,
+    Books, BreachCause, Cleared, Code, CommandData, ControlsEmitter, ControlsViews, DataEmitter, DataViews,
+    DurableTurn, Engine, Engines, Event, ExecutionEmitter, ExecutionViews, FillViews, HoldRequest, Input,
+    LifecycleInput, MarketData, Node, OperatorCommand, OperatorInput, OrderChange, OutputData, Passed,
+    PortfolioEmitter, PortfolioViews, Production, ProductionChain, ProductionGuard, Reason, ReceivedInput,
+    ReconciliationRow, RiskEmitter, RiskViews, Scope, SourceTag, StrategyEmitter, StrategyViews, TurnError,
+    VenueFact, Verdict, Views,
 };
 use node_runtime::{
     Arrivals, CommandIdentity, Config, Dispatch, Dispatched, Dispatcher, External, OrdersPort, Release,
@@ -45,9 +53,12 @@ use node_runtime::{
 };
 use orders::{Execution, Fill, Status};
 use portfolio::Balance;
+use portfolio_engine::PortfolioState;
 use risk_engine::RiskScope;
+use risk_engine::RiskState;
 use rust_decimal::Decimal;
 use strategy_engine::{Context as Called, Emitter, Proposal, Strategy, StrategyFault};
+use strategy_engine::{Intent, StrategyState};
 
 pub(crate) const STREAM: StreamId = StreamId::new([1; 16]);
 pub(crate) const MANIFEST: ManifestId = ManifestId::new([2; 16]);
@@ -247,7 +258,116 @@ pub(crate) fn store() -> MemoryStore {
 
 pub(crate) type Sending = Dispatcher<CommandData, Released, Port, ProductionGuard>;
 
-pub(crate) type Subject = Runner<ProductionChain, Production<Quoted>, MemoryStore, Wound, Sending>;
+pub(crate) type Subject = Runner<ProductionChain, Faulty, MemoryStore, Wound, Sending>;
+
+/// The engine whose call [`Faulty`] makes fail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Failing {
+    Data,
+    Strategy,
+    /// Controls applying a hold request.
+    Hold,
+    Controls,
+}
+
+/// The turns to fail: the time of the turn in milliseconds and the engine that fails it.
+pub(crate) type Faults = &'static [(i64, Failing)];
+
+/// The production chain, failing the turns of `faults`. The choice depends on the recorded input
+/// alone, so that a replay fails the turns the live run did.
+pub(crate) struct Faulty {
+    chain: Production<Quoted>,
+    faults: Faults,
+}
+
+impl Faulty {
+    fn fails(&self, at: Failing, received: &ReceivedInput) -> Result<(), TurnError> {
+        if !self
+            .faults
+            .iter()
+            .any(|(now, engine)| ms(*now) == received.now && *engine == at)
+        {
+            return Ok(());
+        }
+        Err(TurnError {
+            code: Code::CapacityReached,
+            scope: Scope::Node,
+            correlation: node::Correlation::default(),
+        })
+    }
+}
+
+#[rustfmt::skip]
+impl Engines<ProductionChain> for Faulty {
+    fn data(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, DataState>,
+        d: DataViews<'_, ProductionChain>, e: DataEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.fails(Failing::Data, a)?;
+        self.chain.data(a, b, c, d, e)
+    }
+    fn strategy(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, StrategyState>,
+        d: StrategyViews<'_, ProductionChain>, e: StrategyEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.fails(Failing::Strategy, a)?;
+        self.chain.strategy(a, b, c, d, e)
+    }
+    fn disposition(&mut self, a: &ReceivedInput, b: &OrderChange, c: Write<'_, StrategyState>,
+        d: StrategyViews<'_, ProductionChain>, e: StrategyEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.disposition(a, b, c, d, e)
+    }
+    fn continuation(&self, a: Views<'_, ProductionChain>) -> Option<LifecycleInput> {
+        self.chain.continuation(a)
+    }
+    fn breaches(&mut self, a: &ReceivedInput, b: BreachCause, c: Read<'_, RiskState>,
+        d: RiskViews<'_, ProductionChain>, e: RiskEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.breaches(a, b, c, d, e)
+    }
+    fn risk(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, RiskState>,
+        d: RiskViews<'_, ProductionChain>, e: RiskEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.risk(a, b, c, d, e)
+    }
+    fn check(&mut self, a: &ReceivedInput, b: Intent, c: Write<'_, RiskState>,
+        d: RiskViews<'_, ProductionChain>, e: RiskEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.check(a, b, c, d, e)
+    }
+    fn controls(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, ControlsState>,
+        d: ControlsViews<'_, ProductionChain>, e: ControlsEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.fails(Failing::Controls, a)?;
+        self.chain.controls(a, b, c, d, e)
+    }
+    fn clear(&mut self, a: &ReceivedInput, b: Passed, c: Write<'_, ControlsState>,
+        d: ControlsViews<'_, ProductionChain>, e: ControlsEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.clear(a, b, c, d, e)
+    }
+    fn apply_hold(&mut self, a: &ReceivedInput, b: HoldRequest, c: Write<'_, ControlsState>,
+        d: ControlsViews<'_, ProductionChain>, e: ControlsEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.fails(Failing::Hold, a)?;
+        self.chain.apply_hold(a, b, c, d, e)
+    }
+    fn preventative(&mut self, a: &ReceivedInput, b: Write<'_, ControlsState>,
+        c: ControlsViews<'_, ProductionChain>, d: ControlsEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.preventative(a, b, c, d)
+    }
+    fn permit(&mut self, a: &ReceivedInput, b: &Command, c: Read<'_, ControlsState>,
+        d: ControlsViews<'_, ProductionChain>, e: ControlsEmitter<'_, ProductionChain>) -> Result<Verdict, TurnError> {
+        self.chain.permit(a, b, c, d, e)
+    }
+    fn place(&mut self, a: &ReceivedInput, b: Cleared, c: Write<'_, ExecutionState>,
+        d: ExecutionViews<'_, ProductionChain>, e: ExecutionEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.place(a, b, c, d, e)
+    }
+    fn execution(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, ExecutionState>,
+        d: ExecutionViews<'_, ProductionChain>, e: ExecutionEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.execution(a, b, c, d, e)
+    }
+    fn fill(&mut self, a: &ReceivedInput, b: &Execution, c: Write<'_, ExecutionState>,
+        d: Books<'_, PortfolioState>, e: FillViews<'_, ProductionChain>,
+        f: ExecutionEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.fill(a, b, c, d, e, f)
+    }
+    fn portfolio(&mut self, a: &ReceivedInput, b: Event<'_>, c: Write<'_, PortfolioState>,
+        d: PortfolioViews<'_, ProductionChain>, e: PortfolioEmitter<'_, ProductionChain>) -> Result<(), TurnError> {
+        self.chain.portfolio(a, b, c, d, e)
+    }
+}
 
 /// A running node, its clock and its feed.
 pub(crate) struct Process {
@@ -256,6 +376,13 @@ pub(crate) struct Process {
     pub(crate) feed: Feed,
     pub(crate) quotes: u64,
     pub(crate) setup: Setup,
+    faults: Faults,
+    /// Turns committed as not applied.
+    pub(crate) failed: usize,
+    /// Turns committed by this process and those it was restarted from.
+    pub(crate) turns: usize,
+    /// Store a snapshot once this many turns are committed.
+    pub(crate) snapshot_after: Option<usize>,
 }
 
 impl Process {
@@ -265,11 +392,22 @@ impl Process {
         journal: MemoryStore,
         at: i64,
     ) -> Self {
+        Self::failing(node, chain, journal, at, &[])
+    }
+
+    fn failing(
+        node: Node<ProductionChain>,
+        chain: Production<Quoted>,
+        journal: MemoryStore,
+        at: i64,
+        faults: Faults,
+    ) -> Self {
         let clock = Wound(Rc::new(Cell::new(at)));
         let released = Released(Vec::with_capacity(4096));
         let capacity = NonZeroUsize::new(8).unwrap();
         let guard = chain.dispatch_guard();
         let released = Dispatcher::try_new(released, Port::default(), guard, ORDERS, capacity).unwrap();
+        let chain = Faulty { chain, faults };
         let runner = Runner::try_new(node, chain, journal, clock.clone(), released, config()).unwrap();
         Self {
             runner,
@@ -277,12 +415,20 @@ impl Process {
             feed: Feed::default(),
             quotes: 0,
             setup: Setup::default(),
+            faults,
+            failed: 0,
+            turns: 0,
+            snapshot_after: None,
         }
     }
 
     pub(crate) fn new(setup: Setup) -> Self {
+        Self::with_faults(setup, &[])
+    }
+
+    pub(crate) fn with_faults(setup: Setup, faults: Faults) -> Self {
         let (node, chain) = compose(setup, None, Quoted);
-        let mut process = Self::over(node, chain, store(), 100);
+        let mut process = Self::failing(node, chain, store(), 100, faults);
         process.setup = setup;
         process
     }
@@ -291,14 +437,22 @@ impl Process {
     pub(crate) fn restart(mut self, from: RestoreFrom) -> Self {
         let mut journal = std::mem::replace(self.runner.journal_mut(), store());
         let (node, chain) = compose(self.setup, None, Quoted);
+        let chain = Faulty {
+            chain,
+            faults: self.faults,
+        };
         let (node, chain) = run(restore(node, chain, &mut journal, &manifest(), &config(), from)).unwrap();
-        let mut next = Self::over(node, chain, journal, self.clock.0.get() + 10);
+        let at = self.clock.0.get() + 10;
+        let mut next = Self::failing(node, chain.chain, journal, at, self.faults);
+        next.failed = self.failed;
+        next.turns = self.turns;
         next.quotes = self.quotes;
         next.setup = self.setup;
         next
     }
 
-    /// One turn, which must be applied if there is one. What it released.
+    /// One turn, which must be applied if there is one and no turn is to be failed. What it
+    /// released.
     pub(crate) fn turn(&mut self) -> Option<Vec<OutputData<CommandData>>> {
         let before = self.runner.release_mut().inner_mut().0.len();
         let mut turned = None;
@@ -310,7 +464,14 @@ impl Process {
         match turned.unwrap().unwrap() {
             Turned::Idle => None,
             Turned::Committed { disposition, .. } => {
-                assert_eq!(disposition, Disposition::Applied);
+                if disposition != Disposition::Applied {
+                    assert!(!self.faults.is_empty(), "{disposition:?}");
+                    self.failed += 1;
+                }
+                self.turns += 1;
+                if self.snapshot_after == Some(self.turns) {
+                    run(self.runner.store_snapshot()).unwrap();
+                }
                 Some(self.runner.release_mut().inner_mut().0[before..].to_vec())
             }
             other @ (Turned::ShutDown | Turned::AlreadyRecorded { .. }) => panic!("{other:?}"),
@@ -402,6 +563,14 @@ impl Process {
 
     pub(crate) fn activated(setup: Setup) -> Self {
         let mut process = Self::new(setup);
+        process.activate();
+        process
+    }
+
+    /// Start, reconcile and release the start-up hold of a new process.
+    pub(crate) fn activate(&mut self) {
+        let setup = self.setup;
+        let process = self;
         process.drain();
         let venue = ids::VenueId::new("V1").unwrap();
         let session = VenueFact::SessionStatus {
@@ -427,7 +596,6 @@ impl Process {
         };
         process.step(112, Self::operator(release, "release-1"));
         assert_eq!(process.trading(), TradingState::Active);
-        process
     }
 
     /// Three working orders and a kill of the node, up to the first cancel of its sweep.

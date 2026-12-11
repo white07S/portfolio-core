@@ -1787,6 +1787,7 @@ dependencies = [
  "node",
  "orders",
  "portfolio",
+ "portfolio-engine",
  "risk-engine",
  "rust_decimal",
  "serde",

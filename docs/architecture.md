@@ -1198,7 +1198,8 @@ report ended complete and agreeing. An order of unknown outcome does not hold th
 still holds the release back. Controls asks for it when either comparison ends, and the node
 arms each suspended timer at the next instant after that turn's time, with a new generation, so
 it fires once however many deadlines it missed. Each is published as a `TimerRearmed` fact, from
-which its owner takes the deadline to expect. A strategy that tried to move or cancel the timer
+which its owner takes the deadline to expect. The turn publishes one such fact for each
+suspended timer, so the queue and the output list need that room. A strategy that tried to move or cancel the timer
 while it was suspended was refused, and gets this firing.
 
 Approval policy is one explicit choice for each trading scope: `EachOrder`, `EachActivation`

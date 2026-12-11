@@ -82,6 +82,8 @@ pub(crate) struct Setup {
     pub(crate) comparison_step: Option<usize>,
     /// The checked policies cap an order at this quantity instead of the usual one.
     pub(crate) max_order_quantity: Option<i64>,
+    /// The node has a calendar of its own, whose coverage ends then, in milliseconds.
+    pub(crate) coverage_end_ms: Option<i64>,
 }
 
 /// The sources of the two bar streams.
@@ -412,9 +414,14 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
         "capacity": {"report_rows": 8, "comparison_step": setup.comparison_step.unwrap_or(8), "foreign_evidence": 4}
     }))
     .unwrap();
+    let calendars: Vec<Calendar> = setup
+        .coverage_end_ms
+        .map(|end| Calendar::new(1, span(0, end), Vec::new(), Vec::new()).unwrap())
+        .into_iter()
+        .collect();
     StateConfig {
         timers: 8,
-        calendars: Vec::new().into(),
+        calendars: calendars.into(),
         data: data_config(setup),
         strategy,
         risk: risk_config(),

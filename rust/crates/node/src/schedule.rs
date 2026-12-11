@@ -89,14 +89,14 @@ pub(crate) fn is_coverage_end(id: TimerId, calendars: &[Calendar]) -> bool {
 
 /// Whether a saved timer is one the node could have armed: the strategy's, controls', the data
 /// engine's, one of the portfolio engine's, or the
-/// end of a configured calendar's coverage at exactly that time.
+/// end of a configured calendar's coverage, due then or, once armed again, later.
 pub(crate) fn is_node_timer(id: TimerId, deadline: Timestamp, calendars: &[Calendar]) -> bool {
     match id.get() >> 32 {
         STRATEGY | CONTROLS | DATA | PORTFOLIO | REPORT => true,
         COVERAGE => usize::try_from(id.get())
             .ok()
             .and_then(|index| calendars.get(index))
-            .is_some_and(|calendar| calendar.coverage().end == deadline),
+            .is_some_and(|calendar| deadline >= calendar.coverage().end),
         _ => false,
     }
 }
