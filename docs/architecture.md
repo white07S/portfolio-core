@@ -1703,8 +1703,10 @@ same candidate turn as the fill, before accounting facts reach risk or strategy.
 `Confirmation` uses that same book operation; ledger admission without a successful booking is
 insufficient for a fee to apply on its own. Applied cash/category totals change only through this
 path. A failed fill or fee update rolls back the fill, fees, identities and waiting state
-together. Startup bounds the maximum matching fees and their output facts by waiting-table
-capacity and the turn work/output budget; there is no unbounded scan or deferred free cash.
+together. The waiting table bounds how many fees one fill or confirmation can apply; there is no
+unbounded scan or deferred free cash. Nothing checks at start-up that the turn's `messages` and
+`outputs` hold that many fee facts: [a turn that does not fit fails and
+halts](#engine-configuration-reference).
 
 `portfolio-engine` owns one timer per book for its earliest waiting deadline. It commits the
 timer generation with the book; due entries are visited in deadline then fee-id order, bounded
@@ -1717,7 +1719,9 @@ deadline or repeat its finding. Snapshot/copy/restore includes canonical identit
 entries and amounts, deadlines/statuses and the engine's timer state; replay uses recorded
 `now` and the same transitions. Expiry is an ordinary committed finding, not `NotApplied`.
 Only structural failures such as checked arithmetic, exhausted capacity or broken state use
-that kernel path. All waiting storage and timer/output slots are reserved at startup.
+that kernel path. The waiting table, and the list of the fee ids one step publishes, are
+reserved at start-up. The books' timers, messages and outputs have no slots of their own: they
+come from the node's `timers`, `messages` and `outputs`.
 
 A late fill still applies an overdue fee, but does not release its account hold. Release
 requires all fees named by that hold to be resolved, a fresh complete aligned reconciliation,
@@ -1863,8 +1867,9 @@ The notification queue belongs to the strategy partition and is written only thr
 `strategy-engine`'s disposition-recording interface, without invoking user code. Each strategy
 has at most one armed notification timer, scheduled for the earliest representable time after
 `now`, using the existing kernel timer ordering and burst bound. Each firing delivers one
-pending fact in order and rearms if needed. Queue capacity and the timer slot are reserved at
-startup; exhaustion or deadline overflow follows the normal fault path. The queue and timer
+pending fact in order and rearms if needed. The queue's slots are reserved at start-up; the
+timer is not, and is armed in the node's shared timer table. A full queue or timer table, or
+deadline overflow, follows the normal fault path. The queue and timer
 generation commit together and replay normally, so a failed turn cannot lose a notification.
 This is the only deferred callback path: accepted data, fees and movements reach the strategy
 in their own turn.
