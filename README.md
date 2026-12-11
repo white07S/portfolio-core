@@ -272,6 +272,11 @@ both reject what cannot work.
 `ClosesSettings`; `ClosesSource::start` also takes the node's data state, and refuses a
 source tag that a data reference names ([details](rust/crates/closes-file/README.md)).
 
+**movements-file** takes the [`movements` settings](rust/crates/movements-file/config-schema.json) as
+`MovementsSettings`; `MovementsSource::start` also takes the `portfolio` settings, and refuses a
+book it does not find or one that does not bind the source tag for a cash movement
+([details](rust/crates/movements-file/README.md)).
+
 **controls-engine** takes the [`controls` settings](rust/crates/controls-engine/config-schema.json) (register, principals, capacities,
 detectors and approvals); `Settings::config` validates the register and the
 principals and takes the risk rules the register must cover and your detector implementations, and a register that lacks a mandatory control, or has a required control without a

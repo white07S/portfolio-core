@@ -84,6 +84,8 @@ pub(crate) struct Setup {
     pub(crate) max_order_quantity: Option<i64>,
     /// The node has a calendar of its own, whose coverage ends then, in milliseconds.
     pub(crate) coverage_end_ms: Option<i64>,
+    /// The books also bind source 1 for dividends.
+    pub(crate) dividends: bool,
 }
 
 /// The sources of the two bar streams.
@@ -397,12 +399,17 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
         "ledger": {"capacity": 8, "retention": retention}
     }))
     .unwrap();
+    let kinds: &[&str] = if setup.dividends {
+        &["fee", "deposit", "dividend"]
+    } else {
+        &["fee", "deposit"]
+    };
     let book = |account: &str| {
         serde_json::json!({
             "venue": "V1", "account": account,
             "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
             "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
-            "accounting_sources": [{"source": 1, "kinds": ["fee", "deposit"]}]
+            "accounting_sources": [{"source": 1, "kinds": kinds}]
         })
     };
     let portfolio = serde_json::from_value(serde_json::json!({

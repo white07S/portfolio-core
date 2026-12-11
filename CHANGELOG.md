@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `movements-file`: new crate. `MovementsSource` is an `Arrivals` source of cash movements
+  (deposits, withdrawals, interest, dividends and charges) read from a CSV file for one book, each
+  row with the id of the record that shows it. Rows are sent once per run in the file's order, a
+  row that cannot be a movement is left out and reported with its line, and the book's own rules
+  answer a repeat or a conflict. Adds the `movements.*` settings (README configuration
+  reference). **Migration:** none.
 - Docs: the Architecture page opens with an overview diagram and a map of its sections. Six more
   diagrams show the turn and its commit, the trading state and its holds, the order lifecycle, an
   order's path through risk, controls' clearance and final barrier, and the dispatch guard, the

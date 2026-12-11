@@ -121,6 +121,10 @@ What connects the node to things outside it, through ports (interfaces the node 
 - `closes-file`: daily closes read from a CSV file as a second, reference-only bar source for the
   price comparison; it never supplies a valuation, risk or order price
   ([file format and rules](../../rust/crates/closes-file/README.md));
+- `movements-file`: deposits, withdrawals, interest, dividends and charges read from a CSV file
+  as the cash movements of one book, each with the evidence it rests on, so that the book's cash
+  follows the account
+  ([file format and rules](../../rust/crates/movements-file/README.md));
 - `ibkr-mapping`: pure mapping from Interactive Brokers records to the connector wire types:
   decimals, request pacing, trading hours and history windows, with made-up fixtures; no I/O;
 - `approval-http`: the approvals port over HTTP: signed, expiring operator requests become
