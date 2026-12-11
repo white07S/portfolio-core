@@ -6,10 +6,13 @@ orders that pass to a venue, and keeps the books. The framework supplies the loo
 and the safety rules. Your program supplies the strategy, the configuration and any adapter it
 needs that the project does not have.
 
-This page describes the node on main. What the design names and main does not have is listed in
-[Not built yet](#not-built-yet), and [Order of work](#order-of-work) says where each part lives.
-Only `money`, `session` and `session-uds` have been released; the rest is built from main. The
-design was agreed in [#6](https://github.com/white07S/portfolio-core/issues/6).
+The sections from here to [The journal](#the-journal), and [Order of work](#order-of-work),
+describe the node on main. What they name and main does not have is listed in
+[Not built yet](#not-built-yet). [Node](#node), [Engines](#engines), [Proof](#proof),
+[Adapters](#adapters) and [Base types](#base-types) are design sections: where one says that
+something is planned or does not exist yet, that is the state when it was written, not a statement
+about main. Only `money`, `session` and `session-uds` have been released; the rest is built from
+main. The design was agreed in [#6](https://github.com/white07S/portfolio-core/issues/6).
 
 ## The node and its parts
 
@@ -2643,7 +2646,7 @@ decision-turn checks.
 |---|---|---|
 | `money` | exact price, quantity and money types | `money/tests/fixed.rs` |
 | `ids` | fixed-size identifier types | `ids/tests/ids.rs` |
-| `clock` | nanosecond time, real or simulated | `clock/src` |
+| `clock` | nanosecond time, real or simulated | `clock/src/lib.rs` |
 | `instruments` | venue instrument rules, tick and lot grids | `instruments/tests/spec.rs` |
 | `market-data` | bar, quote and trade events | `market-data/tests/events.rs` |
 | `contracts` | the event envelope and events | `contracts/tests/events.rs` |
@@ -2969,7 +2972,7 @@ never been released.
 
 ## Not built yet
 
-What the design names and main does not have:
+What the sections that describe main name and main does not have:
 
 - **A broker connector and gateway.** `connector-client`, `connector-wire` and `ibkr-mapping` (the
   first broker is IBKR) are here; the process that holds a venue session is not. Without one,
