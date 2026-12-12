@@ -19,14 +19,17 @@ data-engine = { path = "../data-engine" }
 execution-engine = { path = "../execution-engine" }
 facts-nats = { path = "../facts-nats" }
 ids.workspace = true
+inbox = { path = "../inbox" }
 instruments.workspace = true
 jiff.workspace = true
 journal.workspace = true
+journal-postgres = { path = "../journal-postgres" }
 money.workspace = true
 node = { path = "../node" }
 notify-http = { path = "../notify-http" }
 operator-http = { path = "../operator-http" }
 orders.workspace = true
+outbox = { path = "../outbox" }
 portfolio-engine = { path = "../portfolio-engine" }
 projections-postgres = { path = "../projections-postgres" }
 risk-engine.workspace = true
@@ -36,9 +39,11 @@ serde_json.workspace = true
 serde_path_to_error = "=0.1.20"
 session.workspace = true
 signed-http = { path = "../signed-http" }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
 strategy-engine = { path = "../strategy-engine" }
 thiserror.workspace = true
 timers.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 url = "2"
 zeroize = "1"
 

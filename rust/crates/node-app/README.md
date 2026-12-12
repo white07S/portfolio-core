@@ -1,7 +1,7 @@
 # node-app
 
-Validate a node configuration and build its journal manifest before starting an adapter.
-The public API provides configuration only. It cannot run a node, publish facts or send orders.
+Validate a node configuration, build its journal manifest and prepare the PostgreSQL schema.
+This crate cannot run a node, publish facts or send orders.
 
 ```rust,no_run
 let config = node_app::Config::load("node.json")?;
@@ -50,6 +50,54 @@ them with a required orders client.
   `read_write` describes a sending configuration. Validation grants no trading permission.
 - Either profile can omit `publication` to keep data local. Use `notify` for the HTTP
   destination. Omission reserves the destination for a caller-supplied poster at startup.
+
+## Migrations
+
+Stop the node, both projectors and any relay. Start with an empty, dedicated schema.
+Set the owner's PostgreSQL URL in an environment variable such as `OWNER_URL` and put
+the schema first on the connection's search path, for example with the URL query
+`?options[search_path]=node_data`. Use the same schema for the runtime connections.
+Only the migration role may own or create objects in the schema.
+
+From the Rust workspace, pass the **name** of the variable followed by the writer,
+current projector and audit role names. Append the relay role only for publication.
+
+```sh
+cargo run --locked -p node-app --bin node-migrate -- OWNER_URL node_writer node_current node_audit
+```
+
+An application with an idle owner connection can call the same operation directly.
+Neither path loads a node configuration or connects to a broker.
+
+```rust,no_run
+use node_app::{MigrationError, Roles, migrate};
+
+async fn prepare(owner: &mut sqlx::PgConnection) -> Result<(), MigrationError> {
+    let roles = Roles {
+        writer: "node_writer",
+        current: "node_current",
+        audit: "node_audit",
+        relay: None,
+    };
+    migrate(owner, &roles).await
+}
+```
+
+Create distinct, dedicated runtime roles first. Use ordinary roles without other role
+memberships, `CREATEROLE`, `SUPERUSER` or `BYPASSRLS`. Each run replaces table and sequence
+grants in this schema. The writer uses the inbox and journal. Both projectors read the
+journal. Only the current projector updates current rows and cursors. The audit role
+appends entries and can update heads. Rebuilds require maintenance access. Supplying a
+relay enables writer inserts and relay reads and updates on the outbox.
+
+The migration takes a transaction-scoped schema lock and commits the shipped SQL, step
+checksums, forced row security and grants together. Rerun after a lost connection to
+check the outcome. It refuses unknown history, unexplained tables or mismatched journal
+and projection versions. It cannot adopt an existing installation without its history.
+
+To run the migration tests, set `JOURNAL_TEST_DATABASE_URL` to a disposable PostgreSQL
+database with a superuser connection and run
+`cargo test --locked -p node-app --test migrate -- --include-ignored`.
 
 ## Preparing the examples
 
