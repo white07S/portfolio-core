@@ -344,6 +344,7 @@ fn answer(part: node_runtime::QueryAnswer) -> Answer {
                 execution,
             },
             ReconciliationRow::Position(_) | ReconciliationRow::Cash(_) => Answer::Holding { request_id },
+            ReconciliationRow::UnattributedExecution { .. } => Answer::Unattributed { request_id },
         },
         (
             _,

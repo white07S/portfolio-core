@@ -21,7 +21,7 @@ use orders::{
 use portfolio::{
     AdoptionRecord, ApplyError, Balance, Book, Capacity, CashMovement, Difference, ExecutionFee,
     ForeignPolicy, Limits, MovementKind, MovementTotals, Reconciliation, Report, ReportedPosition,
-    RestoredAccounting, RestoredFee, RestoredPosition, Snapshot, SnapshotError,
+    RestoredAccounting, RestoredFee, RestoredPosition, Snapshot, SnapshotError, Unattributed,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -115,7 +115,7 @@ impl Tracked {
     fn reconcile_with(
         &self,
         report: Report<'_>,
-        policy: impl Fn(&Execution) -> ForeignPolicy,
+        policy: impl Fn(&ExecutionId) -> ForeignPolicy,
     ) -> Result<Reconciliation, SnapshotError> {
         self.book.reconcile_with(&self.ledger, report, policy)
     }
@@ -463,6 +463,7 @@ fn reports_distinguish_unknown_from_explicit_flat_and_compare_both_directions() 
             foreign_executions: vec![],
             excluded: vec![],
             pre_adopted: vec![],
+            unattributed: vec![],
         }
     );
     let matching = snapshot(vec![row("2")], vec![cash("-200")], vec![]);
@@ -490,13 +491,11 @@ fn policy_cannot_hide_mismatches_or_conflicting_executions() {
     ];
     let report = snapshot(vec![], vec![], records);
     let result = book
-        .reconcile_with(Report::Complete(&report), |e| {
-            match e.fill.execution_id.as_str() {
-                "excluded" => ForeignPolicy::Excluded,
-                "adopted" => ForeignPolicy::PreAdopted,
-                "foreign" => ForeignPolicy::Foreign,
-                _ => panic!("policy must not receive known execution ids"),
-            }
+        .reconcile_with(Report::Complete(&report), |id| match id.as_str() {
+            "excluded" => ForeignPolicy::Excluded,
+            "adopted" => ForeignPolicy::PreAdopted,
+            "foreign" => ForeignPolicy::Foreign,
+            _ => panic!("policy must not receive known execution ids"),
         })
         .unwrap();
     assert!(!result.is_reconciled());
@@ -505,6 +504,7 @@ fn policy_cannot_hide_mismatches_or_conflicting_executions() {
         foreign_executions,
         excluded,
         pre_adopted,
+        unattributed: _,
     } = result
     else {
         panic!("expected comparison");
@@ -567,6 +567,52 @@ fn snapshot_rejects_ambiguous_rows_and_wrong_scopes() {
         Snapshot::new(scope(), vec![row("1")], vec![mismatched], vec![]),
         Err(SnapshotError::CurrencyMismatch)
     );
+}
+
+fn by_hand(id: &str) -> Unattributed {
+    Unattributed {
+        execution_id: ExecutionId::new(id).unwrap(),
+        executed_at: Timestamp::from_unix_nanos(5),
+    }
+}
+
+#[test]
+fn an_unattributed_execution_is_foreign_unless_the_policy_excuses_it() {
+    let book = book();
+    let report = Snapshot::with_unattributed(scope(), vec![], vec![], vec![], vec![by_hand("hand")]).unwrap();
+    assert!(!book.reconcile(Report::Complete(&report)).unwrap().is_reconciled());
+    for policy in [ForeignPolicy::Excluded, ForeignPolicy::PreAdopted] {
+        let result = book
+            .reconcile_with(Report::Complete(&report), |_| policy)
+            .unwrap();
+        assert!(result.is_reconciled());
+        assert!(matches!(
+            result,
+            Reconciliation::Compared { unattributed, .. } if unattributed == vec![(by_hand("hand"), policy)]
+        ));
+    }
+}
+
+#[test]
+fn an_unattributed_execution_is_one_row_with_one_id() {
+    let fill = execution("1", OrderSide::Buy, "1", "100");
+    assert_eq!(
+        Snapshot::with_unattributed(scope(), vec![], vec![], vec![], vec![by_hand("1"), by_hand("1")]),
+        Err(SnapshotError::DuplicateExecution)
+    );
+    assert_eq!(
+        Snapshot::with_unattributed(scope(), vec![], vec![], vec![fill.clone()], vec![by_hand("1")]),
+        Err(SnapshotError::DuplicateExecution)
+    );
+    let mut report = Snapshot::with_capacity(scope(), 2).unwrap();
+    report.push_unattributed(by_hand("1")).unwrap();
+    assert_eq!(
+        report.push_execution(fill),
+        Err(SnapshotError::DuplicateExecution)
+    );
+    report.push_unattributed(by_hand("2")).unwrap();
+    assert_eq!(report.push_unattributed(by_hand("3")), Err(SnapshotError::Full));
+    assert_eq!(report.unattributed().len(), 2);
 }
 
 #[test]

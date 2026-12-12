@@ -6,6 +6,20 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `connector-client`, `node`, `portfolio`, `portfolio-engine`, `venue-contract`: an execution that
+  is not the node's is a row of the report, not a gap. `node::ReconciliationRow` gains
+  `UnattributedExecution { execution_id, executed_at }`, written
+  `{"unattributed_execution": {"execution_id": ..., "executed_at": ...}}` in the version-1 journal
+  form, and the saved books gain an optional `unattributed` list of the rows being staged. The
+  query client gives it for an execution without a client order id, or for which the connector
+  knows no order of the node's and whose contract is not in `orders_client.contracts`, so such an
+  execution no longer leaves the executions kind incomplete; one without its id or its time still
+  does. The books take the row as an execution the ledger does not know: foreign and halting
+  unless a classification names its id. It books nothing. `portfolio` gains `Unattributed`,
+  `Snapshot::push_unattributed` and `Snapshot::with_unattributed`, and
+  `Finding::Unattributed` and a field `unattributed` of `Reconciliation::Compared`; the policy of
+  `Comparison::advance` and `Book::reconcile_with` now takes the `ExecutionId`. `portfolio_engine`
+  gains `ReportRow::Unattributed`, and `venue_contract::Answer` gains `Unattributed`.
 - **Breaking:** `contracts`, `operator-http`, `node`, `controls-engine`, `journal`: a reconcile or a
   release is carried out only while fresh and at most once while it is valid. `operator.command`
   gains a required `expires_at_ms`, the expiry its request was signed with, which `operator-http`

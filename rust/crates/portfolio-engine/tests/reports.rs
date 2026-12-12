@@ -14,7 +14,7 @@ use instruments::{InstrumentSpec, PriceSign};
 use market_data::SourceTag;
 use money::Currency;
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
-use portfolio::{Balance, CashMovement, ExecutionFee, MovementKind};
+use portfolio::{Balance, CashMovement, ExecutionFee, MovementKind, Unattributed};
 use portfolio_engine::{
     AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, Alert, Classification, Defect,
     Difference, FeeChange, ForeignClass, MovementChange, Output, PortfolioChange, PortfolioState, Refused,
@@ -549,6 +549,70 @@ fn an_unknown_execution_is_foreign_until_recorded_evidence_classifies_it() {
         full,
         Err(portfolio_engine::AccountingError::EvidenceFull)
     ));
+}
+
+fn by_hand(id: &str, executed_at: i64) -> ReportRow {
+    ReportRow::Unattributed(Unattributed {
+        execution_id: ids::ExecutionId::new(id).unwrap(),
+        executed_at: at(executed_at),
+    })
+}
+
+#[test]
+fn an_unattributed_execution_is_foreign_until_a_classification_names_its_id() {
+    let rows = [cash(1_000), by_hand("hand-1", 1)];
+    let mut subject = Account::new();
+    assert_eq!(subject.report(&rows, 10, 11), ReportResult::Differs);
+    assert_eq!(
+        subject.seen.alerts,
+        [(account(), Alert::Report(ReportFault::ForeignExecution))]
+    );
+    assert_eq!(
+        *subject.seen.findings.last().unwrap(),
+        Difference::Foreign {
+            execution: ids::ExecutionId::new("hand-1").unwrap()
+        }
+    );
+    // The same execution in a later report is judged the same way.
+    subject.seen.alerts.clear();
+    assert_eq!(subject.report(&rows, 20, 21), ReportResult::Differs);
+    assert_eq!(subject.seen.alerts.len(), 1);
+
+    subject.input(&evidence("hand-1", ForeignClass::Excluded), 22);
+    subject.seen.findings.clear();
+    assert_eq!(subject.report(&rows, 30, 31), ReportResult::Agreed);
+    assert_eq!(subject.report(&rows, 40, 41), ReportResult::Agreed);
+    let summary = subject.seen.summaries.last().unwrap();
+    assert_eq!((summary.excluded, summary.differences), (1, 0));
+    assert_eq!(
+        *subject.seen.findings.last().unwrap(),
+        Difference::Excluded {
+            execution: ids::ExecutionId::new("hand-1").unwrap()
+        }
+    );
+    // It books nothing: the account's own values still have to agree.
+    assert_eq!(
+        subject.report(&[cash(999), by_hand("hand-1", 1)], 50, 51),
+        ReportResult::Differs
+    );
+}
+
+#[test]
+fn an_unattributed_execution_is_a_row_of_its_id_alone() {
+    let mut subject = Account::new();
+    let id = subject.begin(account(), 10);
+    subject.rows(
+        id,
+        account(),
+        &[cash(1_000), by_hand("hand-1", 1), by_hand("hand-1", 2)],
+    );
+    assert_eq!(
+        subject.seen.alerts,
+        [(
+            account(),
+            Alert::Report(ReportFault::Defective(Defect::DuplicateRow))
+        )]
+    );
 }
 
 #[test]

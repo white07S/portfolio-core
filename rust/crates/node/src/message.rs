@@ -8,7 +8,7 @@ use controls_engine::{DecisionCode, EvidenceKind, RequiredRole};
 use data_engine::{Admitted, Observation, QualityChange, Recovered, Rejection};
 use execution_engine::Query;
 use ids::PhaseId;
-use ids::{ClientOrderId, CommandId, InstrumentId, VenueId, VenueOrderId};
+use ids::{ClientOrderId, CommandId, ExecutionId, InstrumentId, VenueId, VenueOrderId};
 use journal::{RecordSeq, SourceKey, TurnId};
 use market_data::{Bar, Quote, SourceTag, Trade};
 use money::{Quantity, Size};
@@ -98,6 +98,13 @@ pub enum ReconciliationRow {
         phase: PhaseId,
     },
     Execution(Execution),
+    /// An execution that cannot be told as the node's, such as a trade made by hand or a
+    /// conversion of currency: the venue's id and the time of the execution, nothing else. The
+    /// books treat it as an execution the ledger does not know; it books nothing.
+    UnattributedExecution {
+        execution_id: ExecutionId,
+        executed_at: Timestamp,
+    },
 }
 
 /// Which kinds of a venue's report list everything the venue holds, each asserted on its own.

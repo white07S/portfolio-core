@@ -56,6 +56,7 @@ impl<H: VenueHarness> Run<'_, H> {
                 | Answer::OpenOrder { .. }
                 | Answer::Execution { .. }
                 | Answer::Holding { .. }
+                | Answer::Unattributed { .. }
                 | Answer::End { .. }) => {
                     Err(self.fail(format!("a command the venue took was answered {other:?}")))
                 }
@@ -141,12 +142,14 @@ impl<H: VenueHarness> Run<'_, H> {
                     request_id,
                     execution,
                 } if request_id == request => report.executions.push(execution),
-                Answer::Holding { request_id } if request_id == request => {}
+                Answer::Holding { request_id } | Answer::Unattributed { request_id }
+                    if request_id == request => {}
                 other @ (Answer::Fact { .. }
                 | Answer::NotFound { .. }
                 | Answer::OpenOrder { .. }
                 | Answer::Execution { .. }
                 | Answer::Holding { .. }
+                | Answer::Unattributed { .. }
                 | Answer::End { .. }) => {
                     return Err(self.fail(format!("a report holds {other:?}")));
                 }
@@ -443,7 +446,8 @@ pub fn questions_beyond_the_limit_are_answered<H: VenueHarness>(setup: &Setup) -
             | Answer::NotFound { .. }
             | Answer::OpenOrder { .. }
             | Answer::Execution { .. }
-            | Answer::Holding { .. } => None,
+            | Answer::Holding { .. }
+            | Answer::Unattributed { .. } => None,
         })
         .collect();
     ended.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));

@@ -601,6 +601,11 @@ enum ReconciliationRowDef {
         phase: PhaseId,
     },
     Execution(#[serde(with = "ExecutionDef")] Execution),
+    UnattributedExecution {
+        execution_id: ExecutionId,
+        #[serde(with = "timestamp")]
+        executed_at: Timestamp,
+    },
 }
 
 #[derive(Serialize, Deserialize)]

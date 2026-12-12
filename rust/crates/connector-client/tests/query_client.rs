@@ -427,6 +427,77 @@ async fn a_report_lists_the_accounts_rows_and_ends_complete() {
 }
 
 #[tokio::test]
+async fn an_execution_that_is_not_the_nodes_is_a_row_with_its_id_and_time() {
+    let mut setup = setup(|_| {}).await;
+    setup.connector.execution(execution("ORDER-1")).await;
+    // Made by hand: no client order id.
+    let mut by_hand = execution("");
+    by_hand.execution_id = "EXEC-2".to_owned();
+    by_hand.instrument = None;
+    by_hand.side = None;
+    setup.connector.execution(by_hand).await;
+    // A contract none of the node's instruments, as a conversion of currency is.
+    let mut converted = execution("");
+    converted.execution_id = "EXEC-3".to_owned();
+    converted.conid = 4004;
+    converted.instrument = None;
+    setup.connector.execution(converted).await;
+    // Another program's order: the connector knows no order of the node's for it.
+    let mut elsewhere = execution("OTHER-1");
+    elsewhere.execution_id = "EXEC-4".to_owned();
+    elsewhere.conid = 4004;
+    elsewhere.instrument = None;
+    setup.connector.execution(elsewhere).await;
+    setup.client.ask(report_query());
+    let mut unattributed = Vec::new();
+    loop {
+        let fact = setup.answer().await.fact;
+        if let VenueFact::ReconciliationEnd { rows, complete, .. } = fact {
+            assert_eq!(rows, 4);
+            assert!(complete.executions);
+            break;
+        }
+        if let VenueFact::ReconciliationRow {
+            row:
+                ReconciliationRow::UnattributedExecution {
+                    execution_id,
+                    executed_at,
+                },
+            ..
+        } = fact
+        {
+            unattributed.push((execution_id.as_str().to_owned(), executed_at));
+        }
+    }
+    let at = Timestamp::from_unix_nanos(1_767_623_462_000_000_000);
+    assert_eq!(
+        unattributed,
+        [
+            ("EXEC-2".to_owned(), at),
+            ("EXEC-3".to_owned(), at),
+            ("EXEC-4".to_owned(), at)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_execution_without_its_id_or_time_leaves_the_kind_incomplete() {
+    for lacking in ["id", "time"] {
+        let mut setup = setup(|_| {}).await;
+        let mut by_hand = execution("");
+        match lacking {
+            "id" => by_hand.execution_id = String::new(),
+            _ => by_hand.executed_at = None,
+        }
+        setup.connector.execution(by_hand).await;
+        let (rows, complete) = setup.report_end().await;
+        assert_eq!(rows, 0);
+        assert!(!complete.executions, "without its {lacking}");
+        assert_eq!(setup.faults.recv().await.unwrap().kind, QueryFaultKind::LeftOut);
+    }
+}
+
+#[tokio::test]
 async fn a_row_that_cannot_be_told_leaves_the_report_incomplete() {
     let mut setup = setup(|_| {}).await;
     let mut by_hand = order("ORDER-1", "Submitted");

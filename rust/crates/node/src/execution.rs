@@ -30,7 +30,11 @@ use crate::{
 #[must_use]
 pub fn report_row(row: &ReconciliationRow) -> Option<ReportRow> {
     match row {
-        ReconciliationRow::Position(_) | ReconciliationRow::Cash(_) => None,
+        // Execution compares what it placed. An execution it did not place is for the books to
+        // judge, with the classifications they hold; here it only counts.
+        ReconciliationRow::Position(_)
+        | ReconciliationRow::Cash(_)
+        | ReconciliationRow::UnattributedExecution { .. } => None,
         ReconciliationRow::Order {
             client_order_id,
             venue_order_id: _,

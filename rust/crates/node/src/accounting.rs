@@ -6,7 +6,7 @@ use controls_engine::AccountAccounting;
 use execution_engine::{Association, ExecutionState};
 use ids::CommandId;
 use ids::{EvidenceId, StrategyTag};
-use portfolio::FeeStatus;
+use portfolio::{FeeStatus, Unattributed};
 use portfolio_engine::{Confirmation, FeeChange, PortfolioState, ReportEnd, ReportRow};
 
 use clock::Timestamp;
@@ -93,6 +93,13 @@ pub fn account_row(row: &ReconciliationRow) -> ReportRow {
         ReconciliationRow::Position(position) => ReportRow::Position(position.clone()),
         ReconciliationRow::Cash(balance) => ReportRow::Cash(*balance),
         ReconciliationRow::Execution(execution) => ReportRow::Execution(execution.clone()),
+        ReconciliationRow::UnattributedExecution {
+            execution_id,
+            executed_at,
+        } => ReportRow::Unattributed(Unattributed {
+            execution_id: *execution_id,
+            executed_at: *executed_at,
+        }),
         ReconciliationRow::Order { .. } => ReportRow::Other,
     }
 }

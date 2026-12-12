@@ -1,13 +1,13 @@
 //! The snapshot form of the portfolio partition.
 
 use clock::Timestamp;
-use ids::{CommandId, EvidenceId, InstrumentId, StrategyTag};
+use ids::{CommandId, EvidenceId, ExecutionId, InstrumentId, StrategyTag};
 use money::Price;
 use orders::Execution;
 use portfolio::{
     AdoptionRecord, Balance, Book, CashMovement, Comparison, ComparisonStage, ExecutionFee, Limits,
     MovementTotals, ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition, RestoredWaiting,
-    SavedComparison,
+    SavedComparison, Unattributed,
 };
 use portfolio_engine::{
     Agreement, Classification, Comparing, Defect, PortfolioState, ReportRow, ReportState, SavedReport,
@@ -75,6 +75,9 @@ struct SavedReports {
     positions: Vec<SavedReported>,
     cash: Vec<SavedCash>,
     executions: Vec<SavedExecution>,
+    /// Absent in what was saved before the row existed, which had none.
+    #[serde(default)]
+    unattributed: Vec<SavedUnattributed>,
     classifications: Vec<SavedClassification>,
     /// The frozen book; empty unless a comparison is under way.
     view: SavedContents,
@@ -152,6 +155,14 @@ struct SavedAgreement {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 struct SavedReported(#[serde(with = "ReportedPositionDef")] ReportedPosition);
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedUnattributed {
+    execution_id: ExecutionId,
+    #[serde(with = "timestamp")]
+    executed_at: Timestamp,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -248,6 +259,7 @@ impl Persist for PortfolioState {
                             positions: Vec::with_capacity(rows),
                             cash: Vec::with_capacity(rows),
                             executions: Vec::with_capacity(rows),
+                            unattributed: Vec::with_capacity(rows),
                             classifications: Vec::with_capacity(classifications),
                             view: SavedContents::reserve(book.limits()),
                         },
@@ -466,6 +478,12 @@ impl SavedReports {
         self.executions.clear();
         self.executions
             .extend(report.rows.executions().iter().cloned().map(SavedExecution));
+        self.unattributed.clear();
+        self.unattributed
+            .extend(report.rows.unattributed().iter().map(|row| SavedUnattributed {
+                execution_id: row.execution_id,
+                executed_at: row.executed_at,
+            }));
         self.classifications.clear();
         self.classifications
             .extend(report.classifications.iter().copied().map(SavedClassification));
@@ -510,7 +528,13 @@ impl SavedReports {
                 self.executions
                     .iter()
                     .map(|row| ReportRow::Execution(row.0.clone())),
-            );
+            )
+            .chain(self.unattributed.iter().map(|row| {
+                ReportRow::Unattributed(Unattributed {
+                    execution_id: row.execution_id,
+                    executed_at: row.executed_at,
+                })
+            }));
         let saved = SavedReport {
             latest_effective: self.latest_effective,
             session,

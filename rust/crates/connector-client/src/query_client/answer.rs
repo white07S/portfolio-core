@@ -242,11 +242,7 @@ impl Link {
             list.executions
                 .iter()
                 .filter(|fill| fill.account == account)
-                .map(|fill| {
-                    self.execution(scope, fill)
-                        .map(ReconciliationRow::Execution)
-                        .ok_or(QueryFaultKind::LeftOut)
-                })
+                .map(|fill| self.execution_row(scope, fill).ok_or(QueryFaultKind::LeftOut))
                 .collect()
         });
         let positions = self.list::<Positions>(&url("positions")?).await;
@@ -353,6 +349,23 @@ impl Link {
         Ok(url)
     }
 
+    /// An execution as a report row, or `None` if it lacks what a row needs. One that is not
+    /// the node's to tell, because it has no client order id, or the connector knows no order
+    /// of the node's for it and its contract is none of the node's instruments (a trade made by
+    /// hand, a conversion of currency), is a row of its own that carries only its id and time:
+    /// the books judge it. One that lacks its id or its time cannot be listed at all.
+    fn execution_row(&self, scope: Scope, wire: &WireExecution) -> Option<ReconciliationRow> {
+        if wire.client_order_id.is_empty()
+            || (wire.instrument.is_none() && !self.contracts.contains_key(&wire.conid))
+        {
+            return Some(ReconciliationRow::UnattributedExecution {
+                execution_id: ExecutionId::new(&wire.execution_id).ok()?,
+                executed_at: executed_at(wire)?,
+            });
+        }
+        self.execution(scope, wire).map(ReconciliationRow::Execution)
+    }
+
     /// One execution of the connector's, or `None` if it lacks what a fact needs.
     fn execution(&self, scope: Scope, wire: &WireExecution) -> Option<Execution> {
         let instrument = wire.instrument?;
@@ -369,9 +382,7 @@ impl Link {
                 execution_id: ExecutionId::new(&wire.execution_id).ok()?,
                 quantity: Quantity::from_decimal(wire.shares).ok()?,
                 price: Price::from_decimal(wire.price).ok()?,
-                executed_at: Timestamp::from_unix_nanos(
-                    i64::try_from(wire.executed_at?.as_nanosecond()).ok()?,
-                ),
+                executed_at: executed_at(wire)?,
             },
             currency,
         })
@@ -449,4 +460,11 @@ fn standing(status: &str) -> Standing {
         "Cancelled" | "ApiCancelled" => Standing::Cancelled,
         _ => Standing::Unsettled,
     }
+}
+
+/// When the connector says the execution happened, if it says so exactly.
+fn executed_at(wire: &WireExecution) -> Option<Timestamp> {
+    Some(Timestamp::from_unix_nanos(
+        i64::try_from(wire.executed_at?.as_nanosecond()).ok()?,
+    ))
 }

@@ -2004,6 +2004,19 @@ are not themselves differences. An unknown execution is `Foreign` unless a `Clas
 input from a source bound for `foreign_evidence` recorded it as `Excluded` or `PreAdopted`. That
 cannot suppress position or cash differences or conflicting ids, and applies no fill.
 
+**What a trade made by hand needs.** An execution of the account that the client cannot tell as the
+node's (it has no client order id, or the connector knows no order of the node's for it and its
+contract is none of the node's instruments) is a row of its own, `unattributed_execution`: the
+venue's execution id and the time, and nothing else. Without it the execution kind could not be
+complete, and an account that is also traded by hand or converts currency would never reconcile.
+The books take the row as an execution the ledger does not know, whatever the ledger holds: it is
+`Foreign` and halts the account unless a `Classification` names its id, and then it is listed
+without a fault; it books nothing, and what the execution did to the account shows in the
+positions and cash of the same report, which must still agree with the books (a conversion of
+cash is booked by its own input). Execution compares only what it placed, so it counts the row and
+does not compare it. An execution that lacks its id or its time is still left out with the fault,
+and the execution kind is then not complete.
+
 **Refusals and findings** carry codes for report results and differences (`report_missing`,
 `report_incomplete`, `report_unaligned`, `report_stale`, `report_duplicate_row`,
 `report_foreign_scope`, `report_currency`, `position_mismatch`, `cash_mismatch`,
@@ -2838,8 +2851,9 @@ above). The gateway's login
 event and the session events are not inputs of the node in this version.
 
 **Which order events a connector publishes.** Only for orders the node placed. An execution of the
-account that is not the node's (a trade made by hand) belongs in a report: published as an event it
-is refused by the node, and one in an instrument the node does not have is parked and halts it.
+account that is not the node's (a trade made by hand) belongs in a report, where it is a row with
+its id and time alone: published as an event it is refused by the node, and one in an instrument
+the node does not have is parked and halts it.
 
 **Why separate facts from the command response.** The HTTP answer says only whether *delivery*
 succeeded; the broker's view of the order arrives asynchronously, may arrive before the HTTP

@@ -117,6 +117,14 @@ node as an input.
   gives the fault `UnknownCashCurrency` naming the code. A currency's scale is that of the
   instruments that settle in it, or else that of the cash currencies given to `start`. A
   balance of zero in a currency of neither gives no row.
+- An execution of the account that is not the node's to tell (it has no client order id, or the
+  connector knows no order of the node's for it and its `conid` is not in
+  `orders_client.contracts`) is a report row of its own, `unattributed_execution`, with the
+  venue's execution id and the time of the execution and nothing else. A trade made by hand or a
+  conversion of currency therefore does not make the executions incomplete. The books take it as
+  an execution they do not know: foreign, and a difference that halts, unless a classification
+  names its id; it books nothing, and the positions and cash of the report must still agree. An
+  execution that lacks its id or its time is left out as below.
 - An order or execution that lacks what a fact needs (`phase`, `instrument`, `executed_at`, a
   filled amount, a client order id) is left out with the fault `LeftOut`, and a report that
   leaves one out is not complete in that kind. A lookup that leaves out an execution does not tell the order

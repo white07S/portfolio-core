@@ -166,6 +166,9 @@ pub enum Answer {
     /// A report's row for a position or a cash balance, which the suite counts and does not
     /// read.
     Holding { request_id: CommandId },
+    /// A report's row for an execution that is not the node's, which the suite counts and does
+    /// not read.
+    Unattributed { request_id: CommandId },
     /// The end of a report: how many rows it has, whether the venue asserts that it lists every
     /// open order and execution, and when the venue looked.
     End {

@@ -1,7 +1,8 @@
 use money::Currency;
 use rust_decimal::Decimal;
 
-use ids::InstrumentId;
+use clock::Timestamp;
+use ids::{ExecutionId, InstrumentId};
 
 use orders::{Execution, ExecutionLedger, Scope};
 
@@ -13,6 +14,15 @@ pub struct ReportedPosition {
     pub instrument: InstrumentId,
     pub quantity: Decimal,
     pub currency: Currency,
+}
+
+/// An execution of the report's window that cannot be told as the node's, such as a trade made
+/// by hand: the venue's id and the time of the execution, and nothing else. It is never in the
+/// ledger, so it is foreign unless the policy says otherwise, and it changes no book.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unattributed {
+    pub execution_id: ExecutionId,
+    pub executed_at: Timestamp,
 }
 
 /// Complete positions and cash for one scope, plus a caller-selected execution window.
@@ -35,6 +45,8 @@ pub struct Snapshot {
     executions: Vec<Execution>,
     /// Indexes into `executions`, sorted by execution id.
     by_id: Vec<usize>,
+    /// Sorted by execution id; an id is in `executions` or here, never both.
+    unattributed: Vec<Unattributed>,
     /// The one definition of each currency code seen, sorted by code.
     currencies: Vec<Currency>,
 }
@@ -65,10 +77,22 @@ impl Snapshot {
         cash: Vec<Balance>,
         executions: Vec<Execution>,
     ) -> Result<Self, SnapshotError> {
+        Self::with_unattributed(scope, positions, cash, executions, Vec::new())
+    }
+
+    /// As [`Self::new`], with executions that cannot be told as the node's.
+    pub fn with_unattributed(
+        scope: Scope,
+        positions: Vec<ReportedPosition>,
+        cash: Vec<Balance>,
+        executions: Vec<Execution>,
+        unattributed: Vec<Unattributed>,
+    ) -> Result<Self, SnapshotError> {
         let rows = positions
             .len()
             .saturating_add(cash.len())
-            .saturating_add(executions.len());
+            .saturating_add(executions.len())
+            .saturating_add(unattributed.len());
         let mut snapshot = Self::with_capacity(scope, rows).ok_or(SnapshotError::Full)?;
         for row in positions {
             snapshot.push_position(row)?;
@@ -78,6 +102,9 @@ impl Snapshot {
         }
         for row in executions {
             snapshot.push_execution(row)?;
+        }
+        for row in unattributed {
+            snapshot.push_unattributed(row)?;
         }
         Ok(snapshot)
     }
@@ -94,6 +121,7 @@ impl Snapshot {
             cash_by_code: Vec::new(),
             executions: Vec::new(),
             by_id: Vec::new(),
+            unattributed: Vec::new(),
             currencies: Vec::new(),
         };
         snapshot.positions.try_reserve_exact(rows).ok()?;
@@ -101,6 +129,7 @@ impl Snapshot {
         snapshot.cash_by_code.try_reserve_exact(rows).ok()?;
         snapshot.executions.try_reserve_exact(rows).ok()?;
         snapshot.by_id.try_reserve_exact(rows).ok()?;
+        snapshot.unattributed.try_reserve_exact(rows).ok()?;
         snapshot.currencies.try_reserve_exact(rows).ok()?;
         Some(snapshot)
     }
@@ -112,6 +141,7 @@ impl Snapshot {
         self.cash_by_code.clear();
         self.executions.clear();
         self.by_id.clear();
+        self.unattributed.clear();
         self.currencies.clear();
     }
 
@@ -125,6 +155,7 @@ impl Snapshot {
         self.cash_by_code.clone_from(&source.cash_by_code);
         self.executions.clone_from(&source.executions);
         self.by_id.clone_from(&source.by_id);
+        self.unattributed.clone_from(&source.unattributed);
         self.currencies.clone_from(&source.currencies);
     }
 
@@ -163,6 +194,9 @@ impl Snapshot {
             return Err(SnapshotError::ScopeMismatch);
         }
         let currency = self.currency_slot(execution.currency)?;
+        if self.find_unattributed(&execution.fill.execution_id).is_ok() {
+            return Err(SnapshotError::DuplicateExecution);
+        }
         let Err(at) = self.by_id.binary_search_by(|&index| {
             self.executions
                 .get(index)
@@ -175,6 +209,33 @@ impl Snapshot {
         self.executions.push(execution);
         self.record(currency);
         Ok(())
+    }
+
+    /// Add one execution that cannot be told as the node's. A refused row changes nothing.
+    pub fn push_unattributed(&mut self, row: Unattributed) -> Result<(), SnapshotError> {
+        self.room()?;
+        let known = self
+            .by_id
+            .binary_search_by(|&index| {
+                self.executions
+                    .get(index)
+                    .map(|held| held.fill.execution_id)
+                    .cmp(&Some(row.execution_id))
+            })
+            .is_ok();
+        let Err(at) = self.find_unattributed(&row.execution_id) else {
+            return Err(SnapshotError::DuplicateExecution);
+        };
+        if known {
+            return Err(SnapshotError::DuplicateExecution);
+        }
+        self.unattributed.insert(at, row);
+        Ok(())
+    }
+
+    fn find_unattributed(&self, id: &ExecutionId) -> Result<usize, usize> {
+        self.unattributed
+            .binary_search_by(|held| held.execution_id.cmp(id))
     }
 
     pub fn scope(&self) -> &Scope {
@@ -193,12 +254,18 @@ impl Snapshot {
         &self.executions
     }
 
+    /// In execution id order.
+    pub fn unattributed(&self) -> &[Unattributed] {
+        &self.unattributed
+    }
+
     fn room(&self) -> Result<(), SnapshotError> {
         let rows = self
             .positions
             .len()
             .saturating_add(self.cash.len())
-            .saturating_add(self.executions.len());
+            .saturating_add(self.executions.len())
+            .saturating_add(self.unattributed.len());
         if rows >= self.capacity {
             return Err(SnapshotError::Full);
         }
@@ -304,6 +371,8 @@ pub enum Reconciliation {
         foreign_executions: Vec<Execution>,
         excluded: Vec<Execution>,
         pre_adopted: Vec<Execution>,
+        /// Executions without attribution, each with what the policy made of it.
+        unattributed: Vec<(Unattributed, ForeignPolicy)>,
     },
 }
 
@@ -315,8 +384,15 @@ impl Reconciliation {
             Self::Compared {
                 differences,
                 foreign_executions,
+                unattributed,
                 ..
-            } => differences.is_empty() && foreign_executions.is_empty(),
+            } => {
+                differences.is_empty()
+                    && foreign_executions.is_empty()
+                    && unattributed
+                        .iter()
+                        .all(|(_, policy)| *policy != ForeignPolicy::Foreign)
+            }
         }
     }
 }
@@ -355,6 +431,9 @@ pub enum Finding<'a> {
     Excluded(&'a Execution),
     /// Reported, unknown to the ledger, and pre-adopted by the policy.
     PreAdopted(&'a Execution),
+    /// Reported without what tells it as the node's, and so unknown to the ledger; what the
+    /// policy made of it.
+    Unattributed(&'a Unattributed, ForeignPolicy),
 }
 
 /// The place of a [`Comparison`] as plain data, for saving it with the book and the report it
@@ -464,7 +543,7 @@ impl Comparison {
         ledger: &ExecutionLedger,
         snapshot: &Snapshot,
         max_steps: usize,
-        policy: impl Fn(&Execution) -> ForeignPolicy,
+        policy: impl Fn(&ExecutionId) -> ForeignPolicy,
         mut visit: impl FnMut(Finding<'_>),
     ) -> Result<Progress, SnapshotError> {
         if snapshot.scope != book.scope {
@@ -506,7 +585,7 @@ impl Comparison {
         book: &'a Book,
         ledger: &'a ExecutionLedger,
         snapshot: &'a Snapshot,
-        policy: &impl Fn(&Execution) -> ForeignPolicy,
+        policy: &impl Fn(&ExecutionId) -> ForeignPolicy,
         visit: &mut impl FnMut(Finding<'a>),
     ) -> bool {
         match self.stage {
@@ -601,8 +680,16 @@ impl Comparison {
                 self.held = false;
             }
             ComparisonStage::Executions => {
+                // The ones that cannot be told as the node's follow the others.
                 let Some(execution) = snapshot.executions.get(self.index) else {
-                    return false;
+                    let at = self.index.saturating_sub(snapshot.executions.len());
+                    let Some(row) = snapshot.unattributed.get(at) else {
+                        return false;
+                    };
+                    self.index = self.index.saturating_add(1);
+                    // Never in the ledger: the policy alone says what it is.
+                    visit(Finding::Unattributed(row, policy(&row.execution_id)));
+                    return true;
                 };
                 self.index = self.index.saturating_add(1);
                 match ledger.get(&execution.scope, &execution.fill.execution_id) {
@@ -611,7 +698,7 @@ impl Comparison {
                         venue: execution,
                     }),
                     Some(_) => {}
-                    None => visit(match policy(execution) {
+                    None => visit(match policy(&execution.fill.execution_id) {
                         ForeignPolicy::Foreign => Finding::Foreign(execution),
                         ForeignPolicy::Excluded => Finding::Excluded(execution),
                         ForeignPolicy::PreAdopted => Finding::PreAdopted(execution),
@@ -644,7 +731,7 @@ impl Book {
         &self,
         ledger: &ExecutionLedger,
         report: Report<'_>,
-        policy: impl Fn(&Execution) -> ForeignPolicy,
+        policy: impl Fn(&ExecutionId) -> ForeignPolicy,
     ) -> Result<Reconciliation, SnapshotError> {
         let snapshot = match report {
             Report::Missing => return Ok(Reconciliation::Missing),
@@ -655,6 +742,7 @@ impl Book {
         let mut foreign_executions = Vec::new();
         let mut excluded = Vec::new();
         let mut pre_adopted = Vec::new();
+        let mut unattributed = Vec::new();
         Comparison::new().advance(
             self,
             ledger,
@@ -701,6 +789,7 @@ impl Book {
                 Finding::Foreign(e) => foreign_executions.push(e.clone()),
                 Finding::Excluded(e) => excluded.push(e.clone()),
                 Finding::PreAdopted(e) => pre_adopted.push(e.clone()),
+                Finding::Unattributed(row, policy) => unattributed.push((*row, policy)),
             },
         )?;
         Ok(Reconciliation::Compared {
@@ -708,6 +797,7 @@ impl Book {
             foreign_executions,
             excluded,
             pre_adopted,
+            unattributed,
         })
     }
 }

@@ -11,7 +11,7 @@ use money::Currency;
 use orders::{Execution, ExecutionLedger, Scope};
 use portfolio::{
     ApplyError, Balance, Book, Comparison, Finding, ForeignPolicy, Progress, ReportedPosition, Snapshot,
-    SnapshotError,
+    SnapshotError, Unattributed,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -26,6 +26,9 @@ pub enum ReportRow {
     Position(ReportedPosition),
     Cash(Balance),
     Execution(Execution),
+    /// An execution that cannot be told as the node's, such as one made by hand. It is an
+    /// execution the ledger does not know; it books nothing.
+    Unattributed(Unattributed),
     /// A row the books do not compare. It still counts towards [`ReportEnd::rows`].
     Other,
 }
@@ -419,6 +422,7 @@ fn push(snapshot: &mut Snapshot, row: ReportRow) -> Result<(), SnapshotError> {
         ReportRow::Position(row) => snapshot.push_position(row),
         ReportRow::Cash(row) => snapshot.push_cash(row),
         ReportRow::Execution(row) => snapshot.push_execution(row),
+        ReportRow::Unattributed(row) => snapshot.push_unattributed(row),
         ReportRow::Other => Ok(()),
     }
 }
@@ -737,9 +741,9 @@ fn compare<O: Output>(
     let cutoff = comparing.cutoff;
     let mut cursor = comparing.cursor;
     let mut failed = None;
-    let policy = |execution: &Execution| {
+    let policy = |execution: &ExecutionId| {
         let class = reports
-            .classification(&execution.fill.execution_id)
+            .classification(execution)
             .ok()
             .and_then(|at| reports.classifications.get(at))
             .map(|held| held.class);
@@ -762,9 +766,10 @@ fn compare<O: Output>(
             } if explained_by_waiting(&reports.view, cutoff, currency, book, venue) => return,
             // Unknown now, but perhaps only because the ledger has dropped it since the view
             // was taken, so nothing can be said of it.
-            Finding::Foreign(execution) | Finding::Excluded(execution) | Finding::PreAdopted(execution)
-                if ledger.is_too_old(execution.fill.executed_at)
-                    && execution.fill.executed_at > comparing.expired_through =>
+            Finding::Foreign(Execution { fill, .. })
+            | Finding::Excluded(Execution { fill, .. })
+            | Finding::PreAdopted(Execution { fill, .. })
+                if ledger.is_too_old(fill.executed_at) && fill.executed_at > comparing.expired_through =>
             {
                 comparing.late = true;
                 return;
@@ -776,7 +781,8 @@ fn compare<O: Output>(
             | Finding::ConflictingExecution { .. }
             | Finding::Foreign(_)
             | Finding::Excluded(_)
-            | Finding::PreAdopted(_) => {}
+            | Finding::PreAdopted(_)
+            | Finding::Unattributed(..) => {}
         }
         let (difference, fault) = classify(finding);
         match difference {
@@ -880,6 +886,17 @@ fn classify(finding: Finding<'_>) -> (Difference, Option<ReportFault>) {
             },
             None,
         ),
+        Finding::Unattributed(row, policy) => {
+            let execution = row.execution_id;
+            match policy {
+                ForeignPolicy::Foreign => (
+                    Difference::Foreign { execution },
+                    Some(ReportFault::ForeignExecution),
+                ),
+                ForeignPolicy::Excluded => (Difference::Excluded { execution }, None),
+                ForeignPolicy::PreAdopted => (Difference::PreAdopted { execution }, None),
+            }
+        }
     }
 }
 

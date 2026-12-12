@@ -391,6 +391,10 @@ fn inputs() -> Vec<Input> {
             },
         },
         ReconciliationRow::Execution(fill()),
+        ReconciliationRow::UnattributedExecution {
+            execution_id: ExecutionId::new("by-hand-1").unwrap(),
+            executed_at: Timestamp::from_unix_nanos(6),
+        },
     ];
     inputs.extend(rows.map(|row| {
         Input::Venue(VenueFact::ReconciliationRow {
@@ -405,7 +409,7 @@ fn inputs() -> Vec<Input> {
             VenueFact::ReconciliationEnd {
                 request_id: command_id(),
                 scope: account(),
-                rows: 4,
+                rows: 5,
                 cutoff: Timestamp::from_unix_nanos(7),
                 complete: node::Completeness::ALL,
             },

@@ -17,7 +17,7 @@ pub use position::Position;
 pub use reconcile::ComparisonStage;
 pub use reconcile::{
     Comparison, Difference, Finding, ForeignPolicy, Progress, Reconciliation, Report, ReportedPosition,
-    SavedComparison, Snapshot, SnapshotError,
+    SavedComparison, Snapshot, SnapshotError, Unattributed,
 };
 
 use money::{Currency, MoneyError};

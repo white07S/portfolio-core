@@ -125,8 +125,8 @@ fn fixture() -> (Book, ExecutionLedger, Snapshot) {
     (book, ledger, snapshot)
 }
 
-fn policy(e: &Execution) -> ForeignPolicy {
-    match e.fill.execution_id.as_str() {
+fn policy(id: &ExecutionId) -> ForeignPolicy {
+    match id.as_str() {
         "excluded" => ForeignPolicy::Excluded,
         "adopted" => ForeignPolicy::PreAdopted,
         _ => ForeignPolicy::Foreign,
@@ -135,8 +135,8 @@ fn policy(e: &Execution) -> ForeignPolicy {
 
 /// Owned form of what the cursor visited, in the shape `reconcile_with` returns.
 fn collect(book: &Book, ledger: &ExecutionLedger, snapshot: &Snapshot, rows: usize) -> Reconciliation {
-    let (mut differences, mut foreign_executions, mut excluded, mut pre_adopted) =
-        (vec![], vec![], vec![], vec![]);
+    let (mut differences, mut foreign_executions, mut excluded, mut pre_adopted, mut unattributed) =
+        (vec![], vec![], vec![], vec![], vec![]);
     let mut cursor = Comparison::new();
     while cursor
         .advance(book, ledger, snapshot, rows, policy, |finding| match finding {
@@ -179,6 +179,7 @@ fn collect(book: &Book, ledger: &ExecutionLedger, snapshot: &Snapshot, rows: usi
             Finding::Foreign(e) => foreign_executions.push(e.clone()),
             Finding::Excluded(e) => excluded.push(e.clone()),
             Finding::PreAdopted(e) => pre_adopted.push(e.clone()),
+            Finding::Unattributed(row, policy) => unattributed.push((*row, policy)),
         })
         .unwrap()
         == Progress::More
@@ -189,6 +190,7 @@ fn collect(book: &Book, ledger: &ExecutionLedger, snapshot: &Snapshot, rows: usi
         foreign_executions,
         excluded,
         pre_adopted,
+        unattributed,
     }
 }
 

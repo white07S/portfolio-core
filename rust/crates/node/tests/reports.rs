@@ -121,8 +121,17 @@ fn report() -> Vec<ReceivedInput> {
         asked(10),
         row(position, 11),
         row(cash(1_000), 11),
-        end(2, 10, 12),
+        row(by_hand("hand-1"), 11),
+        end(3, 10, 12),
     ]
+}
+
+/// An execution made by hand: the venue's id and time, and nothing else.
+fn by_hand(id: &str) -> ReconciliationRow {
+    ReconciliationRow::UnattributedExecution {
+        execution_id: ids::ExecutionId::new(id).unwrap(),
+        executed_at: at(5),
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -194,14 +203,44 @@ fn a_difference_is_published_with_one_account_halt() {
             .iter()
             .map(|finding| finding.difference)
             .collect::<Vec<_>>(),
-        [Difference::Position {
-            instrument: ids::InstrumentId::new("ACME").unwrap(),
-            book: Decimal::ZERO,
-            venue: Decimal::ONE,
-        }]
+        [
+            Difference::Position {
+                instrument: ids::InstrumentId::new("ACME").unwrap(),
+                book: Decimal::ZERO,
+                venue: Decimal::ONE,
+            },
+            Difference::Foreign {
+                execution: ids::ExecutionId::new("hand-1").unwrap()
+            }
+        ]
     );
+    // One halt for the report, with the first difference's reason.
     assert_eq!(all.halts, [(Scope::Account(account()), Code::PositionMismatch)]);
     assert_eq!(all.summaries[0].result, ReportResult::Differs);
+    assert!(!reconciled(&node));
+}
+
+#[test]
+fn an_execution_made_by_hand_alone_differs_and_halts_the_account() {
+    let mut node = reporting_node();
+    run(&mut node, &asked(10));
+    run(&mut node, &row(cash(1_000), 11));
+    run(&mut node, &row(by_hand("hand-1"), 11));
+    let mut seen = run(&mut node, &end(2, 10, 12));
+    if seen.pending > 0 {
+        seen = finish(&mut node);
+    }
+    assert_eq!(
+        seen.findings
+            .iter()
+            .map(|finding| finding.difference)
+            .collect::<Vec<_>>(),
+        [Difference::Foreign {
+            execution: ids::ExecutionId::new("hand-1").unwrap()
+        }]
+    );
+    assert_eq!(seen.halts, [(Scope::Account(account()), Code::ForeignExecution)]);
+    assert_eq!(seen.summaries[0].result, ReportResult::Differs);
     assert!(!reconciled(&node));
 }
 
