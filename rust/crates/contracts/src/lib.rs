@@ -23,7 +23,7 @@
 //! Each event type has its own version, starting at 1.
 //!
 //! - **Adding a field is compatible** and keeps the version. A reader ignores fields it does not
-//!   know, so a reader built before the field existed still reads the event. A new field must
+//!   know (but see `operator.command`, below), so a reader built before the field existed still reads the event. A new field must
 //!   therefore be optional for readers: they must not need it.
 //! - **Changing or removing a field is a new version.** That includes its type, its meaning, the
 //!   set of values an enum allows, and making an optional field required.
@@ -31,6 +31,9 @@
 //!   [`DecodeError::UnsupportedVersion`] and never guesses at the fields. The same holds for an
 //!   unknown `type` ([`DecodeError::UnknownType`]). The caller decides what refusing means for
 //!   its stream; it must not drop the event silently.
+//! - **`operator.command` is the exception to ignoring unknown fields.** It tells the node what
+//!   to do, so a reader refuses a field it does not know, at any depth, instead of dropping it:
+//!   a field added to it is a new version.
 //!
 //! A publisher that moves to a new version keeps publishing the old one until every reader
 //! understands the new one; a reader that supports both versions matches on both.

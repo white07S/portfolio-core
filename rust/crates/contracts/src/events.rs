@@ -77,7 +77,7 @@ pub enum HoldSource {
 
 /// Why a hold was placed. The names are the node's `Reason`; a test keeps the two lists equal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum HoldReason {
     /// A node fault, named by the node's code (`invalid_input`, …). The name is checked where the
     /// command is read into the node, which knows the codes.
@@ -99,8 +99,9 @@ pub enum HoldReason {
     IngressGap,
 }
 
-/// What an operator asks of the node, with the fields the node's journal writes for it:
-/// `{"halt": {"scope": …}}`. Unknown names and fields are refused.
+/// What an operator asks of the node, written as the node's journal writes it:
+/// `{"halt": {"scope": …}}`, `{"reconcile": {"scope": {"venue": …, "account": …}}}`. Unknown names
+/// and fields are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum OperatorCommand {
@@ -116,8 +117,7 @@ pub enum OperatorCommand {
     },
     /// Ask for a reconciliation of one account.
     Reconcile {
-        venue: VenueId,
-        account: AccountId,
+        scope: AccountScope,
     },
     /// Release the one hold of `source` at `scope` for `reason`.
     ReleaseHold {

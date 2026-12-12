@@ -88,12 +88,14 @@ fn cases() -> Vec<(Event, String)> {
         ),
         (
             operator(OperatorCommand::Reconcile {
-                venue: VenueId::new("example-venue").unwrap(),
-                account: AccountId::new("ACC-0001").unwrap(),
+                scope: AccountScope {
+                    venue: VenueId::new("example-venue").unwrap(),
+                    account: AccountId::new("ACC-0001").unwrap(),
+                },
             }),
             golden(
                 "operator.command",
-                r#"{"command_id":"op-1","principal":3,"command":{"reconcile":{"venue":"example-venue","account":"ACC-0001"}}}"#,
+                r#"{"command_id":"op-1","principal":3,"command":{"reconcile":{"scope":{"venue":"example-venue","account":"ACC-0001"}}}}"#,
             ),
         ),
         (
@@ -502,6 +504,9 @@ fn an_operator_command_with_an_unknown_name_or_field_is_refused() {
         r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"nobody","scope":"node","reason":"startup"}}}"#,
         r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"risk","scope":"node","reason":"whim"}}}"#,
         r#"{"command_id":"op-1","principal":3,"command":{"halt":{"scope":"node"}},"extra":1}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"risk","scope":"node","reason":{"finding":{"control":7,"number":null,"extra":1}}}}}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"risk","scope":"node","reason":{"breach":{"rule":4,"extra":1}}}}}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"reconcile":{"venue":"example-venue","account":"ACC-0001"}}}"#,
     ] {
         let json = golden("operator.command", data);
         assert!(
