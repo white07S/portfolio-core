@@ -1,7 +1,7 @@
 # node-app
 
 Validate a node configuration, build its journal manifest and prepare the PostgreSQL schema.
-This crate cannot run a node, publish facts or send orders.
+The runner is internal. There is no public start operation, publication or order transport.
 
 ```rust,no_run
 let config = node_app::Config::load("node.json")?;
@@ -28,6 +28,25 @@ The internal builder matches each implementation to its registration by tag, nam
 and state schema version, in ascending tag order. It builds all six engines with the production
 subscriptions and the reserved audit source. With the minimal example, the node admits bars
 and reports missed deadlines while the startup and audit holds remain in force.
+
+## Restore and run turns
+
+The internal data-only runner opens the ordinary PostgreSQL journal on one dedicated writer
+connection. It checks the manifest, restores the latest valid snapshot and replays the
+remaining turns without delivering them. A changed manifest requires a new stream. A lost
+writer session or a stopped runner requires a fresh restore.
+
+The runner commits `Start` before taking external inputs. It polls local sources in rotation
+and checks gaps and permanent source loss even when the ingress queue is full. When idle,
+it waits for input, a dispatch result or the next committed timer deadline. The production
+guard checks commands and `ShadowOrders` has no transport. Notices remain pending in the
+journal. A watch channel carries the latest committed position so a slow reader cannot
+block the writer.
+
+To test restore, writer ownership, gap handling and timer wake-ups, set
+`JOURNAL_TEST_DATABASE_URL` to a disposable PostgreSQL database with a superuser connection
+and run `cargo test --locked -p node-app --lib runner:: -- --include-ignored` from the Rust
+workspace.
 
 ## Configuration
 

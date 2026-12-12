@@ -1984,6 +1984,7 @@ dependencies = [
  "journal-postgres",
  "money",
  "node",
+ "node-runtime",
  "notify-http",
  "operator-http",
  "orders",

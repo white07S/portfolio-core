@@ -1,5 +1,7 @@
 [package]
 name = "node-app"
+# The runner tests use private assembly until the public startup API is available.
+autotests = false
 description = "Configuration and adapter bindings for a node."
 version.workspace = true
 edition.workspace = true
@@ -26,6 +28,7 @@ journal.workspace = true
 journal-postgres = { path = "../journal-postgres" }
 money.workspace = true
 node = { path = "../node" }
+node-runtime = { path = "../node-runtime" }
 notify-http = { path = "../notify-http" }
 operator-http = { path = "../operator-http" }
 orders.workspace = true
@@ -43,13 +46,17 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 strategy-engine = { path = "../strategy-engine" }
 thiserror.workspace = true
 timers.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 url = "2"
 zeroize = "1"
 
 [dev-dependencies]
 schemars = "1"
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "migrate"

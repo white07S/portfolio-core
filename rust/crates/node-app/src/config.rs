@@ -48,6 +48,7 @@ pub(crate) type Result<T> = std::result::Result<T, ConfigError>;
 )]
 pub struct Config {
     document: Document,
+    limits: journal::Limits,
     pub(crate) manifest: chain::Manifest,
     data: data_engine::DataConfig,
     risk: risk_engine::Config,
@@ -85,6 +86,31 @@ impl Config {
         serde_json::from_slice::<Unique>(bytes).map_err(|e| ConfigError::Document(e.to_string()))?;
         document.strategy.registrations.sort_by_key(|r| r.tag);
         document.validate(bytes)
+    }
+
+    pub(crate) fn runtime(&self) -> Result<(node_runtime::Config, NonZeroUsize)> {
+        if !self.registrations().is_empty() || self.document.node.orders != Orders::Shadow {
+            return Err(Invalid("strategy.registrations/node.orders"));
+        }
+        if self.document.publication.is_some() {
+            return Err(Invalid("publication"));
+        }
+        let n = &self.document.node;
+        let runtime = node_runtime::Config {
+            stream: self.manifest.stream_id(),
+            manifest: self.manifest.manifest_id(),
+            source: node::SourceTag::new(n.runtime_source),
+            limits: self.limits,
+            ingress: n.ingress.try_into().map_err(|_| Invalid("node.ingress"))?,
+        };
+        Ok((
+            runtime,
+            n.dispatch.try_into().map_err(|_| Invalid("node.dispatch"))?,
+        ))
+    }
+
+    pub(crate) fn writer_url(&self) -> Result<Zeroizing<String>> {
+        self.document.node.writer.resolve("node.writer")
     }
 
     /// The implementations and parameters the caller must supply, in ascending tag order.
@@ -276,20 +302,28 @@ enum Secret {
 
 impl Secret {
     fn check(&self, setting: &'static str) -> Result<()> {
+        self.resolve(setting).map(drop)
+    }
+
+    fn resolve(&self, setting: &'static str) -> Result<Zeroizing<String>> {
         match self {
-            Self::File(path) => check_file(path, setting),
+            Self::File(path) => read_file(path, setting),
             Self::Env(name) => {
                 let value = Zeroizing::new(std::env::var(name).map_err(|_| ConfigError::Secret(setting))?);
                 if value.trim().is_empty() {
                     return Err(ConfigError::Secret(setting));
                 }
-                Ok(())
+                Ok(value)
             }
         }
     }
 }
 
 pub(crate) fn check_file(path: &str, setting: &'static str) -> Result<()> {
+    read_file(path, setting).map(drop)
+}
+
+fn read_file(path: &str, setting: &'static str) -> Result<Zeroizing<String>> {
     let bad = || ConfigError::Secret(setting);
     if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
         return Err(bad());
@@ -304,7 +338,7 @@ pub(crate) fn check_file(path: &str, setting: &'static str) -> Result<()> {
     if value.trim().is_empty() || value.trim().contains(char::is_control) {
         return Err(bad());
     }
-    Ok(())
+    Ok(value)
 }
 
 #[derive(Deserialize)]
@@ -520,6 +554,7 @@ impl Document {
         check_file(&self.data_client.auth.token_file, "data_client.auth.token_file")?;
         Ok(Config {
             manifest: self.manifest(bytes, build, limits)?,
+            limits,
             document: self,
             data,
             risk,

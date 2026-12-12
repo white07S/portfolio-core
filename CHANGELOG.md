@@ -6,6 +6,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node-app` can internally restore a data-only stream, merge local inputs and drive
+  guarded shadow dispatch and timers. No configuration or schema changes are required.
 - Added [`node_app::migrate` and `node-migrate`](rust/crates/node-app/README.md#migrations)
   to install and upgrade a dedicated PostgreSQL schema with separate runtime roles.
   Start with an empty schema. Existing configurations need no changes.
