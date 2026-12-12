@@ -46,6 +46,14 @@
 //! has no version 1 reader or writer for them, so upgrade the publishers and readers of these
 //! two events together, with no version 1 command still waiting to be read.
 //!
+//! **`order.acknowledged`, `order.rejected`, `order.cancelled`, `order.modified` and
+//! `order.filled` moved from version 1 to version 2**, a breaking change: each now requires
+//! `venue` and `account`, and `order.filled` also `instrument`, `side` and `currency`. Version 1 of
+//! any of them is refused with [`DecodeError::UnsupportedVersion`] and never read with defaults,
+//! and this crate has no version 1 reader or writer for them. Upgrade the connectors that
+//! publish them and the programs that read them together, with no version 1 event still waiting
+//! to be read.
+//!
 //! **`order.place` now also requires `venue`, `account` and `instrument`.** No release carried
 //! version 2, so it is amended in place: a record without them is refused with
 //! [`DecodeError::InvalidData`] and never read with a default. Upgrade publishers and readers

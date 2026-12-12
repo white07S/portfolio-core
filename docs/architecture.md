@@ -835,8 +835,8 @@ crates are free of I/O and async runtimes.
   facts-nats           -> contracts, inbox, node, node-runtime
   # edge adapters
   connector-wire       -> contracts
-  connector-client     -> clock, connector-wire, contracts, data-engine, ids, instruments,
-                          journal, market-data, money, node, node-runtime, orders,
+  connector-client     -> clock, connector-wire, contracts, data-engine, ids, inbox,
+                          instruments, journal, market-data, money, node, node-runtime, orders,
                           portfolio, session, session-uds, timers, venue-access,
                           venue-contract
   ibkr-mapping         -> connector-wire, money
@@ -2721,11 +2721,36 @@ flowchart TB
    ([holds](#controls-permission-procedure-and-evidence)). It is not itself a reason to resend or
    cancel.
 
-**The translation is yours.** An `order.*` event names only its client order id (and, for a fill,
-the execution, quantity, price and time). The function you give `FactsInbound` supplies the
-account, instrument, side and currency and builds the node's fact; this repository ships none for
-order or session events. `approval_http::approval_input` does it for approvals. **No fee comes
-through these adapters:** `contracts` has no fee event, and the query client drops commissions.
+**The translation is shipped for orders.** An order event says what it is about: version 2 of
+`order.acknowledged`, `order.rejected`, `order.cancelled` and `order.modified` carries the `venue`
+and `account`, and `order.filled` also the `instrument`, `side` and `currency` (the code of the
+currency the execution settled in). `connector_client::order_event_input` is the function you give
+`FactsInbound` for a connector's subject: given the connector's publisher tag, the scopes (venue and
+account) it may name, the delivery's tag, the envelope and the instrument set, it returns the
+node's fact or the reason the delivery is parked. It keeps no table of orders and decides nothing
+about an order; the node judges a fact against its own. A delivery is refused when it comes from
+another publisher, names a scope the connector may not, is any other kind of event, or is a fill
+whose instrument is not in the set, whose currency is not the one its instrument settles in, or
+whose quantity (not above zero) or price (not a valid price) cannot be represented; a refusal
+carries no venue text, account or amount. A fill's amounts are read as the venue states them:
+venues fill between ticks and in odd quantities, so nothing checks them against the instrument's
+lot and tick grid, which is a rule for the orders the node sends. The same holds for an
+`order.modified`: nothing judges its amounts, neither the order nor a grid. A fill's time is a
+number and any value passes; a time that is not a number fails the envelope's decode. A reader
+refuses version 1 of these events. `approval_http::approval_input` and
+`operator_http::operator_input` do it for approvals and operator commands. **No fee comes through
+these adapters:** `contracts` has no fee event, and the query client drops commissions.
+
+**What a connector owes about its link to the venue.** It brings the liveness session with the
+node down once the venue has been out of reach for longer than a grace of its own, a gateway that
+stays logged out included, so that the node halts rather than trades blind; a short interruption,
+such as a gateway's restart, does not halt the node. After it reaches the venue again it publishes
+the executions it missed. Fees are left to the change that adds their event. The gateway's login
+event and the session events are not inputs of the node in this version.
+
+**Which order events a connector publishes.** Only for orders the node placed. An execution of the
+account that is not the node's (a trade made by hand) belongs in a report: published as an event it
+is refused by the node, and one in an instrument the node does not have is parked and halts it.
 
 **Why separate facts from the command response.** The HTTP answer says only whether *delivery*
 succeeded; the broker's view of the order arrives asynchronously, may arrive before the HTTP
@@ -3274,7 +3299,8 @@ on the order path and stay owned strings in `contracts`.
 **Migration.** v0.1.0: none. `session::CompId` is unchanged; it is not on the order path. From
 `main`: the order ids shrink from 256 bytes to the capacities above and become `Copy`;
 `contracts` re-exports them, and `portfolio::InstrumentId` moves to `ids`. The `order.*` events
-were in no release before v0.2.0, so they stay at version 1.
+were in no release before v0.2.0, so they were first written at version 1; the five events a
+connector publishes about an order have since moved to version 2.
 
 ### Price, quantity and notional
 
@@ -3445,8 +3471,8 @@ and the ledger are left as they were.
 **Migration.** v0.1.0: none. From `main`: `Order::fills()` is removed (read fills from the
 journal), a book takes a fill by implementing `orders::FillBook`, reconciliation looks executions up in the
 ledger, and one older than the horizon is reported as foreign unless the caller's policy says it
-was already accounted for. `order.filled` gains the execution time and stays at version 1, as it
-was in no release before v0.2.0.
+was already accounted for. `order.filled` gains the execution time; it was in no release before v0.2.0, and has
+since moved to version 2 (see [the translation](#the-venue-link-in-the-slow-profile)).
 
 ### Open questions
 
@@ -3474,11 +3500,14 @@ What this page names and main does not have:
 - **A broker connector and gateway.** `connector-client`, `connector-wire` and `ibkr-mapping` (the
   first broker is IBKR) are here; the process that holds a venue session is not. Without one,
   live trading needs your own, behind the same interfaces.
-- **A program that composes the adapters into a node**, and with it the translation of a
-  connector's order and session events, the notice delivery loop and a scheduled full check of the
-  audit chain.
+- **A program that composes the adapters into a node**, and with it the notice delivery loop and
+  a scheduled full check of the audit chain. The translation of a connector's order events is
+  shipped (`connector_client::order_event_input`); that of its session and login events is not,
+  because those events are not inputs of the node in this version.
 - **Market data other than daily bars from a shipped source:** no intraday bar, quote or trade.
 - **A fee or commission from a connector.**
+- **A bound on an execution's time.** Nothing checks an `order.filled` time against the node's
+  clock: a fill dated ahead is booked as stated.
 - **A Unix socket or client certificate for the connector's HTTP links**, and a liveness link
   across hosts.
 - **TLS built into the Postgres adapters**, and a migration command.

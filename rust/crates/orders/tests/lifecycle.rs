@@ -80,6 +80,10 @@ fn the_fill(id: &str, quantity: Quantity) -> Fill {
     }
 }
 
+fn scope() -> Scope {
+    Scope::new("example-venue", "ACC-0001").unwrap()
+}
+
 fn execution(fill: Fill) -> Execution {
     Execution {
         scope: Scope::new("example-venue", "ACC-0001").unwrap(),
@@ -584,16 +588,16 @@ fn events_round_trip_through_their_wire_records() {
         modified(8),
     ];
     for event in events {
-        let wire = event.to_event(&oid()).unwrap();
-        assert_eq!(OrderEvent::from_event(&wire, &spec()).unwrap(), (oid(), event));
+        let wire = event.to_event(&scope(), &oid()).unwrap();
+        assert_eq!(OrderEvent::from_event(&wire).unwrap(), (oid(), event));
     }
     let filled = the_fill("e1", qty(4));
-    let wire = filled.to_event(&oid());
-    assert_eq!(Fill::from_event(&wire, &spec()).unwrap(), (oid(), filled));
+    let wire = execution(filled.clone()).to_event();
+    assert_eq!(Fill::from_event(&wire).unwrap(), (oid(), filled));
     let unknown = OrderEvent::CommandUnknown {
         command_id: cid("cmd-c"),
     };
-    assert_eq!(unknown.to_event(&oid()), None);
+    assert_eq!(unknown.to_event(&scope(), &oid()), None);
 }
 
 #[test]
@@ -654,15 +658,20 @@ fn invalid_quantities_and_prices_are_rejected_at_the_boundary() {
     assert!(Command::from_event(&wire("1", None), &spec()).is_ok());
 
     let fill_wire = Event::OrderFilled(contracts::OrderFilled {
+        venue: scope().venue(),
+        account: scope().account(),
+        instrument: InstrumentId::new("EXAMPLE").unwrap(),
+        side: OrderSide::Buy,
+        currency: "USD".into(),
         client_order_id: oid(),
         execution_id: ExecutionId::new("e1").unwrap(),
         quantity: "0".into(),
         price: "25.01".into(),
         executed_at_ns: 0,
     });
-    assert!(Fill::from_event(&fill_wire, &spec()).is_err());
+    assert!(Fill::from_event(&fill_wire).is_err());
     assert!(matches!(
-        OrderEvent::from_event(&Command::Place(place()).to_event(), &spec()),
+        OrderEvent::from_event(&Command::Place(place()).to_event()),
         Err(WireError::WrongKind("order.place"))
     ));
 }
@@ -729,7 +738,7 @@ fn wire_amounts_are_exact_and_written_without_trailing_zeros() {
         price: px(2500),
         ..the_fill("e1", qty(2))
     };
-    let Event::OrderFilled(e) = filled.to_event(&oid()) else {
+    let Event::OrderFilled(e) = execution(filled).to_event() else {
         panic!("fill")
     };
     assert_eq!(e.quantity, "2");
@@ -738,7 +747,7 @@ fn wire_amounts_are_exact_and_written_without_trailing_zeros() {
         quantity: qty(2),
         limit_price: Some(px(2500)),
     };
-    let Some(Event::OrderModified(e)) = modified.to_event(&oid()) else {
+    let Some(Event::OrderModified(e)) = modified.to_event(&scope(), &oid()) else {
         panic!("modified")
     };
     assert_eq!(e.quantity, "2");

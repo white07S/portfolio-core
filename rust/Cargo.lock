@@ -488,6 +488,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ids",
+ "inbox",
  "instruments",
  "jiff",
  "journal",

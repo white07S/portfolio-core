@@ -8,6 +8,7 @@ mod declared;
 pub mod fake;
 mod http;
 mod liveness;
+mod order_facts;
 mod orders_client;
 mod query_client;
 mod result;
@@ -17,6 +18,7 @@ mod settings;
 pub use data_client::{DataClient, DataFault, DataFaultKind, DataSources, Position, StartError};
 pub use declared::{BehaviourMismatch, ListedVenue};
 pub use liveness::{LivenessClient, LivenessStartError};
+pub use order_facts::order_event_input;
 pub use orders_client::{ConnectError, OrdersClient};
 pub use query_client::{CashCode, QueryClient, QueryConnectError, QueryFault, QueryFaultKind, QueryLoad};
 pub use settings::{

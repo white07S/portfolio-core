@@ -17,6 +17,7 @@ clock.workspace = true
 contracts.workspace = true
 data-engine = { path = "../data-engine" }
 ids.workspace = true
+inbox = { path = "../inbox" }
 instruments.workspace = true
 jiff.workspace = true
 market-data = { path = "../market-data" }
