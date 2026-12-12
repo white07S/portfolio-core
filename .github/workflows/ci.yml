@@ -148,5 +148,5 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-      - name: Database tests (journal-postgres, outbox, projections-postgres, facts-nats, adapter-acceptance)
-        run: cargo test -p journal-postgres -p outbox -p projections-postgres -p facts-nats -p adapter-acceptance --locked -- --ignored --test-threads=1
+      - name: Database tests (journal-postgres, node-app, outbox, projections-postgres, facts-nats, adapter-acceptance)
+        run: cargo test -p journal-postgres -p node-app -p outbox -p projections-postgres -p facts-nats -p adapter-acceptance --locked -- --ignored --test-threads=1

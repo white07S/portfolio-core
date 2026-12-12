@@ -12,6 +12,9 @@ no stable API: a minor version may change any public item, and the entry says ho
   **Migration** Existing manifests, recordings and journals need no changes. In Rust literals
   for `StreamSettings`, `Stream` and `SourceDeclaration`, add `bar_price_step: None` to keep the
   instrument grid. Handle `Unfit::BarPriceStep` if a recording declares a different step.
+- Added [`node_app::migrate` and `node-migrate`](rust/crates/node-app/README.md#migrations)
+  to install and upgrade a dedicated PostgreSQL schema with separate runtime roles.
+  Start with an empty schema. Existing configurations need no changes.
 - `node-app` now builds the journal manifest, checks its encoded size and assembles the
   production chain internally. If loading fails at `node.manifest_bytes`, raise the limit
   to fit the complete manifest.
