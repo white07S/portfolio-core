@@ -84,8 +84,8 @@ crossing zero closes old lots before opening the remainder at the new price. Neg
 are supported when the supplied `money::Price` allows them. Transfers, corporate actions,
 contract multipliers and tax accounting are outside this API; cash is opening cash plus signed
 price-times-quantity for accepted fills. Instruments must already be normalized into these
-units. For each currency, realized profit minus signed open cost basis equals cash minus
-opening cash. All operations use `money`'s exact checked arithmetic. Overflow or implicit
+units. For each currency, realized profit minus signed open cost basis plus the cost basis
+adopted (zero without an adoption) equals cash minus opening cash. All operations use `money`'s exact checked arithmetic. Overflow or implicit
 rounding is refused; **there is no rounding site in this crate**. `Balance` holds unrounded
 currency-aware totals; the caller uses `Money::settle(total, currency, explicit_mode)` at its
 settlement boundary. A currency code must keep the same scale throughout a book.
@@ -143,8 +143,10 @@ the same from retained evidence. `expire_fees(now, f)` marks waiting fees whose 
 overdue fee stays deducted until its execution is booked. `next_fee_deadline()` is the one
 deadline to arm a timer for. The book holds no clock: `now` and `grace` are arguments.
 
-For each currency, `cash - opening cash = realized profit - signed open cost basis -
-applied fees`. Waiting fees are not in it: they are an availability deduction, not a posting.
+For each currency, `cash - opening cash = realized profit - signed open cost basis +
+adopted cost basis - applied fees`, where the adopted cost basis is what the adoptions brought in
+(each lot's signed quantity times its cost, summed; fixed once adopted, zero for a book that
+adopted nothing), since an adoption adds cost basis without cash. Waiting fees are not in it: they are an availability deduction, not a posting.
 Copy, restore and equality include the identities, waiting entries and totals.
 
 ## Cash movements
@@ -166,8 +168,8 @@ A fee and a movement may share a text id: they are different identities. A movem
 `now` is `NotEffective`; one in another scope is `ScopeMismatch`. `movement_totals()` gives, per
 currency, `deposits`, `withdrawals`, `dividends` and `charges` as nonnegative totals,
 `interest` signed, and `net()`. Deposits and withdrawals are capital flows, not profit. The
-identity per currency is `cash - opening cash = realized profit - signed open cost basis -
-applied fees + net movements`. Replaying the same history, in any order and with repeats,
+identity per currency is `cash - opening cash = realized profit - signed open cost basis +
+adopted cost basis - applied fees + net movements`. Replaying the same history, in any order and with repeats,
 gives an equal book; copy, restore and equality include the movements and totals.
 
 ## Capacity

@@ -519,8 +519,9 @@ impl Book {
     }
     /// Fees applied so far, one balance per currency; waiting fees are not in it. Together with
     /// the book's realized profit and cost basis and [`Book::movement_totals`], this closes the
-    /// cash identity: `cash - opening cash = realized profit - signed open cost basis -
-    /// applied fees + net movements`.
+    /// cash identity: `cash - opening cash = realized profit - signed open cost basis +
+    /// adopted cost basis - applied fees + net movements`; the adopted cost basis is what
+    /// [`Book::adopt`] brought in, which has no cash.
     pub fn applied_fees(&self) -> &[Balance] {
         &self.fee_totals
     }
