@@ -62,8 +62,10 @@ session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.0" }
 rust_decimal = "1.43"
 ```
 
-Upgrading from v0.4.0? **Existing journals will not replay under v0.5.0.** Keep the
-v0.4.0 build for them and start a new stream as described in the [v0.5.0 migration notes](CHANGELOG.md#050).
+**Do not open a v0.4.0 stream with v0.5.0.** Before starting v0.5.0 for the first
+time, set `node.stream` to a new stream ID and change `node.build` so the node will
+refuse to open the old stream. Keep the v0.4.0 build for existing journals.
+See the [v0.5.0 migration notes](CHANGELOG.md#050).
 From v0.3.0, read the [v0.4.0 migration notes](CHANGELOG.md#040) first.
 For earlier versions, start with the [price and quantity changes](CHANGELOG.md#price-and-quantity-migration-from-v010)
 from v0.1.0 or the [v0.3.0 migration notes](CHANGELOG.md#030) from v0.2.0.

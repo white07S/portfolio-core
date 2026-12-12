@@ -268,10 +268,12 @@ instrument while the start-up hold already halts the node.
 
 A repeat request updates the existing hold and still produces a fact. It adds no notice,
 even when the request restarts a kill sweep. Once released, the same hold can produce a
-new placement notice. When a fault with a different code replaces the current fault,
-operators get a `hold_placed` notice for the new reason and no `hold_released` notice
-for the old one. Budget one extra message and output per placement or release.
-The [reserved fault path](#errors-and-holds) keeps its own critical fault notice.
+new placement notice. Budget one extra message and output per placement or release.
+
+When a hold request replaces the current fault with a different fault code, operators
+get a `hold_placed` notice for the new reason and no `hold_released` notice for the old
+one. When a turn fails, the [reserved fault path](#errors-and-holds) places or replaces
+the fault hold and emits its own critical fault notice without a `hold_placed` notice.
 
 ## The journal
 
@@ -914,8 +916,8 @@ depends on `node` or `inbox`. They do not cover everything:
   nothing stops a kernel crate from depending on them. None does: they keep their transport,
   liveness and access roles.
 
-What changed for users who build from v0.5.0 is in the [changelog](../CHANGELOG.md#050). A later break
-in a public interface requires its own migration note.
+What changed since v0.4.0 is in the [changelog](../CHANGELOG.md#050).
+A later break in a public interface requires its own migration note.
 
 ### Open kernel questions
 

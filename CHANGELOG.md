@@ -12,16 +12,27 @@ The node now reports each hold placement and release, even when trading stays ha
 This release also adds a startup check for Unix socket directories and an offline
 reader for PostgreSQL journals.
 
-**A journal written by v0.4.0 does not replay under v0.5.0.** Each hold placement
-or release adds one output, and replay compares outputs exactly. Keep the v0.4.0
-build for an existing journal and start a new stream with v0.5.0.
+**Do not open a v0.4.0 stream with v0.5.0. Before starting v0.5.0 for the first
+time, set `node.stream` to a new stream ID and change `node.build` so the node
+will refuse to open the old stream.** Keep the v0.4.0 build for existing journals.
+
+A journal written by v0.4.0 does not replay under v0.5.0. Each hold placement or
+release adds one output, and replay compares outputs exactly. With unchanged
+configuration, `node-app` builds the same manifest. If the old stream ends in a
+snapshot, v0.5.0 can resume without error and append turns. Neither version can
+then replay the stream from the start.
 
 ### Breaking changes from v0.4.0
+
+Match the crate names below to the **Breaking:** entries in [Changes in v0.5.0](#changes-in-v050).
+Each entry gives the steps under **Migration**. Manifests and recordings need no
+conversion. A journal does not carry over.
 
 - `node` adds `Code::HoldPlaced` and `Code::HoldReleased` and expands `Code::ALL` from 46 to 48 entries.
 - `node` adds the field `hold_reason` to `Notice`.
 - `node` uses one more message and output per hold placement or release, changing replay.
 - `notify-http` sends the new codes and an optional `hold_reason` field.
+- `backtest` changes the `turn` columns in reports and the record positions in the journal.
 
 ### Changes in v0.5.0
 
@@ -31,16 +42,28 @@ build for an existing journal and start a new stream with v0.5.0.
   to existing `Notice` literals. Include the field or `..` in patterns. Allow one more
   message and output per hold placement or release. Old notices still decode.
 - **Breaking:** `notify-http` includes the hold reason in placement and release notices.
+  Placement notices have severity `critical` for a halt and `warning` for a
+  reduce-only restriction. Every release has severity `info`. The example configurations set
+  `notify.min_severity` to `warning`, which filters out releases. Set it to `info`
+  to receive them. A hold request that replaces the current fault with a different
+  fault code produces a placement notice and no release notice.
   **Migration** Accept `hold_placed`, `hold_released` and the optional `hold_reason`
   field in HTTP receivers.
+- **Breaking:** `backtest` adds a journal record for each hold placement or release.
+  This shifts subsequent record positions and the `turn` values in reports.
+  A v0.4.0 backtest journal cannot be verified or replayed under v0.5.0.
+  **Migration** Rerun the backtest and regenerate stored reports and journals.
+- **Additive:** `node::wire::optional_reason` is now public for serializing optional hold reasons.
 - **Additive:** `session-uds` adds `check_acceptor_socket_path` to check the socket group
   and directory at startup in either mode. `accept` still checks both when it binds.
 - **Additive:** `journal-postgres` adds [`PostgresReader`](rust/crates/journal-postgres/README.md#inspect-an-existing-stream-offline)
   to read committed turns from an existing stream with SELECT privileges. It excludes
-  writers across pages and requires no migration. On `PostgresJournal`, `Journal::read`
-  and `turn_for_output` now run in read-only transactions without locking the stream
-  row. The new text of `Error::WriterBusy` is “another reader or writer owns this stream”.
-  In `node-app` the message now reads “another reader or writer owns the stream”.
+  writers across pages and requires no migration. `OpenReaderError` distinguishes a
+  missing stream from other errors.
+- `journal-postgres` now runs `Journal::read` and `turn_for_output` on `PostgresJournal`
+  in read-only transactions without locking the stream row. The new text of
+  `Error::WriterBusy` is `another reader or writer owns this stream`.
+  In `node-app` the message now reads `another reader or writer owns the stream`.
 
 ## [0.4.0]
 
