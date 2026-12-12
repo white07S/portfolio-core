@@ -43,6 +43,28 @@ guard checks commands and `ShadowOrders` has no transport. Notices remain pendin
 journal. A watch channel carries the latest committed position so a slow reader cannot
 block the writer.
 
+### Market data and session inputs
+
+The internal input builder starts the connector from each restored stream's generation,
+sequence and last accepted close. It uses the active calendar, loaded revisions and runner
+clock. The connector requests missing history oldest first and delivers the newest bar
+as a recovery. A restart during that batch resumes after the last committed close.
+
+For each instrument in `closes`, configure a separate bar stream and a
+`cross_source_price` detector comparing its close with the connector's close on the
+same interval, schedule and price grid. The file reader resumes from the data partition.
+It reports a changed close as a conflict and leaves the committed price untouched.
+
+The session checks `node.session_peer_uid` on every connection, defaulting to the
+effective user. A disconnect reaches the runner even when the link reconnects between
+polls. Separate tasks drain coded bar and file faults outside the journal while the
+runner waits. A reader that exits reports `TaskEnded`, including at the end of the bar
+schedule. It stays down while the node continues checking expected bars and freshness.
+
+To include the PostgreSQL restart and comparison test, run
+`cargo test --locked -p node-app --lib data:: -- --include-ignored` with
+`JOURNAL_TEST_DATABASE_URL` set to a disposable PostgreSQL database as described below.
+
 To test restore, writer ownership, gap handling and timer wake-ups, set
 `JOURNAL_TEST_DATABASE_URL` to a disposable PostgreSQL database with a superuser connection
 and run `cargo test --locked -p node-app --lib runner:: -- --include-ignored` from the Rust

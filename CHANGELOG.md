@@ -26,6 +26,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   chain at startup and periodically. Existing configurations and schemas need no changes.
 - `node-app` can internally restore a data-only stream, merge local inputs and drive
   guarded shadow dispatch and timers. No configuration or schema changes are required.
+- `node-app` now attaches daily bars, history, optional file closes and session readings
+  internally. Each file stream needs a matching `cross_source_price` detector at startup.
 - Added [`node_app::migrate` and `node-migrate`](rust/crates/node-app/README.md#migrations)
   to install and upgrade a dedicated PostgreSQL schema with separate runtime roles.
   Start with an empty schema. Existing configurations need no changes.
