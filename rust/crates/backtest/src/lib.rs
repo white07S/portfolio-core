@@ -4,6 +4,7 @@
 #[cfg(test)]
 extern crate self as backtest;
 
+mod accounting;
 mod events;
 mod header;
 mod holdings;
@@ -18,12 +19,13 @@ mod verify;
 use clock::Timestamp;
 use market_data::{Bar, Quote, SourceTag, Trade};
 
+pub use accounting::AccountingFilesError;
 pub use events::Unfit;
-pub use header::{Recording, RecordingHeader, SourceDeclaration};
+pub use header::{AccountingFiles, Recording, RecordingHeader, SourceDeclaration};
 pub use read::{Refusal, RefusalReason, read_recording};
 pub use report::{Report, ReportError, SUMMARY_SCHEMA_VERSION, report};
 pub use run::{Backtest, DriverError, Finished, run};
-pub use settings::{FeeSettings, FeeTimingSettings, RunSettings};
+pub use settings::{AccountingSettings, FeeSettings, FeeTimingSettings, RunSettings};
 pub use setup::{
     BarScheduleSettings, CalendarSettings, InstrumentSettings, ListingSettings, NodeCapacities, NodeSettings,
     NodeSetup, PhaseSettings, ReplayRefused, RevisionSettings, RunManifest, SessionSettings, SetupError,

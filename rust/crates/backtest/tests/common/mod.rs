@@ -240,3 +240,54 @@ pub(crate) fn bytes_of(journal: &mut MemoryStore) -> (Vec<u8>, Vec<u8>, Vec<usiz
         }
     }
 }
+
+/// The one-instrument setup with a second instrument, ZETA, settled in `currency`.
+#[allow(dead_code, reason = "only the tests of more than one instrument use it")]
+pub(crate) fn pair_setup(currency: &str) -> NodeSetup {
+    let mut setup = setup();
+    let settings = &mut setup.settings;
+    settings.data["capacity"] = json!({"instruments": 2, "revisions": 1, "streams": 2});
+    settings.data["streams"].as_array_mut().unwrap().push(json!({
+        "source": 1, "instrument": "ZETA", "revision": 1, "kind": "quote",
+        "continuity": "ingress_counter", "generation": 1, "baseline_sequence": 0,
+        "venue": "V1", "max_age": 20 * SECOND,
+        "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "1000"}
+    }));
+    settings.data["references"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"instrument": "ZETA", "source": 1, "field": "midpoint"}));
+    settings.strategy["registrations"][0]["instruments"] = json!(["ACME", "ZETA"]);
+    settings.risk["policies"][0]["instruments"] = json!(["ACME", "ZETA"]);
+    if currency != "USD" {
+        let policy = &mut settings.risk["policies"][0];
+        let amount = |amount: &str| json!({"currency": currency, "scale": 2, "amount": amount});
+        policy["max_order_notional"]
+            .as_array_mut()
+            .unwrap()
+            .push(amount("500"));
+        policy["period"]["notional"]
+            .as_array_mut()
+            .unwrap()
+            .push(amount("5000"));
+        policy["max_exposure"]["notional"]
+            .as_array_mut()
+            .unwrap()
+            .push(amount("5000"));
+        let book = &mut settings.portfolio["books"][0];
+        book["opening_cash"].as_array_mut().unwrap().push(amount("1000"));
+        book["limits"]["currencies"] = json!(2);
+    }
+    setup.definitions[0].instruments.push(
+        serde_json::from_value(json!({
+            "id": "ZETA", "tick": "0.01", "lot": "1", "min_notional": "0", "currency": currency,
+            "scale": 2, "any_price_sign": false, "ticks": "0:0.01"
+        }))
+        .unwrap(),
+    );
+    setup
+        .calendar
+        .listings
+        .push(serde_json::from_value(json!({"venue": "V1", "instrument": "ZETA", "session": 1})).unwrap());
+    setup
+}

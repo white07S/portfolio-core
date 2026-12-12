@@ -8,7 +8,7 @@ use ids::InstrumentId;
 use money::arithmetic::{exact_add, exact_mul, exact_sub};
 use money::{Currency, MoneyError, Price};
 use portfolio::{Balance, FeeChange, MovementChange};
-use portfolio_engine::PortfolioChange;
+use portfolio_engine::{AdoptionChange, PortfolioChange};
 use rust_decimal::Decimal;
 
 /// A position as its last booked fill left it.
@@ -75,6 +75,28 @@ impl Holdings {
         set(&mut self.cash, fill.cash);
         self.revision = fill.revision;
         Ok(())
+    }
+
+    /// An adoption, which only the opening of the stream takes, so that nothing is realized yet.
+    pub(crate) fn adopted(&mut self, adoption: &AdoptionChange) {
+        let cost = adoption.cost_basis;
+        // The book opens a balance of zero in a currency it adopts in and holds no cash of.
+        if !self.cash.iter().any(|held| held.currency() == cost.currency()) {
+            self.cash.push(Balance::new(Decimal::ZERO, cost.currency()));
+        }
+        let realized = self
+            .positions
+            .get(&adoption.instrument)
+            .map_or(Balance::new(Decimal::ZERO, cost.currency()), |position| {
+                position.realized
+            });
+        let position = Position {
+            quantity: adoption.quantity,
+            realized,
+            spent: cost.amount(),
+        };
+        self.positions.insert(adoption.instrument, position);
+        self.revision = adoption.revision;
     }
 
     pub(crate) fn fee(&mut self, fee: &FeeChange) {

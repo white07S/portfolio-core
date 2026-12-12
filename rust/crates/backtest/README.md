@@ -50,6 +50,37 @@ A quote side with neither price nor size is empty. `aggressor` is `buy`, `sell` 
 For a bar, `event_time` is its close and `open_time` must be earlier. A recording carries no
 receive time: the reader sets it equal to the event time.
 
+## Accounting files
+
+A recording may also hold the accounting inputs of the book, in the formats the
+[`accounting-file`](../accounting-file/README.md) crate reads, and no other:
+
+| File | Holds |
+|---|---|
+| `movements.csv` | cash movements (`id,kind,currency,amount,effective_at,evidence`), each taken when simulated time reaches its `effective_at` |
+| `adoptions.csv` | the positions the account held at the start (`evidence,instrument,quantity,cost,owner`) |
+
+They are not read with the market data: `read_recording` only notes which of them are there, and
+`run` reads them when it starts, so a file changed in between changes the run. A recording without
+them runs as it always did and writes the same journal. With either, the run's settings must have
+`accounting` (see [the run's settings](#configuration)): the source tag the run delivers them
+under, which the book must bind for `adoption` and for the cash kinds the file holds.
+
+A run checks the files in two places, and goes on without a row in neither:
+
+- **Before the first turn.** `accounting_file::read_movements` and `read_adoptions` read each file
+  whole, and one row they refuse refuses the run. They check the form of every row, that the source
+  is bound for `adoption` or for some cash kind, a movement's currency against the book's opening
+  cash, and each adoption on a scratch book, with the instrument's lot grid and the book's limits.
+  A recording's movements lie between `start` and its last event, both included: one dated earlier
+  or later refuses the run.
+- **When a row reaches the book.** The book checks what the readers cannot: that the source is bound
+  for this movement's cash kind, that an adoption's owner is a strategy registered for the account
+  and instrument, and that it has room for the movement. Movements get no scratch book, and they
+  share `portfolio.accounting_capacity` with fees. A row the book does not take fails the run,
+  naming the movement's id or the adoption's evidence, and so do adoptions still undelivered when
+  the recording ends, because at no point of it could the start-up hold be released.
+
 ## Refusals
 
 The first problem stops the read and names the file and row (the line of the file; the column
@@ -90,14 +121,23 @@ let finished = backtest::run(Backtest {
 `tests/run.rs` is a complete example with made-up settings.
 
 - **Order of events.** Simulated time advances to the earliest of the next recorded event, the
-  next due timer and the next thing the venue does. At one time, timers run first, then the
-  venue's reports, then recorded events in the recording's order. Nothing reads a real clock
-  or a random source.
+  next due timer, the next thing the venue does and the next cash movement. At one time, timers
+  run first, then the venue's reports, then cash movements in the file's order (by effective
+  time), then recorded events in the recording's order: a movement is in the book before the
+  strategy sees the data of its instant. Nothing reads a real clock or a random source.
 - **Start.** The run starts the node at `start` and reports the venue session connected. After
   the first event with which every instrument's reference is usable (or closed), it sends
-  `Reconcile` for the account and then releases the start-up hold, as `operator`. The venue
-  holds no cash, so that one report is completed with the book's opening cash, and says that
-  its positions (none, before any order) and cash are complete.
+  `Reconcile` for the account and then releases the start-up hold, as `operator`. A recording's
+  adoptions are delivered just before that `Reconcile`: the book takes them only while the hold
+  has not been released, and before an instrument has a reference, risk would hold the account
+  for an adopted position of it, for want of a value. The venue holds no cash and no position of
+  the account, so the report is completed from the book (its cash as the movements so far left it,
+  and its adopted positions) and says that its positions and cash are complete.
+- **A movement while the report is awaited.** The report arrives `latency` after the `Reconcile`.
+  A movement dated in between is booked after the report's cutoff, so the report does not agree
+  and the release is refused. The run tries again at its next input, and no order is sent for
+  what a strategy sees before the release, the data of that input included. Date a movement
+  outside that span if the first orders matter.
 - **End.** After the last event the run goes on until the venue has nothing left to report and
   no order of it is working, which is at the latest the last order deadline. Timers alone do
   not keep it going.
@@ -170,7 +210,8 @@ each turn's input, facts and commands give the rest:
 
 - an order's terms are those of its place command, or of its approval request while it has none;
 - cash, positions, realized profit and fees are the balances recorded after each booking, and the
-  cost of an open position is the notional bought less the notional sold plus its realized profit;
+  cost of an open position is its adopted cost plus the notional bought, less the notional sold,
+  plus its realized profit; a currency the book only adopted in has an opening cash of 0;
 - a reference price is the latest admitted observation of the configured stream, eligible by the
   data engine's own rule over the defects and freshness last recorded for it.
 
@@ -207,7 +248,8 @@ position of the currency has none: there is no fallback.
 
 `summary.json` is described by [`summary.schema.json`](summary.schema.json). `schema_version`
 is `1` and covers the CSV columns too. It holds the number of `turns`, `orders` by last status,
-`refusals` (every refusal of the node by code, also of an order that was never recorded),
+`refusals` (the node's rejections by code, also of an order that was never recorded; a refused
+fee or other accounting input is not among them),
 `venue_rejections` by the venue's code, and for each currency, with no conversion between them:
 
 | Figure | Meaning |
@@ -226,7 +268,7 @@ No figure needs floating point, so there is no Sharpe figure or other ratio.
 
 ## Configuration
 
-There are no defaults. `NodeSetup` holds `settings` (`NodeSettings`), `definitions` and
+Nothing has a default value, and only the run's `accounting` may be left out. `NodeSetup` holds `settings` (`NodeSettings`), `definitions` and
 `calendar`:
 
 | Setting | Meaning |
@@ -248,5 +290,6 @@ There are no defaults. `NodeSetup` holds `settings` (`NodeSettings`), `definitio
 | `latency` | Nanoseconds from when the venue reports something to when the node receives it; may be 0. The outcome of a send is immediate. |
 | `operator` | The principal tag the run reconciles and releases with; it needs the `release_hold` role at node scope. |
 | `operator_source`, `venue_source`, `fee_source` | The source tags of the operator's commands, the venue's reports and its fees. The book must bind `fee_source` for `fee`. |
+| `accounting` | Optional, needed only when the recording has `movements.csv` or `adoptions.csv`: `source` (the tag they are delivered under) and `max_rows` (the most rows either file may hold). |
 
 The fixtures in `tests/fixtures` are made up.

@@ -23,6 +23,7 @@ use journal::MemoryStore;
 use money::Quantity;
 use node::{Code, LifecycleInput};
 use orders::{OrderEvent, Status};
+use rust_decimal::Decimal;
 use strategy_engine::{Context as Called, Emitter, Event, Proposal, StrategyFault};
 
 use super::*;
@@ -324,4 +325,36 @@ fn a_cancel_the_order_no_longer_holds_is_held() {
         ),
         "{dispatched:?}"
     );
+}
+
+#[test]
+fn a_movement_before_the_start_is_refused_before_the_first_turn() {
+    let recording =
+        read_recording(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/accounting_early"))
+            .unwrap();
+    let mut setup = setup();
+    setup.settings.portfolio["books"][0]["accounting_sources"] =
+        serde_json::json!([{"source": 9, "kinds": ["deposit"]}]);
+    let mut settings = run_settings();
+    settings.accounting = Some(crate::AccountingSettings {
+        source: 9,
+        max_rows: 16,
+    });
+    // `compose` runs no turn: the first is the start of the node, in `connect`.
+    let refused = block_on(compose(Backtest {
+        recording: &recording,
+        node: &setup,
+        settings: &settings,
+        script: Script::new(),
+        strategies: vec![(StrategyTag(1), Resting)],
+        detectors: &[],
+        journal: store(&setup),
+        runtime: runtime(),
+        strategy_id: id(),
+        build_id: id(),
+    }));
+    assert!(matches!(
+        refused,
+        Err(DriverError::Accounting(AccountingFilesError::BeforeStart { id })) if id == "dep-0"
+    ));
 }

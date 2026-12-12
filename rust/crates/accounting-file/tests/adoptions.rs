@@ -490,3 +490,16 @@ fn no_fault_or_start_error_names_a_quantity_an_account_or_a_path_in_display_or_d
     assert_plain(&error.to_string());
     assert_plain(&format!("{error:?}"));
 }
+
+#[test]
+fn read_adoptions_gives_what_the_source_would_send() {
+    let content = format!("{HEADER}holding-1,ACME,10,101.5,\nholding-1,ACME,5,103,\n");
+    let file = Written::new(&content);
+    let portfolio = book(&["adoption"], 20);
+    let read = accounting_file::read_adoptions(&adoptions_settings(file.path()), &portfolio, &instruments());
+    assert_eq!(read.unwrap(), start(&content).unwrap());
+    // A file the book would not take whole gives nothing.
+    let read =
+        accounting_file::read_adoptions(&adoptions_settings(file.path()), &book(&[], 20), &instruments());
+    assert_eq!(read.unwrap_err(), AdoptionsStartError::NotBound);
+}

@@ -27,6 +27,24 @@ no stable API: a minor version may change any public item, and the entry says ho
   the new variants to exhaustive matches on `ReconciliationRow`, `ReportRow`, `Finding` and
   `Answer`; name or skip `unattributed` where you destructure `Reconciliation::Compared`; and
   do not restore a snapshot of the books saved by an earlier build.
+- **Breaking:** `backtest`, `accounting-file`: a recording may hold `movements.csv` and
+  `adoptions.csv`. A run delivers the adoptions just before it reconciles and each cash movement
+  when simulated time reaches its effective time, under the source the new setting
+  `RunSettings::accounting` (`AccountingSettings`: `source`, `max_rows`) names, and completes its
+  start-up report from the book, so that adopted positions and moved cash agree. A movement dated
+  before the start or after the last event refuses the run, and a run fails when the book does not
+  take a movement or an adoption or when adoptions are left undelivered. The report counts an
+  adopted instrument as booked, adds the adopted cost to a position's, and lists a currency only
+  adopted in, with an opening cash of 0. `Recording` gains `accounting` (`AccountingFiles`),
+  `DriverError::Cash` is replaced by `DriverError::Accounting`, which holds the new
+  `AccountingFilesError`. A recording without the files writes the journal it wrote before.
+  `accounting-file` gains `read_movements`, with its `ReadError`, and `read_adoptions`, which read
+  a file whole for a caller that delivers it itself. **Migration:** add `accounting: None` where
+  you build a `RunSettings`, set `accounting` where you build a `Recording` (its default is no
+  files), and match `DriverError::Accounting` where you matched `DriverError::Cash`. A directory
+  that already holds a file of either name now has it read: set `backtest.accounting`, or move
+  the file away.
+
 - **Breaking:** `contracts`, `operator-http`, `node`, `controls-engine`, `journal`: a reconcile or a
   release is carried out only while fresh and at most once while it is valid. `operator.command`
   gains a required `expires_at_ms`, the expiry its request was signed with, which `operator-http`

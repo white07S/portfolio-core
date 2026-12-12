@@ -30,7 +30,20 @@ pub struct FeeSettings {
     pub timing: FeeTimingSettings,
 }
 
-/// What a run needs besides the node's setup. There are no defaults.
+/// How a run takes the recording's cash movements and adoptions. Needed only when the recording
+/// has either file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountingSettings {
+    /// The source the run delivers them under; the book must bind it for the kinds the files
+    /// hold (`adoption` and the cash kinds).
+    pub source: u16,
+    /// The most rows either file may hold, the header not counted.
+    pub max_rows: u32,
+}
+
+/// What a run needs besides the node's setup. Only `accounting` may be left out; nothing has a
+/// default value.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunSettings {
@@ -52,6 +65,9 @@ pub struct RunSettings {
     pub venue_source: u16,
     /// The source of fees; the book must bind it for `fee`.
     pub fee_source: u16,
+    /// Absent when the recording has no accounting files.
+    #[serde(default)]
+    pub accounting: Option<AccountingSettings>,
 }
 
 impl RunSettings {

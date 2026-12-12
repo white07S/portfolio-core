@@ -1,6 +1,6 @@
 //! The node's source of cash movements from a file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -18,7 +18,7 @@ use rust_decimal::Decimal;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
-use crate::file::{Common, Feed, column};
+use crate::file::{Common, Feed, column, parse, read};
 use crate::poll::{Fault, NoBook, Polled, find_book};
 use crate::settings::MovementsSettings;
 
@@ -97,6 +97,9 @@ impl MovementsSource {
         clock: Arc<dyn Clock + Send + Sync>,
     ) -> Result<(Self, mpsc::Receiver<MovementsFault>), StartError> {
         let runtime = Handle::try_current().map_err(|_| StartError::NoRuntime)?;
+        if settings.poll_interval == 0 {
+            return Err(StartError::ZeroPollInterval);
+        }
         let feed = feed(settings, portfolio)?;
         let (polled, faults) = Polled::start(
             &runtime,
@@ -120,6 +123,43 @@ impl Arrivals for MovementsSource {
     }
 }
 
+/// Why the movements of a file could not be read whole.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReadError {
+    #[error(transparent)]
+    Start(#[from] StartError),
+    /// The file, or one row of it, is refused; `row` is its line, if one line is at fault.
+    #[error("the movements file is refused: {kind}{}", row.map_or_else(String::new, |line| format!(" (line {line})")))]
+    Refused {
+        kind: MovementsFaultKind,
+        row: Option<u64>,
+    },
+}
+
+/// The movements of the file, in its order, for a caller that delivers them itself at their
+/// times, such as a run on recorded data. The settings are checked as [`MovementsSource::start`]
+/// checks them, except `poll_interval`, which is not used; the file is read once, and nothing is
+/// returned if it, or any row of it, is refused.
+///
+/// # Errors
+/// What cannot work, and the first fault of the file.
+pub fn read_movements(
+    settings: &MovementsSettings,
+    portfolio: &portfolio_engine::Settings,
+) -> Result<Vec<CashMovement>, ReadError> {
+    let feed = feed(settings, portfolio)?;
+    let refused = |kind, row| ReadError::Refused { kind, row };
+    let kind = MovementsFeed::kind;
+    let bytes = read(Path::new(&settings.path), settings.max_rows)
+        .map_err(|common| refused(kind(common), None))?
+        .ok_or_else(|| refused(kind(Common::Unreadable), None))?;
+    let table = parse(&bytes, &feed).map_err(|fault| refused(fault.kind, fault.row))?;
+    if let Some(fault) = table.refused.first() {
+        return Err(refused(fault.kind, fault.row));
+    }
+    Ok(table.items.into_iter().map(|row| row.item).collect())
+}
+
 const CASH_KINDS: [AccountingKind; 5] = [
     AccountingKind::Deposit,
     AccountingKind::Withdrawal,
@@ -132,9 +172,6 @@ fn feed(
     settings: &MovementsSettings,
     portfolio: &portfolio_engine::Settings,
 ) -> Result<MovementsFeed, StartError> {
-    if settings.poll_interval == 0 {
-        return Err(StartError::ZeroPollInterval);
-    }
     if settings.max_rows == 0 {
         return Err(StartError::ZeroRows);
     }
