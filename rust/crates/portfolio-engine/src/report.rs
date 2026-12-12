@@ -26,8 +26,9 @@ pub enum ReportRow {
     Position(ReportedPosition),
     Cash(Balance),
     Execution(Execution),
-    /// An execution that cannot be told as the node's, such as one made by hand. It is an
-    /// execution the ledger does not know; it books nothing.
+    /// An execution that cannot be told as the node's, such as one made by hand. It books
+    /// nothing. It is judged by its id: foreign unless the ledger does not know it and a
+    /// [`Classification`] names it.
     Unattributed(Unattributed),
     /// A row the books do not compare. It still counts towards [`ReportEnd::rows`].
     Other,
@@ -375,7 +376,14 @@ impl PortfolioState {
         reports.session = saved.session;
         reports.agreement = saved.agreement;
         reports.rows.clear();
+        let mut last_unattributed = None;
         for row in saved.rows {
+            // Saved in id order, as the classifications are.
+            if let ReportRow::Unattributed(row) = &row
+                && last_unattributed.replace(row.execution_id) >= Some(row.execution_id)
+            {
+                return Err(ApplyError::BrokenState);
+            }
             push(&mut reports.rows, row).map_err(|_| ApplyError::BrokenState)?;
         }
         reports.classifications.clear();
@@ -605,12 +613,12 @@ pub fn report_end<O: Output>(
         return conclude(held, session, result, out);
     }
     held.reports.view.copy_from(&held.book);
-    let expired_through = held
-        .reports
-        .rows
+    let rows = &held.reports.rows;
+    let expired_through = rows
         .executions()
         .iter()
         .map(|execution| execution.fill.executed_at)
+        .chain(rows.unattributed().iter().map(|row| row.executed_at))
         .filter(|&executed_at| ledger.is_too_old(executed_at))
         .max()
         .unwrap_or(Timestamp::from_unix_nanos(i64::MIN));
@@ -770,6 +778,12 @@ fn compare<O: Output>(
             | Finding::Excluded(Execution { fill, .. })
             | Finding::PreAdopted(Execution { fill, .. })
                 if ledger.is_too_old(fill.executed_at) && fill.executed_at > comparing.expired_through =>
+            {
+                comparing.late = true;
+                return;
+            }
+            Finding::Unattributed(row, _)
+                if ledger.is_too_old(row.executed_at) && row.executed_at > comparing.expired_through =>
             {
                 comparing.late = true;
                 return;

@@ -514,6 +514,25 @@ fn inputs() -> Vec<Input> {
 }
 
 #[test]
+fn an_unattributed_row_is_written_under_its_name() {
+    let fact = VenueFact::ReconciliationRow {
+        request_id: command_id(),
+        scope: account(),
+        row: ReconciliationRow::UnattributedExecution {
+            execution_id: ExecutionId::new("by-hand-1").unwrap(),
+            executed_at: Timestamp::from_unix_nanos(6),
+        },
+    };
+    let written = serde_json::to_value(node::InputData(Input::Venue(fact))).unwrap();
+    assert_eq!(
+        written["venue"]["reconciliation_row"]["row"],
+        serde_json::json!({
+            "unattributed_execution": {"execution_id": "by-hand-1", "executed_at": 6}
+        })
+    );
+}
+
+#[test]
 fn every_input_reads_back_as_recorded_within_the_message_bound() {
     let codec = codec();
     let mut bytes = vec![0; MAX_MESSAGE_BYTES];

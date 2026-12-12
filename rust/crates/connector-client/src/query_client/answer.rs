@@ -349,15 +349,13 @@ impl Link {
         Ok(url)
     }
 
-    /// An execution as a report row, or `None` if it lacks what a row needs. One that is not
-    /// the node's to tell, because it has no client order id, or the connector knows no order
-    /// of the node's for it and its contract is none of the node's instruments (a trade made by
-    /// hand, a conversion of currency), is a row of its own that carries only its id and time:
-    /// the books judge it. One that lacks its id or its time cannot be listed at all.
+    /// An execution as a report row, or `None` if it lacks what a row needs. The connector
+    /// gives the instrument of an execution it ties to a place command: one without it (a trade
+    /// made by hand, a conversion of currency, another program's order) is a row of its own that
+    /// carries only its id and time, whatever its client order id and contract, and the books
+    /// judge it. One that lacks its id or its time cannot be listed at all.
     fn execution_row(&self, scope: Scope, wire: &WireExecution) -> Option<ReconciliationRow> {
-        if wire.client_order_id.is_empty()
-            || (wire.instrument.is_none() && !self.contracts.contains_key(&wire.conid))
-        {
+        if wire.instrument.is_none() {
             return Some(ReconciliationRow::UnattributedExecution {
                 execution_id: ExecutionId::new(&wire.execution_id).ok()?,
                 executed_at: executed_at(wire)?,

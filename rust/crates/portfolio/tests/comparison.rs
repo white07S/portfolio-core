@@ -17,7 +17,7 @@ use money::Currency;
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
 use portfolio::{
     Balance, Book, Comparison, Difference, Finding, ForeignPolicy, Limits, Progress, Reconciliation, Report,
-    ReportedPosition, Snapshot, SnapshotError,
+    ReportedPosition, Snapshot, SnapshotError, Unattributed,
 };
 use rust_decimal::Decimal;
 
@@ -392,3 +392,37 @@ fn cursor_and_finding_sizes_are_pinned() {
 
 const SIZE_COMPARISON: usize = 56;
 const SIZE_FINDING: usize = 72;
+
+#[test]
+fn a_comparison_resumes_over_several_unattributed_rows_under_any_budget() {
+    let (book, ledger, _) = fixture();
+    let ids = ["a", "b", "c", "d", "e"].map(|id| ExecutionId::new(id).unwrap());
+    let rows = ids.iter().rev().map(|&execution_id| Unattributed {
+        execution_id,
+        executed_at: Timestamp::from_unix_nanos(1),
+    });
+    let snapshot =
+        Snapshot::with_unattributed(book.scope().to_owned(), vec![], vec![], vec![], rows.collect()).unwrap();
+    for budget in 1..=4 {
+        let mut cursor = Comparison::new();
+        let mut seen = Vec::new();
+        loop {
+            let mut turn = 0;
+            let progress = cursor
+                .advance(&book, &ledger, &snapshot, budget, policy, |finding| {
+                    if let Finding::Unattributed(row, _) = finding {
+                        seen.push(row.execution_id);
+                        turn += 1;
+                    }
+                })
+                .unwrap();
+            assert!(turn <= budget);
+            if progress == Progress::Done {
+                break;
+            }
+            // Each turn starts from the saved place alone.
+            cursor = Comparison::restored(cursor.saved());
+        }
+        assert_eq!(seen, ids, "budget {budget}");
+    }
+}

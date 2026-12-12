@@ -115,7 +115,7 @@ fn report() -> Vec<ReceivedInput> {
         class: ForeignClass::Excluded,
         evidence: ids::EvidenceId::new("record-1").unwrap(),
     });
-    // The confirmation source of the test books takes no foreign evidence, so it is refused.
+    // The evidence names an execution the report does not list.
     vec![
         arrived(Input::Accounting(evidence), 5),
         asked(10),
@@ -244,6 +244,79 @@ fn an_execution_made_by_hand_alone_differs_and_halts_the_account() {
     assert!(!reconciled(&node));
 }
 
+/// The books' cash, evidence that excludes `hand-1` and a report that lists it.
+fn classified() -> Vec<ReceivedInput> {
+    let evidence = AccountingInput::Classification(Classification {
+        scope: account(),
+        execution: ids::ExecutionId::new("hand-1").unwrap(),
+        class: ForeignClass::Excluded,
+        evidence: ids::EvidenceId::new("record-1").unwrap(),
+    });
+    let mut inputs = vec![
+        arrived(Input::Accounting(evidence), 5),
+        asked(10),
+        row(cash(1_000), 11),
+        row(by_hand("hand-1"), 11),
+        end(2, 10, 12),
+    ];
+    // One step a turn.
+    inputs.extend((0..4).map(|_| resumed(20)));
+    inputs
+}
+
+#[test]
+fn a_classification_of_the_id_makes_the_row_agree() {
+    let mut node = reporting_node();
+    let mut all = Seen::default();
+    for input in classified() {
+        let seen = run(&mut node, &input);
+        all.summaries.extend(seen.summaries);
+        all.findings.extend(seen.findings);
+        all.halts.extend(seen.halts);
+    }
+    assert_eq!(
+        all.findings
+            .iter()
+            .map(|finding| finding.difference)
+            .collect::<Vec<_>>(),
+        [Difference::Excluded {
+            execution: ids::ExecutionId::new("hand-1").unwrap()
+        }]
+    );
+    assert!(all.halts.is_empty());
+    assert_eq!(all.summaries[0].result, ReportResult::Agreed);
+    assert_eq!(all.summaries[0].excluded, 1);
+    assert!(reconciled(&node));
+}
+
+#[test]
+fn a_saved_report_without_its_unattributed_list_or_out_of_order_is_refused() {
+    let mut source = reporting_node();
+    for input in [asked(10), row(by_hand("hand-1"), 11), row(by_hand("hand-2"), 11)] {
+        run(&mut source, &input);
+    }
+    let mut data = source.empty_data();
+    let snapshot = source.snapshot(STREAM, MANIFEST, &mut data).unwrap();
+    let good = serde_json::to_value(snapshot).unwrap();
+    let restores = |value: &serde_json::Value| {
+        serde_json::from_str(&value.to_string())
+            .is_ok_and(|snapshot| reporting_node().restore(STREAM, MANIFEST, &snapshot).is_ok())
+    };
+    assert!(restores(&good));
+    let edited = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut bad = good.clone();
+        edit(&mut bad["state"]["portfolio"]["books"][0]["reports"]);
+        assert_ne!(bad, good);
+        bad
+    };
+    assert!(!restores(&edited(&|reports| {
+        reports.as_object_mut().unwrap().remove("unattributed");
+    })));
+    assert!(!restores(&edited(&|reports| {
+        reports["unattributed"].as_array_mut().unwrap().reverse();
+    })));
+}
+
 #[test]
 fn an_agreement_expires_through_its_timer() {
     let mut node = reporting_node();
@@ -265,12 +338,17 @@ fn an_agreement_expires_through_its_timer() {
 
 #[test]
 fn replaying_the_journal_gives_the_same_records_and_books() {
+    let mut differing = report();
+    differing.extend((0..4).map(|_| resumed(20)));
+    replays_alike(differing);
+    replays_alike(classified());
+}
+
+fn replays_alike(mut inputs: Vec<ReceivedInput>) {
     let (mut live, mut replayed) = (reporting_node(), reporting_node());
     let mut recorder = Recorder::try_new(&live, STREAM, MANIFEST, SourceTag::new(0)).unwrap();
     let mut again = Recorder::try_new(&replayed, STREAM, MANIFEST, SourceTag::new(0)).unwrap();
     let (mut bytes, mut scratch) = (vec![0; 65_536], vec![0; 65_536]);
-    let mut inputs = report();
-    inputs.extend((0..4).map(|_| resumed(20)));
     let mut position = RecordSeq::BEFORE_FIRST;
     for (index, input) in inputs.iter_mut().enumerate() {
         input.turn = TurnId::new(position.next().unwrap()).unwrap();

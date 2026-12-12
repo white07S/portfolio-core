@@ -590,11 +590,51 @@ fn an_unattributed_execution_is_foreign_until_a_classification_names_its_id() {
             execution: ids::ExecutionId::new("hand-1").unwrap()
         }
     );
-    // It books nothing: the account's own values still have to agree.
+    // The account's own values still have to agree.
     assert_eq!(
         subject.report(&[cash(999), by_hand("hand-1", 1)], 50, 51),
         ReportResult::Differs
     );
+}
+
+#[test]
+fn a_classified_unattributed_execution_books_nothing() {
+    for class in [ForeignClass::Excluded, ForeignClass::PreAdopted] {
+        let mut subject = Account::new();
+        subject.fill("exec-1", 5, 5);
+        subject.input(&evidence("hand-1", class), 6);
+        let book = subject.state.book(&account()).unwrap().clone();
+        let revision = subject.state.revision(&account());
+        let mut rows = held().to_vec();
+        rows.push(by_hand("hand-1", 7));
+        assert_eq!(subject.report(&rows, 10, 11), ReportResult::Agreed);
+        let summary = subject.seen.summaries.last().unwrap();
+        let expected = match class {
+            ForeignClass::Excluded => (1, 0),
+            ForeignClass::PreAdopted => (0, 1),
+        };
+        assert_eq!((summary.excluded, summary.pre_adopted), expected);
+        assert_eq!(subject.state.book(&account()).unwrap(), &book);
+        assert_eq!(subject.state.revision(&account()), revision);
+    }
+}
+
+#[test]
+fn an_unattributed_execution_the_ledger_holds_differs_whatever_the_evidence() {
+    for classified in [false, true] {
+        let mut subject = Account::new();
+        subject.fill("exec-1", 5, 5);
+        if classified {
+            subject.input(&evidence("exec-1", ForeignClass::Excluded), 6);
+        }
+        let mut rows = held().to_vec();
+        rows.push(by_hand("exec-1", 5));
+        assert_eq!(subject.report(&rows, 10, 11), ReportResult::Differs);
+        assert_eq!(
+            subject.seen.alerts,
+            [(account(), Alert::Report(ReportFault::ForeignExecution))]
+        );
+    }
 }
 
 #[test]
@@ -769,14 +809,10 @@ fn age_ledger(subject: &mut Account) {
         .unwrap();
 }
 
-/// A comparison, one step a turn, of a report that lists `exec-1` as filled at 5, with the
-/// ledger aged after its first turn.
-fn compared_while_the_ledger_ages(subject: &mut Account) -> ReportResult {
-    let rows = [
-        position("ACME", 1),
-        cash(990),
-        ReportRow::Execution(execution("exec-1", account(), 5)),
-    ];
+/// A comparison, one step a turn, of a report that lists `exec-1` as filled at 5 in `listed`,
+/// with the ledger aged after its first turn.
+fn compared_while_the_ledger_ages(subject: &mut Account, listed: ReportRow) -> ReportResult {
+    let rows = [position("ACME", 1), cash(990), listed];
     let id = subject.begin(account(), 10);
     subject.rows(id, account(), &rows);
     subject.end(id, account(), marker(rows.len(), 10), 11);
@@ -788,12 +824,28 @@ fn compared_while_the_ledger_ages(subject: &mut Account) -> ReportResult {
     subject.result()
 }
 
+fn own() -> ReportRow {
+    ReportRow::Execution(execution("exec-1", account(), 5))
+}
+
+#[test]
+fn an_unattributed_row_dropped_from_the_ledger_during_a_comparison_is_not_excused() {
+    let mut subject = Account::stepping(1);
+    subject.fill("exec-1", 5, 5);
+    subject.input(&evidence("exec-1", ForeignClass::Excluded), 6);
+    assert_eq!(
+        compared_while_the_ledger_ages(&mut subject, by_hand("exec-1", 5)),
+        ReportResult::Unaligned
+    );
+    assert!(subject.seen.findings.is_empty() && !subject.reconciled());
+}
+
 #[test]
 fn an_execution_dropped_during_a_comparison_leaves_it_unaligned_not_foreign() {
     let mut subject = Account::stepping(1);
     subject.fill("exec-1", 5, 5);
     assert_eq!(
-        compared_while_the_ledger_ages(&mut subject),
+        compared_while_the_ledger_ages(&mut subject, own()),
         ReportResult::Unaligned
     );
     assert!(subject.seen.findings.is_empty() && subject.seen.alerts.is_empty());
@@ -806,7 +858,7 @@ fn an_execution_dropped_before_a_comparison_stays_foreign() {
     subject.fill("exec-1", 5, 5);
     age_ledger(&mut subject);
     assert_eq!(
-        compared_while_the_ledger_ages(&mut subject),
+        compared_while_the_ledger_ages(&mut subject, own()),
         ReportResult::Differs
     );
     assert_eq!(

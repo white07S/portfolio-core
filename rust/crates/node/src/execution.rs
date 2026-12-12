@@ -30,8 +30,9 @@ use crate::{
 #[must_use]
 pub fn report_row(row: &ReconciliationRow) -> Option<ReportRow> {
     match row {
-        // Execution compares what it placed. An execution it did not place is for the books to
-        // judge, with the classifications they hold; here it only counts.
+        // Execution refuses a listed order or execution it does not know. An unattributed one
+        // it only counts and does not look up: the books judge it, by the ledger and their
+        // classifications.
         ReconciliationRow::Position(_)
         | ReconciliationRow::Cash(_)
         | ReconciliationRow::UnattributedExecution { .. } => None,

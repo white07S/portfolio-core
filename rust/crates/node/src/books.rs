@@ -75,8 +75,7 @@ struct SavedReports {
     positions: Vec<SavedReported>,
     cash: Vec<SavedCash>,
     executions: Vec<SavedExecution>,
-    /// Absent in what was saved before the row existed, which had none.
-    #[serde(default)]
+    /// In execution id order.
     unattributed: Vec<SavedUnattributed>,
     classifications: Vec<SavedClassification>,
     /// The frozen book; empty unless a comparison is under way.

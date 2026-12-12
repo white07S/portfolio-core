@@ -215,7 +215,7 @@ let ledger = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
 assert_eq!(book.reconcile(&ledger, Report::Missing)?, Reconciliation::Missing);
 let snapshot = Snapshot::new(scope, vec![], vec![], vec![])?;
 assert!(book.reconcile(&ledger, Report::Complete(&snapshot))?.is_reconciled());
-let result = book.reconcile_with(&ledger, Report::Complete(&snapshot), |_execution| {
+let result = book.reconcile_with(&ledger, Report::Complete(&snapshot), |_execution_id| {
     ForeignPolicy::Foreign
 })?;
 assert!(result.is_reconciled());
@@ -223,10 +223,16 @@ assert!(result.is_reconciled());
 ```
 
 A report that arrives row by row is staged with `Snapshot::with_capacity` and `push_position`,
-`push_cash` and `push_execution`, which allocate nothing.
+`push_cash`, `push_execution` and `push_unattributed`, which allocate nothing.
 
-Snapshot rows use `ReportedPosition` and `Balance`. Duplicate rows/ids, inconsistent currency
-scales and executions from another scope are rejected. An omitted row in a complete snapshot
+An execution that cannot be told as the node's is an `Unattributed` row, its id and time alone,
+given to `Snapshot::with_unattributed` or `push_unattributed`. It changes no book. The comparison
+looks its id up in the ledger: a held id is foreign whatever the policy says, any other is what
+the policy makes of it. Each one is returned in `unattributed` with that `ForeignPolicy`.
+
+Position and cash rows are `ReportedPosition` and `Balance`. Duplicate rows/ids (an execution id
+is listed once, with or without attribution), inconsistent currency scales and executions from
+another scope are rejected. An omitted row in a complete snapshot
 means zero; compare both directions to catch untracked venue holdings. A snapshot belongs to
 exactly one scope. The caller must align the snapshot cutoff with the book, and supply actual
 cash balances in the same units; the library cannot establish freshness or completeness itself.
@@ -240,7 +246,7 @@ ledger. Unknown ones, including those it has dropped as older than its horizon, 
 values. All differences and foreign executions must block new exposure. A successful comparison
 never mutates or repairs the book.
 
-`reconcile_with` accepts a narrow `Fn(&Execution) -> ForeignPolicy` hook for otherwise foreign
+`reconcile_with` accepts a narrow `Fn(&ExecutionId) -> ForeignPolicy` hook for otherwise foreign
 executions. `Excluded` means outside the application's accounting scope; `PreAdopted` means
 already accounted for outside what the ledger holds, with durable evidence supplied by
 the caller. Both are returned separately for audit. The hook cannot suppress position/cash
@@ -253,7 +259,7 @@ adoptions. Trading gates, storage transactions and venue adapters belong to the 
 `reconcile` and `reconcile_with` collect the output of one `Comparison`, a resumable cursor
 that holds only its place. `Comparison::advance(&book, &ledger, &snapshot, max_rows, policy, visit)`
 visits at most `max_rows` rows (book and reported positions, book and reported cash, reported
-executions) and calls `visit` with a `Finding` borrowed from them, so it allocates nothing.
+executions with and without attribution) and calls `visit` with a `Finding` borrowed from them, so it allocates nothing.
 It returns `Progress::More` until every row has been visited. A row yields at most two findings.
 The book, ledger and snapshot must stay unchanged between calls; start a new `Comparison` after
 any change. Findings come in the order `reconcile_with` lists them, so both give the same result.

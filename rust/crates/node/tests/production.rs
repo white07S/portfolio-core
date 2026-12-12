@@ -26,7 +26,7 @@ use chain::{
     state_config, usd,
 };
 use connector::Connector;
-use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
+use contracts::{ClientOrderId, CommandId, EvidenceId, ExecutionId, OrderSide};
 use controls_engine::{
     ApprovalStatus, ControlsState, DecisionCode, Emitters, PlaceError, Reason as HoldReason, ReleaseRule,
     Restriction, TradingState,
@@ -42,12 +42,13 @@ use node::{
     Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input,
     LifecycleInput, MarketData, Node, OperatorCommand, OperatorInput, OperatorRefusal, OrderChange,
     OutputData, Passed, Persist, PortfolioEmitter, PortfolioViews, PrincipalTag, Production, ProductionChain,
-    ProductionError, Reason, ReceivedInput, ReconciliationRow, RequiredRole, RiskEmitter, RiskViews, Scope,
-    Selection, StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict, Views, decode_snapshot,
+    ProductionError, Reason, ReceivedInput, ReconciliationResult, ReconciliationRow, RequiredRole,
+    RiskEmitter, RiskViews, Scope, Selection, StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict,
+    Views, decode_snapshot,
 };
 use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{AdoptedLot, Adoption, Balance, ExecutionFee, ReportedPosition};
-use portfolio_engine::PortfolioState;
+use portfolio_engine::{Classification, ForeignClass, PortfolioState};
 use risk_engine::{Check, Policies, RiskScope, RiskState, RuleId, RuleRefusal};
 use rust_decimal::Decimal;
 use strategy_engine::{
@@ -1398,6 +1399,62 @@ fn an_emitter_of_another_bundle_places_no_hold() {
         Input::Market(MarketData::Observation(quote)),
     );
     assert_eq!(disposition, Disposition::NotApplied);
+}
+
+#[test]
+fn an_execution_made_by_hand_counts_for_execution_and_is_the_books_to_judge() {
+    let by_hand = |run: &mut Run, now| {
+        let rows = vec![
+            ReconciliationRow::Cash(Balance::new(Decimal::from(1_000), usd())),
+            ReconciliationRow::UnattributedExecution {
+                execution_id: ExecutionId::new("by-hand-1").unwrap(),
+                executed_at: ms(now),
+            },
+        ];
+        let (request_id, mut outputs) = run.ask_report(account(), now);
+        outputs.extend(run.answer_rows(request_id, account(), rows, now, Completeness::ALL, now));
+        run.finish_report(account(), now);
+        outputs
+    };
+    for classified in [false, true] {
+        let mut run = Run::new(Setup {
+            foreign_evidence: true,
+            ..Setup::default()
+        });
+        run.start(100);
+        if classified {
+            let evidence = Classification {
+                scope: account(),
+                execution: ExecutionId::new("by-hand-1").unwrap(),
+                class: ForeignClass::Excluded,
+                evidence: EvidenceId::new("record-1").unwrap(),
+            };
+            run.step(105, Input::Accounting(AccountingInput::Classification(evidence)));
+        }
+        let outputs = by_hand(&mut run, 110);
+        // Execution has every row the marker counts and nothing of its own to compare.
+        assert!(
+            facts(&outputs).any(|fact| matches!(
+                fact,
+                Fact::Reconciliation {
+                    result: ReconciliationResult::Agreed,
+                    ..
+                }
+            )),
+            "{outputs:?}"
+        );
+        let differs = format!("{outputs:?}").contains("Differs");
+        assert_eq!(differs, !classified, "{outputs:?}");
+        run.report(other_account(), 0, 1_000, 111);
+        run.finish_report(other_account(), 111);
+        let released = run.release_startup(112);
+        if classified {
+            assert_eq!(run.trading(), TradingState::Active);
+        } else {
+            refused_with(&released, DecisionCode::ReleaseStartupNotReconciled);
+        }
+        run.assert_restarts_alike();
+    }
 }
 
 fn refused_with(outputs: &Outputs, why: DecisionCode) {

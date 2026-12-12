@@ -594,6 +594,35 @@ fn an_unattributed_execution_is_foreign_unless_the_policy_excuses_it() {
 }
 
 #[test]
+fn an_unattributed_row_the_ledger_holds_differs_and_nothing_excuses_it() {
+    let mut book = book();
+    book.apply(&execution("1", OrderSide::Buy, "1", "100")).unwrap();
+    let report = Snapshot::with_unattributed(
+        scope(),
+        vec![row("1")],
+        vec![cash("-100")],
+        vec![],
+        vec![by_hand("1")],
+    )
+    .unwrap();
+    let results = [
+        book.reconcile(Report::Complete(&report)).unwrap(),
+        book.reconcile_with(Report::Complete(&report), |_| {
+            panic!("the policy is not asked about an id the ledger holds")
+        })
+        .unwrap(),
+    ];
+    for result in results {
+        assert!(!result.is_reconciled());
+        assert!(matches!(
+            result,
+            Reconciliation::Compared { differences, unattributed, .. }
+                if differences.is_empty() && unattributed == vec![(by_hand("1"), ForeignPolicy::Foreign)]
+        ));
+    }
+}
+
+#[test]
 fn an_unattributed_execution_is_one_row_with_one_id() {
     let fill = execution("1", OrderSide::Buy, "1", "100");
     assert_eq!(

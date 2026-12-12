@@ -117,18 +117,21 @@ node as an input.
   gives the fault `UnknownCashCurrency` naming the code. A currency's scale is that of the
   instruments that settle in it, or else that of the cash currencies given to `start`. A
   balance of zero in a currency of neither gives no row.
-- An execution of the account that is not the node's to tell (it has no client order id, or the
-  connector knows no order of the node's for it and its `conid` is not in
-  `orders_client.contracts`) is a report row of its own, `unattributed_execution`, with the
-  venue's execution id and the time of the execution and nothing else. A trade made by hand or a
-  conversion of currency therefore does not make the executions incomplete. The books take it as
-  an execution they do not know: foreign, and a difference that halts, unless a classification
-  names its id; it books nothing, and the positions and cash of the report must still agree. An
-  execution that lacks its id or its time is left out as below.
-- An order or execution that lacks what a fact needs (`phase`, `instrument`, `executed_at`, a
-  filled amount, a client order id) is left out with the fault `LeftOut`, and a report that
-  leaves one out is not complete in that kind. A lookup that leaves out an execution does not tell the order
-  as cancelled, so the order stays open in the node until every fill can be told.
+- An execution of the account that the connector ties to no place command (it gives no
+  `instrument`: a trade made by hand, a conversion of currency, another program's order) is a
+  report row of its own, `unattributed_execution`, whatever its client order id and `conid`,
+  with the venue's execution id and the time of the execution and nothing else. It therefore does
+  not make the executions incomplete. The books take it as foreign, a difference that halts,
+  unless a classification names its id; an id their ledger holds differs whatever is classified.
+  It books nothing, and the positions and cash of the report must still agree. A holding in a
+  `conid` that is not in `orders_client.contracts` still leaves the positions incomplete, and no
+  input books a trade made by hand in one of the node's instruments.
+- An order or execution that lacks what a fact needs (an order's `phase` or filled amount, a
+  client order id, an `executed_at`) is left out with the fault `LeftOut`, and a report that
+  leaves one out is not complete in that kind. In a report, an execution without its `instrument`
+  is the row above instead, and needs only its id and time. A lookup that leaves out an execution
+  does not tell the order as cancelled, so the order stays open in the node until every fill can
+  be told.
 - A failed read is tried again as `query_retry` says, a `busy` answer is waited out, and
   `query_timeout` bounds all of it. A question that fails gives no answer, only a fault: keep
   your own time limit.

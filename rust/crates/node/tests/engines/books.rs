@@ -368,7 +368,8 @@ fn configured(positions: usize, outputs: usize, heard: &[Tag], comparison_step: 
             "limits": {"positions": positions, "lots_per_position": 4, "currencies": 1},
             "accounting_sources": [{
                 "source": 1,
-                "kinds": ["fee", "deposit", "withdrawal", "interest", "dividend", "charge"]
+                "kinds": ["fee", "deposit", "withdrawal", "interest", "dividend", "charge",
+                    "foreign_evidence"]
             }, {"source": 2, "kinds": ["confirmation"]}]
         }, {
             "venue": "XNAS", "account": "ACC-0002",

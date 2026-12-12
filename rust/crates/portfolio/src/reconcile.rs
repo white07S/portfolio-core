@@ -17,8 +17,9 @@ pub struct ReportedPosition {
 }
 
 /// An execution of the report's window that cannot be told as the node's, such as a trade made
-/// by hand: the venue's id and the time of the execution, and nothing else. It is never in the
-/// ledger, so it is foreign unless the policy says otherwise, and it changes no book.
+/// by hand: the venue's id and the time of the execution, and nothing else. It changes no book.
+/// If the ledger does not know its id it is foreign unless the policy says otherwise; an id the
+/// ledger holds is foreign whatever the policy says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unattributed {
     pub execution_id: ExecutionId,
@@ -398,7 +399,7 @@ impl Reconciliation {
 }
 
 /// One result of comparing a book with a report, borrowed from the book, the report and the
-/// ledger, so that producing it allocates nothing. [`Difference`] and the three execution lists
+/// ledger, so that producing it allocates nothing. [`Difference`] and the four execution lists
 /// of [`Reconciliation::Compared`] are its owned form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Finding<'a> {
@@ -431,8 +432,8 @@ pub enum Finding<'a> {
     Excluded(&'a Execution),
     /// Reported, unknown to the ledger, and pre-adopted by the policy.
     PreAdopted(&'a Execution),
-    /// Reported without what tells it as the node's, and so unknown to the ledger; what the
-    /// policy made of it.
+    /// Reported without what tells it as the node's. What the policy made of it, or
+    /// [`ForeignPolicy::Foreign`] without asking the policy when the ledger holds its id.
     Unattributed(&'a Unattributed, ForeignPolicy),
 }
 
@@ -687,8 +688,13 @@ impl Comparison {
                         return false;
                     };
                     self.index = self.index.saturating_add(1);
-                    // Never in the ledger: the policy alone says what it is.
-                    visit(Finding::Unattributed(row, policy(&row.execution_id)));
+                    // An id the ledger holds is the node's own execution, already booked:
+                    // a report that cannot tell it as such differs, and nothing excuses it.
+                    let class = match ledger.get(&snapshot.scope, &row.execution_id) {
+                        Some(_) => ForeignPolicy::Foreign,
+                        None => policy(&row.execution_id),
+                    };
+                    visit(Finding::Unattributed(row, class));
                     return true;
                 };
                 self.index = self.index.saturating_add(1);
