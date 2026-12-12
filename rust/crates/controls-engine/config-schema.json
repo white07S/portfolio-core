@@ -25,11 +25,11 @@
       "$ref": "#/$defs/CapacitySettings"
     },
     "command_lifetime_ms": {
-      "description": "Milliseconds a reconcile or release-hold command may be valid at most: one whose expiry lies\nfurther ahead of the turn's time is refused and not remembered. Halts, kills and cancels\nare not judged by it. One hour when absent.",
+      "description": "Milliseconds a reconcile or release-hold command may be valid at most: one whose expiry lies\nfurther ahead of the turn's time is refused and not remembered. Halts, kills and cancels\nare not judged by it. One hour when absent; positive, or the start-up hold could never be\nreleased.",
       "type": "integer",
       "format": "uint64",
       "default": 3600000,
-      "minimum": 0
+      "minimum": 1
     },
     "detectors": {
       "description": "Read-only detectors, none when absent, each with a detective register entry that `controls`\nenforces.",

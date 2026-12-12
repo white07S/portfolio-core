@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,8 +51,10 @@ pub struct Settings {
     pub approval_ttl: Option<u64>,
     /// Milliseconds a reconcile or release-hold command may be valid at most: one whose expiry lies
     /// further ahead of the turn's time is refused and not remembered. Halts, kills and cancels
-    /// are not judged by it. One hour when absent.
+    /// are not judged by it. One hour when absent; positive, or the start-up hold could never be
+    /// released.
     #[serde(default = "default_command_lifetime_ms")]
+    #[cfg_attr(test, schemars(range(min = 1)))]
     pub command_lifetime_ms: u64,
 }
 
@@ -354,6 +356,8 @@ pub enum InvalidSettings {
     ZeroHolds,
     #[error("controls.capacity.commands must be above zero")]
     ZeroCommands,
+    #[error("controls.command_lifetime_ms must be above zero")]
+    ZeroCommandLifetime,
     #[error("controls.register[control {}]: a period belongs to a timer trigger, and a timer needs one", .control)]
     Period { control: u32 },
     #[error("controls.principals[tag {tag}]: a scope is not valid for its kind")]
@@ -545,7 +549,7 @@ impl Settings {
     ///
     /// # Errors
     /// Any problem in the register or the principals, a risk rule with no register entry, a
-    /// malformed scope or period, a hold capacity of zero or a detector that cannot be activated.
+    /// malformed scope or period, a hold capacity, command capacity or command lifetime of zero, or a detector that cannot be activated.
     pub fn config(
         &self,
         policies: &Policies,
@@ -553,6 +557,8 @@ impl Settings {
     ) -> Result<Config, InvalidSettings> {
         let holds = NonZeroUsize::new(self.capacity.holds).ok_or(InvalidSettings::ZeroHolds)?;
         let commands = NonZeroUsize::new(self.capacity.commands).ok_or(InvalidSettings::ZeroCommands)?;
+        let lifetime =
+            NonZeroU64::new(self.command_lifetime_ms).ok_or(InvalidSettings::ZeroCommandLifetime)?;
         let controls = self
             .register
             .iter()
@@ -600,7 +606,7 @@ impl Settings {
         )?
         .with_approvals(approvals)
         .with_command_capacity(commands)
-        .with_command_lifetime(Duration::from_millis(self.command_lifetime_ms)))
+        .with_command_lifetime(Duration::from_millis(lifetime.get())))
     }
 }
 
@@ -708,6 +714,15 @@ mod tests {
         let no_commands =
             json(RISK_RULE, OPERATOR, 8).replace("\"approvals\": 4", "\"approvals\": 4, \"commands\": 0");
         assert_eq!(config(&no_commands).unwrap_err(), InvalidSettings::ZeroCommands);
+        // Nor with no time for one to be valid.
+        let no_lifetime = json(RISK_RULE, OPERATOR, 8).replace(
+            "\"approval_ttl\": 60",
+            "\"approval_ttl\": 60, \"command_lifetime_ms\": 0",
+        );
+        assert_eq!(
+            config(&no_lifetime).unwrap_err(),
+            InvalidSettings::ZeroCommandLifetime
+        );
         // A rule number needs the risk enforcer.
         let wrong = RISK_RULE.replace("\"enforcer\": \"risk\"", "\"enforcer\": \"data\"");
         assert_eq!(

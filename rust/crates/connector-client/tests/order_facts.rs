@@ -497,9 +497,6 @@ fn a_fee_that_cannot_be_read_is_refused_without_its_amount() {
     // More digits than a decimal holds.
     assert_eq!(wrong(|f| f.amount = format!("0.{}1", "0".repeat(40))), refused);
     assert_eq!(wrong(|f| f.amount = "9".repeat(40)), refused);
-    // More digits than a decimal holds.
-    assert_eq!(wrong(|f| f.amount = format!("0.{}1", "0".repeat(40))), refused);
-    assert_eq!(wrong(|f| f.amount = "9".repeat(40)), refused);
     // A fee of another account, or from another publisher, is not this connector's to report.
     let mut elsewhere = fee();
     elsewhere.account = AccountId::new("ACC-0002").unwrap();
