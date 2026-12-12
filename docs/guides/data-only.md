@@ -19,7 +19,9 @@ rustup toolchain install
 
 Create a temporary cluster that accepts connections only on a Unix socket in a private
 directory. Local trust lets anyone with access to that directory act as any database role.
-Use it only for this isolated example.
+Use it only for this isolated example. Both the cluster and the example use private
+directories under `/tmp` to keep Unix socket paths short. A long checkout path or
+`TMPDIR` can exceed the platform's socket address limit.
 
 ```sh
 work=$(mktemp -d /tmp/data-only.XXXXXXXX)
@@ -56,9 +58,13 @@ cargo run -p node-app --example data_only
 The example starts with [minimal.json](../../rust/crates/node-app/examples/minimal.json).
 It writes the three runtime URLs and fake connector token to temporary files with mode
 `0600`, sets the file references and socket path, and adds a second source from a CSV
-file with the [price comparison control](example-manifest.json). It omits `notify` to
-supply its own recording `NoticePoster` and passes the assembled document through
-`Config::from_document`.
+file for the `cross_source_price` detector. It omits `notify` to supply its own
+recording `NoticePoster` and passes the assembled document through `Config::from_document`.
+
+The example compares unadjusted closes on the instrument grid. In the separate
+[all-options manifest](example-manifest.json), source 1 requests `adjusted_last`.
+Source 2 supplies closes on the same adjustment basis, so both ACME bar streams use
+`bar_price_step` of `"0.001"`. The detector requires matching grids.
 
 1. **Ready for data.** The node has committed Start, a connected session and a healthy
    audit reading. The startup hold stays in force. There are no strategies and the

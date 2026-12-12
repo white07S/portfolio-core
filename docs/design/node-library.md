@@ -1,22 +1,27 @@
 # A library to run a node
 
-**Design only. This library and its example are not built.** See
-[the adapters and their ports](../architecture.md#the-adapters-and-their-ports) for what ships today.
+**Released in v0.4.0.** [`node-app`](../../rust/crates/node-app/README.md) runs a data-only
+node with the shipped adapters. The [data-only slices D1–D12](#first-data-only-release)
+include configuration, PostgreSQL migrations, restore, inputs, projections, audit checks,
+notice delivery, supervised shutdown and a [runnable example](../guides/data-only.md).
 
-A program that collects bars and a program that trades on them both need to restore a journal,
-drive the same engines and deliver what each turn commits. Put that work in **`node-app`**.
-Strategies are Rust code linked by the caller. A library lets each caller build a short program
-with its own strategies and use one configuration document to choose which parts run.
+The library validates both profiles and the optional publication settings. Startup
+accepts only data-only configurations without publication. Two parts of the
+[plan](#optional-publication-and-the-full-profile) are [not built yet](../architecture.md#not-built-yet).
+
+- **Data publication in `node-app` (P1–P2).** The `node.data` wire event, mapping data
+  facts into the outbox and running the JetStream relay.
+- **The full profile in `node-app` (F1–F6).** Merging broker and local inputs, wiring
+  venue facts and signed endpoints, driving queries and accounting files, and running
+  strategies with shadow or live order delivery.
 
 ## What the caller supplies
 
-This is the proposed shape of an async `main` on Tokio. For data only, `strategies_for`
-returns an empty list.
+In an async `main` on Tokio, pass an empty list of `Implementation<NoStrategy>`.
 
 ```rust,ignore
 let config = node_app::Config::load("node.json")?;
-let strategies = strategies_for(config.registrations())?;
-let running = node_app::start(config, strategies).await?;
+let running = node_app::start(config, vec![]).await?;
 let status = running.status();
 running.run_until(shutdown_signal()).await?;
 ```
@@ -28,16 +33,13 @@ strict decoder and validator and return the same opaque configuration. Decode di
 JSON bytes so a duplicate key cannot disappear into an intermediate map. Resolve relative
 file references from the process working directory in both cases.
 
-The caller constructs one implementation per registration in ascending tag order, using
-the registered parameters. As in
-[`Production<S>`](../../rust/crates/node/README.md#the-production-chain), use an enum for several
-kinds. The library supplies an uninhabited strategy type for the empty list. Each caller-supplied
-entry pairs the strategy with its tag, implementation name, version and state schema version.
-`start` checks these against the registrations before opening a stream.
-Missing, repeated or extra implementations are errors. Linking a strategy cannot enable it.
+The planned full profile links one implementation per registration in ascending tag
+order, matching tag, implementation name, version and state schema version. As in
+[`Production<S>`](../../rust/crates/node/README.md#the-production-chain), an enum can
+represent several kinds. The released start methods accept only `NoStrategy`.
 
 `start` builds the default HTTP notice destination. A caller that needs a different document
-or transport calls `node_app::start_with_poster(config, strategies, poster)` with its own
+or transport calls `node_app::start_with_poster(config, vec![], poster)` with its own
 [`NoticePoster`](#notices). Both use the same builder and return after restore and assembly.
 `run_until` drives the node until the caller requests shutdown or a fatal error occurs.
 The caller can watch readiness and coded faults on the status receiver. It gets neither
@@ -47,8 +49,8 @@ Neither the engines nor `node` nor `node-runtime` depends on it.
 
 ## One document, two profiles
 
-The profile follows from the document. There is one builder and one turn loop. No build feature,
-separate data runner or live switch at runtime selects a different chain.
+The document determines the profile. A data-only run uses the production chain with
+no strategy instances. No setting can switch it to the full profile while it runs.
 
 - **Data only.** Require the common settings below, empty `strategy.registrations` and the
   default `node.orders` value of `shadow`. Omit the orders client, inbound broker, signed
@@ -60,7 +62,7 @@ separate data runner or live switch at runtime selects a different chain.
   independently. Start with `shadow` and read-only queries. Require **both**
   `"orders": "send"` in `node` and `orders_client.access` set to `read_write` to send.
   Reject incomplete combinations, write access in shadow, and sending without a strategy.
-  Until the full profile ships, validate its examples but refuse to start it.
+  In v0.4.0 validation covers this profile and startup refuses it.
 
 ### Configuration contract
 
@@ -70,8 +72,9 @@ requires an orders client even when only bars and liveness are wanted. Validate 
 including optional ones when present, before starting tasks. Report the key of a duplicate,
 unknown, malformed, out-of-range or contradictory setting without printing its value.
 
-The new schema owns the following settings. Examples here illustrate the proposed values.
-The generated reference and complete example files will be authoritative.
+The [node schema](../../rust/crates/node-app/config-schema.json) defines the following
+settings. See the [minimal](../../rust/crates/node-app/examples/minimal.json) and
+[full](../../rust/crates/node-app/examples/full.json) documents for complete examples.
 
 - **Identity and inputs.** Require `node.stream` and `node.manifest` (distinct 16-byte ids,
   for example arrays of sixteen 1s and sixteen 2s), `node.build` (nonempty linked build id,
@@ -97,7 +100,7 @@ The generated reference and complete example files will be authoritative.
   `["nats://127.0.0.1:4222"]`), publisher name and subject (strings, e.g. `example` and
   `data.example`). A broker credential reference is optional for anonymous loopback.
   Apply the broker transport checks of `facts-nats`. Use the relay's existing retry and
-  parking defaults. Until the relay ships, reject startup with this section present.
+  parking defaults in the planned publication loop. Startup rejects this section in v0.4.0.
 - **Notices.** Require exactly one destination even with no strategies. Use the existing
   `notify` section for `start`. Omit it for `start_with_poster`, where the caller supplies
   a configured destination. Reject a missing or double binding before opening the journal.
@@ -108,12 +111,10 @@ The generated reference and complete example files will be authoritative.
   projector and audit enabled, the full audit kind set and a positive maximum lag. Refuse
   disabled settings even where the standalone adapter defaults to off.
 
-As for the other crates, generate `config-schema.json` from the settings types and test equality
-in CI. Give every leaf a type, meaning, default or required condition, and example. Extend
-[`just config-reference`](../../scripts/check_config_reference.py) to cover the new section
-and check the generated settings pages. Keep the [all-options example](../guides/example-manifest.json)
-for coverage. Separately load the minimal and full files through the real validator in CI,
-including negative cases for profile dependencies and secret handling.
+The schema test compares `config-schema.json` to the settings types.
+[`just config-reference`](../../scripts/check_config_reference.py) checks the
+[all-options example](../guides/example-manifest.json). The crate tests separately load
+the minimal and full documents and cover profile dependencies and secret handling.
 
 ### Smallest manifest
 
@@ -149,10 +150,10 @@ as does changing profile, strategy or calendar until state migration exists.
 
 ## Why data still flows while trading is halted
 
-Issue the controls emitters once. Build `Production::try_new` with that bundle and the reserved
-monitor tag, and `Node::try_new` with `Production::subscriptions()`. Always wrap the release
-handler in `Dispatcher` with `Production::dispatch_guard`. No setting replaces the chain, skips
-a barrier, clears a hold or sends directly.
+The builder issues the controls emitters once. It calls `Production::try_new` with
+that bundle and the reserved monitor tag, then `Node::try_new` with
+`Production::subscriptions()`. The dispatcher uses `Production::dispatch_guard`.
+No setting replaces the chain, skips a barrier, clears a hold or sends directly.
 
 The first committed `Start` places the startup hold. The runner then becomes live for inputs.
 [Production's subscriptions](../../rust/crates/node/src/production.rs) deliver market, timer
@@ -164,11 +165,11 @@ With a second stream the price comparison detector can report disagreement too. 
 change is needed.
 
 In data only there is no strategy to propose an order and no operator input to release the hold.
-The manifest excludes a trading journal. A halt alone would still allow cancels, so even here
-use [`ShadowOrders`](../../rust/crates/node-runtime/README.md#shadow-running) with the
+The manifest excludes a trading journal. A halt alone would still allow cancels, so the runner uses
+[`ShadowOrders`](../../rust/crates/node-runtime/README.md#shadow-running) with the
 dispatcher's capacity. It holds no transport. A placement is withheld, a cancel or modify
-returns `NotSent`. **No order command can leave the node.** Data reads, the liveness session,
-notices and any configured publication still use their respective links.
+returns `NotSent`. **No order command can leave the node.** Data reads, the liveness session
+and notices still use their respective links.
 
 ## Liveness across Unix users
 
@@ -193,44 +194,39 @@ user's credentials and other files private outside this directory.
 
 ## From an arrival to a committed turn
 
-One task owns the runner, writer and dispatcher. Follow the
-[adapter acceptance loop](../../rust/tests/adapters/program.rs) for the ports and the
-[production tests](../../rust/tests/production.rs) for the chain. Leave the tests' permissive
-guard, manual prerequisites and in-memory delivery lists in the tests.
+One task owns the runner, writer and dispatcher. It merges local `Arrivals` round-robin
+with bounded queues and forwards gaps and permanent source loss even when ingress is
+full. `DataClient` resumes from each stream's restored generation, sequence and last
+close. It fetches missing history oldest first and ends with a recovery.
+`ClosesSource` resumes from restored data under its own tag. It needs a matching second
+stream and `cross_source_price` detector and cannot supply a pricing reference.
+`LivenessClient` session changes and the audit monitor enter through the same merge.
 
-1. Merge local `Arrivals` round-robin with bounded queues. Forward gaps and permanent source
-   loss even when ingress is full. Start `DataClient` with the restored generation, sequence
-   and last close of each stream, its revisions, calendar and the runner's clock. Let it
-   fetch missing history oldest first and end with the recovery. Start `ClosesSource` from
-   restored data when configured. Its independent tag may never be a pricing reference.
-   Require a matching second stream and `cross_source_price` detector for comparison.
-   Feed `LivenessClient` session changes and the audit monitor through the same merge.
-2. In the full profile include query answers and accounting inputs. Broker deliveries need
-   [`Bridge`](../../rust/crates/node-runtime/README.md#inbox-admission) to hold a receipt,
-   commit and acknowledge, including parking poison and stopping on conflicts. Extend its
-   internal feed to take local arrivals alongside the one broker delivery, preserving the
-   existing methods for broker-only callers. Give both sources fair turns and propagate
-   both gap paths and end latches. Never let a separate call to `Runner::turn` consume a
-   queued delivery behind the bridge's back.
-3. Drive turns and dispatch until idle or blocked. On idle wait for input, a send result,
-   a timer deadline, supervisor work or shutdown. Back off on a retryable append or a clock
-   behind the journal. Leave unknown commits to the runner's read-back procedure. Stop on
-   a stopped runner or lost writer session. Only a fresh restore can resume.
+The runner drives turns and dispatch until idle or blocked. It waits for input, a send
+result, a timer deadline, supervisor work or shutdown. It backs off on a retryable append
+or a clock behind the journal. Unknown commits go through the runner's read-back
+procedure. A stopped runner or lost writer session requires a fresh restore.
+
+The planned full profile adds query answers, accounting inputs and broker deliveries.
+[`Bridge`](../../rust/crates/node-runtime/README.md#inbox-admission) needs to merge
+local arrivals fairly with one broker delivery while retaining its receipt until commit
+and acknowledgement. Both gap paths and end latches must survive the merge. A separate
+call to `Runner::turn` must never consume the queued delivery behind the bridge's back.
 
 ## What leaves the journal
 
-The release handler assigns one destination per selected output before append. Use distinct,
-stable ids for publication, notices and commands. The dispatcher alone assigns commands.
-On commit, wake the delivery tasks. Loss of a wake-up must cost at most a polling interval.
+The release handler assigns notices to a stable destination before append. The dispatcher
+alone assigns commands. On commit a watch channel reports the latest position. Notice
+delivery also polls when idle.
 
 ### Optional publication of data facts
 
-Without `publication`, use `PostgresJournal::open`. Journal the same data facts and assign
-no publication obligations. Skip the relay connection and the data publisher.
+In v0.4.0 `node-app` uses `PostgresJournal::open`. It journals data facts locally
+without publication obligations, a relay connection or a data publisher.
 The [journal](../../rust/crates/journal-postgres/README.md#delivery) fixes the choice on
 first open and refuses a change on restart.
 
-There is a missing wire contract. [`contracts::Event`](../../rust/crates/contracts/src/events.rs)
+**Publication is planned (P1–P2).** The wire contract is missing. [`contracts::Event`](../../rust/crates/contracts/src/events.rs)
 has no bar or quality event. Add `node.data` version 1 for the production data facts
 `Admitted`, `Refused`, `Quality` and `Recovered`. Use a closed variant per kind, carrying
 the corresponding fact's fields, with decimal text for amounts and integer nanoseconds for
@@ -246,25 +242,23 @@ rows through the relay's alert hook. They block later publication without placin
 
 ### Notices
 
-At startup and between turns, page through `Deliveries::pending` for the notice destination.
-It returns positions only. Add a bounded lookup in `journal-postgres` for the committed turn
-containing a position, verify its framing and decode with `node::decode_turn`. Check the
-selected output is a notice. A missing or mismatched record is a store error.
+At startup, between turns and while idle, `node-app` reads the oldest pending notice
+position from `Deliveries::pending`. `PostgresJournal::turn_for_output` checks the framing
+of the committed turn at that position. The loop calls `node::decode_turn` and checks
+that the selected output is a notice. A missing or mismatched record is a store error.
 
-Define `NoticePoster` in `node-app` with one async operation,
-`post(&self, at: NoticeAt, notice: &Notice) -> Result<Posted, PostError>`. Reuse the
-position and outcomes from [`notify-http`](../../rust/crates/notify-http/README.md).
-Implement the trait for its `Notifier` in `node-app` by delegating to `Notifier::post`.
+`NoticePoster` has one operation, `post(&self, at: NoticeAt, notice: &Notice)`,
+which returns a sendable future yielding `Result<Posted, PostError>`. The default
+implementation delegates to [`Notifier::post`](../../rust/crates/notify-http/README.md).
 A custom poster may encode another document. It must bound each attempt, preserve
 `notice_id(at.stream, at.seq)` as the idempotency key and return only a coded error on
 failure. The default sends the key in the body and the `Idempotency-Key` header.
 
-Hand one notice at a time to a separate task. Keep the writer with the runner, free to
-commit while the post waits. Pass `NoticeAt { stream, seq }` unchanged on every attempt.
-Only the writer settles `Progress::Acknowledged`, on `Delivered` or `BelowMinimum` (filtered
-without sending). A suppression would require a later turn. On any failure leave the
-obligation pending and retry with capped backoff. A crash after success but before
-settlement can repeat the post. The receiver deduplicates by the same key.
+A separate task posts one notice at a time while the writer continues to commit.
+Only the writer records `Progress::Acknowledged` on `Delivered` or `BelowMinimum`
+(filtered without sending). A failed post stays pending for retry with capped backoff.
+A crash after success but before settlement can repeat the post. The receiver
+deduplicates by the same key.
 
 ### Projections and the audit hold
 
@@ -284,6 +278,9 @@ the monitor through the head and stops audit writes. On a check error or
 cannot be relied on to see the failure. Never rebuild automatically.
 
 ## What the full profile adds
+
+This section describes F1–F6. The individual adapters ship separately. Connecting them
+to the runner in `node-app` is planned.
 
 **Orders and queries.** Require one venue across session, books and execution and at most
 16 distinct books. Check each registration against the books, instrument definitions,
@@ -336,8 +333,8 @@ healthy audit reading since start. An approval for an order still goes through r
 
 ## Migrations and row security
 
-Stop the node, projectors and any relay. Run `node-migrate` with an owner connection
-reference and the names of the runtime roles. It resolves the reference and calls
+Stop the node, projectors and any relay. Run `node-migrate` with the name of the environment variable
+holding the owner's connection URL and the names of the runtime roles. It resolves the reference and calls
 `node_app::migrate(&mut owner_connection, &roles).await?`. A program can expose the same
 operation as its own subcommand and open the owner's `PgConnection` itself. Neither path
 requires the node's runtime secrets or contacts a broker.
@@ -370,39 +367,42 @@ on the schema and apply these rules before commit.
 
 ## Lifecycle
 
+The following sequence applies to data-only runs in v0.4.0.
+
 1. **Check the schema.** Run migrations separately before startup. The running process
    verifies the expected versions and needs no owner credentials or DDL rights.
-2. **Restore.** Validate settings, bindings and strategy identities. Open the journal with
-   the stream's publication choice on a dedicated Postgres session, acquiring its single writer lock.
+2. **Restore.** Validate settings, bindings and strategy identities. Open the journal without
+   publication on a dedicated Postgres session, acquiring its single writer lock.
    Construct the node and engines from the manifest with fresh emitters. Use
    [`node_runtime::restore`](../../rust/crates/node-runtime/README.md#lifecycle) with the
    runner's config. Load the latest valid snapshot or start at genesis, replay the suffix
    without delivery and fail on divergence. Preserve existing holds.
 3. **Start.** Open the other connections, run the initial full audit check and construct the
-   configured adapters from restored state. Bind listeners before reporting success. On
-   failure tear down acquired resources in reverse order. Drive `Start` to an applied
+   configured adapters from restored state. Drive `Start` to an applied
    commit before admitting external inputs or dispatching. Start the delivery loops,
    including old obligations, and process monitor and session readings. A lifecycle turn
    recorded as not applied stops the runner.
 4. **Report readiness.** The status receiver starts unready. Report ready once startup has
-   committed, the selected tasks and listeners are running, the initial chain check passed
-   and healthy audit and connected session readings have been applied since startup.
-   Withdraw readiness on loss of either, a permanent source failure or shutdown. Report
-   lag and delivery faults separately. A data-only node can be ready and halted for its
-   entire life. Readiness grants no trading permission.
-5. **Stop.** Withdraw readiness and stop accepting requests and new arrivals. Do not start
+   committed, the initial chain check passed and healthy audit and connected session
+   readings have been applied since startup.
+   Withdraw readiness on loss of either, a permanent source failure, a broken chain,
+   a runner retry or shutdown. Report lag and delivery faults separately. A data-only
+   node can be ready and halted for its entire life. Readiness grants no trading permission.
+5. **Stop.** Withdraw readiness and stop accepting new arrivals. Do not start
    another dispatch. Call `Runner::shutdown` with the deadline. It finishes a pending
-   turn, records a waiting gap and commits `Stop`. Drain committed notices and any publications
+   turn, records a waiting gap and commits `Stop`. Drain committed notices
    within the budget, then let the runner snapshot. Stop and join owned tasks, drop adapter
    handles and release the writer last. Report deadline, drain and snapshot failures.
    On timeout or writer loss recover as after a crash. Unacknowledged deliveries can return,
-   unsettled obligations remain and orders already at the venue can still execute.
+   and unsettled obligations remain.
 
 ### When a source ends
 
 Keep draining fault channels while the runner waits. Report codes without credentials or
 payloads. Distinguish an adapter's own reconnect or read retry from replacing a dead task.
-Never restart a dead source inside the same runner.
+Never restart a dead source inside the same runner. The broker reader, query and send
+calls, accounting files and signed endpoints apply to the planned full profile only.
+The relay applies only to planned publication.
 
 | Source | What the program observes and does |
 |---|---|
@@ -416,29 +416,20 @@ Never restart a dead source inside the same runner.
 
 ## Example and acceptance test
 
-Ship a data-only Cargo example and a clone-to-run guide. Require the pinned Rust toolchain
-and PostgreSQL alone. Show how to prepare an isolated schema and roles, set secret references,
-run migrations and launch `cargo run -p node-app --example data_only` from `rust/`.
-Omit `publication`. Include expected readiness, where to read the committed bars and projected
-holds, and how to stop, restart and clean up.
+The [data-only example](../../rust/crates/node-app/examples/data_only.rs) uses a fake
+connector, a local Unix session peer, a temporary closes file and a recording notice
+receiver. The [guide](../guides/data-only.md) covers PostgreSQL roles, migrations,
+startup, recovery, inspection and cleanup. No broker account or market session is needed.
 
-Use `connector_client::fake::FakeDataConnector` for details, hours and daily bars, the
-[session test acceptor](../../rust/crates/connector-client/tests/liveness.rs) for liveness,
-a temporary closes file and a local recording notice receiver. Keep fake support in dev
-dependencies. Make the example exercise the public API with a small checked file and
-temporary fixture paths. No broker account or market session is needed.
-
-Run it in CI with only PostgreSQL, using the [acceptance fixtures](../../rust/tests/adapters.rs).
-Fail if the database is absent. Script history, a missing bar, recovery
-and a notice retry. Assert the corresponding journal facts, startup hold, projection cursor,
-audit chain, empty outbox, receiver deduplication and zero command requests. Restart on
-the same stream and verify that fetches resume after the stored close and delivery resumes
-without duplicate effects. Once publication ships, use a second test with a fresh stream,
-PostgreSQL and JetStream to check the published events and their ids across retries.
+The [acceptance test](../../rust/tests/data_only.rs) runs with PostgreSQL alone.
+It checks history, the missed bar and recovery, the startup hold, both projections,
+the audit chain, an empty outbox and zero command requests. After restart the connector
+resumes after the last stored close and the receiver deduplicates a retried notice.
+P2 calls for a separate JetStream test of publication and event ids across retries.
 
 ## Maintainer decisions
 
-| Decision | Proposed default | Reason |
+| Decision | v0.4.0 | Reason |
 |---|---|---|
 | Crate | `node-app` | One place above the adapters keeps their dependencies out of the engines and reusable runtime. |
 | Migrations | Explicit `migrate` library call, also offered as `node-migrate` | Callers can supply the owner connection. The writer never needs the owner's privileges. |
@@ -448,17 +439,15 @@ PostgreSQL and JetStream to check the published events and their ids across retr
 
 ## Implementation slices
 
-Each row is one issue. PG means PostgreSQL and JS means NATS with JetStream. Connector tests
-use fakes. A dash means no dependency or no external service. Files are relative to
-`rust/crates/<crate>/` unless they start with `/` (repository root). Braces list files
-with a common prefix. Keep unit tests in the named modules unless a test file is listed.
+The tables retain the original work breakdown and acceptance criteria. PG means
+PostgreSQL and JS means NATS with JetStream. Connector tests use fakes. A dash means
+no dependency or no external service. File paths in the plan are relative to
+`rust/crates/<crate>/` unless they start with `/` (repository root).
 
 ### First data-only release
 
-**D12 is the release point.** It needs neither a broker nor any later slice. D3, D4 and
-D9 can proceed together after D1. D6 owns the shared dependencies, module declarations
-and the runner's input, monitor and notice queues. After D5, D6 and D9, the three adapter
-slices D7, D8 and D10 can extend those modules in parallel. D11 connects the three.
+**D1–D12 shipped together in v0.4.0.** The [crate guide](../../rust/crates/node-app/README.md)
+covers the resulting API and test commands.
 
 | Slice | Size | Crate and change | Files | Acceptance test | Needs | Services |
 |---|---|---|---|---|---|---|
@@ -477,12 +466,8 @@ slices D7, D8 and D10 can extend those modules in parallel. D11 connects the thr
 
 ### Optional publication and the full profile
 
-Publication and the full profile can start independently after D12. The full profile needs
-a broker for inputs even when it publishes no data. D1 declares the modules for inbound,
-query and accounting settings. F2, F4 and F5 extend them independently. D6 puts journal opening
-and destination selection in `store.rs`. D11 puts delivery task startup and draining in
-`deliveries.rs`. P2 can therefore add publication without editing the runner or the full
-profile's startup code in F6.
+**P1–P2 and F1–F6 are not built yet.** These two parts can proceed independently.
+The full profile needs a broker for inputs even when it publishes no data.
 
 | Slice | Size | Crate and change | Files | Acceptance test | Needs | Services |
 |---|---|---|---|---|---|---|

@@ -24,8 +24,9 @@ flowchart LR
 ```
 
 Everything crosses the node's edge through a [port](#ports-and-adapters); an adapter connects a
-port to something outside. The strategy is your code, and so is the program that wires the
-adapters to the node.
+port to something outside. [`node-app`](../rust/crates/node-app/README.md) wires the adapters
+for a [data-only node](guides/data-only.md). To trade, supply a strategy and a program
+that connects the trading adapters.
 
 **Where to read what.** The first nine sections give the idea in short. Node, Engines, Proof,
 Adapters and Base types are the contracts in full, and the other four are short.
@@ -49,12 +50,11 @@ Adapters and Base types are the contracts in full, and the other four are short.
 | [The venue link in the slow profile](#the-venue-link-in-the-slow-profile) | the three paths between the node and a connector |
 | [Order of work](#order-of-work) | the order the crates were built in, and the tests that hold each |
 | [Base types](#base-types) | ids, prices and quantities, time, instruments, market-data events and orders |
-| [Not built yet](#not-built-yet) | what these sections name and main does not have |
+| [Not built yet](#not-built-yet) | what is missing in v0.4.0 |
 
-This page describes what is on main. v0.3.0 is the latest release, and the changelog's
-[Unreleased](../CHANGELOG.md#unreleased) section lists what main has gained since. What this page
-names and main does not have is listed in [Not built yet](#not-built-yet). The design was agreed
-in [#6](https://github.com/white07S/portfolio-core/issues/6).
+This page describes [v0.4.0](../CHANGELOG.md#040). See [Not built yet](#not-built-yet)
+for the remaining work, including publication and the full profile in `node-app`.
+The original design is in [#6](https://github.com/white07S/portfolio-core/issues/6).
 
 ## The node and its parts
 
@@ -133,7 +133,7 @@ continued with `ShadowOrders`, whose cancels cannot leave; it starts on a journa
 orders. There is no separate backtest engine whose
 behaviour could drift from the live one.
 
-The **profiles** say how the node is deployed. What main supports is the **slow** profile: the
+The **profiles** say how the node is deployed. This release supports the **slow** profile: the
 journal is in a database and the venue is behind a separate connector process. A **fast** profile
 [is not built](#not-built-yet).
 
@@ -795,8 +795,9 @@ Neither guarantee requires public proof constructors or an upward dependency. Th
 plain data, never engine capabilities; its versioned snapshot blob holds the composed state.
 **`node-runtime`** drives admission, clocks, commits and delivery through ports; it contains no
 trading decisions. **`journal-postgres`** implements the journal with SQL and reuses the
-outbox and the inbox. A user's binary is the composition root that constructs adapters and
-hands them to the runner; strategies receive only the node's restricted context.
+outbox and the inbox. **`node-app`** constructs the adapters for data-only runs and hands
+them to the runner. For trading, the caller assembles the adapters. Strategies receive only
+the node's restricted context.
 
 The sketch lists each library crate's normal dependencies on other crates of this workspace, not
 third-party libraries or dev-dependencies; the members `rust/tests` and `rust/benches` are test
@@ -862,6 +863,13 @@ crates are free of I/O and async runtimes.
                           signed-http
   operator-http        -> clock, contracts, ids, inbox, node, orders, risk-engine,
                           signed-http
+  # application
+  node-app             -> accounting-file, approval-http, cache, clock, closes-file,
+                          connector-client, controls-engine, data-engine, execution-engine,
+                          facts-nats, ids, inbox, instruments, journal, journal-postgres,
+                          money, node, node-runtime, notify-http, operator-http, orders,
+                          outbox, portfolio-engine, projections-postgres, risk-engine,
+                          session, signed-http, strategy-engine, timers
   # proof
   venue-contract       -> clock, contracts, ids, money, orders
   sim-venue            -> clock, contracts, ids, instruments, journal, market-data, money,
@@ -1113,9 +1121,11 @@ immutable registration records (tag, implementation and version, accounts, instr
 parameters and capacities); the core names no particular implementation.
 There is no dynamic code loading or plugin discovery in a turn. The settings have no
 subscriptions: a strategy gets observations of its instruments, fees, movements and conversions of its
-accounts, and its own timers and order facts. The registration's `implementation` and `version`
-are not compared with the code you compose; the production chain checks only that the pairs are
-in tag order, and a registration without a pair silently never runs. Registration order is ascending
+accounts, and its own timers and order facts. When you assemble `Production` directly, it checks tag order but does not compare the
+implementation name or version with your code. A registration without a pair never
+runs. The `node-app` builder checks the complete list against the registrations,
+including name, version and state schema version. Its public start methods currently
+require an empty list. Registration order is ascending
 strategy tag, fixed in the manifest, so two listeners cannot race for the same limit.
 
 A callback receives a borrowed context: `now`, its tag and immutable parameters; read-only
@@ -2645,8 +2655,9 @@ These are the maintainer's, not an implementer's; each has a stated default so w
 ## Adapters
 
 The adapters are the code that connects the node's ports
-(see [Ports and adapters](#ports-and-adapters)) to real services. They are libraries: no program
-in this repository composes them into a node, so [your program does](#the-adapters-and-their-ports).
+(see [Ports and adapters](#ports-and-adapters)) to real services. [`node-app`](../rust/crates/node-app/README.md)
+connects a data-only node to a connector and PostgreSQL. The caller still wires the
+[trading adapters](#the-adapters-and-their-ports).
 
 Two rules shape everything below.
 
@@ -2682,15 +2693,17 @@ Shared wire types of the connector's three HTTP interfaces (data, execution and 
 lists. None of the adapter crates is a dependency of `node` or an engine, and the
 dependency-policy file classifies them as adapters.
 
-**What your program wires.** It merges the `Arrivals` sources into one; passes each venue
-question the node commits to `QueryClient` and its answers back as inputs; translates the
-broker's envelopes into node facts; reads pending notices, posts and settles them; runs the
-projector and the audit monitor; serves the approval and operator endpoints; and runs the database
-migrations. `rust/tests/adapters.rs` composes several of these with a stand-in chain that marks the
-start-up prerequisites by hand, and without the data, liveness and closing-price sources and the
-current-state projector. `rust/tests/production.rs` runs the production chain with the orders client
-against a fake connector. See the [proposed node library](design/node-library.md) for a design
-that brings this wiring together.
+**Data only.** `node-app` merges daily bars, history, optional file closes, session status
+and audit health into one stream of arrivals. It runs both projectors, verifies the full
+audit chain, delivers notices and supervises shutdown. Dispatch uses `ShadowOrders`.
+The [PostgreSQL example](guides/data-only.md) and `rust/tests/data_only.rs` exercise
+restart and recovery with a fake connector.
+
+**Trading.** Your program still needs to combine local arrivals with broker deliveries,
+translate envelopes into node inputs, serve the signed endpoints, drive `QueryClient`
+and wire order delivery. `rust/tests/adapters.rs` uses a stand-in chain and
+`rust/tests/production.rs` runs the production chain with an orders client against a
+fake connector. See the [node library design](design/node-library.md) for what remains.
 
 **Why a connector at all.** A broker's gateway is a long-lived, stateful, often interactive
 program with its own login, pacing and session rules. Keeping its connection in a separate
@@ -2732,9 +2745,10 @@ missing. The adapter never fabricates, repeats or interpolates a bar.
 which is waited out. A bar that cannot be delivered gives one `DataFault` (a bad record or
 answer, a contract or trading-hours mismatch, no bar, or an ended task) on the channel
 `DataClient::start` returns, and is not asked for again unless the stream has a `history`. **A data
-fault is not journalled:** it is not an input. Take the faults and report them yourself; a stream
-waits while the channel is full. An observation that the data engine's validators refuse is recorded
-in the journal.
+fault is not journalled:** it is not an input. `node-app` drains the channel and exposes the latest
+fault through `Status::last_input_fault`. When using the client directly, drain the channel
+to keep the stream from waiting on a full queue. The journal records observations that
+the data engine's validators refuse.
 
 **Configuration.** The `data_client` settings are in the
 [`connector-client`](../rust/crates/connector-client/config-schema.json) schema; how the client
@@ -2948,8 +2962,9 @@ itself.
 
 **What each liveness setting bounds.** `session.heartbeat` sets the interval: a connector that
 is silent for 2.4 intervals is lost. `session.timeout` bounds only the logon of each connection.
-The logout timeout, the clock tolerance of the session and the transport settings keep their
-defaults and cannot be set.
+The logout timeout and clock tolerance keep their defaults. `node.session_peer_uid`
+selects the connector's Unix user for `LivenessClient::start_with_peer_uid`. The default
+is the node's effective user.
 
 **Configuration.** The `facts` settings are in the
 [`facts-nats`](../rust/crates/facts-nats/config-schema.json) schema and the `session` settings
@@ -2967,9 +2982,9 @@ executions, fees and holds for people and tools to query. **Why separate:** the 
 single authority; a projection is a *derived, rebuildable* read model that a human or a report
 reads, never something an engine reads back. The projector tails committed records by position,
 applies whole turns in one transaction together with its own progress cursor, and can be dropped
-and rebuilt from the journal at any time. If it falls behind or fails the node is unaffected;
-`Projector::lag` says how far behind it is, and nothing exports it as a metric. Nothing reads a
-projection to make a trading decision.
+and rebuilt from the journal at any time. `Projector::lag` counts unapplied journal
+positions. `node-app` exposes this through `Status::projection_lag` and ends the run on
+a current projector failure. Trading decisions never read the projection.
 
 **Failure.** A projector crash resumes from its stored cursor; applying a record twice is
 harmless because each row is keyed by what it describes, carries its journal position and keeps
@@ -2978,9 +2993,9 @@ skipped.
 
 **Configuration and setup.** The projector's settings are in the
 [`projections-postgres`](../rust/crates/projections-postgres/config-schema.json) schema. The
-store has no settings: your program opens the connection and passes it to
-`PostgresJournal::open`. The migrations are SQL constants that your migration runner applies
-under an owner role; there is no migration command. The
+store takes an open connection. `node-app` opens it with the writer role. Use
+[`node-migrate` or `node_app::migrate`](../rust/crates/node-app/README.md#migrations)
+with the schema owner to install or upgrade the tables, policies and grants. The
 [`journal-postgres`](../rust/crates/journal-postgres/README.md) and
 [`projections-postgres`](../rust/crates/projections-postgres/README.md) READMEs give the order
 and the grants for roles without schema rights; creating the roles is the deployment's job. Both
@@ -2991,11 +3006,11 @@ adapters refuse a schema version they do not know. **Neither is built with TLS**
 
 **Notices (out).** A notice is a committed output (severity, stable code, scope, correlation
 ids). `notify-http` is a destination for it: `Notifier::post` posts one JSON document to a
-configured URL, once. **Nothing delivers notices by itself:** your program reads the pending
-obligations of the delivery projection, posts them and settles them, including one below
-`notify.min_severity`, which is not sent. The notice's stable id makes delivery at-least-once and
-safe to repeat; the receiver deduplicates by that id. The node never waits for a notice: a failing
-destination delays only its own delivery progress. There is no lag metric for it. The payload
+configured URL, once. `node-app` looks up the oldest pending notice with
+`PostgresJournal::turn_for_output` and posts it on a separate task through `notify-http`
+or a custom `NoticePoster`. The writer acknowledges delivery or filtering below
+`notify.min_severity`. Failed posts retry without blocking commits. Receivers must
+deduplicate by the stable notice id across retries and restarts. The payload
 carries codes and ids only, no venue text, account numbers, quantities or prices.
 
 **Approvals (in).** `approval-http` is a small endpoint that verifies an operator's signature,
@@ -3100,15 +3115,16 @@ reports unhealthy too when its task has ended or a step has not returned for 30 
 judges the log before and after each step, so a lag that one step catches up is still reported,
 and it reports a failure that healed before the node asked, followed by the healthy reading.
 
-**What the composition owes.** Whenever `audit.enabled` is set it starts the monitor, merges it
-into the node's arrivals, subscribes controls to venue inputs, passes each
-`node::audit_log_health` reading to `ControlsState::audit_log`, and releases the startup hold
-only after the monitor's first healthy reading. Without this nothing places the hold.
+**Running the monitor.** `node-app` merges the monitor's readings into arrivals under
+`node.audit_source`. Production controls apply them to the audit hold. A healthy reading
+is required for readiness and leaves the separate startup hold in force.
 
-**The running check is partial.** Each step compares only the end of the chain with its head, so
-an edited older row is found by `audit-verify` (or `verify_audit_log`) alone, which nothing
-schedules. Run it on a schedule. A break it finds places the hold only if its role may write the
-head, where the monitor reads it.
+**Checking the whole chain.** Each projector step compares only the tail with the head.
+To catch edits to older rows, `node-app` runs `verify_audit_log` before projection and
+again after each `node.audit_interval_secs` interval on a separate audit connection.
+A recorded break stops audit writes and reaches the monitor through the head.
+A verification error or a break that cannot be recorded fails startup or ends the run.
+Programs using the projector directly must schedule `audit-verify` or `verify_audit_log`.
 
 **Configuration.** `audit.enabled` (`false`), `audit.kinds` (the fixed default list; narrowing
 it is refused), `audit.export_head` (a destination or none; none by default),
@@ -3229,19 +3245,21 @@ default 60 s) and `classifications.max_rows` (positive). All required except the
 |---|---|---|---|
 | Node → connector, reads | the node's client credential | a bearer token from a file path | a status and stable code; no broker text, no account ids |
 | Node → connector, writes | the same, **and** only when the connector runs read-write | the same | the same; a read-only connector has no write routes (404, not a refusal) |
-| Connector ↔ node, liveness | processes of the same user, on the Unix socket | none: there is no token | the session ends and the node is told it is down |
+| Connector ↔ node, liveness | one expected Unix user at each end, checked on every connection | none: there is no token | the session ends and the node is told it is down |
 | Connector → message broker | a publisher identity per connector | broker credential from a file path | the connector's own concern |
 | Message broker → node | transport identity bound to a configured source tag | consumer credential from a file path | an unknown publisher is parked under a configured tag |
 | Operator → approval endpoint | a configured key; requests are signed and carry an expiry and a nonce | public verification keys from a file path | `unauthorised` for every refused request: no hint which part failed |
 | Operator → operator endpoint | as for approvals, with its own keys and its own broker account | public verification keys from a file path | `unauthorised` for every refused request: no hint which part failed |
-| Node → Postgres | the node's own database role, without schema rights | the connection your program opens | statement errors carry a code |
+| Node → Postgres | separate writer and projector roles without schema creation rights | the connection each role opens | statement errors carry a code |
 | Node → notifier | whoever holds the destination's token | a token from a file path | a status code; payloads hold codes and ids only |
 
 Rules of the HTTP and message-broker links: `http` and `nats` are accepted only to loopback, any
 other address needs TLS, and a plaintext address elsewhere is refused at start-up. The connector's
 HTTP links take no Unix socket and no client certificate. The approval and operator endpoints serve
 plain HTTP on loopback only; reach them from elsewhere through a TLS proxy. The liveness link's
-accepting side checks that the socket's directory has mode 0700; the node's side does not.
+acceptor checks a private directory (0700) by default. For two users, configure the
+[shared socket group](../rust/crates/session-uds/README.md#security-boundary) and a
+02710 directory on the acceptor. The initiator checks the peer uid only at the socket layer.
 
 Two limits to know:
 
@@ -3368,9 +3386,9 @@ The base types came first, then the node, the engines, the proof and the adapter
 
 ### What exists today
 
-Every crate below is part of v0.3.0. `operator-http`, `signed-http` and `accounting-file` were
-first released in it; `money`, `session` and `session-uds` were also in v0.1.0, and the others in
-v0.2.0.
+Every crate below is part of v0.4.0. This is the first release of `node-app`.
+`money`, `session` and `session-uds` first shipped in v0.1.0, and `operator-http`,
+`signed-http` and `accounting-file` in v0.3.0. All other crates below first shipped in v0.2.0.
 Each is in `rust/crates/<name>`, and the test paths are relative to
 `rust/crates`. `rust/tests` runs the adapters together, and `rust/benches` holds the
 decision-turn checks.
@@ -3399,6 +3417,7 @@ decision-turn checks.
 | `journal` | durable records, codec and storage ports | `journal/tests/schema.rs` |
 | `node` | the turn and the production chain of the six engines | `node/tests/production.rs` |
 | `node-runtime` | commit runner, restore, replay, dispatch | `node-runtime/tests/runner.rs` |
+| `node-app` | PostgreSQL migrations and supervised data-only runs | `node-app/tests/migrate.rs`, `node-app/tests/lifecycle.rs` |
 
 **Engines**
 
@@ -3712,12 +3731,19 @@ since moved to version 2 (see [the translation](#the-venue-link-in-the-slow-prof
 - **Compact ids on the order path.** Whether instrument, account and client order ids become
   small integer handles (assigned at start-up, with the text kept in a table and in the journal)
   is decided when the first benchmark shows what the inline text form costs.
-- **Release numbers** after v0.3.0 are not assigned.
+- **Release numbers** after v0.4.0 are not assigned.
 
 ## Not built yet
 
-What this page names and main does not have:
+The following work is outside v0.4.0. The [node library design](design/node-library.md#optional-publication-and-the-full-profile)
+describes the remaining publication and full-profile slices. Both configurations can
+be validated, but startup refuses them.
 
+- **Data publication in `node-app` (P1–P2).** The `node.data` wire event, mapping data
+  facts into the outbox and running the JetStream relay.
+- **The full profile in `node-app` (F1–F6).** Merging broker and local inputs, wiring
+  venue facts and signed endpoints, driving queries and accounting files, and running
+  strategies with shadow or live order delivery.
 - **Attribution for each account.** A strategy's attributed position is kept for the strategy and
   the instrument, over all its accounts, so a strategy's order can be a proven reduction on an
   account whose holding the strategy never built or adopted.
@@ -3727,10 +3753,8 @@ What this page names and main does not have:
 - **A broker connector and gateway.** `connector-client`, `connector-wire` and `ibkr-mapping` (the
   first broker is IBKR) are here; the process that holds a venue session is not. Without one,
   live trading needs your own, behind the same interfaces.
-- **[A program that composes the adapters into a node](design/node-library.md)**, and with it the notice delivery loop and
-  a scheduled full check of the audit chain. The translation of a connector's order events is
-  shipped (`connector_client::order_event_input`); that of its session and login events is not,
-  because those events are not inputs of the node in this version.
+- **Translation of connector session and login envelopes.** The node takes liveness
+  readings over a Unix socket. `connector_client::order_event_input` translates order events.
 - **Market data other than daily bars from a shipped source:** no intraday bar, quote or trade.
 - **A rebate or other credit from a connector**, and a connector that publishes `order.fee`: the
   event and its translation are shipped, a fee is never negative and a cash movement covers a
@@ -3743,8 +3767,9 @@ What this page names and main does not have:
   such a row back itself; a connector must not publish a fee ahead of the node's clock.
 - **A Unix socket or client certificate for the connector's HTTP links**, and a liveness link
   across hosts.
-- **TLS built into the Postgres adapters**, and a migration command.
-- **An exported lag metric for projections or notices.**
+- **TLS built into the Postgres adapters.**
+- **An exported lag metric for projections or notices.** Current projection lag is available
+  through `Status::projection_lag`.
 - **Bringing in the broker's end-of-day statement.**
 - **State migration** between manifests, for a change of configuration, calendar, instruments,
   strategy or build.

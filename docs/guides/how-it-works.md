@@ -10,11 +10,12 @@ flowchart LR
   data --> strategy --> risk --> controls --> execution --> portfolio
 ```
 
-The chain is part of v0.3.0. There is no ready-made
-program that runs it against a venue: you write that program, and the **connector** (a separate
-process that holds a broker's session) is not part of this repository. To see the chain run today,
-backtest an [example strategy](../../rust/crates/example-strategies/README.md): run it over
-recorded market data against the simulated venue.
+In v0.4.0, [`node-app`](../../rust/crates/node-app/README.md) runs this chain without
+strategies or order transport. [Collect bars with PostgreSQL](data-only.md) to see how
+it recovers from a missed close. To exercise a strategy, backtest an
+[example strategy](../../rust/crates/example-strategies/README.md) against the simulated
+venue. Trading at a real venue still requires your own program and a **connector**,
+a separate process that holds the broker's session.
 
 - **data** checks each market-data event and keeps the latest accepted ones.
 - **strategy** is your code. It reads those and its own orders and positions, and asks for orders.
@@ -51,7 +52,7 @@ The [crates](crates.md) fall into five groups. Your program picks the ones it ne
 flowchart TB
   subgraph program["your program"]
     base["base types<br/>money, instruments, clock, ids,<br/>market-data, contracts, orders,<br/>portfolio, venue-access"]
-    node["node<br/>node, node-runtime, journal,<br/>cache, bus, timers"]
+    node["node<br/>node, node-runtime, node-app,<br/>journal, cache, bus, timers"]
     engines["engines<br/>data, strategy, risk,<br/>controls, execution, portfolio"]
     adapters["adapters<br/>storage, connector link,<br/>price files, approvals,<br/>notices"]
     proof["proof<br/>sim-venue, venue-contract,<br/>backtest, example-strategies"]

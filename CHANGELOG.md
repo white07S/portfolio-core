@@ -6,53 +6,72 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- Added a [data-only example and guide](docs/guides/data-only.md) for running `node-app`
-  with PostgreSQL, recovering a missed bar and retrying a notice across restart.
+## [0.4.0]
 
-- `node-app` adds `start`, `start_with_poster`, a status receiver and supervised shutdown
-  for data-only nodes. **Migration** Existing configurations and schemas need no changes.
-  Keep `notify` for HTTP or omit it when supplying a custom `NoticePoster`.
+[`node-app`](rust/crates/node-app/README.md) runs a data-only node with PostgreSQL.
+This release also adds Unix sessions between users, a price grid per bar stream and
+a journal lookup by output position. The [example](docs/guides/data-only.md) recovers
+a missed bar and retries a notice after a restart. Publication and the full trading
+profile remain [future work](docs/design/node-library.md#optional-publication-and-the-full-profile).
+
+### Breaking changes from v0.3.0
+
+Match the crate names below to the **Breaking:** entries in [Changes in v0.4.0](#changes-in-v040).
+Each entry gives the steps under **Migration**. Existing manifests, recordings and journals need no conversion.
+
+- `connector-client` adds `LivenessStartError::BadPeerUid`.
+- `session-uds` adds `SocketGroupRequired` and `SocketGroupNotUsed` to `TransportError`.
+- `data-engine`, `backtest` add `bar_price_step` to `StreamSettings`, `Stream` and `SourceDeclaration`, and add `Unfit::BarPriceStep`.
+
+### Changes in v0.4.0
 
 - **Breaking:** `connector-client` adds `LivenessClient::start_with_peer_uid` to require a
   specific Unix user on every connection. **Migration** Keep `LivenessClient::start` for
   the same-user default. Add an arm for `BadPeerUid` to exhaustive matches on
   `LivenessStartError`.
-- **Breaking:** `session-uds` can run its two ends as two users.
-  `TransportConfig::with_peer_uid` names the one user the other end may run as, and an acceptor
-  of another user shares its socket through `with_socket_group`; see the
-  [security boundary](rust/crates/session-uds/README.md#security-boundary). The same-user
-  default is unchanged. `TransportError` has two new variants, `SocketGroupRequired` and
-  `SocketGroupNotUsed`. Migration: an exhaustive `match` on it needs arms for both.
-- **Breaking:** `data-engine`, `backtest`: set `data.streams[].bar_price_step` to an exact
-  positive decimal string for adjusted bars. They reach strategies but cannot supply reference
-  prices or simulated fills. Cross-source comparisons require the same grid.
-  **Migration** Existing manifests, recordings and journals need no changes. In Rust literals
-  for `StreamSettings`, `Stream` and `SourceDeclaration`, add `bar_price_step: None` to keep the
-  instrument grid. Handle `Unfit::BarPriceStep` if a recording declares a different step.
-- `node-app` adds an internal notice delivery loop for HTTP and custom posters.
-  Retries and restarts preserve the notice key. No configuration or schema changes are required.
-- `node-app` adds internal current and audit projection tasks and checks the entire audit
-  chain at startup and periodically. Existing configurations and schemas need no changes.
-- `node-app` can internally restore a data-only stream, merge local inputs and drive
-  guarded shadow dispatch and timers. No configuration or schema changes are required.
-- `node-app` now attaches daily bars, history, optional file closes and session readings
-  internally. Each file stream needs a matching `cross_source_price` detector at startup.
-- Added [`node_app::migrate` and `node-migrate`](rust/crates/node-app/README.md#migrations)
-  to install and upgrade a dedicated PostgreSQL schema with separate runtime roles.
-  Start with an empty schema. Existing configurations need no changes.
-- Rerunning `node-migrate` removes schema `USAGE` and table, column and sequence grants
-  from omitted roles, including those with only a column grant. A failed rollback
-  preserves the installation error. The schema check does not cover members of the
-  migration role, who may also be able to create objects.
-- `node-app` now builds the journal manifest, checks its encoded size and assembles the
-  production chain internally. If loading fails at `node.manifest_bytes`, raise the limit
-  to fit the complete manifest.
-- Added [node-app](rust/crates/node-app/README.md) to validate data-only and full node
-  configurations from files or JSON bytes, including source bindings and secret references.
-- Proposed [a library to run a node with the shipped adapters](docs/design/node-library.md),
-  starting with a data-only example.
+- **Breaking:** `session-uds` can run its two ends as different users. Set
+  `TransportConfig::with_peer_uid` on each end and `with_socket_group` on the acceptor
+  as described in the [security boundary](rust/crates/session-uds/README.md#security-boundary).
+  **Migration** Add `SocketGroupRequired` and `SocketGroupNotUsed` to exhaustive matches
+  on `TransportError`. The same-user default is unchanged.
+- **Breaking:** `data-engine`, `backtest` accept an exact positive decimal string in
+  `data.streams[].bar_price_step` for adjusted bars. Strategies receive these bars, but
+  they cannot supply reference prices or simulated fills. Cross-source comparisons
+  require matching grids. **Migration** Add `bar_price_step: None` in Rust literals for
+  `StreamSettings`, `Stream` and `SourceDeclaration` to keep the instrument grid. Include
+  the field or `..` in patterns. Handle `Unfit::BarPriceStep` when a recording declares a
+  different step. To change or remove a step on an existing journal, start a new stream.
+- `instruments` exposes `InstrumentSpec::check_sign` to check the price sign independently
+  of the tick grid.
 - `journal-postgres` adds `PostgresJournal::turn_for_output` to read the committed turn
-  for a pending output position. Existing callers and database schemas need no changes.
+  containing a pending output position. Existing callers and schemas need no changes.
+
+### Running a data-only node
+
+- `node-app` validates data-only and full configurations from files or JSON bytes,
+  including source bindings and secret references. It builds the journal manifest and
+  checks its encoded size against `node.manifest_bytes`. Allow room for the whole manifest.
+  Startup accepts only the data-only profile without publication.
+- [`node_app::migrate` and `node-migrate`](rust/crates/node-app/README.md#migrations)
+  install and upgrade a dedicated PostgreSQL schema. Start with an empty schema and
+  separate runtime roles. Rerunning the migration revokes schema `USAGE` and table,
+  column and sequence grants from omitted roles, even those with only a column grant.
+  Check membership in the migration role separately, since members may also create
+  objects. A failed rollback preserves the installation error.
+- `start` and `start_with_poster` assemble the six production engines, restore the latest
+  valid snapshot and replay the remaining journal. The runner merges local inputs,
+  handles timers and guards shadow dispatch. It has no order transport.
+- Daily bars resume from the last committed close, with missing history first. Optional
+  file closes require a matching `cross_source_price` detector per stream. The liveness
+  client checks `node.session_peer_uid` on every connection.
+- Current and audit projectors resume from PostgreSQL. A separate connection checks
+  the entire audit chain at startup and periodically. A recorded break stops audit
+  writes and places a hold.
+- Use `notify` for HTTP or omit it and supply a `NoticePoster`. The writer continues
+  committing while delivery runs. Retries and restarts preserve the notice key.
+- Watch readiness, projection lag and faults through `Running::status`. Readiness
+  leaves the startup hold in force. `run_until` supervises shutdown, commits `Stop`,
+  drains notices and saves a snapshot within the configured deadline.
 
 ## [0.3.0]
 
@@ -1508,7 +1527,8 @@ First release of the Rust workspace in `rust/`.
 
 Depend on the crates from this repository at this tag (see the README's quick start). Minimum Rust version 1.97.
 
-[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.2.0
 [0.1.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.1.0

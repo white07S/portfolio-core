@@ -52,6 +52,9 @@ Strategies receive these bars as usual. Startup refuses a `data.references` entr
 stream, even when the step equals the current tick. For a cross-source comparison, use two
 streams on the instrument grid or two with the same explicit step and the same adjustment basis.
 
+Restore checks the latest stored bar against the current manifest. To change or remove
+`bar_price_step` on a journal you already use, start a new stream.
+
 ## Quality over time
 
 Whether an observation is current depends on a `timers::Calendar` you load at startup: its
