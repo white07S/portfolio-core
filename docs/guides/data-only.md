@@ -88,6 +88,11 @@ Source 2 supplies closes on the same adjustment basis, so both ACME bar streams 
 
 ## Inspect the results
 
+In a Rust program, keep the validated configuration and use
+[`Config::open_reader`](../../rust/crates/node-app/README.md#read-a-stopped-nodes-journal)
+after shutdown to read the committed turns from both runs in order. The reader
+holds the writer lock until you close or drop it.
+
 Read committed bars from `journal_turn`. The current projection tracks holds, while the
 audit projection records control decisions and notices. This query uses the disposable
 cluster's administrator to inspect all three.

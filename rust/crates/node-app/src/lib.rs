@@ -17,6 +17,7 @@ pub use audit::Error as ProjectionError;
 pub use config::{
     Config, ConfigError,
     chain::{Implementation, NoStrategy},
+    reader::{JournalReader, ReaderError},
 };
 pub use data::{Error as InputError, Fault as InputFault};
 pub use migrate::{MigrationError, Roles, migrate};

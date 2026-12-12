@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node-app` adds `Config::open_reader` to read a stopped node's committed turns
+  in order. This change is additive. A journal written by v0.5.0 is read and
+  replayed unchanged.
+
 ## [0.5.0]
 
 The node now reports each hold placement and release, even when trading stays halted.

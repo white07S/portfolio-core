@@ -198,6 +198,8 @@ pub(crate) async fn journal(db: &mut PgConnection) -> Result<Vec<node::DurableTu
 }
 
 pub(crate) struct Report {
+    #[cfg(test)]
+    pub(crate) config: Config,
     pub(crate) received: Received,
     pub(crate) requests: Vec<(String, String)>,
     pub(crate) reads_before_restart: usize,
@@ -278,6 +280,8 @@ async fn scenario(
     observation?;
     let received = std::mem::take(&mut *received.lock().await);
     Ok(Report {
+        #[cfg(test)]
+        config: Config::from_document(&bytes)?,
         received,
         requests: connector.requests().await,
         reads_before_restart,

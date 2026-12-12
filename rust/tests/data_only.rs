@@ -21,6 +21,7 @@ use journal::{Disposition, StreamId};
 use node::{Code, DataFact, Fact, OutputData, Reason, Scope, Severity};
 use node_app::{Roles, migrate};
 use projections_postgres::{Verification, verify_audit_log};
+use sqlx::{Connection, Executor, PgConnection};
 
 #[tokio::test]
 #[ignore = "needs JOURNAL_TEST_DATABASE_URL with schema and role creation"]
@@ -35,9 +36,45 @@ async fn history_gap_and_recovery_with_only_postgres() {
     .unwrap();
     check_reads(&report);
     let turns = example::journal(&mut db.owner).await.unwrap();
+    check_offline_reader(&mut db, &report.config, &turns).await;
     let recovered = check_journal(&turns, report);
     check_projections(&mut db.owner, recovered).await;
     db.close().await;
+}
+
+async fn check_offline_reader(
+    db: &mut support::Database,
+    config: &node_app::Config,
+    expected: &[node::DurableTurn<node::CommandData>],
+) {
+    // The example has stopped and removed its temporary credentials.
+    let schema = &db.schema;
+    let grants = format!(
+        "CREATE ROLE {schema}_reader;
+         GRANT USAGE ON SCHEMA {schema} TO {schema}_reader;
+         GRANT SELECT ON journal_schema, journal_stream, journal_turn TO {schema}_reader"
+    );
+    db.owner.execute(grants.as_str()).await.unwrap();
+    let mut connection = PgConnection::connect(db.url("reader").as_str()).await.unwrap();
+    connection
+        .execute("SET default_transaction_read_only = on")
+        .await
+        .unwrap();
+    let mut reader = config.open_reader(connection).await.unwrap();
+    let mut actual = Vec::new();
+    let mut pages = 0_usize;
+    while let Some(page) = reader.next_page().await.unwrap() {
+        assert!(!page.is_empty());
+        actual.extend(page);
+        assert!(actual.len() <= expected.len());
+        pages = pages.checked_add(1).unwrap();
+    }
+    assert!(pages > 1);
+    assert_eq!(actual, expected);
+    assert!(reader.next_page().await.unwrap().is_none());
+    reader.close().await.unwrap();
+    let cleanup = format!("DROP OWNED BY {schema}_reader; DROP ROLE {schema}_reader");
+    db.owner.execute(cleanup.as_str()).await.unwrap();
 }
 
 fn check_reads(report: &example::Report) {

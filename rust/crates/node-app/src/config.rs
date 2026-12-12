@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 use crate::{accounting, inbound, queries};
 
 pub(crate) mod chain;
+pub(crate) mod reader;
 
 /// A configuration failure. Diagnostics identify settings without including their values.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

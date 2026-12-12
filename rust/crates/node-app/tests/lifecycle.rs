@@ -10,13 +10,13 @@ use std::time::Duration;
 use clock::{Clock, RealClock};
 use journal::StoreError;
 use node_app::{
-    Config, ConfigError, Error, NoticePoster, ProjectionError, Roles, Status, migrate, start,
-    start_with_poster,
+    Config, ConfigError, Error, NoticePoster, ProjectionError, ReaderError, Roles, RunnerError, Status,
+    migrate, start, start_with_poster,
 };
 use node_runtime::RunError;
 use notify_http::{NoticeAt, PostError, Posted};
 use serde_json::{Value, json};
-use sqlx::Executor;
+use sqlx::{Connection, Executor, PgConnection};
 use tokio::net::UnixListener;
 use tokio::time::timeout;
 
@@ -62,6 +62,114 @@ fn document(dir: &tempfile::TempDir, db: Option<&Database>) -> Value {
 
 fn load(doc: &Value) -> Config {
     Config::from_document(&serde_json::to_vec(doc).unwrap()).unwrap()
+}
+
+async fn connection(db: &Database) -> PgConnection {
+    PgConnection::connect(db.url("writer").as_str()).await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn offline_reader_never_creates_a_stream_even_for_a_publication_profile() {
+    let mut db = Database::new().await;
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let mut doc = document(&dir, Some(&db));
+    doc["publication"] = json!({
+        "relay": doc["node"]["writer"], "urls": ["nats://127.0.0.1:4222"],
+        "publisher": "example", "subject": "data.example"
+    });
+    let config = load(&doc);
+    drop(dir);
+    assert!(matches!(
+        config.open_reader(connection(&db).await).await,
+        Err(ReaderError::NoSuchStream)
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM journal_stream")
+        .fetch_one(&mut db.owner)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn offline_reader_and_running_node_exclude_each_other() {
+    let db = Database::new().await;
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let doc = document(&dir, Some(&db));
+    let config = load(&doc);
+    let running = start_with_poster(load(&doc), vec![], Filter).await.unwrap();
+    let mut status = running.status();
+    timeout(
+        LIMIT,
+        running.run_until(async {
+            status.wait_for(|s| s.started).await.unwrap();
+            assert!(matches!(
+                config.open_reader(connection(&db).await).await,
+                Err(ReaderError::WriterBusy)
+            ));
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let mut reader = config.open_reader(connection(&db).await).await.unwrap();
+    assert!(reader.next_page().await.unwrap().is_some());
+    assert!(matches!(
+        start_with_poster(load(&doc), vec![], Filter).await,
+        Err(Error::Runner(RunnerError::WriterBusy))
+    ));
+    assert!(matches!(
+        config.open_reader(connection(&db).await).await,
+        Err(ReaderError::WriterBusy)
+    ));
+    reader.close().await.unwrap();
+    let reopened = config.open_reader(connection(&db).await).await.unwrap();
+    reopened.close().await.unwrap();
+    db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn offline_reader_distinguishes_a_changed_manifest_and_a_bad_turn() {
+    let mut db = Database::new().await;
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let mut doc = document(&dir, Some(&db));
+    let config = load(&doc);
+    let running = start_with_poster(load(&doc), vec![], Filter).await.unwrap();
+    let mut status = running.status();
+    timeout(
+        LIMIT,
+        running.run_until(async {
+            status.wait_for(|s| s.started).await.unwrap();
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    doc["node"]["build"] = json!("another-build");
+    assert!(matches!(
+        load(&doc).open_reader(connection(&db).await).await,
+        Err(ReaderError::ManifestMismatch)
+    ));
+
+    // Whitespace passes the framing check but fails replay's canonical encoding check.
+    for update in [
+        "UPDATE journal_turn SET document = document || ' '::bytea
+         WHERE end_seq = (SELECT committed_end FROM journal_stream)",
+        "UPDATE journal_turn SET document = 'invalid'::bytea WHERE first_seq = 1",
+    ] {
+        db.owner.execute(update).await.unwrap();
+        let mut reader = config.open_reader(connection(&db).await).await.unwrap();
+        for _ in 0..2 {
+            assert!(matches!(reader.next_page().await, Err(ReaderError::Decode(_))));
+        }
+        reader.close().await.unwrap();
+    }
+    db.close().await;
 }
 
 #[tokio::test]

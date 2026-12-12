@@ -176,6 +176,43 @@ within one `node.shutdown_secs` budget. A deadline or snapshot failure returns a
 After cancellation, timeout or writer loss, start again with the same manifest to recover.
 Unacknowledged notices remain pending.
 
+## Read a stopped node's journal
+
+Stop the node before inspecting its committed inputs and outputs. Pass a dedicated
+`sqlx::PgConnection` to `Config::open_reader` with the node's schema first on the
+search path. The role needs schema `USAGE` and `SELECT` on `journal_schema`,
+`journal_stream` and `journal_turn`. Use a session that stays on the same PostgreSQL
+connection across transactions.
+
+The reader uses the validated configuration's exact manifest and journal limits.
+It works for every profile, including those that `start` refuses. Loading a configuration
+still checks its secret references. Opening the reader resolves no secrets, creates
+no stream and writes nothing.
+
+```rust,no_run
+async fn inspect(config: &node_app::Config, connection: sqlx::PgConnection)
+    -> Result<(), node_app::ReaderError>
+{
+    let mut reader = config.open_reader(connection).await?;
+    while let Some(page) = reader.next_page().await? {
+        for turn in page {
+            println!("{:?} at {:?}", turn.input().payload(), turn.footer().end);
+        }
+    }
+    reader.close().await
+}
+```
+
+Each page contains whole `node::DurableTurn<node::CommandData>` values decoded
+as for replay, in order from the first turn through the committed end. The
+[PostgreSQL reader](../journal-postgres/README.md#inspect-an-existing-stream-offline)
+keeps the writer lock even after `next_page` returns `None`. Close or drop it before
+restarting the node.
+
+Match `ReaderError::NoSuchStream` for an absent stream, `WriterBusy` for another
+reader or writer, `ManifestMismatch` for a different configuration and `Decode`
+for a turn that fails decoding. A failed page leaves the cursor unchanged.
+
 ## Market data and session inputs
 
 The data client resumes from each restored stream's generation, sequence and last
@@ -236,4 +273,5 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | Restart and price comparison | `cargo test --locked -p node-app --lib data:: -- --include-ignored` |
 | Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |
-| Startup, readiness and shutdown | `cargo test --locked -p node-app --test lifecycle -- --include-ignored` |
+| Startup, readiness, shutdown and offline reading | `cargo test --locked -p node-app --test lifecycle -- --include-ignored` |
+| Read the example's committed turns with SELECT only | `cargo test --locked -p adapter-acceptance --test data_only -- --ignored` |
