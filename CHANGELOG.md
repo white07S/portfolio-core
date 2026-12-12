@@ -6,15 +6,23 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- `contracts`, `connector-client`: a connector's commission reaches the book. `order.fee`
-  (version 1; `OrderFee`) names the venue and account, the execution, the charge's own id, the
-  exact amount as decimal text (zero or more), the currency's code, when it was charged and the
-  id of the broker's record, and refuses unknown fields. `order_event_input` turns it into
-  `Input::Accounting` with the fee, and parks as `Undecodable` a fee whose currency no instrument
-  settles in or whose amount is negative or not decimal text. `contracts::Event` has a new variant
-  `OrderFee` and `contracts` re-exports `FeeId` and `EvidenceId`. A connector must publish the
-  event for every commission report: the query client still drops a commission in an execution
-  answer.
+- **Breaking:** `contracts`, `connector-client`: a connector's commission reaches the book.
+  `order.fee` (version 1; `OrderFee`) names the venue and account, the execution, the charge's own
+  id, the exact amount as decimal text (zero or more), the currency's code, when it was charged and
+  the id of the broker's record. Unlike the other order events it refuses unknown fields, so a
+  field added to it is a new version. `order_event_input` turns it into `Input::Accounting` with
+  the fee and parks as `Undecodable` a fee whose currency is neither one an instrument settles in
+  nor one of the program's cash currencies, or whose amount is negative, not decimal text or too
+  long for a decimal. `contracts::Event` has a new variant `OrderFee` and `contracts` re-exports
+  `FeeId` and `EvidenceId`. The book refuses a fee dated after the time of its turn as not
+  effective, and treats the same fee id under another time or evidence id as a conflict, so a
+  connector publishes a fee again field for field as before, with a time not ahead of the node's
+  clock. The query client still drops a commission in an execution answer. **Migration:**
+  `order_event_input` takes a new last parameter, `cash_currencies: &[Currency]`, the currencies of
+  the program's book: pass the currencies of its opening cash (`&[]` for none beyond those the
+  instruments settle in). Add an arm for `Event::OrderFee` to every exhaustive `match` on
+  `contracts::Event`. Bind the connector's source to the book for fees, as for other accounting,
+  and have the connector publish `order.fee` for every commission report.
 - **Breaking:** `sim-venue`, `backtest`: one simulated venue trades several instruments, each with
   its own resting orders, last quote, grids and participation. `Config::with_markets` and `Market`
   are new and `Config::new` is unchanged; `InvalidConfig` gains `NoInstruments` and

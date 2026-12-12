@@ -57,22 +57,23 @@ order. A delivery is parked (`PoisonReason`), never dropped, when it comes from 
 publisher, names a scope that is not one of `scopes`, is any other kind of event (the session and
 login events are not inputs of the node in this version), or is a fill whose instrument is not in
 the set, whose `currency` is not the code the instrument settles in, or whose quantity (not above
-zero) or price (not a valid price) cannot be represented, or is a fee whose currency is not one
-an instrument of the set settles in, or whose amount is negative or not decimal text. The amounts of a fill and of an
-`order.modified` are read as the venue states them: nothing checks them against a lot and tick
+zero) or price (not a valid price) cannot be represented, or is a fee whose currency is neither one
+an instrument of the set settles in nor one of the program's cash currencies (`cash_currencies`),
+or whose amount is negative, not decimal text or has more digits than a decimal holds. The amounts
+of a fill and of an `order.modified` are read as the venue states them: nothing checks them against a lot and tick
 grid, which is a rule for the orders the node sends. A fill's time is a number and any value
 passes; nothing bounds it against the node's clock, and a time that is not a number fails the
 envelope's decode. A venue or account that is not a valid id fails the envelope's decode too.
-Version 1 of these events is refused. A reason names no venue text, account or amount.
+Version 1 of the other order events is refused (`order.fee` has only version 1). A reason names no venue text, account or amount.
 
 A connector owes the node three things:
 
 - It brings the liveness session down once the venue has been out of reach for longer than a
   grace of its own, a gateway that stays logged out included. A short interruption, such as a
   gateway's restart, does not halt the node.
-- Once it reaches the venue again it publishes the executions it missed. It publishes one `order.fee` for every
-  commission report, also for executions it reads again after a reconnect: an execution read by a
-  question carries no fee, and the same fee again is a duplicate the book ignores.
+- Once it reaches the venue again it publishes the executions it missed. It publishes one
+  `order.fee` for every commission report, also for executions it reads again after a reconnect:
+  an execution read by a question carries no fee.
 - It publishes these events only for orders the node placed. An execution of the account that is
   not the node's (a trade made by hand) belongs in a report: published as an event it is refused
   by the node, and one in an instrument the node does not have is parked and halts it.
@@ -224,6 +225,11 @@ what a lost link means is for the node to decide.
 - On the execution interface, an open order the connector placed carries the `phase` of its
   place command, and an execution its `instrument` and its time as `executed_at`. Report the
   same instant in the facts you publish: the node takes a different one as a conflict.
+- Publish a fee as the broker's record states it. The same fee read again is published field for
+  field as before: its time and evidence id come from the broker's record, not from the moment of
+  reading, because the same fee id under another time or evidence id is a conflict that halts the
+  account (every field equal is a duplicate the book ignores). Its time is not ahead of the
+  node's clock when it is delivered, or the book refuses it as not effective, once and for good.
 - `/v1/executions?since=` lists every execution since that time, or is `refused`.
 - `/v1/account` carries the account's `ledger` (its base currency and, for each currency, the
   cash balance exactly as the broker states it and the rate to the base currency), or says in

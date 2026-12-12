@@ -89,7 +89,14 @@ fn filled() -> OrderFilled {
 }
 
 fn translate(event: Event) -> Result<Input, PoisonReason> {
-    order_event_input(CONNECTOR, &[scope()], CONNECTOR, &envelope(event), &instruments())
+    order_event_input(
+        CONNECTOR,
+        &[scope()],
+        CONNECTOR,
+        &envelope(event),
+        &instruments(),
+        &[],
+    )
 }
 
 fn order_fact(event: OrderEvent) -> Input {
@@ -234,7 +241,14 @@ fn a_modification_is_read_as_the_venue_states_it() {
 fn another_publisher_is_refused() {
     let fill = envelope(Event::OrderFilled(filled()));
     assert_eq!(
-        order_event_input(CONNECTOR, &[scope()], SourceTag::new(9), &fill, &instruments()),
+        order_event_input(
+            CONNECTOR,
+            &[scope()],
+            SourceTag::new(9),
+            &fill,
+            &instruments(),
+            &[]
+        ),
         Err(PoisonReason::UnknownType)
     );
 }
@@ -286,9 +300,9 @@ fn a_connector_speaks_only_for_its_own_scopes() {
     let mut fill = filled();
     (fill.venue, fill.account) = (other_venue, other_account);
     let delivered = envelope(Event::OrderFilled(fill));
-    assert!(order_event_input(CONNECTOR, &both, CONNECTOR, &delivered, &instruments()).is_ok());
+    assert!(order_event_input(CONNECTOR, &both, CONNECTOR, &delivered, &instruments(), &[]).is_ok());
     assert_eq!(
-        order_event_input(CONNECTOR, &[], CONNECTOR, &delivered, &instruments()),
+        order_event_input(CONNECTOR, &[], CONNECTOR, &delivered, &instruments(), &[]),
         Err(PoisonReason::UnknownType)
     );
 }
@@ -448,6 +462,12 @@ fn a_fee_event_is_the_books_fee_input_with_its_amount_exact() {
         translate(Event::OrderFee(fee())),
         Ok(Input::Accounting(node::AccountingInput::Fee(expected)))
     );
+    // Normalized where the input is built: the journal writes decimals normalized, so a replay
+    // reads back the amount the turn applied. Trailing zeros of the text do not survive.
+    let Ok(Input::Accounting(node::AccountingInput::Fee(got))) = translate(Event::OrderFee(fee())) else {
+        panic!("a fee is refused");
+    };
+    assert_eq!(got.amount().amount().scale(), 3);
     // Finer than the currency's unit, and zero, are kept as they are.
     let mut fine = fee();
     fine.amount = "0.000001".into();
@@ -473,6 +493,12 @@ fn a_fee_that_cannot_be_read_is_refused_without_its_amount() {
     assert_eq!(wrong(|f| f.amount = String::new()), refused);
     assert_eq!(wrong(|f| f.currency = "EUR".into()), refused);
     assert_eq!(wrong(|f| f.currency = String::new()), refused);
+    // More digits than a decimal holds.
+    assert_eq!(wrong(|f| f.amount = format!("0.{}1", "0".repeat(40))), refused);
+    assert_eq!(wrong(|f| f.amount = "9".repeat(40)), refused);
+    // More digits than a decimal holds.
+    assert_eq!(wrong(|f| f.amount = format!("0.{}1", "0".repeat(40))), refused);
+    assert_eq!(wrong(|f| f.amount = "9".repeat(40)), refused);
     // A fee of another account, or from another publisher, is not this connector's to report.
     let mut elsewhere = fee();
     elsewhere.account = AccountId::new("ACC-0002").unwrap();
@@ -487,8 +513,126 @@ fn a_fee_that_cannot_be_read_is_refused_without_its_amount() {
             &[scope()],
             other,
             &envelope(Event::OrderFee(fee())),
-            &instruments()
+            &instruments(),
+            &[]
         ),
         Err(PoisonReason::UnknownType)
     );
+}
+
+#[test]
+fn a_fee_in_a_currency_of_the_books_cash_that_no_instrument_settles_in_is_read() {
+    let eur = Currency::new("EUR", 2).unwrap();
+    let mut in_euro = fee();
+    in_euro.currency = "EUR".into();
+    let delivered = envelope(Event::OrderFee(in_euro));
+    let input = order_event_input(
+        CONNECTOR,
+        &[scope()],
+        CONNECTOR,
+        &delivered,
+        &instruments(),
+        &[eur],
+    );
+    let Ok(Input::Accounting(node::AccountingInput::Fee(got))) = input else {
+        panic!("a fee in the book's cash is refused: {input:?}");
+    };
+    assert_eq!(got.amount().currency(), eur);
+    // The scale of an instrument's currency wins over a cash currency of the same code.
+    let coarse = Currency::new("USD", 0).unwrap();
+    let delivered = envelope(Event::OrderFee(fee()));
+    let input = order_event_input(
+        CONNECTOR,
+        &[scope()],
+        CONNECTOR,
+        &delivered,
+        &instruments(),
+        &[coarse],
+    );
+    let Ok(Input::Accounting(node::AccountingInput::Fee(got))) = input else {
+        panic!("a fee is refused");
+    };
+    assert_eq!(got.amount().currency(), usd());
+    // In neither it stays refused.
+    assert_eq!(
+        order_event_input(
+            CONNECTOR,
+            &[scope()],
+            CONNECTOR,
+            &delivered_in("GBP"),
+            &instruments(),
+            &[eur]
+        ),
+        Err(PoisonReason::Undecodable)
+    );
+}
+
+fn delivered_in(code: &str) -> Envelope {
+    let mut other = fee();
+    other.currency = code.into();
+    envelope(Event::OrderFee(other))
+}
+
+#[test]
+fn a_fee_of_another_venue_is_not_this_connectors_to_report() {
+    let mut elsewhere = fee();
+    elsewhere.venue = VenueId::new("other-venue").unwrap();
+    assert_eq!(
+        translate(Event::OrderFee(elsewhere)),
+        Err(PoisonReason::UnknownType)
+    );
+}
+
+#[test]
+fn a_fee_whose_ids_or_time_or_fields_are_wrong_never_decodes() {
+    let json = envelope(Event::OrderFee(fee())).encode().unwrap();
+    assert!(json.contains("\"charged_at_ns\":60"), "{json}");
+    let invalid = |bad: String| {
+        assert!(
+            matches!(
+                Envelope::decode(bad.as_bytes()),
+                Err(DecodeError::InvalidData { .. })
+            ),
+            "{bad}"
+        );
+    };
+    for (field, value) in [
+        ("fee_id", "\"\""),
+        ("fee_id", "\"has space\""),
+        ("execution_id", "\"\""),
+        ("evidence_id", "\"\""),
+        ("evidence_id", "7"),
+        ("charged_at_ns", "\"soon\""),
+        ("charged_at_ns", "null"),
+        ("charged_at_ns", "1.5"),
+        ("amount", "1.5"),
+    ] {
+        let current = match field {
+            "fee_id" => "\"fee-1\"",
+            "execution_id" => "\"exec-1\"",
+            "evidence_id" => "\"rpt-1\"",
+            "charged_at_ns" => "60",
+            _ => "\"1.0050\"",
+        };
+        let key = format!("\"{field}\":{current}");
+        assert!(json.contains(&key), "{json}");
+        invalid(json.replace(&key, &format!("\"{field}\":{value}")));
+    }
+    // A missing field, and a field the event does not have.
+    invalid(json.replace(",\"fee_id\":\"fee-1\"", ""));
+    invalid(json.replace("\"amount\"", "\"extra\":1,\"amount\""));
+}
+
+#[test]
+fn a_fee_goes_from_the_envelopes_bytes_to_the_books_input() {
+    let bytes = envelope(Event::OrderFee(fee())).encode().unwrap();
+    let decoded = Envelope::decode(bytes.as_bytes()).unwrap();
+    let Ok(Input::Accounting(node::AccountingInput::Fee(got))) =
+        order_event_input(CONNECTOR, &[scope()], CONNECTOR, &decoded, &instruments(), &[])
+    else {
+        panic!("a decoded fee is refused");
+    };
+    assert_eq!(got.id(), FeeId::new("fee-1").unwrap());
+    assert_eq!(got.amount().amount(), Decimal::new(1005, 3));
+    assert_eq!(got.effective_at(), Timestamp::from_unix_nanos(60));
 }

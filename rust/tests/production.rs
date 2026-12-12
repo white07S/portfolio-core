@@ -40,6 +40,7 @@ use node::{
 use node_runtime::Dispatched;
 use operator_http::{Endpoint, Publish, PublishError, operator_input};
 use orders::{OrderEvent, Status};
+use portfolio_engine::ReportResult;
 use rust_decimal::Decimal;
 use serde_json::json;
 use venue_access::Access;
@@ -358,29 +359,58 @@ fn published_fill(execution: &str, at_ms: i64) -> Input {
 
 /// What the connector publishes for one commission report.
 fn published_fee(fee: &str, execution: &str, amount: &str, at_ms: i64) -> Input {
+    published_fee_with(fee, execution, amount, "USD", at_ms, &format!("report-of-{fee}"))
+}
+
+fn published_fee_with(
+    fee: &str,
+    execution: &str,
+    amount: &str,
+    currency: &str,
+    at_ms: i64,
+    evidence: &str,
+) -> Input {
     let event = contracts::Event::OrderFee(contracts::OrderFee {
         venue: account().venue(),
         account: account().account(),
         execution_id: contracts::ExecutionId::new(execution).unwrap(),
         fee_id: ids::FeeId::new(fee).unwrap(),
         amount: amount.to_owned(),
-        currency: "USD".to_owned(),
+        currency: currency.to_owned(),
         charged_at_ns: at_ms * 1_000_000,
-        evidence_id: ids::EvidenceId::new(format!("report-of-{fee}")).unwrap(),
+        evidence_id: ids::EvidenceId::new(evidence).unwrap(),
     });
     translated(envelope(&format!("fee-{fee}"), event))
 }
 
+/// The input of an event as the node receives it: from the envelope's bytes, decoded.
 fn translated(envelope: contracts::Envelope) -> Input {
+    let bytes = envelope.encode().unwrap();
+    let decoded = contracts::Envelope::decode(bytes.as_bytes()).unwrap();
     // The publisher of the deliveries is the source the book binds for fees.
     order_event_input(
         harness::FEED,
         &[account()],
         harness::FEED,
-        &envelope,
+        &decoded,
         &program_instruments(),
+        &[money::Currency::new("EUR", 2).unwrap()],
     )
     .unwrap()
+}
+
+/// The codes of the accounting inputs the book refused in `outputs`.
+fn booking_refusals(outputs: &[OutputData<CommandData>]) -> Vec<Code> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            OutputData::Fact(Fact::AccountingRefused(refused)) => Some(node::accounting_code(refused.reason)),
+            OutputData::Fact(_)
+            | OutputData::Command(_)
+            | OutputData::Notice(_)
+            | OutputData::HoldRequest(_) => None,
+        })
+        .collect()
 }
 
 /// The account's cash, its applied fees and its waiting fees.
@@ -447,9 +477,81 @@ fn the_same_fee_published_twice_is_applied_once() {
     );
 }
 
+#[test]
+fn a_fee_in_the_books_cash_that_no_instrument_settles_in_is_applied() {
+    let setup = Setup {
+        euro_cash: true,
+        ..Setup::default()
+    };
+    let mut process = Process::activated(setup);
+    assert_eq!(commands(&process.quote(200, BUY_NOW)), 1);
+    process.step(201, published_fill("exec-1", 201));
+    let outputs = process.step(
+        202,
+        published_fee_with("fee-1", "exec-1", "1.50", "EUR", 202, "report-1"),
+    );
+    assert_eq!(booking_refusals(&outputs), []);
+    process.runner.node().read(|state| {
+        let views = state.get().views();
+        let book = views.portfolio.get().book(&account()).unwrap();
+        let eur: Vec<_> = book
+            .cash()
+            .iter()
+            .filter(|cash| cash.currency().code() == "EUR")
+            .map(|cash| cash.amount())
+            .collect();
+        assert_eq!(eur, [Decimal::new(49_850, 2)]);
+        assert_eq!(book.fee_count(), 1);
+    });
+}
+
+#[test]
+fn a_fee_dated_after_its_turn_is_refused_as_not_effective_and_not_retried() {
+    let mut process = buying();
+    process.step(201, published_fill("exec-1", 201));
+    let before = books(&process);
+    let outputs = process.step(202, published_fee("fee-1", "exec-1", "0.25", 500));
+    assert_eq!(booking_refusals(&outputs), [Code::AccountingNotEffective]);
+    // Nothing holds it: the commission is missing from the book, also when the clock passes it.
+    assert_eq!(books(&process), before);
+    process.step(600, published_fill("exec-2", 600));
+    assert_eq!(books(&process)[1], Decimal::ZERO);
+}
+
+#[test]
+fn the_same_fee_id_under_another_time_or_evidence_is_a_conflict() {
+    let mut process = buying();
+    process.step(201, published_fill("exec-1", 201));
+    process.step(202, published_fee("fee-1", "exec-1", "0.25", 202));
+    let applied = books(&process);
+    let outputs = process.step(203, published_fee("fee-1", "exec-1", "0.25", 203));
+    assert_eq!(booking_refusals(&outputs), [Code::AccountingConflict]);
+    let outputs = process.step(
+        204,
+        published_fee_with("fee-1", "exec-1", "0.25", "USD", 202, "another-report"),
+    );
+    assert_eq!(booking_refusals(&outputs), [Code::AccountingConflict]);
+    assert_eq!(books(&process), applied);
+}
+
+#[test]
+fn a_fee_written_with_trailing_zeros_replays_as_the_turn_applied_it() {
+    let mut process = buying();
+    process.step(201, published_fill("exec-1", 201));
+    process.step(202, published_fee("fee-1", "exec-1", "0.2500", 202));
+    process.runner.node().read(|state| {
+        let views = state.get().views();
+        let book = views.portfolio.get().book(&account()).unwrap();
+        let [applied] = book.applied_fees() else {
+            panic!("one currency of fees: {:?}", book.applied_fees())
+        };
+        assert_eq!(applied.amount().scale(), 2);
+    });
+}
+
 /// The node's report of its first account, asked for and answered by the shipped query client
-/// reading `connector`: everything the turns put out, as text.
-fn reported(process: &mut Process, connector: &Connector) -> String {
+/// reading `connector`: the result of the book report the turns put out.
+fn reported(process: &mut Process, connector: &Connector) -> Vec<ReportResult> {
     let asked = Process::operator(OperatorCommand::Reconcile { scope: account() }, "report-fee");
     let outputs = process.step(300, asked);
     let query = outputs
@@ -462,11 +564,15 @@ fn reported(process: &mut Process, connector: &Connector) -> String {
             | OutputData::HoldRequest(_) => None,
         })
         .expect("the node asks the venue");
-    let mut seen = format!("{outputs:?}");
+    let mut results = Vec::new();
     for fact in connector.answer(query, clock::Timestamp::from_unix_nanos(300 * 1_000_000)) {
-        seen.push_str(&format!("{:?}", process.step(300, Input::Venue(fact))));
+        for output in process.step(300, Input::Venue(fact)) {
+            if let OutputData::Fact(Fact::BookReport(summary)) = output {
+                results.push(summary.result);
+            }
+        }
     }
-    seen
+    results
 }
 
 #[test]
@@ -479,13 +585,10 @@ fn a_report_of_the_connector_whose_ledger_holds_the_cash_after_the_fee_agrees() 
     let mut process = buying();
     process.step(201, published_fill("exec-1", 201));
     process.step(202, published_fee("fee-1", "exec-1", "0.25", 202));
-    let seen = reported(&mut process, &connector);
-    assert!(seen.contains("Agreed"), "{seen}");
-    assert!(!seen.contains("Differs"), "{seen}");
+    assert_eq!(reported(&mut process, &connector), [ReportResult::Agreed]);
 
     // Without the fee the same report differs: the book's cash was above the account's.
     let mut without = buying();
     without.step(201, published_fill("exec-1", 201));
-    let seen = reported(&mut without, &connector);
-    assert!(seen.contains("Differs"), "{seen}");
+    assert_eq!(reported(&mut without, &connector), [ReportResult::Differs]);
 }
