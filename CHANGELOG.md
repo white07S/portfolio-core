@@ -19,6 +19,14 @@ no stable API: a minor version may change any public item, and the entry says ho
   **Migration:** upgrade the connectors that publish these events and the programs that read them
   together, with no version 1 event still waiting; replace a hand-written translation of them
   with `order_event_input`.
+- `benches`: the instruction ceilings are re-measured on the hosted runner (Valgrind 3.22.0,
+  image 20261129.29.1) and set at the count plus 5%. The applied turn counts 27,293 (ceiling
+  28,658), against 27,223 on main before the recent changes and 27,257 with adoption; the 36
+  instructions this change adds come from the larger `order.*` event types the turn code is built
+  with, which carry `venue`, `account` and, for a fill, `instrument`, `side` and `currency`: they
+  are the content of the version 2 events and cannot be dropped. The failed turn (43,071), the state
+  copy (16,526) and the colliding ledger (127,261) are re-measured the same way; the other three
+  workloads are unchanged.
 - `operator-http`: new crate, the operator port over HTTP. `Endpoint` takes `POST /commands`: a
   signed request carrying a halt, kill, cancel, reconcile or release-hold command becomes an
   `operator.command` envelope on the facts broker, and `operator_input` turns it into the node's

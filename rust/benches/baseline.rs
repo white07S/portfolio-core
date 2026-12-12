@@ -13,12 +13,16 @@ pub(crate) const ID_COMPARISON: u64 = 9936; // measured: 9462
 // the same as without them: https://github.com/white07S/portfolio-core/actions/runs/48095730451).
 // Whole turns, measured on the same runner image and Valgrind, equal in three runs:
 // https://github.com/white07S/portfolio-core/actions/runs/48110480406
-pub(crate) const TURN_APPLIED: u64 = 27_265; // measured: 25_966
-pub(crate) const TURN_FAILED: u64 = 43_727; // measured: 41_644
-pub(crate) const STATE_COPY: u64 = 17_042; // measured: 16_230
+// Re-measured on the same runner image and Valgrind after other changes grew the turn workloads
+// (27_223 for the applied turn on main, 27_257 with adoption); the connector order events at
+// version 2 add 36 to it. The three counts above are unchanged:
+// https://github.com/white07S/portfolio-core/actions/runs/48913230097
+pub(crate) const TURN_APPLIED: u64 = 28_658; // measured: 27_293
+pub(crate) const TURN_FAILED: u64 = 45_225; // measured: 43_071
+pub(crate) const STATE_COPY: u64 = 17_353; // measured: 16_526
 // A full ledger of 32 colliding ids: two lookups and a recording. The same on a ledger of 32
 // ordinary ids counts 12_055, so the worst case costs about ten times as much. Both were measured
 // in https://github.com/white07S/portfolio-core/actions/runs/48124836214; the colliding count
 // below is from the binary without the ordinary case:
 // https://github.com/white07S/portfolio-core/actions/runs/48125879926
-pub(crate) const COLLIDING_LEDGER: u64 = 132_561; // measured: 126_248
+pub(crate) const COLLIDING_LEDGER: u64 = 133_625; // measured: 127_261
