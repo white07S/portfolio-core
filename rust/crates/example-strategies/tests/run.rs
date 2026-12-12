@@ -72,7 +72,7 @@ fn the_tick_example_gives_the_expected_report_with_partial_fills() {
 
     // The quotes show less than an order asks for, so it fills in parts.
     let orders = std::fs::read_to_string(example("ticks", "expected").join("orders.csv")).unwrap();
-    assert!(orders.contains("partially_filled;50:filled"), "{orders}");
+    assert!(orders.contains("partially_filled;51:filled"), "{orders}");
     let fills = std::fs::read_to_string(example("ticks", "expected").join("fills.csv")).unwrap();
     assert!(fills.contains("mr-1-1,ACME,buy,4,"), "{fills}");
     assert!(fills.contains("mr-1-1,ACME,buy,6,"), "{fills}");

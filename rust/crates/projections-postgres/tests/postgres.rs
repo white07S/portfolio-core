@@ -582,6 +582,7 @@ fn audited() -> Vec<DurableTurn> {
                 hold(true, TradingState::Halted),
                 order(Status::Working, 0),
                 OutputData::Notice(Notice {
+                    hold_reason: None,
                     source: Engine::Controls,
                     severity: Severity::Warning,
                     code: Code::InvalidInput,

@@ -9,7 +9,9 @@ a failing receiver delays only its own progress.
   header. Delivery is at least once; the receiver deduplicates by that id.
 - **Allow-listed document.** `id`, `severity`, `source`, `code`, `scope` (`kind`, plus the
   strategy number or instrument id), and `correlation` (command, client order and execution
-  ids). An account scope names only its kind. Nothing else is posted.
+  ids). An account scope names only its kind. A `hold_placed` or `hold_released` notice
+  also carries `hold_reason` in the journal's format, for example `"operator"` or
+  `{"finding":{"control":4,"number":3}}`.
 - **Failure.** `Notifier::post` returns `PostError::Status`, `Timeout` or `Transport` and never
   retries; the caller keeps the obligation and posts again with the same id. A redirect is a
   failure, not followed. Errors carry no body, header or URL.

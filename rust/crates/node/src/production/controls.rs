@@ -68,11 +68,7 @@ fn released(decision: ReleaseDecision, out: &mut Out<'_>) -> Result<(), TurnErro
     let cause = decision
         .result
         .ok()
-        .map(change)
-        .map(|changed| {
-            out.hold_changed(changed)?;
-            Ok(changed.hold.reason)
-        })
+        .map(|changed| out.publish_hold(changed))
         .transpose()
         .map_err(full)?;
     out.evidence(evidence_fact(decision.evidence, cause))
@@ -279,7 +275,7 @@ impl<S: Strategy> Production<S> {
                     let placed = state
                         .apply_session_loss(now)
                         .map_err(|_| failed(Code::CapacityReached))?;
-                    return out.hold_changed(change(placed)).map_err(full);
+                    return out.publish_hold(placed).map(drop).map_err(full);
                 }
                 match self
                     .audit_monitor
@@ -512,7 +508,7 @@ impl<S: Strategy> Production<S> {
             OperatorCommand::Halt { scope } => {
                 match state.place_by_operator(risk_scope(scope), HoldRestriction::Halt, input.principal, now)
                 {
-                    Ok(placed) => out.hold_changed(change(placed)).map_err(full),
+                    Ok(placed) => out.publish_hold(placed).map(drop).map_err(full),
                     Err(controls_engine::PlaceError::NotAuthorised) => out
                         .rejected(TurnError {
                             code: Code::InvalidInput,
@@ -730,8 +726,15 @@ impl<S: Strategy> Production<S> {
         let placed = if request.source == Engine::Kernel {
             match request.reason {
                 Reason::Fault(code) => {
-                    let changed = crate::ControlsState::apply_fault_hold(state, code, now);
-                    return out.hold_changed(changed).map_err(full);
+                    // Faults share a reserved slot. Replacing its reason updates the
+                    // slot but places a different hold as the operator names it.
+                    let number = fault_number(code);
+                    let previous = state.fault_hold();
+                    let mut fault = state.apply_fault_hold(number, now).map_err(exhausted)?;
+                    if previous != Some(number) {
+                        fault.kind = controls_engine::ChangeKind::Placed;
+                    }
+                    fault
                 }
                 Reason::Startup | Reason::Shutdown => state.apply_startup_hold(now).map_err(exhausted)?,
                 Reason::IngressGap => state.apply_gap_hold(now).map_err(exhausted)?,
@@ -770,7 +773,7 @@ impl<S: Strategy> Production<S> {
             let request = ask(emitter, scope, reason, release);
             state.place(emitter, request, now).map_err(full_table)?
         };
-        out.hold_changed(change(placed)).map_err(full)
+        out.publish_hold(placed).map(drop).map_err(full)
     }
 
     /// Controls' check of a staged place command, on the state as the turn leaves it.

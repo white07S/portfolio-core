@@ -318,6 +318,8 @@ pub struct Notice {
     pub source: Engine,
     pub severity: Severity,
     pub code: Code,
+    /// The reason from the hold fact for a placement or release.
+    pub hold_reason: Option<Reason>,
     pub scope: Scope,
     pub correlation: Correlation,
 }

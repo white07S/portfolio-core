@@ -660,6 +660,7 @@ fn every_kind_of_output_reads_back() {
         }))),
     ];
     let notice = Notice {
+        hold_reason: None,
         source: Engine::Risk,
         severity: Severity::Warning,
         code: Code::TimerLate,

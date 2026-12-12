@@ -67,6 +67,7 @@ fn assert_faulted(outputs: &[node::OutputEnvelope<bool>], code: Code, execution:
     assert!(matches!(
         notice.output(),
         Output::Notice(sent) if *sent == Notice {
+            hold_reason: None,
             source: Engine::Kernel,
             severity: Severity::Critical,
             code,

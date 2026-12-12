@@ -801,6 +801,16 @@ fn facts(outputs: &Outputs) -> impl Iterator<Item = &Fact> {
     })
 }
 
+fn notices(outputs: &Outputs) -> Vec<node::Notice> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            OutputData::Notice(notice) => Some(*notice),
+            OutputData::Command(_) | OutputData::Fact(_) | OutputData::HoldRequest(_) => None,
+        })
+        .collect()
+}
+
 fn decisions(outputs: &Outputs) -> Vec<DecisionCode> {
     facts(outputs)
         .filter_map(|fact| match fact {
@@ -2960,6 +2970,51 @@ fn bars_setup() -> Setup {
     }
 }
 
+#[test]
+fn a_missed_bar_during_startup_gives_one_notice_until_the_hold_is_released() {
+    let mut run = Run::new(bars_setup());
+    run.start(100);
+    let [source, other] = chain::BARS;
+    run.bar(source, 1, 500);
+    run.bar(other, 1, 500);
+    run.bar(other, 2, 1_000);
+    assert_eq!(run.trading(), TradingState::Halted);
+    let missed = run.silent_until(1_000 + chain::BAR_GRACE_MS);
+    let reason = Reason::Finding {
+        control: 4,
+        number: Some(3),
+    };
+    let scope = Scope::Instrument(instrument("ACME"));
+    let placed = node::Notice {
+        source: Engine::Controls,
+        severity: node::Severity::Critical,
+        code: Code::HoldPlaced,
+        hold_reason: Some(reason),
+        scope,
+        correlation: node::Correlation::default(),
+    };
+    assert_eq!(notices(&missed), [placed]);
+
+    // Repair the stream so a second miss requests the same, still active hold.
+    let recovery = Input::Market(MarketData::Recovery(late_bar(source, 2, 2, 1_000, 1_300)));
+    let repaired = run.step_from(SourceTag::new(source), 1_300, recovery);
+    assert_eq!(cleared(&repaired), [data_engine::Defects::MISSING_BAR]);
+    run.bar(other, 3, 1_500);
+    let again = run.silent_until(1_500 + chain::BAR_GRACE_MS);
+    assert!(facts(&again).any(|fact| matches!(fact, Fact::Hold(_))));
+    assert!(notices(&again).is_empty(), "{again:?}");
+    let released = run.release(Engine::Controls, scope, reason, 1_700);
+    assert_eq!(
+        notices(&released),
+        [node::Notice {
+            code: Code::HoldReleased,
+            ..placed
+        }]
+    );
+    assert_eq!(run.trading(), TradingState::Halted);
+    assert_eq!(run.restart().emitted, run.emitted);
+}
+
 /// What a recovery cleared, from the facts of its turn.
 fn cleared(outputs: &Outputs) -> Vec<data_engine::Defects> {
     facts(outputs)
@@ -3324,6 +3379,16 @@ fn an_adoption_that_alone_breaks_a_limit_is_published_with_its_cause_and_asks_fo
             .map(|hold| (hold.key.scope(), hold.restriction))
     });
     assert_eq!(breach_hold, Some((RiskScope::Node, Restriction::ReduceOnly)));
+    assert!(matches!(
+        notices(&outputs).as_slice(),
+        [node::Notice {
+            code: Code::HoldPlaced,
+            severity: node::Severity::Warning,
+            scope: Scope::Node,
+            hold_reason: Some(Reason::Breach { .. }),
+            ..
+        }]
+    ));
 }
 
 #[test]

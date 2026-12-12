@@ -12,7 +12,7 @@ use std::time::Duration;
 use clock::{Clock, RealClock};
 use connector_client::{DataFaultKind, fake::FakeDataConnector};
 use connector_wire::data::DailyBar;
-use node::{CommandData, DataFact, Fact, Notice, OutputData};
+use node::{Code, CommandData, DataFact, Fact, Notice, OutputData, Reason};
 use node_app::{Config, Error, InputFault, NoticePoster, Status, start_with_poster};
 use notify_http::{NoticeAt, PostError, Posted, notice_id};
 use serde_json::{Value, json};
@@ -45,6 +45,11 @@ impl AppCodec for Liveness {
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TOKEN: &str = "example";
 const LIMIT: Duration = Duration::from_secs(30);
+// The holds control in minimal.json records an ingress gap as finding 3.
+const GAP: Reason = Reason::Finding {
+    control: 4,
+    number: Some(3),
+};
 
 #[derive(Default)]
 pub(crate) struct Received {
@@ -63,7 +68,7 @@ impl NoticePoster for Recorder {
         let mut received = self.received.lock().await;
         received.attempts.push(id.clone());
         received.notices.entry(id).or_insert(*notice);
-        if self.lose_reply {
+        if self.lose_reply && notice.code == Code::HoldPlaced && notice.hold_reason == Some(GAP) {
             Err(PostError::Transport)
         } else {
             Ok(Posted::Delivered)
@@ -130,8 +135,6 @@ fn document(dir: &Path, endpoint: &str, urls: [&str; 3]) -> Result<(Vec<u8>, Str
     doc["data_client"]["retry"]["max_attempts"] = json!(1);
     doc["data_client"]["streams"][0]["delay"] = json!(0);
     doc["data_client"]["streams"][0]["date_offset_minutes"] = json!(0);
-    // Make even the small scheduling delay of a real timer produce a notice.
-    doc["node"]["timer_late_after"] = json!(1);
     doc["node"]["shutdown_secs"] = json!(2);
 
     let now = RealClock::new().now();
@@ -251,26 +254,12 @@ async fn scenario(
 
     let running = start_with_poster(Config::from_document(&bytes)?, vec![], poster(true)).await?;
     let mut status = running.status();
+    let mut observation = Ok(());
     let shutdown = async {
-        if status.wait_for(Status::ready).await.is_err() {
-            return;
-        }
-        println!("Ready for data. Trading remains halted.");
-        let missing = |s: &Status| {
-            matches!(s.last_input_fault, Some(InputFault::Bars(f)) if f.kind == DataFaultKind::NoBar)
-                && s.last_post_error.is_some()
-        };
-        if status.wait_for(missing).await.is_err() {
-            return;
-        }
-        // Lose the acknowledgement of both the first attempt and its retry.
-        while received.lock().await.attempts.len() < 2 {
-            if status.changed().await.is_err() {
-                return;
-            }
-        }
+        observation = wait_for_miss(&mut status, reader, &received).await;
     };
     let result = timeout(LIMIT, running.run_until(shutdown)).await?;
+    observation?;
     match result {
         Err(Error::DrainDeadline) => println!("Missing bar for {date}. Notice still pending at shutdown."),
         Err(error) => return Err(error.into()),
@@ -294,6 +283,45 @@ async fn scenario(
         reads_before_restart,
         attempts_before_restart,
     })
+}
+
+pub(crate) fn missed_bar(turn: &node::DurableTurn<CommandData>) -> bool {
+    turn.outputs().iter().any(|r| {
+        matches!(r.payload(), OutputData::Fact(Fact::Data(DataFact::Quality(q)))
+            if q.stream.source.get() == 1 && q.defects.contains(data_engine::Defects::MISSING_BAR))
+    })
+}
+
+// Start already found overdue history. Wait for the live close's grace timer
+// to record the next miss too, even if the connector reports NoBar first.
+async fn wait_for_miss(
+    status: &mut watch::Receiver<Status>,
+    reader: &mut PgConnection,
+    received: &Mutex<Received>,
+) -> Result<()> {
+    status.wait_for(Status::ready).await?;
+    println!("Ready for data. Trading remains halted.");
+    status
+        .wait_for(|s| {
+            matches!(s.last_input_fault, Some(InputFault::Bars(f)) if f.kind == DataFaultKind::NoBar)
+                && s.last_post_error.is_some()
+        })
+        .await?;
+    loop {
+        let retried = {
+            let log = received.lock().await;
+            log.attempts.len() > log.notices.len()
+        };
+        if retried
+            && journal(reader)
+                .await?
+                .iter()
+                .any(|turn| matches!(turn.input().payload().0, node::Input::Timer(_)) && missed_bar(turn))
+        {
+            return Ok(());
+        }
+        status.changed().await?;
+    }
 }
 
 // Stop only after both projectors have applied the recovered bar. Stop itself

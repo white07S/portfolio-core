@@ -6,6 +6,14 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Breaking:** `node` emits `Code::HoldPlaced` and `Code::HoldReleased` notices even
+  when trading stays halted. Repeated requests for an active hold add no notice.
+  **Migration** Handle both codes in exhaustive matches and add `hold_reason: None`
+  to existing `Notice` literals. Accept `hold_placed`, `hold_released` and the optional
+  `hold_reason` field in HTTP receivers. Allow one more message and output per hold
+  placement or release. Old notices still decode, but replay compares exact outputs.
+  Keep the previous build for old journals and start a new stream with the new build.
+
 ## [0.4.0]
 
 [`node-app`](rust/crates/node-app/README.md) runs a data-only node with PostgreSQL.

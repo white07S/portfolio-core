@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use ids::{ClientOrderId, CommandId, ExecutionId, InstrumentId};
 use journal::{RecordSeq, StreamId};
-use node::{Engine, Notice, Scope, Severity};
+use node::{Engine, Notice, Reason, Scope, Severity};
 use serde::Serialize;
 
 /// The notice's stable id: its stream and journal position, so a repeat of the same record
@@ -27,6 +27,11 @@ struct Document<'a> {
     severity: &'static str,
     source: &'static str,
     code: &'static str,
+    #[serde(
+        serialize_with = "node::wire::optional_reason::serialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hold_reason: Option<Reason>,
     scope: ScopeDocument,
     correlation: CorrelationDocument,
 }
@@ -67,6 +72,7 @@ pub(crate) fn document(id: &str, notice: &Notice) -> Vec<u8> {
             Engine::Kernel => "kernel",
         },
         code: notice.code.wire_name(),
+        hold_reason: notice.hold_reason,
         scope: match notice.scope {
             Scope::Node => ScopeDocument::Node,
             Scope::Account(_) => ScopeDocument::Account,

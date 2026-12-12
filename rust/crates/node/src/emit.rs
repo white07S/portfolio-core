@@ -8,7 +8,7 @@ use portfolio_engine::{
     ReportFault, ReportFinding, ReportResult, ReportSummary,
 };
 
-use controls_engine::Restriction as HoldRestriction;
+use controls_engine::{ChangeKind, Restriction as HoldRestriction};
 use execution_engine::Query;
 use ids::{ClientOrderId, CommandId};
 use risk_engine::{Excess, RiskScope};
@@ -228,6 +228,7 @@ macro_rules! emitter {
                 correlation: Correlation,
             ) -> Result<(), QueueFull> {
                 self.queue.push(Message::Notice(Notice {
+                    hold_reason: None,
                     source: Engine::$engine,
                     severity,
                     code,
@@ -385,6 +386,35 @@ impl<C: Chain> ControlsEmitter<'_, C> {
 
     pub fn hold_changed(&mut self, change: HoldChange) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::Hold(change)))
+    }
+
+    /// Keep publishing updates (a repeated kill restarts its sweep), but notify only
+    /// on placement and release. The fact alone cannot distinguish an update.
+    pub(crate) fn publish_hold(
+        &mut self,
+        transition: controls_engine::HoldChange,
+    ) -> Result<Reason, QueueFull> {
+        let change = crate::controls::change(transition);
+        self.hold_changed(change)?;
+        let hold = change.hold;
+        let code = match transition.kind {
+            ChangeKind::Placed => Code::HoldPlaced,
+            ChangeKind::Released => Code::HoldReleased,
+            ChangeKind::Updated => return Ok(hold.reason),
+        };
+        let severity = match hold.restriction {
+            Restriction::Halt => Severity::Critical,
+            Restriction::ReduceOnly => Severity::Warning,
+        };
+        self.queue.push(Message::Notice(Notice {
+            source: Engine::Controls,
+            severity,
+            code,
+            hold_reason: Some(hold.reason),
+            scope: hold.scope,
+            correlation: Correlation::default(),
+        }))?;
+        Ok(hold.reason)
     }
 
     pub fn rejected(&mut self, error: TurnError) -> Result<(), QueueFull> {
