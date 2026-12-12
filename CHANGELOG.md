@@ -16,6 +16,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   `hold_reason` field in HTTP receivers. Allow one more message and output per hold
   placement or release. Old notices still decode, but replay compares exact outputs.
   Keep the previous build for old journals and start a new stream with the new build.
+- **Additive:** `session-uds` adds `check_acceptor_socket_path` to check the socket group
+  and directory at startup in either mode. `accept` still checks both when it binds.
 
 ## [0.4.0]
 

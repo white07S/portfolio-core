@@ -19,7 +19,7 @@ use crate::codec::AppCodec;
 use crate::config::TransportConfig;
 use crate::connection::{Shared, drain_budget, run_connection};
 use crate::report::{ConnectFailure, ConnectionId, IoFailure, RefuseReason, Report, Reports};
-use crate::socket::{BoundSocket, check_peer, euid};
+use crate::socket::{BoundSocket, check_peer, expected_peer};
 use crate::timer::deadline_after;
 
 /// Everything one end needs: where, who, how, and the application's codec.
@@ -102,12 +102,6 @@ fn is_fatal(e: &io::Error) -> bool {
         .is_some_and(|code| fatal.iter().any(|f| f.raw_os_error() == code))
 }
 
-/// The one uid this end trusts: the configured peer, or else its own as it is now. Asked for
-/// each connection, since a process may change its effective uid.
-fn expected_peer(transport: &TransportConfig) -> u32 {
-    transport.peer_uid().unwrap_or_else(euid)
-}
-
 /// Binds `endpoint.socket` and serves at most `max_connections` peers at once, each a session
 /// as the acceptor. Every peer must run as [`TransportConfig::peer_uid`], by default this
 /// process's user; another user needs [`TransportConfig::socket_group`]. `outgoing` holds the
@@ -152,14 +146,7 @@ pub async fn accept_with_clock<C: AppCodec>(
     if !matches!(endpoint.session.role(), Role::Acceptor { .. }) {
         return Err(TransportError::WrongRole);
     }
-    let group = endpoint.transport.socket_group();
-    match (expected_peer(&endpoint.transport) != euid(), group) {
-        (true, None) => return Err(TransportError::SocketGroupRequired),
-        (false, Some(_)) => return Err(TransportError::SocketGroupNotUsed),
-        (true, Some(_)) | (false, None) => {}
-    }
-    let (_bound, listener) =
-        BoundSocket::bind(endpoint.socket, endpoint.transport.io_timeout(), group).await?;
+    let (_bound, listener) = BoundSocket::bind(endpoint.socket, &endpoint.transport).await?;
     let shared = Arc::new(Shared {
         codec: endpoint.codec,
         clock,
