@@ -25,7 +25,7 @@ from markdown_it import MarkdownIt
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "docs/guides/example-manifest.json"
 # Crates whose schema names the manifest sections itself.
-SECTIONS = {"accounting-file", "connector-client"}
+SECTIONS = {"accounting-file", "connector-client", "node-app"}
 DOCUMENTS = ("README.md", "CHANGELOG.md", "docs/**/*.md", "rust/crates/*/README.md")
 # {document: a key only its blocks of another format have}
 NOT_SETTINGS = {
@@ -48,6 +48,13 @@ def resolve(schema, root):
 
 
 def type_name(schema):
+    if "oneOf" in schema:
+        # Externally tagged alternatives, e.g. a secret reference selects one string key.
+        variants = []
+        for variant in schema["oneOf"]:
+            key, = variant["required"]
+            variants.append(f"{{{key}: {type_name(variant['properties'][key])}}}")
+        return "one of " + ", ".join(variants)
     if "enum" in schema:
         return "one of " + ", ".join(schema["enum"])
     kinds = schema.get("type")

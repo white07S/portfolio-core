@@ -1,0 +1,50 @@
+[package]
+name = "node-app"
+description = "Configuration and adapter bindings for a node."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+accounting-file = { path = "../accounting-file" }
+approval-http = { path = "../approval-http" }
+cache.workspace = true
+clock.workspace = true
+closes-file = { path = "../closes-file" }
+connector-client = { path = "../connector-client" }
+controls-engine = { path = "../controls-engine" }
+data-engine = { path = "../data-engine" }
+execution-engine = { path = "../execution-engine" }
+facts-nats = { path = "../facts-nats" }
+ids.workspace = true
+instruments.workspace = true
+jiff.workspace = true
+journal.workspace = true
+money.workspace = true
+node = { path = "../node" }
+notify-http = { path = "../notify-http" }
+operator-http = { path = "../operator-http" }
+orders.workspace = true
+portfolio-engine = { path = "../portfolio-engine" }
+projections-postgres = { path = "../projections-postgres" }
+risk-engine.workspace = true
+rust_decimal.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+serde_path_to_error = "=0.1.20"
+session.workspace = true
+signed-http = { path = "../signed-http" }
+strategy-engine = { path = "../strategy-engine" }
+thiserror.workspace = true
+timers.workspace = true
+url = "2"
+zeroize = "1"
+
+[dev-dependencies]
+schemars = "1"
+tempfile.workspace = true
+
+[lints]
+workspace = true

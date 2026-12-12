@@ -6,6 +6,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Added [node-app](rust/crates/node-app/README.md) to validate data-only and full node
+  configurations from files or JSON bytes, including source bindings and secret references.
 - Proposed [a library to run a node with the shipped adapters](docs/design/node-library.md),
   starting with a data-only example.
 

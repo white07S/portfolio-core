@@ -1,0 +1,436 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sections",
+  "type": "object",
+  "properties": {
+    "node": {
+      "$ref": "#/$defs/NodeSettings"
+    },
+    "publication": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Publication"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "node"
+  ],
+  "$defs": {
+    "CalendarSettings": {
+      "type": "object",
+      "properties": {
+        "coverage": {
+          "description": "Time range over which the calendar is complete.",
+          "$ref": "#/$defs/Span"
+        },
+        "schedules": {
+          "description": "Daily bar schedules on the session venue.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Schedule"
+          }
+        },
+        "version": {
+          "description": "Increasing version number of this calendar.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "coverage",
+        "schedules"
+      ]
+    },
+    "Definition": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "description": "Settlement currency code.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Instrument identifier.",
+          "type": "string"
+        },
+        "lot": {
+          "description": "Positive quantity step as normalized decimal text.",
+          "type": "string"
+        },
+        "scale": {
+          "description": "Decimal places in the settlement currency.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tick": {
+          "description": "Positive price tick as normalized decimal text.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "tick",
+        "lot",
+        "currency",
+        "scale"
+      ]
+    },
+    "NodeSettings": {
+      "description": "Identity, bounds and service bindings common to both profiles.",
+      "type": "object",
+      "properties": {
+        "audit": {
+          "description": "Connection for audit projection and verification.",
+          "$ref": "#/$defs/Secret"
+        },
+        "audit_interval_secs": {
+          "description": "Interval between whole audit chain checks in seconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        },
+        "audit_source": {
+          "description": "Exclusive source tag for the audit monitor.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "build": {
+          "description": "Linked program identity, 1 to 64 visible ASCII bytes.",
+          "type": "string"
+        },
+        "calendars": {
+          "description": "Calendar versions in order, the last supplies the current schedules.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CalendarSettings"
+          }
+        },
+        "current": {
+          "description": "Connection for current projections.",
+          "$ref": "#/$defs/Secret"
+        },
+        "dispatch": {
+          "description": "Command slots for guarded dispatch.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "ingress": {
+          "description": "External inputs the runner can queue.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "instruments": {
+          "description": "Instrument definitions grouped by revision, at least one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Revision"
+          }
+        },
+        "journal_outputs": {
+          "description": "Journal outputs per turn, covering both ordinary and fault turns.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "manifest": {
+          "description": "Manifest id, sixteen bytes distinct from the stream id.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 16,
+          "minItems": 16
+        },
+        "manifest_bytes": {
+          "description": "Maximum encoded manifest size in bytes.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "messages": {
+          "description": "Message slots per turn.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "orders": {
+          "description": "Command delivery mode. Sending requires strategies and write access.",
+          "$ref": "#/$defs/Orders",
+          "default": "shadow"
+        },
+        "outputs": {
+          "description": "Output slots per turn.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "query_source": {
+          "description": "Source tag for venue answers, required only in the full profile.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "runtime_source": {
+          "description": "Source tag for runtime lifecycle and timer inputs.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "session_peer_uid": {
+          "description": "Expected connector Unix uid. Defaults to the effective uid.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "shutdown_secs": {
+          "description": "Time allowed for orderly shutdown in seconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        },
+        "snapshot_bytes": {
+          "description": "Maximum encoded snapshot size in bytes.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "stream": {
+          "description": "Persistent journal stream id, sixteen bytes.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 16,
+          "minItems": 16
+        },
+        "timer_burst_limit": {
+          "description": "Maximum consecutive due timers before checking ingress.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "timer_late_after": {
+          "description": "Lateness threshold for timers in nanoseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        },
+        "timers": {
+          "description": "Timer slots reserved by the node.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "writer": {
+          "description": "Connection for the journal writer.",
+          "$ref": "#/$defs/Secret"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stream",
+        "manifest",
+        "build",
+        "instruments",
+        "calendars",
+        "runtime_source",
+        "audit_source",
+        "messages",
+        "outputs",
+        "timers",
+        "timer_burst_limit",
+        "timer_late_after",
+        "ingress",
+        "dispatch",
+        "journal_outputs",
+        "manifest_bytes",
+        "snapshot_bytes",
+        "audit_interval_secs",
+        "shutdown_secs",
+        "writer",
+        "current",
+        "audit"
+      ]
+    },
+    "Orders": {
+      "type": "string",
+      "enum": [
+        "shadow",
+        "send"
+      ]
+    },
+    "Publication": {
+      "description": "Publish committed data facts. Omit to keep them local.",
+      "type": "object",
+      "properties": {
+        "credential": {
+          "description": "Broker token reference, required outside loopback.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publisher": {
+          "description": "Publisher name in the envelope.",
+          "type": "string"
+        },
+        "relay": {
+          "description": "Connection for the relay.",
+          "$ref": "#/$defs/Secret"
+        },
+        "subject": {
+          "description": "Exclusive destination subject.",
+          "type": "string"
+        },
+        "urls": {
+          "description": "JetStream server URLs. Plain NATS is restricted to loopback.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "relay",
+        "urls",
+        "publisher",
+        "subject"
+      ]
+    },
+    "Revision": {
+      "type": "object",
+      "properties": {
+        "definitions": {
+          "description": "Instruments available at this revision.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Definition"
+          }
+        },
+        "revision": {
+          "description": "Unique revision number selected by data streams.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "definitions"
+      ]
+    },
+    "Schedule": {
+      "type": "object",
+      "properties": {
+        "bars": {
+          "description": "Expected daily bars in time order, each spanning one open session.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Span"
+          }
+        },
+        "id": {
+          "description": "Schedule and session identifier, unique within a calendar.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "instruments": {
+          "description": "Instruments listed for this session.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "instruments",
+        "bars"
+      ]
+    },
+    "Secret": {
+      "description": "Exactly one environment variable name or protected file path.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "env": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "env"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "file"
+          ]
+        }
+      ]
+    },
+    "Span": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "description": "Exclusive UTC end in Unix nanoseconds.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "start": {
+          "description": "Inclusive UTC start in Unix nanoseconds.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    }
+  }
+}
