@@ -71,10 +71,11 @@ impl Position {
         self.lots.iter().map(|lot| (lot.quantity, lot.price))
     }
 
-    /// Whether the position holds exactly the lots of `adopted`, oldest first and of one sign.
-    pub(crate) fn holds(&self, adopted: &[crate::AdoptedLot]) -> bool {
-        self.lots.len() == adopted.len()
-            && self.lots.iter().zip(adopted).all(|(lot, adopted)| {
+    /// Whether the position holds the lots of `adopted`, oldest first and of one sign, from its
+    /// lot number `first` on; later lots may follow.
+    pub(crate) fn holds(&self, first: usize, adopted: &[crate::AdoptedLot]) -> bool {
+        self.lots.len() >= first.saturating_add(adopted.len())
+            && self.lots.iter().skip(first).zip(adopted).all(|(lot, adopted)| {
                 lot.price == adopted.cost
                     && lot.quantity == adopted.quantity.abs()
                     && self.quantity.is_sign_negative() == adopted.quantity.is_sign_negative()
@@ -125,6 +126,20 @@ impl Position {
         self.basis = basis;
         self.realized = realized;
         self.lots.clear();
+        self.lots
+            .extend(lots.into_iter().map(|(quantity, price)| Lot { quantity, price }));
+    }
+
+    /// Add lots, which [`Self::basis_of`] has checked, after the ones held, keeping the realized
+    /// profit.
+    pub(crate) fn append(
+        &mut self,
+        quantity: Decimal,
+        basis: Balance,
+        lots: impl IntoIterator<Item = (Decimal, Price)>,
+    ) {
+        self.quantity = quantity;
+        self.basis = basis;
         self.lots
             .extend(lots.into_iter().map(|(quantity, price)| Lot { quantity, price }));
     }

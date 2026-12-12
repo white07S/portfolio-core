@@ -78,12 +78,14 @@ pub enum ApplyError {
     DuplicateCurrency,
     #[error("a fee amount must not be negative")]
     InvalidFee,
-    /// The lots of an adoption are none, are zero, mix long and short, are off the instrument's
-    /// lot grid, or the instrument settles in another currency than its position.
+    /// The lots of an adoption are none, are zero, mix long and short, or are off the instrument's
+    /// lot grid; or a further adoption of an instrument has another sign or owner than the ones
+    /// before it.
     #[error("an adoption's lots are not valid for the instrument")]
     InvalidAdoption,
-    /// An adoption needs an instrument of which the book holds no lot.
-    #[error("the book already holds a lot of the instrument")]
+    /// An adoption needs an instrument that has no position, or one made by adoptions alone: not
+    /// one that was opened by a fill, or opened and closed again.
+    #[error("the book holds a position of the instrument that adoptions did not make")]
     PositionHeld,
     #[error("a cash movement is zero or its sign does not fit its kind")]
     InvalidCashMovement,

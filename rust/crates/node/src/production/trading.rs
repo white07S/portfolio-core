@@ -496,7 +496,7 @@ pub(super) fn portfolio(
                 terms,
                 &mut out,
             )
-            .map_err(accounting_failure)
+            .map_err(|error| accounting_failure(input, error))
         }
         Event::Input(Input::Timer(fired)) => {
             let fired = fired.timer_id;
@@ -597,17 +597,20 @@ fn adoption_terms<'a>(
     }
 }
 
-/// The code a turn fails with when the books cannot take an accounting input: a full book, or
-/// an arithmetic that does not fit.
-fn accounting_failure<E: std::error::Error>(error: portfolio_engine::AccountingError<E>) -> TurnError {
+/// The code a turn fails with when the books cannot take an accounting input. A full book is
+/// `capacity_reached` for an adoption only; every other accounting input reports any failure as
+/// `invariant_violation`, as it always has.
+fn accounting_failure<E: std::error::Error>(
+    input: &AccountingInput,
+    error: portfolio_engine::AccountingError<E>,
+) -> TurnError {
     match error {
-        portfolio_engine::AccountingError::Book(portfolio::ApplyError::CapacityReached(_)) => {
+        portfolio_engine::AccountingError::Book(portfolio::ApplyError::CapacityReached(_))
+            if matches!(input, AccountingInput::Adoption(_)) =>
+        {
             failed(Code::CapacityReached)
         }
-        portfolio_engine::AccountingError::Book(_)
-        | portfolio_engine::AccountingError::RevisionExhausted
-        | portfolio_engine::AccountingError::EvidenceFull
-        | portfolio_engine::AccountingError::Output(_) => failed(Code::InvariantViolation),
+        _ => failed(Code::InvariantViolation),
     }
 }
 

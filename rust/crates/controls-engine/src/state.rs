@@ -1216,6 +1216,11 @@ impl ControlsState {
                 return Err(InvalidSnapshot::Duplicate);
             }
         }
+        // The start-up hold is only ever out of its slot once it was released, so a state with
+        // neither would reopen the opening of the stream.
+        if !snapshot.startup_released && snapshot.holds.slots.get(STARTUP).is_none_or(Option::is_none) {
+            return Err(InvalidSnapshot::ReservedSlot);
+        }
         // The last check, and it writes only if it passes.
         self.holds.load(&snapshot.holds)?;
         self.last_runs.copy_from_slice(&snapshot.last_runs);

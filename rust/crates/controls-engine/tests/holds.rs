@@ -1548,4 +1548,12 @@ fn the_stream_remembers_that_its_startup_hold_was_released() {
     )
     .unwrap();
     assert!(!fresh.startup_released());
+
+    // No start-up hold and no release is a state no node reaches: it would reopen the opening.
+    let mut reopened = snap(&mut ControlsState::try_new(&config(4)).unwrap());
+    reopened.holds.slots[0] = None;
+    assert!(!reopened.startup_released);
+    assert!(ControlsState::restore(&config(4), &reopened).is_err());
+    reopened.startup_released = true;
+    assert!(ControlsState::restore(&config(4), &reopened).is_ok());
 }

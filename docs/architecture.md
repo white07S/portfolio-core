@@ -1939,7 +1939,8 @@ cannot suppress position or cash differences or conflicting ids, and applies no 
 refusal, and a cash movement with a wrong sign cannot be built. **A limit:** an error that fails
 the turn of a fee, movement, confirmation, classification or fee timer, a full table included, is
 reported as `invariant_violation`, not as a capacity or arithmetic code. A fill's booking does
-report `capacity_reached` or `arithmetic_overflow`.
+report `capacity_reached` or `arithmetic_overflow`, and so does an adoption whose book is full
+(`capacity_reached`); no other accounting input has a code of its own for it.
 
 ### Exact turn order and failure propagation
 

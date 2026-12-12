@@ -14,12 +14,14 @@ pub struct AdoptedLot {
 }
 
 /// The most lots one [`Adoption`] carries. An accounting input is a fixed-size message, so the
-/// lots are held inline; a record with more lots has to merge some, and the cost of a merged lot
-/// is the record's own anyway.
+/// lots are held inline; an instrument held in more lots is adopted in several steps, since
+/// merging lots cannot always keep the cost basis exact.
 pub const MAX_ADOPTED_LOTS: usize = 7;
 
 /// The positions an account already holds, for one instrument, as the opening of a book takes
-/// them: its lots, oldest first, and the record that shows the holding. It changes the position
+/// them: its lots, oldest first, and the record that shows the holding. An instrument held in more
+/// than [`MAX_ADOPTED_LOTS`] lots is adopted by several adoptions, each with its own evidence,
+/// oldest lots first. It changes the position
 /// and its lots only: no cash, no realized profit, no order and no execution.
 ///
 /// It has a fixed size and is `Copy`, like every other input. [`Book::adopt`] checks it against
@@ -54,9 +56,14 @@ impl Adoption {
         if lots.len() > MAX_ADOPTED_LOTS {
             return Err(ApplyError::InvalidAdoption);
         }
+        // A quantity is kept in its normal form, as the journal writes it: exact arithmetic
+        // depends on the scale, so a replay must see what the live turn saw.
         let mut held = [first; MAX_ADOPTED_LOTS];
         for (slot, lot) in held.iter_mut().zip(lots) {
-            *slot = *lot;
+            *slot = AdoptedLot {
+                quantity: lot.quantity.normalize(),
+                cost: lot.cost,
+            };
         }
         Ok(Self {
             scope,
@@ -103,14 +110,22 @@ impl Eq for Adoption {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdoptionDisposition {
     Applied,
-    /// The identical adoption was applied before, and the position still holds its lots.
+    /// The identical adoption was applied before, and the position still holds its lots where it
+    /// put them.
     Duplicate,
 }
 
-/// What a book remembers of an applied adoption, to tell a redelivery from a conflict.
+/// What a book remembers of an applied adoption, to tell a redelivery from a conflict: which lots
+/// of the instrument's position are its own. An instrument may be adopted by several adoptions,
+/// each appending its lots after those already adopted, so `first` is the number of lots the
+/// position held before this one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdoptionRecord {
     pub evidence: EvidenceId,
     pub instrument: InstrumentId,
     pub owner: Option<StrategyTag>,
+    /// Index, oldest first, of the adoption's first lot in the position.
+    pub first: usize,
+    /// How many lots the adoption carried.
+    pub count: usize,
 }

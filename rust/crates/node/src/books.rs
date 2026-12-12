@@ -196,6 +196,8 @@ struct SavedAdoption {
     instrument: InstrumentId,
     #[serde(with = "optional_strategy")]
     owner: Option<StrategyTag>,
+    first: usize,
+    count: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -295,7 +297,7 @@ impl SavedContents {
             movements: Vec::with_capacity(limits.accounting_identities),
             fee_totals: Vec::with_capacity(limits.currencies),
             movement_totals: Vec::with_capacity(limits.currencies),
-            adoptions: Vec::with_capacity(limits.positions),
+            adoptions: Vec::with_capacity(limits.positions.saturating_mul(limits.lots_per_position)),
         }
     }
 
@@ -345,6 +347,8 @@ impl SavedContents {
                 evidence: record.evidence,
                 instrument: record.instrument,
                 owner: record.owner,
+                first: record.first,
+                count: record.count,
             }));
     }
 
@@ -405,6 +409,8 @@ impl SavedContents {
                 evidence: saved.evidence,
                 instrument: saved.instrument,
                 owner: saved.owner,
+                first: saved.first,
+                count: saved.count,
             }),
         };
         Ok((cash, positions, accounting))
