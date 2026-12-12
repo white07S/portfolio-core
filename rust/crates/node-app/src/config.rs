@@ -1,0 +1,1119 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs::File;
+use std::io::Read;
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::Duration;
+
+use cache::State;
+use clock::Timestamp;
+use ids::{InstrumentId, SessionId, VenueId};
+use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
+use rust_decimal::Decimal;
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use timers::{BarIntervals, BarScheduleId, Calendar, Interval, Listing, SessionIntervals};
+use zeroize::Zeroizing;
+
+use crate::{accounting, inbound, queries};
+
+/// A configuration failure. Diagnostics identify settings without including their values.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read the configuration document")]
+    Read(std::io::ErrorKind),
+    #[error("invalid configuration at {0}")]
+    Document(String),
+    #[error("invalid or inconsistent setting: {0}")]
+    Invalid(&'static str),
+    #[error("missing, empty or unprotected secret for {0}")]
+    Secret(&'static str),
+}
+
+use ConfigError::Invalid;
+pub(crate) type Result<T> = std::result::Result<T, ConfigError>;
+
+/// Validated settings. Construction reads secret references but retains no resolved credentials.
+pub struct Config(Document);
+
+impl Config {
+    /// Read a JSON document. All relative references use the process working directory.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let bytes = std::fs::read(path).map_err(|error| ConfigError::Read(error.kind()))?;
+        Self::from_document(&bytes)
+    }
+
+    /// Check a complete document without starting any tasks or connecting to a service.
+    pub fn from_document(bytes: &[u8]) -> Result<Self> {
+        let mut decoder = serde_json::Deserializer::from_slice(bytes);
+        let mut document: Document = serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
+            let path = error.path();
+            let detail = error.inner().to_string();
+            // Only field errors name keys alone. Other Serde errors can include the value.
+            if detail.starts_with("missing field `")
+                || detail.starts_with("duplicate field `")
+                || detail.starts_with("unknown field `")
+            {
+                ConfigError::Document(format!("{path}: {detail}"))
+            } else {
+                ConfigError::Document(path.to_string())
+            }
+        })?;
+        decoder
+            .end()
+            .map_err(|_| ConfigError::Document("document".into()))?;
+        // Serde rejects duplicate struct fields, but free-form maps (e.g. parameters)
+        // replace earlier entries. Check the original bytes before trusting those maps.
+        serde_json::from_slice::<Unique>(bytes).map_err(|e| ConfigError::Document(e.to_string()))?;
+        document.strategy.registrations.sort_by_key(|r| r.tag);
+        document.validate()?;
+        Ok(Self(document))
+    }
+
+    /// The implementations and parameters the caller must supply, in ascending tag order.
+    pub fn registrations(&self) -> &[strategy_engine::RegistrationSettings] {
+        &self.0.strategy.registrations
+    }
+}
+
+struct Unique;
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        d.deserialize_any(Unique)
+    }
+}
+impl<'de> Visitor<'de> for Unique {
+    type Value = Self;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON with unique keys")
+    }
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Self, M::Error> {
+        let mut keys = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if keys.contains(&key) {
+                return Err(serde::de::Error::custom(format!("duplicate key {key}")));
+            }
+            keys.insert(key);
+            map.next_value::<Unique>()?;
+        }
+        Ok(self)
+    }
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> std::result::Result<Self, S::Error> {
+        while seq.next_element::<Unique>()?.is_some() {}
+        Ok(self)
+    }
+    fn visit_unit<E>(self) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+}
+
+// A section can be omitted. An explicit null is not a section.
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    node: NodeSettings,
+    data: data_engine::Settings,
+    strategy: strategy_engine::Settings,
+    controls: controls_engine::Settings,
+    risk: risk_engine::Settings,
+    execution: execution_engine::Settings,
+    portfolio: portfolio_engine::Settings,
+    #[serde(rename = "projections-postgres")]
+    projections: projections_postgres::Settings,
+    data_client: connector_client::DataClientSettings,
+    session: connector_client::SessionSettings,
+    #[serde(default, deserialize_with = "present")]
+    notify: Option<notify_http::Settings>,
+    #[serde(default, deserialize_with = "present")]
+    publication: Option<Publication>,
+    #[serde(default, deserialize_with = "present")]
+    closes: Option<closes_file::ClosesSettings>,
+    #[serde(default, deserialize_with = "present")]
+    orders_client: Option<connector_client::OrdersClientSettings>,
+    #[serde(default, deserialize_with = "present")]
+    facts: Option<facts_nats::Settings>,
+    #[serde(default, deserialize_with = "present")]
+    approval: Option<approval_http::Settings>,
+    #[serde(default, deserialize_with = "present")]
+    operator: Option<operator_http::Settings>,
+    #[serde(default, deserialize_with = "present")]
+    movements: Option<accounting_file::MovementsSettings>,
+    #[serde(default, deserialize_with = "present")]
+    adoptions: Option<accounting_file::AdoptionsSettings>,
+    #[serde(default, deserialize_with = "present")]
+    classifications: Option<accounting_file::ClassificationsSettings>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize, Debug))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Orders {
+    #[default]
+    Shadow,
+    Send,
+}
+
+/// Identity, bounds and service bindings common to both profiles.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
+#[serde(deny_unknown_fields)]
+#[allow(
+    dead_code,
+    reason = "typed limits and the optional peer uid are retained for startup"
+)]
+struct NodeSettings {
+    /// Persistent journal stream id, sixteen bytes.
+    stream: [u8; 16],
+    /// Manifest id, sixteen bytes distinct from the stream id.
+    manifest: [u8; 16],
+    /// Linked program identity, 1 to 64 visible ASCII bytes.
+    build: String,
+    /// Instrument definitions grouped by revision, at least one.
+    instruments: Vec<Revision>,
+    /// Calendar versions in order, the last supplies the current schedules.
+    calendars: Vec<CalendarSettings>,
+    /// Source tag for runtime lifecycle and timer inputs.
+    runtime_source: u16,
+    /// Exclusive source tag for the audit monitor.
+    audit_source: u16,
+    /// Source tag for venue answers, required only in the full profile.
+    query_source: Option<u16>,
+    /// Expected connector Unix uid. Defaults to the effective uid.
+    session_peer_uid: Option<u32>,
+    /// Command delivery mode. Sending requires strategies and write access.
+    #[serde(default)]
+    orders: Orders,
+    /// Message slots per turn.
+    messages: NonZeroU32,
+    /// Output slots per turn.
+    outputs: NonZeroU32,
+    /// Timer slots reserved by the node.
+    timers: NonZeroU32,
+    /// Maximum consecutive due timers before checking ingress.
+    timer_burst_limit: NonZeroU32,
+    /// Lateness threshold for timers in nanoseconds.
+    timer_late_after: NonZeroU64,
+    /// External inputs the runner can queue.
+    ingress: NonZeroU32,
+    /// Command slots for guarded dispatch.
+    dispatch: NonZeroU32,
+    /// Journal outputs per turn, covering both ordinary and fault turns.
+    journal_outputs: NonZeroUsize,
+    /// Maximum encoded manifest size in bytes.
+    manifest_bytes: NonZeroUsize,
+    /// Maximum encoded snapshot size in bytes.
+    snapshot_bytes: NonZeroUsize,
+    /// Interval between whole audit chain checks in seconds.
+    audit_interval_secs: NonZeroU64,
+    /// Time allowed for orderly shutdown in seconds.
+    shutdown_secs: NonZeroU64,
+    /// Connection for the journal writer.
+    writer: Secret,
+    /// Connection for current projections.
+    current: Secret,
+    /// Connection for audit projection and verification.
+    audit: Secret,
+}
+
+/// Publish committed data facts. Omit to keep them local.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
+#[serde(deny_unknown_fields)]
+struct Publication {
+    /// Connection for the relay.
+    relay: Secret,
+    /// JetStream server URLs. Plain NATS is restricted to loopback.
+    urls: Vec<String>,
+    /// Publisher name in the envelope.
+    publisher: String,
+    /// Exclusive destination subject.
+    subject: String,
+    /// Broker token reference, required outside loopback.
+    credential: Option<Secret>,
+}
+
+/// Exactly one environment variable name or protected file path.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
+#[serde(rename_all = "snake_case")]
+enum Secret {
+    Env(String),
+    File(String),
+}
+
+impl Secret {
+    fn check(&self, setting: &'static str) -> Result<()> {
+        match self {
+            Self::File(path) => check_file(path, setting),
+            Self::Env(name) => {
+                let value = Zeroizing::new(std::env::var(name).map_err(|_| ConfigError::Secret(setting))?);
+                if value.trim().is_empty() {
+                    return Err(ConfigError::Secret(setting));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+pub(crate) fn check_file(path: &str, setting: &'static str) -> Result<()> {
+    let bad = || ConfigError::Secret(setting);
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err(bad());
+    }
+    let mut file = File::open(path).map_err(|_| bad())?;
+    let metadata = file.metadata().map_err(|_| bad())?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o477 != 0o400 {
+        return Err(bad());
+    }
+    let mut value = Zeroizing::new(String::new());
+    file.read_to_string(&mut value).map_err(|_| bad())?;
+    if value.trim().is_empty() || value.trim().contains(char::is_control) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
+#[serde(deny_unknown_fields)]
+struct Revision {
+    /// Unique revision number selected by data streams.
+    revision: u32,
+    /// Instruments available at this revision.
+    definitions: Vec<Definition>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
+#[serde(deny_unknown_fields)]
+struct Definition {
+    /// Instrument identifier.
+    #[cfg_attr(test, schemars(with = "String"))]
+    id: InstrumentId,
+    /// Positive price tick as normalized decimal text.
+    #[serde(with = "journal::wire::decimal")]
+    #[cfg_attr(test, schemars(with = "String"))]
+    tick: Decimal,
+    /// Positive quantity step as normalized decimal text.
+    #[serde(with = "journal::wire::decimal")]
+    #[cfg_attr(test, schemars(with = "String"))]
+    lot: Decimal,
+    /// Settlement currency code.
+    currency: String,
+    /// Decimal places in the settlement currency.
+    scale: u32,
+}
+
+impl Revision {
+    fn validate(&self) -> Result<data_engine::Revision> {
+        if self.definitions.is_empty() {
+            return Err(Invalid("node.instruments.definitions"));
+        }
+        let entries = self
+            .definitions
+            .iter()
+            .map(|d| {
+                let currency = money::Currency::new(&d.currency, d.scale)
+                    .map_err(|_| Invalid("node.instruments.definitions.currency/scale"))?;
+                let spec = InstrumentSpec::new(d.tick, d.lot, Decimal::ZERO, currency, PriceSign::Positive)
+                    .map_err(|_| Invalid("node.instruments.definitions.tick/lot"))?;
+                let tick_table =
+                    TickTable::flat(d.tick).map_err(|_| Invalid("node.instruments.definitions.tick"))?;
+                Ok(Instrument {
+                    id: d.id,
+                    spec,
+                    tick_table,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(data_engine::Revision {
+            revision: self.revision,
+            instruments: InstrumentSet::new(entries)
+                .map_err(|_| Invalid("node.instruments.definitions.id"))?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
+#[serde(deny_unknown_fields)]
+struct Span {
+    /// Inclusive UTC start in Unix nanoseconds.
+    start: i64,
+    /// Exclusive UTC end in Unix nanoseconds.
+    end: i64,
+}
+
+impl Span {
+    fn interval(&self) -> Interval {
+        Interval {
+            start: Timestamp::from_unix_nanos(self.start),
+            end: Timestamp::from_unix_nanos(self.end),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
+#[serde(deny_unknown_fields)]
+struct CalendarSettings {
+    /// Increasing version number of this calendar.
+    version: u64,
+    /// Time range over which the calendar is complete.
+    coverage: Span,
+    /// Daily bar schedules on the session venue.
+    schedules: Vec<Schedule>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
+#[serde(deny_unknown_fields)]
+struct Schedule {
+    /// Schedule and session identifier, unique within a calendar.
+    id: u64,
+    /// Instruments listed for this session.
+    #[cfg_attr(test, schemars(with = "Vec<String>"))]
+    instruments: Vec<InstrumentId>,
+    /// Expected daily bars in time order, each spanning one open session.
+    bars: Vec<Span>,
+}
+
+// Both bar adapters address a close by its date. Two bars on one date
+// would make a history request or a closes row ambiguous.
+fn daily(calendar: &Calendar, schedule: u64, minutes: i32) -> Result<()> {
+    const BAD: ConfigError = Invalid("node.calendars.schedules.bars/data_client.streams.date_offset_minutes");
+    let offset = i64::from(minutes).checked_mul(60_000_000_000).ok_or(BAD)?;
+    let schedule = calendar
+        .bar_schedule(BarScheduleId::new(schedule))
+        .ok_or(Invalid("data.streams.bar_schedule"))?;
+    let mut previous = None;
+    for bar in schedule.intervals() {
+        let nanos = bar.end.unix_nanos().checked_add(offset).ok_or(BAD)?;
+        let date = jiff::Timestamp::from_nanosecond(i128::from(nanos))
+            .map_err(|_| BAD)?
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .date();
+        if previous == Some(date) {
+            return Err(BAD);
+        }
+        previous = Some(date);
+    }
+    Ok(())
+}
+
+impl CalendarSettings {
+    fn validate(&self, venue: VenueId, revisions: &[data_engine::Revision]) -> Result<Calendar> {
+        let mut sessions = Vec::new();
+        let mut listings = Vec::new();
+        let mut bars = Vec::new();
+        for schedule in &self.schedules {
+            let session = SessionId::new(schedule.id);
+            if schedule.instruments.is_empty() || schedule.bars.is_empty() {
+                return Err(Invalid("node.calendars.schedules.instruments/bars"));
+            }
+            for &instrument in &schedule.instruments {
+                if !revisions.iter().any(|r| r.instruments.get(&instrument).is_some()) {
+                    return Err(Invalid("node.calendars.schedules.instruments"));
+                }
+                listings.push(Listing {
+                    venue,
+                    instrument,
+                    session,
+                });
+            }
+            let intervals: Vec<_> = schedule.bars.iter().map(Span::interval).collect();
+            sessions.push(SessionIntervals {
+                id: session,
+                intervals: intervals.clone(),
+            });
+            bars.push(BarIntervals {
+                id: BarScheduleId::new(schedule.id),
+                session,
+                intervals,
+            });
+        }
+        Calendar::new(self.version, self.coverage.interval(), sessions, listings)
+            .and_then(|calendar| calendar.with_bars(bars))
+            .map_err(|_| Invalid("node.calendars.coverage/schedules"))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Sources(BTreeMap<u16, &'static str>);
+impl Sources {
+    pub(crate) fn bind(&mut self, tag: u16, key: &'static str) -> Result<()> {
+        if let Some(previous) = self.0.insert(tag, key) {
+            return Err(ConfigError::Document(format!(
+                "{key} reuses the source of {previous}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Document {
+    fn validate(&self) -> Result<()> {
+        let n = &self.node;
+        if n.stream == n.manifest {
+            return Err(Invalid("node.manifest"));
+        }
+        journal::BuildId::new(&n.build).map_err(|_| Invalid("node.build"))?;
+        let limits = journal::Limits::new(
+            n.journal_outputs.get(),
+            n.manifest_bytes.get(),
+            n.snapshot_bytes.get(),
+        )
+        .map_err(|_| Invalid("node.journal_outputs"))?;
+        // Node::output_room reserves three fault records even for smaller turns.
+        if limits.max_outputs() < (n.outputs.get() as usize).max(3) {
+            return Err(Invalid("node.journal_outputs"));
+        }
+        self.validate_supervision()?;
+        let venue = self.validate_session()?;
+        let mut sources = Sources::default();
+        sources.bind(n.runtime_source, "node.runtime_source")?;
+        sources.bind(n.audit_source, "node.audit_source")?;
+        sources.bind(self.session.source, "session.source")?;
+        self.validate_data(venue, &mut sources)?;
+        let controls = self.validate_engines(venue)?;
+        self.validate_profile(&controls, &mut sources)?;
+        if let Some(p) = &self.publication {
+            p.validate(self.facts.as_ref())?;
+        }
+        n.writer.check("node.writer")?;
+        n.current.check("node.current")?;
+        n.audit.check("node.audit")?;
+        check_file(&self.data_client.auth.token_file, "data_client.auth.token_file")
+    }
+
+    fn validate_engines(&self, venue: VenueId) -> Result<controls_engine::Config> {
+        let risk = self
+            .risk
+            .config()
+            .map_err(|e| ConfigError::Document(e.to_string()))?;
+        risk_engine::RiskState::try_new(&risk).map_err(|e| ConfigError::Document(e.to_string()))?;
+        let policies = self.risk.policies().map_err(|e| match e {
+            risk_engine::PolicyError::Config(e) => ConfigError::Document(e.to_string()),
+            risk_engine::PolicyError::Policy(risk_engine::InvalidPolicy::Setting { setting, .. }) => {
+                ConfigError::Document(format!("risk.policies.{setting}"))
+            }
+            risk_engine::PolicyError::Policy(_) => Invalid("risk.policies"),
+        })?;
+        if self.strategy.registrations.is_empty() {
+            for book in &self.portfolio.books {
+                let scope = orders::Scope::new(book.venue.as_str(), book.account.as_str())
+                    .map_err(|_| Invalid("portfolio.books"))?;
+                if !self
+                    .data
+                    .references
+                    .iter()
+                    .all(|r| policies.has_baseline(scope, &r.instrument))
+                {
+                    return Err(Invalid("risk.policies.instruments"));
+                }
+            }
+        }
+        let controls = self.controls.config(&policies, &[]).map_err(|e| {
+            use controls_engine::InvalidSettings::*;
+            Invalid(match e {
+                Register(_) | Period { .. } | Config(_) => "controls.register",
+                Principals(_) | BadScope { .. } => "controls.principals",
+                Detector(_) | BadDetectorScope { .. } | BadComparison { .. } | DetectorCapacity { .. } => {
+                    "controls.detectors"
+                }
+                ZeroHolds => "controls.capacity.holds",
+                ZeroCommands => "controls.capacity.commands",
+                ZeroCommandLifetime => "controls.command_lifetime_ms",
+                Approvals(_) | BadApprovalScope => "controls.approval_policy/approval_ttl/capacity.approvals",
+            })
+        })?;
+        portfolio_engine::PortfolioState::try_new(&self.portfolio).map_err(|e| match e {
+            portfolio_engine::SettingsError::ConfirmationNotAlone { .. } => {
+                Invalid("portfolio.books.accounting_sources")
+            }
+            portfolio_engine::SettingsError::Book { .. } => {
+                Invalid("portfolio.books.limits/accounting_capacity/waiting_fee_capacity")
+            }
+            other @ (portfolio_engine::SettingsError::NoBooks
+            | portfolio_engine::SettingsError::DuplicateBook { .. }
+            | portfolio_engine::SettingsError::Scope { .. }
+            | portfolio_engine::SettingsError::Cash { .. }
+            | portfolio_engine::SettingsError::ZeroGrace
+            | portfolio_engine::SettingsError::ZeroReportAge
+            | portfolio_engine::SettingsError::ZeroReportCapacity
+            | portfolio_engine::SettingsError::Sources { .. }
+            | portfolio_engine::SettingsError::Memory) => ConfigError::Document(other.to_string()),
+        })?;
+        execution_engine::ExecutionState::try_new(&self.execution)
+            .map_err(|e| ConfigError::Document(e.to_string()))?;
+        strategy_engine::StrategyState::try_new(&self.strategy)
+            .map_err(|e| ConfigError::Document(e.to_string()))?;
+        if self.portfolio.books.len() > node::MAX_PRODUCTION_BOOKS
+            || self.portfolio.books.iter().any(|b| b.venue != venue)
+        {
+            return Err(Invalid("portfolio.books.venue/session.venue"));
+        }
+        if self
+            .execution
+            .venues
+            .iter()
+            .any(|v| v.venue != self.session.venue)
+        {
+            return Err(Invalid("execution.venues"));
+        }
+        Ok(controls)
+    }
+
+    fn validate_profile(&self, controls: &controls_engine::Config, sources: &mut Sources) -> Result<()> {
+        let n = &self.node;
+        let full = !self.strategy.registrations.is_empty();
+        let files = self.movements.is_some() || self.adoptions.is_some() || self.classifications.is_some();
+        if full {
+            sources.bind(
+                n.query_source.ok_or(Invalid("node.query_source"))?,
+                "node.query_source",
+            )?;
+            queries::validate(
+                self.orders_client.as_ref().ok_or(Invalid("orders_client"))?,
+                n.orders,
+                &self.execution,
+                &self.portfolio.books,
+                &self.strategy.registrations,
+                &self.data_client,
+                controls.policies(),
+            )?;
+            let connector = inbound::validate(
+                self.facts.as_ref().ok_or(Invalid("facts"))?,
+                self.approval.as_ref().ok_or(Invalid("approval"))?,
+                self.operator.as_ref().ok_or(Invalid("operator"))?,
+                controls,
+                &self.controls.approval_policy,
+                sources,
+            )?;
+            accounting::validate(
+                &self.portfolio.books,
+                connector,
+                self.movements.as_ref(),
+                self.adoptions.as_ref(),
+                self.classifications.as_ref(),
+                sources,
+            )?;
+        } else {
+            if n.orders != Orders::Shadow {
+                return Err(Invalid("node.orders/strategy.registrations"));
+            }
+            if self.orders_client.is_some()
+                || self.facts.is_some()
+                || self.approval.is_some()
+                || self.operator.is_some()
+                || n.query_source.is_some()
+                || files
+            {
+                return Err(Invalid(
+                    "strategy.registrations required for orders_client, facts, approval, operator, node.query_source, movements, adoptions or classifications",
+                ));
+            }
+            if self
+                .portfolio
+                .books
+                .iter()
+                .any(|b| !b.accounting_sources.is_empty())
+            {
+                return Err(Invalid("portfolio.books.accounting_sources"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_supervision(&self) -> Result<()> {
+        let p = &self.projections;
+        if !p.enabled {
+            return Err(Invalid("projections-postgres.enabled"));
+        }
+        if !p.audit.enabled {
+            return Err(Invalid("projections-postgres.audit.enabled"));
+        }
+        if p.audit.max_lag.is_none() {
+            return Err(Invalid("projections-postgres.audit.max_lag"));
+        }
+        if p.audit.kinds.len() != projections_postgres::AuditKind::ALL.len() {
+            return Err(Invalid("projections-postgres.audit.kinds"));
+        }
+        if p.statement_timeout_ms.get() > i32::MAX as u32 {
+            return Err(Invalid("projections-postgres.statement_timeout_ms"));
+        }
+        if let Some(notify) = &self.notify {
+            queries::endpoint(&notify.url, "notify.url")?;
+            notify_http::Notifier::new(notify).map_err(|e| ConfigError::Document(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn validate_session(&self) -> Result<VenueId> {
+        let s = &self.session;
+        if s.endpoint.trim().is_empty() {
+            return Err(Invalid("session.endpoint"));
+        }
+        if s.venue == node::AUDIT_LOG_VENUE {
+            return Err(Invalid("session.venue"));
+        }
+        let heartbeat = session::Heartbeat::new(Duration::from_millis(s.heartbeat))
+            .map_err(|_| Invalid("session.heartbeat"))?;
+        let timeouts = session::Timeouts::default()
+            .with_logon(Duration::from_millis(s.timeout))
+            .map_err(|_| Invalid("session.timeout"))?;
+        let target = session::CompId::new(&s.connector_id).map_err(|_| Invalid("session.connector_id"))?;
+        let me = session::CompId::new(&s.node_id).map_err(|_| Invalid("session.node_id"))?;
+        session::Config::new(me, session::Role::Initiator { target, heartbeat }, timeouts)
+            .map_err(|_| Invalid("session.node_id/connector_id"))?;
+        VenueId::new(&s.venue).map_err(|_| Invalid("session.venue"))
+    }
+
+    fn validate_data(&self, venue: VenueId, sources: &mut Sources) -> Result<()> {
+        let client = &self.data_client;
+        queries::endpoint(&client.endpoint, "data_client.endpoint")?;
+        queries::retry(client.retry, "data_client.retry")?;
+        if client.request_timeout == 0 || client.deadline == 0 {
+            return Err(Invalid("data_client.request_timeout/deadline"));
+        }
+        if client.streams.is_empty() {
+            return Err(Invalid("data_client.streams"));
+        }
+        let revisions = self
+            .node
+            .instruments
+            .iter()
+            .map(Revision::validate)
+            .collect::<Result<Vec<_>>>()?;
+        if revisions.is_empty() {
+            return Err(Invalid("node.instruments"));
+        }
+        let mut current: Option<Calendar> = None;
+        for version in &self.node.calendars {
+            if current.as_ref().is_some_and(|c| c.version() >= version.version)
+                || version.schedules.is_empty()
+            {
+                return Err(Invalid("node.calendars.version/schedules"));
+            }
+            current = Some(version.validate(venue, &revisions)?);
+        }
+        let calendar = current.ok_or(Invalid("node.calendars"))?;
+        let mut bound = BTreeSet::new();
+        for stream in &client.streams {
+            sources.bind(stream.source, "data_client.streams.source")?;
+            if !(1..=connector_client::MAX_HISTORY).contains(&stream.history) {
+                return Err(Invalid("data_client.streams.history"));
+            }
+            if stream.conid <= 0 || stream.symbol.trim().is_empty() || stream.exchange.trim().is_empty() {
+                return Err(Invalid("data_client.streams.conid/symbol/exchange"));
+            }
+            if !self.data.streams.iter().any(|s| {
+                s.source == stream.source
+                    && s.instrument == stream.instrument
+                    && s.revision == stream.revision
+                    && s.bar_interval == Some(stream.bar_interval)
+                    && s.bar_schedule == Some(stream.bar_schedule)
+            }) {
+                return Err(Invalid("data_client.streams"));
+            }
+            daily(&calendar, stream.bar_schedule, stream.date_offset_minutes)?;
+            bound.insert((stream.source, stream.instrument));
+        }
+        if let Some(c) = &self.closes {
+            sources.bind(c.source_tag, "closes.source_tag")?;
+            if c.path.trim().is_empty()
+                || c.max_rows == 0
+                || c.poll_interval == 0
+                || ["", "instrument", "date", "volume"].contains(&c.field.as_str())
+                || c.instruments.is_empty()
+            {
+                return Err(Invalid("closes.path/max_rows/poll_interval/field/instruments"));
+            }
+            if self.data.references.iter().any(|r| r.source == c.source_tag) {
+                return Err(Invalid("data.references.source"));
+            }
+            for &instrument in c.instruments.values() {
+                if !bound.insert((c.source_tag, instrument)) {
+                    return Err(Invalid("closes.instruments"));
+                }
+            }
+        }
+        for stream in &self.data.streams {
+            if !bound.remove(&(stream.source, stream.instrument))
+                || !matches!(stream.kind, data_engine::KindSetting::Bar)
+                || !matches!(stream.continuity, data_engine::ContinuitySetting::IngressCounter)
+                || calendar
+                    .schedule_for(&venue, &stream.instrument)
+                    .is_none_or(|s| Some(s.id().get()) != stream.bar_schedule)
+            {
+                return Err(Invalid("data.streams.source/kind/continuity/bar_schedule"));
+            }
+            if self
+                .closes
+                .as_ref()
+                .is_some_and(|c| c.source_tag == stream.source)
+            {
+                daily(
+                    &calendar,
+                    stream.bar_schedule.ok_or(Invalid("data.streams.bar_schedule"))?,
+                    0,
+                )?;
+            }
+            if !self
+                .data
+                .references
+                .iter()
+                .any(|r| r.instrument == stream.instrument)
+            {
+                return Err(Invalid("data.references"));
+            }
+        }
+        if !bound.is_empty() {
+            return Err(Invalid("data.streams"));
+        }
+        data_engine::DataState::try_new(&data_engine::DataConfig {
+            settings: self.data.clone(),
+            revisions: revisions.into(),
+            calendar: calendar.into(),
+        })
+        .map_err(|e| {
+            use data_engine::SettingsError::*;
+            Invalid(match e {
+                Capacity | Memory => "data.capacity",
+                DuplicateRevision { .. } => "node.instruments.revision",
+                Bounds { .. } => "data.streams.bounds",
+                UnknownReference { .. } | DuplicateReference { .. } => "data.references",
+                NoStreams
+                | UnknownDefinition { .. }
+                | BarInterval { .. }
+                | DuplicateStream { .. }
+                | RevisionDisagrees { .. }
+                | Freshness { .. }
+                | Calendar { .. } => "data.streams",
+            })
+        })?;
+        Ok(())
+    }
+}
+
+impl Publication {
+    fn validate(&self, facts: Option<&facts_nats::Settings>) -> Result<()> {
+        signed_http::check_publisher(&self.publisher, &self.subject)
+            .map_err(|_| Invalid("publication.publisher/subject"))?;
+        if let Some(facts) = facts {
+            for p in &facts.publishers {
+                if p.name == self.publisher
+                    || self.subject == p.subject
+                    || self.subject.starts_with(&format!("{}.", p.subject))
+                    || p.subject.starts_with(&format!("{}.", self.subject))
+                {
+                    return Err(Invalid("publication.publisher/subject"));
+                }
+            }
+        }
+        inbound::broker(
+            &self.urls,
+            self.credential.is_some(),
+            "publication.urls/credential",
+        )?;
+        if let Some(secret) = &self.credential {
+            secret.check("publication.credential")?;
+        }
+        self.relay.check("publication.relay")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::fs;
+
+    #[test]
+    fn committed_schema_matches_settings() {
+        // Other sections have schemas in the crates that own their settings.
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code, reason = "only the schema is used")]
+        struct Sections {
+            node: NodeSettings,
+            publication: Option<Publication>,
+        }
+        let generated = serde_json::to_string_pretty(&schemars::schema_for!(Sections)).unwrap() + "\n";
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/config-schema.json");
+        if std::env::var_os("UPDATE_CONFIG_SCHEMA").is_some() {
+            fs::write(path, &generated).unwrap();
+        }
+        assert_eq!(fs::read_to_string(path).unwrap(), generated);
+    }
+
+    fn rejected(bytes: &[u8], key: &str) {
+        let path = "bad.json";
+        fs::write(path, bytes).unwrap();
+        let memory = Config::from_document(bytes)
+            .err()
+            .expect("invalid document accepted");
+        assert_eq!(Config::load(path).err(), Some(memory.clone()));
+        assert!(memory.to_string().contains(key), "{key}: {memory}");
+        assert!(!format!("{memory:?}").contains("private-value"));
+    }
+
+    fn change(base: &Value, pointer: &str, value: Value, key: &str) {
+        let mut bad = base.clone();
+        *bad.pointer_mut(pointer).expect(pointer) = value;
+        rejected(&serde_json::to_vec(&bad).unwrap(), key);
+    }
+
+    // Isolate relative paths and environment variables from all other tests. The
+    // documents live outside the working directory and are read byte for byte.
+    #[test]
+    fn examples_and_rejections() {
+        if std::env::var_os("NODE_APP_EXAMPLE_CHILD").is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "config::tests::examples_and_rejections", "--nocapture"])
+                .current_dir(dir.path())
+                .env("NODE_APP_EXAMPLE_CHILD", "1")
+                .env("JOURNAL_URL", "private-value")
+                .env("RELAY_URL", "private-value")
+                .env_remove("MISSING_EXAMPLE_VARIABLE")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        fs::create_dir("secrets").unwrap();
+        for file in [
+            "connector",
+            "current",
+            "audit",
+            "facts",
+            "approval",
+            "operator",
+            "relay",
+        ] {
+            let path = format!("secrets/{file}");
+            fs::write(&path, format!("private-value-{file}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::write(
+            "secrets/approval.pub",
+            "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+        )
+        .unwrap();
+        fs::write(
+            "secrets/operator.pub",
+            "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=",
+        )
+        .unwrap();
+        for key in ["secrets/approval.pub", "secrets/operator.pub"] {
+            fs::set_permissions(key, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let minimal = example("minimal.json", 0);
+        let full = example("full.json", 1);
+        profile_checks(&minimal, &full);
+        fs::set_permissions("secrets/current", fs::Permissions::from_mode(0o644)).unwrap();
+        rejected(&serde_json::to_vec(&minimal).unwrap(), "current");
+    }
+
+    fn example(name: &str, count: usize) -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(name);
+        let bytes = fs::read(&path).unwrap();
+        let disk = Config::load(&path).unwrap();
+        let memory = Config::from_document(&bytes).unwrap();
+        assert_eq!(memory.0.node, disk.0.node);
+        assert_eq!(memory.0.publication, disk.0.publication);
+        assert_eq!(disk.registrations().len(), count);
+        assert_eq!(disk.0.node.orders, Orders::Shadow);
+        assert_eq!(disk.0.session.venue, memory.0.session.venue);
+        let text = String::from_utf8(bytes).unwrap();
+        for key in [
+            "node",
+            "data",
+            "session",
+            "strategy",
+            "portfolio",
+            "execution",
+            "risk",
+            "controls",
+            "data_client",
+            "projections-postgres",
+        ] {
+            let mut missing: Value = serde_json::from_str(&text).unwrap();
+            missing.as_object_mut().unwrap().remove(key);
+            rejected(&serde_json::to_vec(&missing).unwrap(), key);
+        }
+        rejected(
+            text.replacen("\"messages\":", "\"messages\":1,\"messages\":", 1)
+                .as_bytes(),
+            "messages",
+        );
+        rejected(
+            text.replacen("\"node\":", "\"unknown\":\"private-value\",\"node\":", 1)
+                .as_bytes(),
+            "unknown",
+        );
+        let mut doc: Value = serde_json::from_str(&text).unwrap();
+        doc["node"]["orders"] = json!("shadow");
+        change(&doc, "/node/writer", json!("private-value"), "writer");
+        change(
+            &doc,
+            "/node/current",
+            json!({"env":"JOURNAL_URL","file":"secrets/current"}),
+            "current",
+        );
+        change(
+            &doc,
+            "/data_client/auth",
+            json!({"token":"private-value"}),
+            "token",
+        );
+        change(&doc, "/node/orders", json!("private-value"), "orders");
+        change(&doc, "/node/orders", json!("send"), "orders");
+        change(&doc, "/node/messages", json!(0), "messages");
+        change(&doc, "/node/timer_late_after", json!(0), "timer_late_after");
+        change(&doc, "/node/instruments", json!([]), "instruments");
+        change(&doc, "/node/calendars", json!([]), "calendars");
+        change(
+            &doc,
+            "/node/calendars/0/schedules/0/bars",
+            json!([{"start":1,"end":2},{"start":3,"end":4}]),
+            "bars",
+        );
+        change(&doc, "/portfolio/books", json!([]), "books");
+        change(&doc, "/execution/command_ttl", json!(0), "command_ttl");
+        change(&doc, "/risk/capacity/windows/0/entries", json!(0), "entries");
+        change(
+            &doc,
+            "/data_client/streams/0/date_offset_minutes",
+            json!(i32::MAX),
+            "date_offset_minutes",
+        );
+        change(
+            &doc,
+            "/data_client/auth/token_file",
+            json!({"env":"JOURNAL_URL"}),
+            "token_file",
+        );
+        change(&doc, "/node/manifest", doc["node"]["stream"].clone(), "manifest");
+        change(&doc, "/node/journal_outputs", json!(1), "journal_outputs");
+        change(&doc, "/node/audit_source", json!(10), "audit_source");
+        change(&doc, "/data_client/streams/0/history", json!(0), "history");
+        change(&doc, "/session/venue", json!("audit-log"), "venue");
+        change(
+            &doc,
+            "/controls/register/0/trigger",
+            json!("per_order"),
+            "register",
+        );
+        change(
+            &doc,
+            "/projections-postgres/audit/kinds",
+            json!(["notice"]),
+            "kinds",
+        );
+        change(
+            &doc,
+            "/projections-postgres/audit/enabled",
+            json!(false),
+            "enabled",
+        );
+        change(&doc, "/projections-postgres/enabled", json!(false), "enabled");
+        change(
+            &doc,
+            "/projections-postgres/audit/max_lag",
+            Value::Null,
+            "max_lag",
+        );
+        change(
+            &doc,
+            "/node/writer",
+            json!({"env":"MISSING_EXAMPLE_VARIABLE"}),
+            "writer",
+        );
+        change(&doc, "/node/current", json!({"file":"missing"}), "current");
+        change(
+            &doc,
+            "/notify/url",
+            json!("https://user:private-value@example.com"),
+            "notify.url",
+        );
+        doc
+    }
+
+    fn profile_checks(minimal: &Value, full: &Value) {
+        for key in ["orders_client", "facts", "approval", "operator"] {
+            let mut missing = full.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            rejected(&serde_json::to_vec(&missing).unwrap(), key);
+        }
+        let text = full
+            .to_string()
+            .replace("\"depth\":", "\"depth\":\"private-value\",\"depth\":");
+        rejected(text.as_bytes(), "depth");
+        change(full, "/strategy/registrations", json!([]), "registrations");
+        change(full, "/orders_client/access", json!("read_write"), "access");
+        change(full, "/facts/unknown_source_tag", json!(11), "unknown_source_tag");
+        change(
+            full,
+            "/approval/principals/0/key_file",
+            json!("secrets/operator.pub"),
+            "principals",
+        );
+        change(full, "/movements/source_tag", json!(12), "source_tag");
+        change(full, "/publication/urls", json!(["nats://example.com"]), "urls");
+        change(
+            full,
+            "/publication/subject",
+            json!("facts.connector.bars"),
+            "subject",
+        );
+        change(full, "/orders_client/contracts", json!([]), "contracts");
+        let mut shadow = full.clone();
+        shadow["controls"]["principals"][1]["roles"] = json!(["approve_order"]);
+        change(
+            &shadow,
+            "/controls/approval_policy/0/policy",
+            json!("each_activation"),
+            "principals",
+        );
+        shadow.as_object_mut().unwrap().remove("publication");
+        let mut second = shadow["strategy"]["registrations"][0].clone();
+        second["tag"] = json!(2);
+        shadow["strategy"]["registrations"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, second);
+        let config = Config::from_document(&serde_json::to_vec(&shadow).unwrap()).unwrap();
+        assert_eq!(
+            config.registrations().iter().map(|r| r.tag).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        let mut send = full.clone();
+        send["node"]["orders"] = json!("send");
+        send["orders_client"]["access"] = json!("read_write");
+        Config::from_document(&serde_json::to_vec(&send).unwrap()).unwrap();
+        let mut data = minimal.clone();
+        data.as_object_mut().unwrap().remove("notify");
+        data["publication"] = full["publication"].clone();
+        Config::from_document(&serde_json::to_vec(&data).unwrap()).unwrap();
+    }
+}

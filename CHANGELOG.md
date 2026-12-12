@@ -12,6 +12,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   **Migration** Existing manifests, recordings and journals need no changes. In Rust literals
   for `StreamSettings`, `Stream` and `SourceDeclaration`, add `bar_price_step: None` to keep the
   instrument grid. Handle `Unfit::BarPriceStep` if a recording declares a different step.
+- Added [node-app](rust/crates/node-app/README.md) to validate data-only and full node
+  configurations from files or JSON bytes, including source bindings and secret references.
 - Proposed [a library to run a node with the shipped adapters](docs/design/node-library.md),
   starting with a data-only example.
 

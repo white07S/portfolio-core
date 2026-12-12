@@ -1,4 +1,59 @@
 {
+  "node": {
+    "stream": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    "manifest": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+    "build": "example-1",
+    "instruments": [
+      {
+        "revision": 1,
+        "definitions": [{"id": "ACME", "tick": "0.01", "lot": "1", "currency": "USD", "scale": 2}]
+      }
+    ],
+    "calendars": [
+      {
+        "version": 1,
+        "coverage": {"start": 0, "end": 259200000000000},
+        "schedules": [
+          {
+            "id": 1,
+            "instruments": ["ACME"],
+            "bars": [
+              {"start": 32400000000000, "end": 57600000000000},
+              {"start": 118800000000000, "end": 144000000000000},
+              {"start": 205200000000000, "end": 230400000000000}
+            ]
+          }
+        ]
+      }
+    ],
+    "runtime_source": 10,
+    "audit_source": 11,
+    "query_source": 12,
+    "session_peer_uid": 1002,
+    "orders": "shadow",
+    "messages": 256,
+    "outputs": 128,
+    "timers": 64,
+    "timer_burst_limit": 8,
+    "timer_late_after": 1000000000,
+    "ingress": 32,
+    "dispatch": 128,
+    "journal_outputs": 256,
+    "manifest_bytes": 1048576,
+    "snapshot_bytes": 16777216,
+    "audit_interval_secs": 3600,
+    "shutdown_secs": 30,
+    "writer": {"env": "JOURNAL_URL"},
+    "current": {"file": "secrets/current"},
+    "audit": {"file": "secrets/audit"}
+  },
+  "publication": {
+    "relay": {"env": "RELAY_URL"},
+    "urls": ["nats://127.0.0.1:4222"],
+    "publisher": "example",
+    "subject": "data.example",
+    "credential": {"file": "secrets/relay"}
+  },
   "data": {
     "capacity": {"instruments": 10, "revisions": 2, "streams": 20},
     "streams": [
