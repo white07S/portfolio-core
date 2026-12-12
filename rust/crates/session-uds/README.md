@@ -180,7 +180,11 @@ role. A lock file beside the socket (`<socket>.lock`) serialises acceptors and i
 restarts; do not delete it while a process may own the socket. Startup refuses regular files,
 symlinks, live listeners and lock competitors, and replaces a stale socket (one that refuses
 connections) only while holding the lock. Cleanup removes only the socket inode it created.
-`check_socket_path` checks the directory of the same-user mode.
+
+If your acceptor binds later, call `check_acceptor_socket_path(&endpoint.socket, &endpoint.transport)`
+at startup to catch a missing or unused group or an unsafe directory in either mode. This check
+creates no files. `accept` repeats it at bind time. Use `check_socket_path` for the same-user
+directory check alone.
 
 ### Wire format
 

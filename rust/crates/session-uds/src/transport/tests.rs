@@ -14,13 +14,13 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::*;
-use crate::codec;
 use crate::connection::drain_budget;
 use crate::report::PeerProblem;
 use crate::test_support::{
     CLIENT, HB, Note, Notes, SERVER, TestClock, acceptor_config, directory, id, initiator_config, phase,
     reports, shared, socket_path, until,
 };
+use crate::{check_acceptor_socket_path, codec};
 use clock::Clock;
 
 impl Incoming for mpsc::Receiver<io::Result<UnixStream>> {
@@ -713,17 +713,51 @@ async fn start_refusal(path: &Path, transport: TransportConfig) -> TransportErro
         .unwrap_err()
 }
 
+#[test]
+fn acceptor_path_check_requires_a_real_directory_matching_the_transport() {
+    let dir = directory();
+    let path = socket_path(dir.path(), "session.sock");
+    let links = directory();
+    let link = links.path().join("run");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    let linked = socket_path(&link, "session.sock");
+    let private = TransportConfig::default();
+    let shared = for_another_user();
+
+    for (mode, matching, other) in [(0o700, private, shared), (0o2710, shared, private)] {
+        set_mode(dir.path(), mode);
+        check_acceptor_socket_path(&path, &matching).unwrap();
+        assert!(matches!(
+            check_acceptor_socket_path(&path, &other),
+            Err(TransportError::UnsafeDirectory(p)) if p == dir.path()
+        ));
+        assert!(matches!(
+            check_acceptor_socket_path(&linked, &matching),
+            Err(TransportError::UnsafeDirectory(p)) if p == link
+        ));
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+}
+
 #[tokio::test]
 async fn a_socket_group_is_required_exactly_when_accepting_another_user() {
     let dir = directory();
     let path = socket_path(dir.path(), "session.sock");
     let other = TransportConfig::default().with_peer_uid(own_uid() ^ 1).unwrap();
     assert!(matches!(
+        check_acceptor_socket_path(&path, &other),
+        Err(TransportError::SocketGroupRequired)
+    ));
+    assert!(matches!(
         start_refusal(&path, other).await,
         TransportError::SocketGroupRequired
     ));
     let group = TransportConfig::default().with_socket_group(own_gid()).unwrap();
     for own in [group, group.with_peer_uid(own_uid()).unwrap()] {
+        assert!(matches!(
+            check_acceptor_socket_path(&path, &own),
+            Err(TransportError::SocketGroupNotUsed)
+        ));
         assert!(matches!(
             start_refusal(&path, own).await,
             TransportError::SocketGroupNotUsed
@@ -757,6 +791,10 @@ async fn a_shared_socket_needs_its_group_and_a_directory_only_its_owner_can_chan
     }
     set_mode(dir.path(), 0o2710);
     let wrong_group = for_another_user().with_socket_group(own_gid() ^ 1).unwrap();
+    assert!(matches!(
+        check_acceptor_socket_path(&path, &wrong_group),
+        Err(TransportError::UnsafeDirectory(_))
+    ));
     assert!(matches!(
         start_refusal(&path, wrong_group).await,
         TransportError::UnsafeDirectory(_)

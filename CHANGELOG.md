@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Additive:** `session-uds` adds `check_acceptor_socket_path` to check the socket group
+  and directory at startup in either mode. `accept` still checks both when it binds.
+
 ## [0.4.0]
 
 [`node-app`](rust/crates/node-app/README.md) runs a data-only node with PostgreSQL.

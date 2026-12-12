@@ -4,16 +4,22 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use tokio::net::{UnixListener, UnixStream};
 use tokio::time::timeout;
 
+use crate::config::TransportConfig;
 use crate::report::{IoFailure, PeerProblem};
 use crate::transport::TransportError;
 
-pub(crate) fn euid() -> u32 {
+fn euid() -> u32 {
     rustix::process::geteuid().as_raw()
+}
+
+/// The one uid this end trusts: the configured peer, or else its own as it is now. Asked for
+/// each connection, since a process may change its effective uid.
+pub(crate) fn expected_peer(transport: &TransportConfig) -> u32 {
+    transport.peer_uid().unwrap_or_else(euid)
 }
 
 /// Checks the socket's immediate directory for the same-user default: a real directory, owned
@@ -22,6 +28,20 @@ pub(crate) fn euid() -> u32 {
 /// requires that group and mode 02710.
 pub fn check_socket_path(socket: &Path) -> Result<(), TransportError> {
     check_directory(socket, None)
+}
+
+/// Checks the socket group and immediate directory as [`accept`](crate::accept) does before
+/// binding, without creating a socket or lock. Call this at startup if binding happens later.
+/// For the same user, the directory must pass [`check_socket_path`] and the socket group
+/// must be unset. For another user, the directory must belong to the acceptor and the
+/// configured socket group and have mode 02710. The caller must trust its ancestors.
+pub fn check_acceptor_socket_path(socket: &Path, transport: &TransportConfig) -> Result<(), TransportError> {
+    let group = transport.socket_group();
+    match (expected_peer(transport) != euid(), group) {
+        (true, None) => Err(TransportError::SocketGroupRequired),
+        (false, Some(_)) => Err(TransportError::SocketGroupNotUsed),
+        (true, Some(_)) | (false, None) => check_directory(socket, group),
+    }
 }
 
 /// With a `group`, the directory also has that gid and lets the group traverse it, nothing
@@ -73,14 +93,13 @@ pub(crate) struct BoundSocket {
 
 impl BoundSocket {
     /// Takes the lock beside `path`, replaces a stale socket (one that refuses connections),
-    /// and binds with mode 0600, or with a `group` that group and mode 0660. `probe` bounds the
-    /// connection attempt that tells a stale socket from a live one.
+    /// and binds with mode 0600 by default or mode 0660 with the configured socket group.
     pub(crate) async fn bind(
         path: PathBuf,
-        probe: Duration,
-        group: Option<u32>,
+        transport: &TransportConfig,
     ) -> Result<(Self, UnixListener), TransportError> {
-        check_directory(&path, group)?;
+        check_acceptor_socket_path(&path, transport)?;
+        let group = transport.socket_group();
         let mut lock_path = path.as_os_str().to_owned();
         lock_path.push(".lock");
         let lock = OpenOptions::new()
@@ -107,7 +126,7 @@ impl BoundSocket {
                 if !meta.file_type().is_socket() || meta.uid() != euid() {
                     return Err(TransportError::NotASocket(path));
                 }
-                match timeout(probe, UnixStream::connect(&path)).await {
+                match timeout(transport.io_timeout(), UnixStream::connect(&path)).await {
                     Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
                         std::fs::remove_file(&path).map_err(TransportError::Io)?;
                     }
@@ -166,19 +185,18 @@ mod tests {
     use super::*;
     use crate::test_support::{directory, socket_path};
 
-    const PROBE: Duration = Duration::from_secs(2);
-
     #[tokio::test]
     async fn socket_lock_blocks_competitors_and_reclaims_stale_socket() {
         let dir = directory();
         let path = socket_path(dir.path(), "session.sock");
-        let (bound, listener) = BoundSocket::bind(path.clone(), PROBE, None).await.unwrap();
+        let transport = TransportConfig::default();
+        let (bound, listener) = BoundSocket::bind(path.clone(), &transport).await.unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
         assert!(matches!(
-            BoundSocket::bind(path.clone(), PROBE, None).await,
+            BoundSocket::bind(path.clone(), &transport).await,
             Err(TransportError::AlreadyRunning(_))
         ));
         let client = UnixStream::connect(&path).await.unwrap();
@@ -187,7 +205,7 @@ mod tests {
         assert!(!path.exists());
         let stale = std::os::unix::net::UnixListener::bind(&path).unwrap();
         drop(stale);
-        let (bound, listener) = BoundSocket::bind(path.clone(), PROBE, None).await.unwrap();
+        let (bound, listener) = BoundSocket::bind(path.clone(), &transport).await.unwrap();
         drop((listener, bound));
         assert!(!path.exists());
     }
@@ -203,15 +221,16 @@ mod tests {
         ));
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(&path, "keep me").unwrap();
+        let transport = TransportConfig::default();
         assert!(matches!(
-            BoundSocket::bind(path.clone(), PROBE, None).await,
+            BoundSocket::bind(path.clone(), &transport).await,
             Err(TransportError::NotASocket(_))
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
         std::fs::remove_file(&path).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         assert!(matches!(
-            BoundSocket::bind(path.clone(), PROBE, None).await,
+            BoundSocket::bind(path.clone(), &transport).await,
             Err(TransportError::AlreadyRunning(_))
         ));
         drop(listener);

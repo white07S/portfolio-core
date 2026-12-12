@@ -17,5 +17,5 @@ pub use config::{Backoff, TransportConfig};
 pub use report::{
     ConnectFailure, ConnectionId, IoFailure, PeerProblem, RefuseReason, Report, Reports, StreamFailure,
 };
-pub use socket::check_socket_path;
+pub use socket::{check_acceptor_socket_path, check_socket_path};
 pub use transport::{Endpoint, TransportError, accept, accept_with_clock, initiate, initiate_with_clock};
