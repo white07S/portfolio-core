@@ -2687,7 +2687,8 @@ What a query does not tell the node:
   zero in a currency of neither leaves cash incomplete, with a fault that names the code.
 - A failed question gives no fact, only a `QueryFault`. The fault channel holds 64; further
   faults are counted and dropped. Keep your own time limit.
-- A commission in an execution answer is dropped.
+- A commission in an execution answer is dropped: a fee comes only as its own `order.fee` event
+  (see the adapters below).
 
 **Who declares the venue's behaviour.** The connector reports none. You declare it in the
 manifest, twice: `orders_client.behaviour`, which the query client follows, and
@@ -2776,15 +2777,31 @@ venues fill between ticks and in odd quantities, so nothing checks them against 
 lot and tick grid, which is a rule for the orders the node sends. The same holds for an
 `order.modified`: nothing judges its amounts, neither the order nor a grid. A fill's time is a
 number and any value passes; a time that is not a number fails the envelope's decode. A reader
-refuses version 1 of these events. `approval_http::approval_input` and
-`operator_http::operator_input` do it for approvals and operator commands. **No fee comes through
-these adapters:** `contracts` has no fee event, and the query client drops commissions.
+refuses version 1 of the other order events (`order.fee` has only version 1). `approval_http::approval_input` and
+`operator_http::operator_input` do it for approvals and operator commands. **A fee comes through
+`order_event_input` as `order.fee`** (version 1: venue, account, the execution it belongs to, the charge's own
+id, the exact amount as decimal text of zero or more, the currency's code, when it was charged and
+the id of the broker's record that shows it). `order_event_input` turns it into
+`Input::Accounting` with the fee: the currency is looked up among the currencies the instruments
+settle in and then among the program's cash currencies (the parameter `cash_currencies`), the
+amount is passed on exactly, and a negative amount, an amount that is not decimal text or has more
+digits than a decimal holds, or a currency in neither is parked as `Undecodable`. An id that is not
+valid fails the envelope's decode. The book decides the rest: the source must be bound to it for
+fees; the same fee again, every field equal, is a duplicate; the same fee id under another time or
+another evidence id is a conflict, which halts the account; a fee before its execution waits; and a
+fee dated after the time of its turn is refused as not effective, a refusal that is committed and
+never retried, so the commission is missing from the book until a report shows the difference. The
+query client drops commissions, so a connector must publish the event for every commission report,
+also for executions it reads again after a reconnect. Two duties follow: a fee it reads again is
+published field for field as before, its time and evidence id from the broker's record and not from
+the moment of reading; and its time is not ahead of the node's clock when it is delivered.
 
 **What a connector owes about its link to the venue.** It brings the liveness session with the
 node down once the venue has been out of reach for longer than a grace of its own, a gateway that
 stays logged out included, so that the node halts rather than trades blind; a short interruption,
 such as a gateway's restart, does not halt the node. After it reaches the venue again it publishes
-the executions it missed. Fees are left to the change that adds their event. The gateway's login
+the executions it missed, and one `order.fee` for every commission report (see the adapters
+above). The gateway's login
 event and the session events are not inputs of the node in this version.
 
 **Which order events a connector publishes.** Only for orders the node placed. An execution of the
@@ -3544,9 +3561,12 @@ What this page names and main does not have:
   shipped (`connector_client::order_event_input`); that of its session and login events is not,
   because those events are not inputs of the node in this version.
 - **Market data other than daily bars from a shipped source:** no intraday bar, quote or trade.
-- **A fee or commission from a connector.**
+- **A rebate or other credit from a connector**, and a connector that publishes `order.fee`: the
+  event and its translation are shipped, a fee is never negative and a cash movement covers a
+  credit.
 - **A bound on an execution's time.** Nothing checks an `order.filled` time against the node's
-  clock: a fill dated ahead is booked as stated.
+  clock: a fill dated ahead is booked as stated, while a fee dated after the time of its turn is
+  refused as not effective.
 - **A Unix socket or client certificate for the connector's HTTP links**, and a liveness link
   across hosts.
 - **TLS built into the Postgres adapters**, and a migration command.

@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use crate::events::{
     APPROVAL_DECIDED, Event, GATEWAY_LOGIN_CHANGED, OPERATOR_COMMAND, ORDER_ACKNOWLEDGED, ORDER_CANCEL,
-    ORDER_CANCELLED, ORDER_FILLED, ORDER_MODIFIED, ORDER_MODIFY, ORDER_PLACE, ORDER_REJECTED, SESSION_LOGON,
-    SESSION_LOGOUT, SESSION_PEER_DEAD, SESSION_PEER_STATUS_CHANGED,
+    ORDER_CANCELLED, ORDER_FEE, ORDER_FILLED, ORDER_MODIFIED, ORDER_MODIFY, ORDER_PLACE, ORDER_REJECTED,
+    SESSION_LOGON, SESSION_LOGOUT, SESSION_PEER_DEAD, SESSION_PEER_STATUS_CHANGED,
 };
 use crate::name::{EventId, InvalidName, Source, Subject};
 
@@ -102,6 +102,7 @@ impl Envelope {
             ORDER_FILLED => Event::OrderFilled(data_at(2, ty, version, data)?),
             ORDER_CANCELLED => Event::OrderCancelled(data_at(2, ty, version, data)?),
             ORDER_MODIFIED => Event::OrderModified(data_at(2, ty, version, data)?),
+            ORDER_FEE => Event::OrderFee(data_v1(ty, version, data)?),
             _ => return Err(DecodeError::UnknownType(wire.event_type)),
         };
         Ok(Self {

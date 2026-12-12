@@ -609,7 +609,14 @@ impl<P: OrdersPort<CommandData>> Process<P> {
         let request_id = CommandId::new(id).unwrap();
         self.step(at, <Process>::operator(OperatorCommand::Reconcile { scope }, id));
         let cash = ReconciliationRow::Cash(Balance::new(Decimal::from(1_000), usd()));
-        let rows: Vec<_> = open.into_iter().chain([cash]).collect();
+        // The venue holds the opening euros too, when the book does.
+        let euros = self.setup.euro_cash.then(|| {
+            ReconciliationRow::Cash(Balance::new(
+                Decimal::from(500),
+                money::Currency::new("EUR", 2).unwrap(),
+            ))
+        });
+        let rows: Vec<_> = open.into_iter().chain([cash]).chain(euros).collect();
         let count = rows.len() as u64;
         for row in rows {
             let fact = VenueFact::ReconciliationRow {
