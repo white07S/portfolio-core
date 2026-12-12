@@ -17,7 +17,8 @@ use portfolio::{AdoptedLot, Adoption, ApplyError, Balance, Capacity, ReportedPos
 use portfolio_engine::{
     AccountingError, AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, Alert, FeeChange,
     ForeignClass, MovementChange, Output, PortfolioChange, PortfolioState, Refused, ReportEnd, ReportFinding,
-    ReportResult, ReportRow, ReportSummary, Settings, accounting, report_begin, report_end, report_row,
+    ReportResult, ReportRow, ReportSummary, Settings, accounting, report_begin, report_continue, report_end,
+    report_row,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -25,7 +26,7 @@ use serde_json::{Value, json};
 const BOUND: SourceTag = SourceTag::new(1);
 const UNBOUND: SourceTag = SourceTag::new(2);
 
-fn settings() -> Value {
+fn settings(step: u64) -> Value {
     json!({
         "books": [{
             "venue": "XNAS", "account": "ACC-0001",
@@ -40,7 +41,7 @@ fn settings() -> Value {
         "waiting_fee_capacity": 4,
         "fee_execution_grace": 1000,
         "report_max_age": 1000,
-        "capacity": {"report_rows": 6, "comparison_step": 64, "foreign_evidence": 2}
+        "capacity": {"report_rows": 6, "comparison_step": step, "foreign_evidence": 2}
     })
 }
 
@@ -140,7 +141,11 @@ struct Account {
 
 impl Account {
     fn new() -> Self {
-        let settings: Settings = serde_json::from_value(settings()).unwrap();
+        Self::comparing_in_steps_of(64)
+    }
+
+    fn comparing_in_steps_of(step: u64) -> Self {
+        let settings: Settings = serde_json::from_value(settings(step)).unwrap();
         Self {
             state: PortfolioState::try_new(&settings).unwrap(),
             ledger: ExecutionLedger::new(8, Duration::from_secs(60)).unwrap(),
@@ -191,6 +196,19 @@ impl Account {
 
     /// A complete report ended at `now`, observed at `cutoff`.
     fn report(&mut self, rows: &[ReportRow], cutoff: i64, now: i64) -> ReportResult {
+        self.report_during(rows, cutoff, now, |_| ())
+    }
+
+    /// As [`Self::report`], with `between` run once the report has ended and before its
+    /// comparison is carried on: with small steps, while it is under way.
+    fn report_during(
+        &mut self,
+        rows: &[ReportRow],
+        cutoff: i64,
+        now: i64,
+        between: impl FnOnce(&mut Self),
+    ) -> ReportResult {
+        let reported = self.seen.summaries.len();
         let id = CommandId::new(format!("report-{cutoff}")).unwrap();
         report_begin(&mut self.state, id, account(), at(cutoff), &mut self.seen).unwrap();
         for row in rows {
@@ -213,6 +231,21 @@ impl Account {
             &mut self.seen,
         )
         .unwrap();
+        between(self);
+        for _ in 0..64 {
+            if self.seen.summaries.len() > reported {
+                break;
+            }
+            report_continue(
+                &mut self.state,
+                id,
+                account(),
+                at(now),
+                &self.ledger,
+                &mut self.seen,
+            )
+            .unwrap();
+        }
         self.seen.summaries.last().unwrap().result
     }
 }
@@ -306,20 +339,34 @@ fn an_instrument_the_set_does_not_have_is_refused() {
 }
 
 #[test]
-fn invalid_lots_and_a_held_instrument_are_refused() {
+fn invalid_lots_are_refused() {
     let mut account = Account::new();
     for lots in [vec![lot(0, 10)], vec![lot(1, 10), lot(-1, 10)]] {
         account.adopt(&adoption("holding-1", None, &lots)).unwrap();
         assert_eq!(account.refusals(), [AccountingRefusal::InvalidAdoption]);
     }
+}
+
+#[test]
+fn further_adoptions_of_an_instrument_append_until_the_lot_limit() {
+    let mut account = Account::new();
     account
         .adopt(&adoption("holding-1", None, &[lot(2, 10)]))
         .unwrap();
     account
-        .adopt(&adoption("holding-2", None, &[lot(1, 10)]))
+        .adopt(&adoption("holding-2", None, &[lot(1, 11)]))
         .unwrap();
-    assert_eq!(account.refusals(), [AccountingRefusal::PositionHeld]);
-    assert_eq!(account.held(), Decimal::TWO);
+    assert!(account.refusals().is_empty());
+    assert_eq!(account.held(), Decimal::from(3));
+    assert_eq!(account.seen.adopted.len(), 2);
+    assert_eq!(account.seen.adopted[1].lots, 2);
+    // Two lots are held and two are allowed.
+    let result = account.adopt(&adoption("holding-3", None, &[lot(1, 12)]));
+    assert!(matches!(
+        result,
+        Err(AccountingError::Book(ApplyError::CapacityReached(Capacity::Lots)))
+    ));
+    assert_eq!(account.held(), Decimal::from(3));
 }
 
 #[test]
@@ -412,5 +459,17 @@ fn an_adoption_makes_an_earlier_agreement_out_of_date() {
     account
         .adopt(&adoption("holding-1", None, &[lot(3, 10)]))
         .unwrap();
+    assert!(!account.state.reconciled_since(&self::account(), at(0)));
+}
+
+#[test]
+fn an_adoption_while_a_comparison_is_under_way_ends_it_unaligned() {
+    let mut account = Account::comparing_in_steps_of(1);
+    let result = account.report_during(&[position(3), cash(1000)], 20, 21, |account| {
+        account
+            .adopt(&adoption("holding-1", None, &[lot(3, 10)]))
+            .unwrap();
+    });
+    assert_eq!(result, ReportResult::Unaligned);
     assert!(!account.state.reconciled_since(&self::account(), at(0)));
 }
