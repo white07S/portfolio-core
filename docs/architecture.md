@@ -2766,9 +2766,9 @@ in memory, so after a restart a young enough request is accepted again; it makes
 envelope, which the inbox admits once. A decision that states no validity is valid for
 `approval.validity` (300 s) after it was signed. Each endpoint takes bodies up to 4096 bytes, 32
 connections and 4096 remembered nonces for each credential, so one credential cannot keep another
-out. The envelope's id is made from its content, signing time and nonce included: for a command,
-the same request sent again is the same delivery, but a command signed again (after a `not
-published`, say) is another delivery, and a command whose first envelope did arrive reaches the
+out. The envelope's id is a digest of the envelope, which holds the signing time but no nonce:
+for a command, the same request sent again is the same delivery, but a command signed again at
+another time (after a `not published`, say) is another delivery, and a command whose first envelope did arrive reaches the
 node twice. The node does not look a command up by its id, so it carries it out twice, and a
 command's expiry is checked by the endpoint only: one that the broker delivers late is carried out
 when it arrives. A follow-up change in the node closes both (a command carried out only while

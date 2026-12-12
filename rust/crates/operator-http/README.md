@@ -73,11 +73,12 @@ curl http://127.0.0.1:8472/commands --data-binary @request.json \
 | 503 | `{"error": "not published"}` | not confirmed: sign a new request |
 | 503 | `{"error": "busy"}` | too many recent requests to remember another |
 
-A request is good for one attempt. The envelope's id is made from its content, signing time and
-nonce included. So **the same request sent again is the same delivery** (the same envelope and id,
-which the inbox admits once), but **a command signed again is another delivery**: after
-`not published`, a new request has a new nonce and signing time, hence another id, and if the first
-envelope did reach the broker after all, the node receives the command twice.
+A request is good for one attempt. The envelope's id is a digest of the envelope, which holds the
+signing time but no nonce. So **the same request sent again is the same delivery** (the same
+envelope and id, which the inbox admits once), but **a command signed again at another time is
+another delivery**: after `not published`, a new request signed at a later time has another id, and
+if the first envelope did reach the broker after all, the node receives the command twice. A new
+nonce at the same signing time makes the same envelope.
 
 Nonces are kept in memory, for each credential up to 4096 at a time, so that one credential cannot
 keep another out; a credential at its limit is answered `busy`, the others are not. After a restart

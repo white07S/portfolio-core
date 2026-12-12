@@ -25,8 +25,9 @@ struct Request {
 /// command and the command's scope is one of the credential's. Why it is not is never said.
 ///
 /// The envelope depends on the request and the settings alone, not on `now_ms`, and its id is a
-/// digest of its content, signing time and nonce included: the same request sent again is the same
-/// delivery, a command signed again is another.
+/// digest of its content. The envelope holds the signing time but no nonce: the same request sent
+/// again is the same delivery, a command signed again at another time is another, and one signed
+/// again with a new nonce at the same signing time is the same envelope.
 pub(crate) fn accept(
     checked: &Checked,
     credential: &str,
