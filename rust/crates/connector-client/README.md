@@ -37,6 +37,32 @@ has no setting for any of them. A modify or cancel names only the client order i
 
 A client configured `read_only` sends nothing: a command given to it is `NotSent(invalid_input)`.
 
+## Order events as facts
+
+A connector publishes what the venue says as `contracts` events, and `order_event_input` turns one
+into the node's input: `order_event_input(connector, delivery, &envelope, &instruments)`, where
+`connector` is the publisher tag of the connector's subject and `delivery` the tag of the
+delivery. Give it to `facts_nats::FactsInbound` as its translation:
+`|tag, envelope| order_event_input(CONNECTOR, tag, envelope, &instruments)`.
+
+| Event (version 2) | Fact |
+|---|---|
+| `order.acknowledged`, `order.rejected`, `order.cancelled`, `order.modified` | `VenueFact::Order` of the event's venue and account |
+| `order.filled` | `VenueFact::Execution`, with the event's instrument and side and the currency its instrument settles in |
+
+It keeps no state and decides nothing about the order: the node judges a fact against its own
+order. A delivery is parked (`PoisonReason`), never dropped, when it comes from another
+publisher, is any other kind of event (the session and login events are not inputs of the node
+in this version), or is a fill whose instrument is not in the set, whose `currency` is not the
+code the instrument settles in, or whose quantity, price or time cannot be read. An
+`order.modified` names no instrument, so its amounts are checked only to be representable. A
+venue or account that is not a valid id fails the envelope's decode. Version 1 of these events is
+refused. A reason names no venue text, account or amount.
+
+A connector owes the node two things about its link to the venue: it keeps the liveness session
+down while it cannot reach the venue, a logged-out gateway included, and once it reaches the
+venue again it publishes the executions it missed, each with its fees.
+
 ## Queries
 
 `QueryClient::start` takes the `orders_client` settings, the preloaded instrument set, the

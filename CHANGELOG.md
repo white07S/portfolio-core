@@ -6,6 +6,17 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Breaking:** `contracts`, `orders`, `connector-client`: a connector's order events say what
+  they are about. `order.acknowledged`, `order.rejected`, `order.cancelled`, `order.modified` and
+  `order.filled` move to version 2: each carries `venue` and `account`, and `order.filled` also
+  `instrument`, `side` and `currency` (the code of the currency the execution settled in).
+  Version 1 is refused with `UnsupportedVersion`. `connector-client` ships the translation,
+  `order_event_input`, from such an event to the node's fact or the reason the delivery is
+  parked. In `orders`, `Fill::to_event` becomes `Execution::to_event`, `OrderEvent::to_event`
+  takes the `Scope`, and `OrderEvent::from_event` takes an `Option<&InstrumentSpec>`.
+  **Migration:** upgrade the connectors that publish these events and the programs that read them
+  together, with no version 1 event still waiting; replace a hand-written translation of them
+  with `order_event_input`.
 - `operator-http`: new crate, the operator port over HTTP. `Endpoint` takes `POST /commands`: a
   signed request carrying a halt, kill, cancel, reconcile or release-hold command becomes an
   `operator.command` envelope on the facts broker, and `operator_input` turns it into the node's

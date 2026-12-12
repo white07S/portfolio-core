@@ -57,7 +57,7 @@ fn ready<F: Future>(future: F) -> F::Output {
         Poll::Pending => panic!("fake unexpectedly pending"),
     }
 }
-const VALID: &[u8] = br#"{"id":"event-1","source":"example-feed","subject":"events.orders","occurred_at_ms":0,"type":"order.acknowledged","version":1,"data":{"client_order_id":"ord-1"}}"#;
+const VALID: &[u8] = br#"{"id":"event-1","source":"example-feed","subject":"events.orders","occurred_at_ms":0,"type":"order.acknowledged","version":2,"data":{"venue":"example-venue","account":"ACC-0001","client_order_id":"ord-1"}}"#;
 
 // Models only the existing-receipt branch. Transaction rollback/visibility is covered by
 // receipts.rs; this stub checks the handoff from conflict detection to poison handling.
@@ -228,7 +228,7 @@ fn poison_is_retained_and_alerted_before_returning_parked() {
     let id = EventId::new("event-1").unwrap();
     let unknown_version = String::from_utf8(VALID.to_vec())
         .unwrap()
-        .replace("\"version\":1", "\"version\":2");
+        .replace("\"version\":2", "\"version\":3");
     let unknown_type = String::from_utf8(VALID.to_vec())
         .unwrap()
         .replace("order.acknowledged", "future.event");

@@ -1,5 +1,6 @@
 //! The first events. Each struct is one event type's `data` at its current version: 2 for
-//! `order.place` and `order.modify`, 1 for the others.
+//! `order.place`, `order.modify` and the five events a connector publishes about an order, 1 for
+//! the others.
 
 use serde::{Deserialize, Serialize};
 
@@ -259,9 +260,12 @@ pub struct OrderCancel {
     pub deadline_ms: i64,
 }
 
-/// `order.acknowledged`: the venue accepted the order and it is working.
+/// `order.acknowledged`: the venue accepted the order and it is working. `venue` and `account`
+/// say whose order it is; the five events a connector publishes all carry them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderAcknowledged {
+    pub venue: VenueId,
+    pub account: AccountId,
     pub client_order_id: ClientOrderId,
 }
 
@@ -286,13 +290,22 @@ pub enum RejectCode {
 /// `order.rejected`: the venue refused the order for good.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderRejected {
+    pub venue: VenueId,
+    pub account: AccountId,
     pub client_order_id: ClientOrderId,
     pub code: RejectCode,
 }
 
 /// `order.filled`: one execution. `quantity` and `price` are this fill's, not running totals.
+/// `instrument` and `side` are the order's; `currency` is the code of the currency the execution
+/// settled in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderFilled {
+    pub venue: VenueId,
+    pub account: AccountId,
+    pub instrument: InstrumentId,
+    pub side: OrderSide,
+    pub currency: String,
     pub client_order_id: ClientOrderId,
     pub execution_id: ExecutionId,
     pub quantity: String,
@@ -304,12 +317,16 @@ pub struct OrderFilled {
 /// `order.cancelled`: the order is cancelled; what it filled before stays filled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderCancelled {
+    pub venue: VenueId,
+    pub account: AccountId,
     pub client_order_id: ClientOrderId,
 }
 
 /// `order.modified`: the order now has this total `quantity` and `limit_price`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderModified {
+    pub venue: VenueId,
+    pub account: AccountId,
     pub client_order_id: ClientOrderId,
     pub quantity: String,
     pub limit_price: Option<String>,
@@ -378,18 +395,19 @@ impl Event {
     #[must_use]
     pub fn version(&self) -> u32 {
         match self {
-            Self::OrderPlace(_) | Self::OrderModify(_) => 2,
+            Self::OrderPlace(_)
+            | Self::OrderModify(_)
+            | Self::OrderAcknowledged(_)
+            | Self::OrderRejected(_)
+            | Self::OrderFilled(_)
+            | Self::OrderCancelled(_)
+            | Self::OrderModified(_) => 2,
             Self::GatewayLoginChanged(_)
             | Self::SessionLogon(_)
             | Self::SessionLogout(_)
             | Self::SessionPeerDead(_)
             | Self::SessionPeerStatusChanged(_)
             | Self::OrderCancel(_)
-            | Self::OrderAcknowledged(_)
-            | Self::OrderRejected(_)
-            | Self::OrderFilled(_)
-            | Self::OrderCancelled(_)
-            | Self::OrderModified(_)
             | Self::ApprovalDecided(_)
             | Self::OperatorCommand(_) => 1,
         }

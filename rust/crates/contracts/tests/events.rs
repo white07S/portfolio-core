@@ -20,6 +20,14 @@ fn cmd(raw: &str) -> CommandId {
     CommandId::new(raw).unwrap()
 }
 
+fn venue() -> VenueId {
+    VenueId::new("example-venue").unwrap()
+}
+
+fn account() -> AccountId {
+    AccountId::new("ACC-0001").unwrap()
+}
+
 fn order(raw: &str) -> ClientOrderId {
     ClientOrderId::new(raw).unwrap()
 }
@@ -266,48 +274,67 @@ fn cases() -> Vec<(Event, String)> {
         ),
         (
             Event::OrderAcknowledged(OrderAcknowledged {
+                venue: venue(),
+                account: account(),
                 client_order_id: order("ord-1"),
             }),
-            golden("order.acknowledged", r#"{"client_order_id":"ord-1"}"#),
+            golden_v2(
+                "order.acknowledged",
+                r#"{"venue":"example-venue","account":"ACC-0001","client_order_id":"ord-1"}"#,
+            ),
         ),
         (
             Event::OrderRejected(OrderRejected {
+                venue: venue(),
+                account: account(),
                 client_order_id: order("ord-1"),
                 code: RejectCode::UnknownInstrument,
             }),
-            golden(
+            golden_v2(
                 "order.rejected",
-                r#"{"client_order_id":"ord-1","code":"unknown_instrument"}"#,
+                r#"{"venue":"example-venue","account":"ACC-0001","client_order_id":"ord-1","code":"unknown_instrument"}"#,
             ),
         ),
         (
             Event::OrderFilled(OrderFilled {
+                venue: venue(),
+                account: account(),
+                instrument: InstrumentId::new("EXAMPLE").unwrap(),
+                side: OrderSide::Buy,
+                currency: "USD".into(),
                 client_order_id: order("ord-1"),
                 execution_id: ExecutionId::new("exec-1").unwrap(),
                 quantity: "4".into(),
                 price: "25.01".into(),
                 executed_at_ns: 1_700_000_000_000_000_001,
             }),
-            golden(
+            golden_v2(
                 "order.filled",
-                r#"{"client_order_id":"ord-1","execution_id":"exec-1","quantity":"4","price":"25.01","executed_at_ns":1700000000000000001}"#,
+                r#"{"venue":"example-venue","account":"ACC-0001","instrument":"EXAMPLE","side":"buy","currency":"USD","client_order_id":"ord-1","execution_id":"exec-1","quantity":"4","price":"25.01","executed_at_ns":1700000000000000001}"#,
             ),
         ),
         (
             Event::OrderCancelled(OrderCancelled {
+                venue: venue(),
+                account: account(),
                 client_order_id: order("ord-1"),
             }),
-            golden("order.cancelled", r#"{"client_order_id":"ord-1"}"#),
+            golden_v2(
+                "order.cancelled",
+                r#"{"venue":"example-venue","account":"ACC-0001","client_order_id":"ord-1"}"#,
+            ),
         ),
         (
             Event::OrderModified(OrderModified {
+                venue: venue(),
+                account: account(),
                 client_order_id: order("ord-1"),
                 quantity: "8".into(),
                 limit_price: None,
             }),
-            golden(
+            golden_v2(
                 "order.modified",
-                r#"{"client_order_id":"ord-1","quantity":"8","limit_price":null}"#,
+                r#"{"venue":"example-venue","account":"ACC-0001","client_order_id":"ord-1","quantity":"8","limit_price":null}"#,
             ),
         ),
     ]
@@ -401,6 +428,63 @@ fn a_command_without_a_phase_is_refused_and_never_defaulted() {
 }
 
 #[test]
+fn an_order_event_of_version_1_is_refused_and_one_without_its_scope_is_not_defaulted() {
+    for (event, json) in cases() {
+        let ty = event.type_name();
+        if !matches!(
+            ty,
+            "order.acknowledged" | "order.rejected" | "order.cancelled" | "order.modified" | "order.filled"
+        ) {
+            continue;
+        }
+        let old = json.replace(r#""version":2,"#, r#""version":1,"#);
+        assert!(
+            matches!(
+                Envelope::decode(old.as_bytes()),
+                Err(DecodeError::UnsupportedVersion {
+                    version: 1,
+                    supported: 2,
+                    ..
+                })
+            ),
+            "{ty}"
+        );
+        let mut fields = vec![r#""venue":"example-venue","#, r#""account":"ACC-0001","#];
+        if ty == "order.filled" {
+            fields.extend([
+                r#""instrument":"EXAMPLE","#,
+                r#""side":"buy","#,
+                r#""currency":"USD","#,
+            ]);
+        }
+        for field in fields {
+            let missing = json.replace(field, "");
+            assert_ne!(missing, json);
+            assert!(
+                matches!(
+                    Envelope::decode(missing.as_bytes()),
+                    Err(DecodeError::InvalidData { .. })
+                ),
+                "{ty} {field}"
+            );
+        }
+        for bad in [r#""venue":"""#, r#""account":"""#] {
+            let key = bad.split(':').next().unwrap();
+            let start = json.find(key).unwrap();
+            let end = start + json[start..].find(',').unwrap();
+            let wrong = format!("{}{bad}{}", &json[..start], &json[end..]);
+            assert!(
+                matches!(
+                    Envelope::decode(wrong.as_bytes()),
+                    Err(DecodeError::InvalidData { .. })
+                ),
+                "{ty} {bad}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_place_without_its_scope_or_instrument_is_refused_and_never_defaulted() {
     // The earlier version 2 form named neither.
     let earlier = golden_v2(
@@ -487,8 +571,11 @@ fn unknown_types_bad_data_and_bad_envelopes_are_refused() {
 
 #[test]
 fn an_over_long_id_fails_the_decode() {
-    let data = format!(r#"{{"client_order_id":"{}"}}"#, "a".repeat(37));
-    let decoded = Envelope::decode(golden("order.acknowledged", &data).as_bytes());
+    let data = format!(
+        r#"{{"venue":"example-venue","account":"ACC-0001","client_order_id":"{}"}}"#,
+        "a".repeat(37)
+    );
+    let decoded = Envelope::decode(golden_v2("order.acknowledged", &data).as_bytes());
     assert!(
         matches!(decoded, Err(DecodeError::InvalidData { .. })),
         "{decoded:?}"

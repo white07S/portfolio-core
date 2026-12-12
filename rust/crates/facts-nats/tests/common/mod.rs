@@ -12,8 +12,8 @@ use std::time::Duration;
 use cache::{Read, Write};
 use clock::{Clock, Timestamp};
 use contracts::{
-    ClientOrderId, CommandId, Envelope, Event, EventId, ExecutionId, OrderAcknowledged, OrderFilled,
-    OrderSide, Source, Subject,
+    AccountId, ClientOrderId, CommandId, Envelope, Event, EventId, ExecutionId, OrderAcknowledged,
+    OrderFilled, OrderSide, Source, Subject, VenueId,
 };
 use facts_nats::{Publisher, Settings};
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
@@ -77,13 +77,22 @@ pub(crate) fn envelope(id: &str, source: &str) -> Vec<u8> {
     encoded(
         id,
         source,
-        Event::OrderAcknowledged(OrderAcknowledged { client_order_id }),
+        Event::OrderAcknowledged(OrderAcknowledged {
+            venue: VenueId::new("example-venue").unwrap(),
+            account: AccountId::new("ACC-0001").unwrap(),
+            client_order_id,
+        }),
     )
 }
 
 /// One fill of all of the order that [`placed`] places.
 pub(crate) fn filled(order: &str, source: &str) -> Vec<u8> {
     let event = Event::OrderFilled(OrderFilled {
+        venue: VenueId::new("example-venue").unwrap(),
+        account: AccountId::new("ACC-0001").unwrap(),
+        instrument: InstrumentId::new("EXAMPLE").unwrap(),
+        side: OrderSide::Buy,
+        currency: "USD".to_owned(),
         client_order_id: ClientOrderId::new(order).unwrap(),
         execution_id: ExecutionId::new("exec-1").unwrap(),
         quantity: "10".to_owned(),

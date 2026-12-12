@@ -13,6 +13,7 @@ use money::{Price, Quantity};
 use rust_decimal::Decimal;
 
 use crate::command::{CancelOrder, Command, EmptyModify, ModifyOrder, PlaceOrder};
+use crate::ledger::Execution;
 use crate::ledger::Scope;
 use crate::order::{Fill, OrderEvent};
 
@@ -41,20 +42,30 @@ fn decimal(field: &'static str, text: &str) -> Result<Decimal, WireError> {
     })
 }
 
-fn quantity(field: &'static str, text: &str, spec: &InstrumentSpec) -> Result<Quantity, WireError> {
-    spec.quantity(decimal(field, text)?)
-        .map_err(|source| WireError::Amount { field, source })
+/// An amount is checked against the instrument's grid when the instrument is known; without
+/// one it is only checked to be representable (and a quantity positive).
+fn quantity(field: &'static str, text: &str, spec: Option<&InstrumentSpec>) -> Result<Quantity, WireError> {
+    let raw = decimal(field, text)?;
+    match spec {
+        Some(spec) => spec.quantity(raw),
+        None => Quantity::from_decimal(raw).map_err(InstrumentError::from),
+    }
+    .map_err(|source| WireError::Amount { field, source })
 }
 
-fn price(field: &'static str, text: &str, spec: &InstrumentSpec) -> Result<Price, WireError> {
-    spec.price(decimal(field, text)?)
-        .map_err(|source| WireError::Amount { field, source })
+fn price(field: &'static str, text: &str, spec: Option<&InstrumentSpec>) -> Result<Price, WireError> {
+    let raw = decimal(field, text)?;
+    match spec {
+        Some(spec) => spec.price(raw),
+        None => Price::from_decimal(raw).map_err(InstrumentError::from),
+    }
+    .map_err(|source| WireError::Amount { field, source })
 }
 
 fn opt_price(
     field: &'static str,
     text: Option<&String>,
-    spec: &InstrumentSpec,
+    spec: Option<&InstrumentSpec>,
 ) -> Result<Option<Price>, WireError> {
     text.map(|t| price(field, t, spec)).transpose()
 }
@@ -81,8 +92,8 @@ impl Command {
                 Scope::from_ids(e.venue, e.account),
                 e.instrument,
                 e.side,
-                quantity("quantity", &e.quantity, spec)?,
-                opt_price("limit_price", e.limit_price.as_ref(), spec)?,
+                quantity("quantity", &e.quantity, Some(spec))?,
+                opt_price("limit_price", e.limit_price.as_ref(), Some(spec))?,
                 phase_id(e.phase, e.session, e.occurrence),
                 e.deadline_ms,
             ))),
@@ -91,9 +102,9 @@ impl Command {
                 e.client_order_id,
                 e.quantity
                     .as_deref()
-                    .map(|t| quantity("quantity", t, spec))
+                    .map(|t| quantity("quantity", t, Some(spec)))
                     .transpose()?,
-                opt_price("limit_price", e.limit_price.as_ref(), spec)?,
+                opt_price("limit_price", e.limit_price.as_ref(), Some(spec))?,
                 phase_id(e.phase, e.session, e.occurrence),
                 e.deadline_ms,
             )?)),
@@ -155,24 +166,31 @@ impl Fill {
                 e.client_order_id,
                 Self {
                     execution_id: e.execution_id,
-                    quantity: quantity("quantity", &e.quantity, spec)?,
-                    price: price("price", &e.price, spec)?,
+                    quantity: quantity("quantity", &e.quantity, Some(spec))?,
+                    price: price("price", &e.price, Some(spec))?,
                     executed_at: Timestamp::from_unix_nanos(e.executed_at_ns),
                 },
             )),
             other => Err(WireError::WrongKind(other.type_name())),
         }
     }
+}
 
-    /// The `order.filled` record of this fill for `order`.
+impl Execution {
+    /// The `order.filled` record of this execution.
     #[must_use]
-    pub fn to_event(&self, order: &ClientOrderId) -> Event {
+    pub fn to_event(&self) -> Event {
         Event::OrderFilled(OrderFilled {
-            client_order_id: *order,
-            execution_id: self.execution_id,
-            quantity: self.quantity.to_decimal().to_string(),
-            price: self.price.to_decimal().to_string(),
-            executed_at_ns: self.executed_at.unix_nanos(),
+            venue: self.scope.venue(),
+            account: self.scope.account(),
+            instrument: self.instrument,
+            side: self.side,
+            currency: self.currency.code().to_owned(),
+            client_order_id: self.client_order_id,
+            execution_id: self.fill.execution_id,
+            quantity: self.fill.quantity.to_decimal().to_string(),
+            price: self.fill.price.to_decimal().to_string(),
+            executed_at_ns: self.fill.executed_at.unix_nanos(),
         })
     }
 }
@@ -183,9 +201,16 @@ impl OrderEvent {
         reason = "every other kind of event, now or later, is simply not this kind"
     )]
     /// Reads an execution event and says which order it is about. Only the four `order.*`
-    /// events that are not fills convert (see [`Fill::from_event`]); `CommandUnknown`, `CommandConfirmed` and `CommandRefused` come from the caller's
-    /// own knowledge of what it sent and have no wire record.
-    pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<(ClientOrderId, Self), WireError> {
+    /// events that are not fills convert (see [`Fill::from_event`]); `CommandUnknown`,
+    /// `CommandConfirmed` and `CommandRefused` come from the caller's own knowledge of what it
+    /// sent and have no wire record.
+    ///
+    /// A modification names no instrument. Give the `spec` when the caller knows it; without one
+    /// the amounts are only checked to be representable, and the order's own rules judge them.
+    pub fn from_event(
+        event: &Event,
+        spec: Option<&InstrumentSpec>,
+    ) -> Result<(ClientOrderId, Self), WireError> {
         match event {
             Event::OrderAcknowledged(e) => Ok((e.client_order_id, Self::Acknowledged)),
             Event::OrderRejected(e) => Ok((e.client_order_id, Self::Rejected { code: e.code })),
@@ -201,21 +226,35 @@ impl OrderEvent {
         }
     }
 
-    /// The wire record of this event for `order`, or `None` for the two events that have none.
+    /// The wire record of this event for `order` of `scope`, or `None` for the events that have
+    /// none.
     #[must_use]
-    pub fn to_event(&self, order: &ClientOrderId) -> Option<Event> {
+    pub fn to_event(&self, scope: &Scope, order: &ClientOrderId) -> Option<Event> {
         let client_order_id = *order;
+        let (venue, account) = (scope.venue(), scope.account());
         match self {
-            Self::Acknowledged => Some(Event::OrderAcknowledged(OrderAcknowledged { client_order_id })),
+            Self::Acknowledged => Some(Event::OrderAcknowledged(OrderAcknowledged {
+                venue,
+                account,
+                client_order_id,
+            })),
             Self::Rejected { code } => Some(Event::OrderRejected(OrderRejected {
+                venue,
+                account,
                 client_order_id,
                 code: *code,
             })),
-            Self::Cancelled => Some(Event::OrderCancelled(OrderCancelled { client_order_id })),
+            Self::Cancelled => Some(Event::OrderCancelled(OrderCancelled {
+                venue,
+                account,
+                client_order_id,
+            })),
             Self::Modified {
                 quantity,
                 limit_price,
             } => Some(Event::OrderModified(OrderModified {
+                venue,
+                account,
                 client_order_id,
                 quantity: quantity.to_decimal().to_string(),
                 limit_price: limit_price.map(|p| p.to_decimal().to_string()),

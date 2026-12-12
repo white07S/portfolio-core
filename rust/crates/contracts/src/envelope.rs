@@ -97,11 +97,11 @@ impl Envelope {
             ORDER_PLACE => Event::OrderPlace(data_at(2, ty, version, data)?),
             ORDER_MODIFY => Event::OrderModify(data_at(2, ty, version, data)?),
             ORDER_CANCEL => Event::OrderCancel(data_v1(ty, version, data)?),
-            ORDER_ACKNOWLEDGED => Event::OrderAcknowledged(data_v1(ty, version, data)?),
-            ORDER_REJECTED => Event::OrderRejected(data_v1(ty, version, data)?),
-            ORDER_FILLED => Event::OrderFilled(data_v1(ty, version, data)?),
-            ORDER_CANCELLED => Event::OrderCancelled(data_v1(ty, version, data)?),
-            ORDER_MODIFIED => Event::OrderModified(data_v1(ty, version, data)?),
+            ORDER_ACKNOWLEDGED => Event::OrderAcknowledged(data_at(2, ty, version, data)?),
+            ORDER_REJECTED => Event::OrderRejected(data_at(2, ty, version, data)?),
+            ORDER_FILLED => Event::OrderFilled(data_at(2, ty, version, data)?),
+            ORDER_CANCELLED => Event::OrderCancelled(data_at(2, ty, version, data)?),
+            ORDER_MODIFIED => Event::OrderModified(data_at(2, ty, version, data)?),
             _ => return Err(DecodeError::UnknownType(wire.event_type)),
         };
         Ok(Self {

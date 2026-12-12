@@ -16,7 +16,9 @@ use node_runtime::Bridge;
 
 async fn bridge(settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
     let broker = NatsBroker::connect(settings).await?;
-    // Your translation of a publisher's envelope into a node input.
+    // Your translation of a publisher's envelope into a node input: for a connector's order
+    // events, `connector_client::order_event_input`; for approvals,
+    // `approval_http::approval_input`. This one refuses everything.
     let inbound = FactsInbound::new(settings, broker, |_source, _envelope| {
         Err(inbox::PoisonReason::UnknownType)
     })?;
@@ -27,11 +29,12 @@ async fn bridge(settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The translation is yours because an `order.*` event names only its client order id (and, for a
-fill, the execution, quantity, price and time). The account, instrument, side and currency of a
-`node::VenueFact`, and the rules its amounts are checked against, are in your program.
-`orders::Fill::from_event` and `orders::OrderEvent::from_event` do the conversion of amounts.
-Return a `PoisonReason` for what you cannot translate: it is parked, never dropped.
+The translation is a function you give, because which publisher is which and what else the
+program reads are yours. For a connector's order events this repository ships it:
+[`connector_client::order_event_input`](../connector-client/README.md#order-events-as-facts)
+(version 2 of those events names its venue, account and, for a fill, instrument, side and
+currency, so it needs no table of orders). Return a `PoisonReason` for what you cannot translate:
+it is parked, never dropped.
 
 ## Publishers
 
