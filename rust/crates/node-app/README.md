@@ -1,7 +1,7 @@
 # node-app
 
-Validate a node configuration before opening a journal or starting an adapter. This crate
-currently provides configuration only. It cannot run a node, publish facts or send orders.
+Validate a node configuration and build its journal manifest before starting an adapter.
+The public API provides configuration only. It cannot run a node, publish facts or send orders.
 
 ```rust,no_run
 let config = node_app::Config::load("node.json")?;
@@ -15,6 +15,19 @@ For a document assembled in memory, call `Config::from_document(&bytes)`. Both e
 decode the original JSON bytes, reject unknown and duplicate keys and return registrations in
 ascending tag order. Resolve relative paths from the process working directory, including
 when the document lives elsewhere. Errors identify the setting without printing its value.
+
+## Manifest and production chain
+
+Loading checks the encoded manifest against `node.manifest_bytes`. The manifest records the
+profile, build, engine settings, instrument revisions, calendars, opening balances, stream
+counters and adapter bindings. It keeps secret references from adapter settings without
+resolving them into the manifest. Changing a registration, calendar or publication destination
+changes the manifest and requires a new stream.
+
+The internal builder matches each implementation to its registration by tag, name, version
+and state schema version, in ascending tag order. It builds all six engines with the production
+subscriptions and the reserved audit source. With the minimal example, the node admits bars
+and reports missed deadlines while the startup and audit holds remain in force.
 
 ## Configuration
 
