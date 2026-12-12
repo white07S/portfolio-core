@@ -37,6 +37,8 @@ pub enum LivenessStartError {
     BadTimeout,
     #[error("session.node_id and session.connector_id must be two different session ids")]
     BadId,
+    #[error("the connector's Unix uid must be less than u32::MAX")]
+    BadPeerUid,
     #[error("the client must be started inside a Tokio runtime")]
     NoRuntime,
 }
@@ -63,8 +65,28 @@ pub struct LivenessClient {
 
 impl LivenessClient {
     /// Checks the settings and starts the session, which reconnects until the client is
-    /// dropped. The connector need not be there yet.
+    /// dropped. The connector must run as this process's effective user, but need not be there yet.
     pub fn start(settings: &SessionSettings) -> Result<Self, LivenessStartError> {
+        Self::start_with_transport(settings, TransportConfig::default())
+    }
+
+    /// Like [`Self::start`], but requires the connector to run as `peer_uid` on every connection.
+    /// The transport checks the kernel's peer credentials before Logon. The reserved value
+    /// `u32::MAX` returns [`LivenessStartError::BadPeerUid`].
+    pub fn start_with_peer_uid(
+        settings: &SessionSettings,
+        peer_uid: u32,
+    ) -> Result<Self, LivenessStartError> {
+        let transport = TransportConfig::default()
+            .with_peer_uid(peer_uid)
+            .map_err(|_| LivenessStartError::BadPeerUid)?;
+        Self::start_with_transport(settings, transport)
+    }
+
+    fn start_with_transport(
+        settings: &SessionSettings,
+        transport: TransportConfig,
+    ) -> Result<Self, LivenessStartError> {
         let runtime = Handle::try_current().map_err(|_| LivenessStartError::NoRuntime)?;
         if settings.endpoint.is_empty() {
             return Err(LivenessStartError::BadEndpoint);
@@ -84,7 +106,7 @@ impl LivenessClient {
             socket: settings.endpoint.clone().into(),
             session: Config::new(id(&settings.node_id)?, role, timeouts)
                 .map_err(|_| LivenessStartError::BadId)?,
-            transport: TransportConfig::default(),
+            transport,
             codec: NoMessages,
         };
 

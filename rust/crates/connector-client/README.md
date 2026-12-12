@@ -262,7 +262,17 @@ own calendar.
 
 `LivenessClient::start` takes the `session` settings. It connects to the connector's Unix socket
 as the initiator of a [`session-uds`](../session-uds/README.md) session and reconnects until it
-is dropped. It gives the node `SessionStatus` facts for the configured venue:
+is dropped. By default the connector must run as the node's effective Unix user.
+
+For a connector running as another user, pass its numeric uid, for example
+`LivenessClient::start_with_peer_uid(&settings, 1002)?`. The reserved uid `u32::MAX` fails
+at startup with `LivenessStartError::BadPeerUid`. On every connection the transport checks
+the kernel's peer credentials before Logon. Missing credentials or any other uid, including
+the node's own when another was selected, leave the link down. The session ids and heartbeat
+checks still apply. See [socket permissions for two users](../session-uds/README.md#security-boundary)
+for the connector's side.
+
+The client gives the node `SessionStatus` facts for the configured venue:
 
 | What happened | Fact |
 |---|---|

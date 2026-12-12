@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Breaking:** `connector-client` adds `LivenessClient::start_with_peer_uid` to require a
+  specific Unix user on every connection. **Migration** Keep `LivenessClient::start` for
+  the same-user default. Add an arm for `BadPeerUid` to exhaustive matches on
+  `LivenessStartError`.
 - **Breaking:** `session-uds` can run its two ends as two users.
   `TransportConfig::with_peer_uid` names the one user the other end may run as, and an acceptor
   of another user shares its socket through `with_socket_group`; see the
