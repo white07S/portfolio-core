@@ -58,6 +58,9 @@ fx-2026-01,conversion,USD,-1100.00,2026-01-06T09:00:00Z,statement-2026-01#15,EUR
 | `counter_currency` | for a conversion, the currency bought: another currency of the book's `opening_cash`; empty for any other kind |
 | `counter_amount` | for a conversion, the amount bought: positive exact decimal text, written as `amount` is; empty for any other kind |
 
+A row in a currency that `opening_cash` does not list is left out, so to convert into a currency
+the account starts without, list it there with an amount of zero.
+
 A conversion is one row and one input: the book applies both amounts or neither. It is not a
 withdrawal and a deposit, and its fee, if it has one, is a `charge` row of its own.
 
@@ -97,7 +100,7 @@ fault carries an amount or an account.
 | Fault | What happens |
 |---|---|
 | The file is missing, unreadable, too long, unfinished or not the CSV above | nothing is sent until it is mended |
-| A row's kind is unknown, its amount is not exact decimal text, is zero or has the wrong sign for its kind, its currency is not the book's, its time cannot be read, or its id or evidence is missing or too long | that row is left out |
+| A row's kind is unknown, its `amount` or `counter_amount` is not exact decimal text, is zero or has the wrong sign for its kind, its currency is not the book's, its time cannot be read, or its id or evidence is missing or too long | that row is left out |
 | A conversion lacks `counter_currency` or `counter_amount`, another kind has either, or a conversion names one currency twice | that row is left out |
 | Two rows of one id differ, or one of them is left out for its own fault | neither is sent, and the one that was valid is reported as a conflict; the same row twice is one movement |
 | A row changes a movement that was already sent | the node keeps the first |

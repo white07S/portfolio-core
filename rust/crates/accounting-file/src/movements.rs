@@ -44,7 +44,9 @@ pub enum MovementsFaultKind {
     TooManyRows,
     #[error("the row's kind is not deposit, withdrawal, interest, dividend, charge or conversion")]
     UnknownKind,
-    #[error("the row's amount is not exact decimal text, is zero or has a sign its kind does not allow")]
+    #[error(
+        "the row's amount or counter_amount is not exact decimal text, is zero or has a sign its kind does not allow"
+    )]
     BadAmount,
     #[error("the row's currency is not one of the book's, or a conversion names one currency twice")]
     BadCurrency,
@@ -73,7 +75,7 @@ pub enum StartError {
     NoBook,
     #[error("the book's opening_cash holds no valid currency")]
     NoCurrency,
-    #[error("portfolio.books must bind movements.source_tag for a cash movement of the book")]
+    #[error("portfolio.books must bind movements.source_tag for a cash movement or a conversion of the book")]
     NotBound,
     #[error("the source must be started inside a Tokio runtime")]
     NoRuntime,

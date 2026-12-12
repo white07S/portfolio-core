@@ -73,9 +73,10 @@ whose fills are not known, are [adopted](#adopting-existing-positions).
 A snapshot reader can instead call `Book::restore` with saved cash, for each position its
 `quantity`, `realized_profit`, `filled` (whether a fill was booked on it) and `lots` (`RestoredPosition`; the cost basis follows from the
 lots), and a `RestoredAccounting`: `saved_fees()` with the admission time and deadline of each
-waiting one, `movements()`, `applied_fees()`, `movement_totals()` and `adoptions()`. It checks the limits, the
-order of the identities, that the lots add up and that the saved movements, and the saved fees
-that are not waiting, add up to the totals; a refusal changes nothing. Cash and realized profit
+waiting one, `movements()`, `conversions()`, `applied_fees()`, `movement_totals()` and
+`adoptions()`. It checks the limits, the
+order of the identities, that the lots add up and that the saved movements and conversions, and
+the saved fees that are not waiting, add up to the totals; a refusal changes nothing. Cash and realized profit
 are taken as saved. `net_income(currency)` is realized profit less applied
 fees plus interest and dividends less charges.
 
@@ -174,8 +175,11 @@ A fee and a movement may share a text id: they are different identities. A movem
 currency, `deposits`, `withdrawals`, `dividends` and `charges` as nonnegative totals,
 `interest` and `conversions` signed, and `net()`. Deposits and withdrawals are capital flows, not profit. The
 identity per currency is `cash - opening cash = realized profit - signed open cost basis +
-adopted cost basis - applied fees + net movements`. Replaying the same history, in any order and with repeats,
-gives an equal book; copy, restore and equality include the movements and totals.
+adopted cost basis - applied fees + net movements`. Replaying the same history with repeats gives an equal
+book; in another order it gives the same cash and the same totals of each currency. The totals are
+listed in the order their currencies were first touched, and equality compares that list, so two
+books that first touched two currencies in different orders are not equal. Copy, restore and
+equality include the movements and totals.
 
 ## Conversions
 
@@ -185,7 +189,9 @@ effective time and an `EvidenceId`. A zero amount, another sign or one currency 
 `ApplyError::InvalidConversion`. `Book::admit_conversion(conversion, now)` applies both legs or
 neither, with the outcomes of a movement: `Applied`, `Duplicate`, `AccountingConflict` (other
 contents under the id, or the id of a movement) and `NotEffective`. The book must already hold a
-cash balance of both currencies, else `ApplyError::CurrencyNotHeld`.
+cash balance of both currencies, else `ApplyError::CurrencyNotHeld`: one of its opening cash,
+where an amount of zero is enough, or one that an earlier fill, fee, movement or adoption brought
+in. To convert into a currency the account starts without, open it with zero.
 
 A conversion is neither a withdrawal and a deposit nor income: each currency's
 `MovementTotals::conversions()` is the signed total of what conversions added or took, a term of

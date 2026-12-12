@@ -1118,7 +1118,7 @@ its restricted emitter. It has no clock, storage, network, random generator, oth
 state, bank operations or engine proof constructors. Book data can inform a decision without
 giving the strategy authority to amend the book or reserve funds.
 
-Inputs are accepted observations, its own timer generation, fee and movement facts after the
+Inputs are accepted observations, its own timer generation, fee, movement and conversion facts after the
 book changed, and facts about its orders. An order fact carries the client order id and the
 status, no filled quantity or price, and arrives in a later turn on the strategy's notification
 timer. Raw executions are never callbacks. Facts still reach a strategy while trading is held so
@@ -1209,7 +1209,7 @@ held or working instrument in an aggregate needs an eligible reference to comput
 not just the new order's instrument. A missing mark makes that aggregate unknown and refuses
 new exposure. Admission requests a halt of the unmarked instrument only; the request for
 **reduce-only** on affected aggregate scopes comes from the breach evaluation, which runs after
-data, fill, fee and movement facts. A proven reduction in a different, freshly marked instrument can still pass: its own
+data, fill, fee, movement and conversion facts. A proven reduction in a different, freshly marked instrument can still pass: its own
 worst-case contribution cannot increase, and all unknown contributions must remain unchanged.
 Do not substitute zero or a stale mark, or claim a known total. If the proposal changes an
 unknown contribution or cannot prove non-increase, refuse `ReferenceUnavailable`. Unknown
@@ -1832,7 +1832,7 @@ table decides. Set the retention to cover the latest fee a venue may report.
 tell that a new order has the id of one that has left.
 
 **One accounting path.** `portfolio` owns typed fee, cash-movement and conversion application alongside
-its fill booking, and all three share one checked cash primitive. `portfolio-engine` validates evidence/scope and calls
+its fill booking, and all four share one checked cash primitive. `portfolio-engine` validates evidence/scope and calls
 the book, never calculates a second balance.
 The closed node input vocabulary and versioned journal mappings carry:
 
@@ -1871,7 +1871,9 @@ The closed node input vocabulary and versioned journal mappings carry:
   with both legs. It comes from the same sources as a movement: in an `accounting-file` movements
   file, a row of the kind `conversion`. It books what an evidenced record says the account did; the
   node places no conversion as an order, takes no rate and values nothing in a base currency. A
-  fee of a conversion is a `Charge` movement.
+  fee of a conversion is a `Charge` movement. A book holds a currency once it has a cash balance
+  in it: from its opening cash, where an amount of zero is enough, or from an earlier fill, fee,
+  movement or adoption in that currency. A conversion of any other currency is refused.
 
 Deduplication keys are `(venue, account, Fee | Movement, own id)`, independent of execution ids
 and movement category; a conversion's id is a movement id. Changing a deposit into a withdrawal
@@ -2032,7 +2034,7 @@ no `Classification` excuses it. Any other id is `Foreign` and halts unless a `Cl
 names it, and then it is listed without a fault. The row books nothing: what the execution did to
 the account shows in the positions and cash of the same report, which must still agree with the
 books (a conversion of cash is booked by its own input: the venue's execution of it is not the
-node's, so it is listed as an execution to classify). Execution refuses a listed order or
+node's, so classify it as `excluded`, outside the accounting scope of the node). Execution refuses a listed order or
 execution it does not know, but this row it only counts and does not look up. An execution that
 lacks its id or its time is left out with the fault, and the execution kind is then not complete.
 
@@ -2052,7 +2054,7 @@ Two limits an operator meets:
 `accounting_conflict`, `accounting_evidence_missing`, `duplicate_accounting`,
 `accounting_nothing_waiting`, `fee_execution_overdue`). A waiting fee is a fee fact, not a
 refusal, and a cash movement with a wrong sign cannot be built. **A limit:** an error that fails
-the turn of a fee, movement, confirmation, classification or fee timer, a full table included, is
+the turn of a fee, movement, conversion, confirmation, classification or fee timer, a full table included, is
 reported as `invariant_violation`, not as a capacity or arithmetic code. A fill's booking does
 report `capacity_reached` or `arithmetic_overflow`. An adoption is the one accounting input that
 does too: one whose book is full fails its turn with `capacity_reached`, and one whose arithmetic
@@ -2102,12 +2104,12 @@ final barrier or at the dispatch guard.
    accounting facts into its reservations. Because of the subscriber order, **a strategy sees a
    data fact before controls' detectors do**: a hold a detector raises from this input is
    applied before any order leaves, but after the strategy has run.
-3. **Broken limits.** After an accepted mark, a booked fill, a fee or a cash movement, risk
+3. **Broken limits.** After an accepted mark, a booked fill, a fee, a cash movement or a conversion, risk
    judges the standing limits before the next intent, or once the queue is empty, and the holds
    it asks for are applied at once.
 4. **Strategies.** Before each strategy call the pending holds are applied. There is no first
    controls check of session, calendar or approval; controls only arms its detectors' timers.
-   A strategy receives accepted observations, fee and movement facts and its own timers, with the
+   A strategy receives accepted observations, fee, movement and conversion facts and its own timers, with the
    permission of the node's and its own holds and current views. An accepted observation need not
    be current: a stream that starts with history, or is repaired, hands the strategy earlier bars
    with the freshness they have, and then a current one. A strategy that keeps a window takes
@@ -2142,7 +2144,7 @@ pending fact in order and rearms if needed. The queue's slots are reserved at st
 timer is not, and is armed in the node's shared timer table. A full queue or timer table, or
 deadline overflow, follows the normal fault path. The queue and timer
 generation commit together and replay normally, so a failed turn cannot lose a notification.
-This is the only deferred callback path: accepted data, fees and movements reach the strategy
+This is the only deferred callback path: accepted data, fees, movements and conversions reach the strategy
 in their own turn.
 
 | Failure owner | Ordinary committed outcome | When to hold or roll back |
@@ -2245,7 +2247,7 @@ Where execution, accounting and the turn live, in addition to
 | Kill sweep | `execution-engine` | Bounded cancels after a kill | `execution-engine/tests/execution/sweep.rs` |
 | Reclaiming | `execution-engine` | Closed orders leaving a full partition | `execution-engine/tests/execution/reclaim.rs` |
 | Books | `portfolio-engine` | One book per account, booking and snapshots | `portfolio-engine/tests/books.rs` |
-| Fees and movements | `portfolio`, `portfolio-engine`, `node` | Evidenced inputs, waiting and overdue fees | `portfolio/tests/fees.rs`, `portfolio/tests/movements.rs`, `node/tests/accounting.rs`, `node/tests/overdue.rs` |
+| Fees, movements and conversions | `portfolio`, `portfolio-engine`, `node` | Evidenced inputs, waiting and overdue fees | `portfolio/tests/fees.rs`, `portfolio/tests/movements.rs`, `node/tests/accounting.rs`, `node/tests/overdue.rs` |
 | Book comparison | `portfolio` | The bounded, resumable comparison | `portfolio/tests/comparison.rs` |
 | Book reports | `portfolio-engine`, `node` | Staging, alignment, differences, expiry | `portfolio-engine/tests/reports.rs`, `node/tests/reports.rs` |
 | Turn order and barriers | `node` | Delivery order, holds, the final barrier | `node/tests/turn.rs`, `node/tests/rollback.rs` |
@@ -2449,11 +2451,11 @@ same journal, byte for byte. There is nothing else in the run: time comes from `
 the order of inputs from one merge rule, the venue is a pure state machine, and the node forbids
 wall time, ambient randomness and floating point in a turn. The merge rule: the driver advances
 simulated time to the earliest of the next recorded event, the next due timer, the next thing
-the venue does and the next cash movement of the recording; at one time, timers go first (as
+the venue does and the next cash movement or conversion of the recording; at one time, timers go first (as
 [Timers](#timers-calendars-and-replay) fixes), then the venue's reports, then cash movements,
 then recorded events in the recording's order. That order is by event
 time; **events of equal time go by file (quotes, then trades, then bars) and then by row. The
-source tag plays no part.** A cash movement goes before the data of its instant, so that an order
+source tag plays no part.** A cash movement or a conversion goes before the data of its instant, so that an order
 sent in answer to that data is judged against the cash the account has. The run is not parallel.
 Every sampled time is the turn's `now`.
 
@@ -2583,7 +2585,7 @@ Where each part of the proof lives. Test paths are relative to `rust/crates`.
 | Declared behaviour | `execution-engine` | The `execution.venues` setting the retry decision reads | `execution-engine/tests/execution/recovery.rs` |
 | Data reader | `backtest` | The recording format and its refusals | `backtest/tests/read.rs` |
 | Driver | `backtest` | Merge rule, simulated clock, operator steps, journal | `backtest/tests/run.rs` |
-| Accounting files | `backtest`, `accounting-file` | Movements and adoptions of a recording, and the refusals that fail a run | `backtest/tests/accounting.rs`, `accounting-file/tests/source.rs`, `accounting-file/tests/adoptions.rs` |
+| Accounting files | `backtest`, `accounting-file` | Movements, conversions and adoptions of a recording, and the refusals that fail a run | `backtest/tests/accounting.rs`, `accounting-file/tests/source.rs`, `accounting-file/tests/adoptions.rs` |
 | Self-check and faults | `backtest` | Replay from genesis and a snapshot, restarts under scripted faults | `backtest/tests/run.rs`, `backtest/src/run/tests/faults.rs` |
 | Report | `backtest` | The four report files from a journal | `backtest/tests/run.rs` |
 | Examples | `example-strategies` | The two strategies and `example-backtest` | `example-strategies/tests/strategy.rs`, `example-strategies/tests/run.rs` |
@@ -2656,7 +2658,7 @@ Two rules shape everything below.
 | Operator | publishes signed operator commands to the facts broker | in | `operator-http` |
 | Audit log | a projection of the journal; no port of its own | out | `projections-postgres` |
 | Closing-price source | `Arrivals` source of daily bar observations under its own source tag | in | `closes-file` |
-| Cash-movement source | `Arrivals` source of cash movements for one book under its own source tag | in | `accounting-file` |
+| Cash-movement source | `Arrivals` source of cash movements and conversions for one book under its own source tag | in | `accounting-file` |
 | Adoption source | `Arrivals` source of the positions an account already holds, read once at start, under its own source tag | in | `accounting-file` |
 | Classification source | `Arrivals` source of decisions about foreign executions for one book under its own source tag | in | `accounting-file` |
 
@@ -3121,34 +3123,42 @@ instrument), `closes.field` (the column), `closes.poll_interval` (positive), `cl
 
 ### Cash-movement source
 
-**Port.** An `Arrivals` source of cash movement inputs under its **own** source tag, for one
-book. Deposits, withdrawals, interest, dividends and charges reach the book from a file that a
-program or a person keeps, each with the id of the record that shows it, so that the book's cash
-follows an account that has such movements and the reconciliation keeps agreeing. The adapter,
-`accounting-file`, reads a CSV file (`id`, `kind`, `currency`, `amount`, `effective_at`,
-`evidence`) at a configured path. **Why a file:** as for the closing prices, it needs no
-provider-specific code, no credentials in the core and no network from the node, and it is
-replayable. Reading a broker's statement is yours, behind the same port.
+**Port.** An `Arrivals` source of cash movement and conversion inputs under its **own** source
+tag, for one book. Deposits, withdrawals, interest, dividends, charges and conversions between two
+currencies reach the book from a file that a program or a person keeps, each with the id of the
+record that shows it, so that the book's cash follows an account that has such movements and the
+reconciliation keeps agreeing. The adapter, `accounting-file`, reads a CSV file (`id`, `kind`,
+`currency`, `amount`, `effective_at`, `evidence`, and `counter_currency` and `counter_amount`,
+which only a file that holds a conversion needs) at a configured path. **Why a file:** as for the
+closing prices, it needs no provider-specific code, no credentials in the core and no network from
+the node, and it is replayable. Reading a broker's statement is yours, behind the same port.
 
-**The source decides nothing about the book.** The portfolio engine takes a movement only from a
-source bound to the book for its kind, answers the same row again as a duplicate and a different
-row under one id as a conflict. The adapter refuses to start for a book that does not bind its
-tag for a cash movement. Each row is sent once per run, in the file's order, and rows added later
-when the file is next read; a new start sends every row again, which the duplicate rule answers.
-A row dated after the node's time is held back, with no fault, until it is effective, because the
-book refuses a movement that is still ahead and the source would not ask again. The source takes
-the node's clock for this. A row whose turn the node does not apply is not sent again in the run.
+**The source decides nothing about the book.** The portfolio engine takes a movement or a
+conversion only from a source bound to the book for its kind, answers the same row again as a
+duplicate and a different row under one id as a conflict. The adapter refuses to start for a book
+that does not bind its tag for any cash kind, `conversion` included. Each row is sent once per
+run, in the file's order, and rows added later when the file is next read; a new start sends every
+row again, which the duplicate rule answers. A row dated after the node's time is held back, with
+no fault, until it is effective, because the book refuses an input that is still ahead and the
+source would not ask again. The source takes the node's clock for this. A row whose turn the node
+does not apply is not sent again in the run.
+
+**The currencies of a row** are ones of the book's `opening_cash`: the adapter leaves out a row in
+any other. A conversion needs both, so to convert into a currency the account starts without,
+give it an opening cash of zero.
 
 **Failure.** A missing file, an unreadable one, one that is unfinished or is not that CSV is a
 coded fault, not an empty answer. A file that changed while it was read is dropped without a
-fault, and the rows of the read before stay in use. A row with an unknown kind, an amount that is
-not exact decimal text, is zero or has the wrong sign for its kind, a currency that is not one of
-the book's, a time that cannot be read, or an id or evidence that is missing or too long is left
-out with its line number. An amount is passed on exactly, even finer than its currency's unit, as
-the books keep unrounded amounts; it is normalized first, so that the journal, which writes a
-decimal normalized, replays what the turn applied. Two rows of one id that differ, or one of which
-is left out, are both left out. The source remembers what it sent only for the ids the file holds.
-No fault carries an amount or an account.
+fault, and the rows of the read before stay in use. A row with an unknown kind, an amount or
+`counter_amount` that is not exact decimal text, is zero or has the wrong sign for its kind, a
+currency that is not one of the book's or a conversion that names one twice, a conversion that
+lacks a counter column or another kind that has one, a time that cannot be read, or an id or
+evidence that is missing or too long is left out with its line number. An amount is passed on
+exactly, even finer than its currency's unit, as the books keep unrounded amounts; it is
+normalized first, so that the journal, which writes a decimal normalized, replays what the turn
+applied. Two rows of one id that differ, or one of which is left out, are both left out. The
+source remembers what it sent only for the ids the file holds. No fault carries an amount or an
+account.
 
 **Configuration.** `movements.path`, `movements.source_tag`, `movements.venue`,
 `movements.account`, `movements.poll_interval` (positive, default 60 s) and `movements.max_rows`
@@ -3276,7 +3286,7 @@ ignored by default.
 | Approval endpoint | `approval-http` | Signed, expiring request to approval envelope | `approval-http/tests/endpoint.rs` |
 | Operator endpoint | `operator-http` | Signed, expiring request to operator-command envelope, and the node's input | `operator-http/tests/endpoint.rs`, `operator-http/tests/names.rs`, `rust/tests/production.rs` |
 | Closing prices | `closes-file` | File source and the divergence replay | `closes-file/tests/source.rs`, `closes-file/tests/replay.rs` |
-| Cash movements | `accounting-file` | File source, cash following a dividend row, and replay | `accounting-file/tests/source.rs`, `accounting-file/tests/replay.rs` |
+| Cash movements | `accounting-file` | File source, cash following a dividend row and a conversion row, and replay | `accounting-file/tests/source.rs`, `accounting-file/tests/replay.rs` |
 | Adoptions and classifications | `accounting-file` | A holding adopted in steps and in order, a classification that makes a report agree, and replay | `accounting-file/tests/adoptions.rs`, `accounting-file/tests/classifications.rs`, `accounting-file/tests/replay.rs` |
 | Acceptance | `rust/tests` | Send, unknown, query, fact, approval, notice and audit together | `rust/tests/adapters.rs`, `rust/tests/production.rs` |
 

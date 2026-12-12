@@ -66,7 +66,8 @@ fn movements_message(error: &ReadError) -> String {
             "backtest.accounting.max_rows must be above zero".to_owned()
         }
         ReadError::Start(StartError::NotBound) => {
-            "portfolio.books must bind backtest.accounting.source for a cash movement".to_owned()
+            "portfolio.books must bind backtest.accounting.source for a cash movement or a conversion"
+                .to_owned()
         }
         ReadError::Start(_) | ReadError::Refused { .. } => error.to_string(),
     }

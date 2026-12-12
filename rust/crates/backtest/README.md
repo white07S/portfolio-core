@@ -262,7 +262,7 @@ fee or other accounting input is not among them),
 | `unrealized_profit`, `ending_equity` | The final book at the latest eligible reference price of the run, each position at its own; null with a position that never had one. |
 | `valued_at`, `valuation_basis` | The time and basis of that price; null when flat. With several positions: the oldest of their times, and the basis if they share one, else null. |
 | `positions` | When more than one instrument was booked in the currency, or more than one position is open: each open position's `instrument`, `quantity`, `unrealized_profit`, `valued_at` and `valuation_basis`, by instrument. Left out otherwise, so a run of one instrument writes what it always did. |
-| `max_drawdown` | The largest fall of equity from its highest so far, starting at the opening cash, over every turn at which equity is known, not only those in `book.csv`. |
+| `max_drawdown` | The largest fall of equity from its highest so far, starting at the opening cash, over every turn at which equity is known, not only those in `book.csv`. Cash taken out counts as a fall: a withdrawal, and a conversion out of the currency, which lowers that currency's equity. |
 
 No figure needs floating point, so there is no Sharpe figure or other ratio.
 

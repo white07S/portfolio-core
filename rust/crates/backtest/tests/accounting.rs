@@ -120,10 +120,6 @@ fn try_files(
     setup: &NodeSetup,
     settings: &RunSettings,
 ) -> Result<Finished<MemoryStore>, DriverError> {
-    let directory = tempfile::tempdir().unwrap();
-    for name in ["recording.json", "quotes.csv"] {
-        std::fs::copy(fixture("accounting").join(name), directory.path().join(name)).unwrap();
-    }
     let movements = movements.map(|rows| {
         (
             "movements.csv",
@@ -132,7 +128,21 @@ fn try_files(
         )
     });
     let adoptions = adoptions.map(|rows| ("adoptions.csv", "evidence,instrument,quantity,cost,owner", rows));
-    for (name, header, rows) in [movements, adoptions].into_iter().flatten() {
+    let files: Vec<_> = [movements, adoptions].into_iter().flatten().collect();
+    try_written(&files, setup, settings)
+}
+
+/// A run over the quotes of the `accounting` fixture with the files `(name, header, rows)`.
+fn try_written(
+    files: &[(&str, &str, &str)],
+    setup: &NodeSetup,
+    settings: &RunSettings,
+) -> Result<Finished<MemoryStore>, DriverError> {
+    let directory = tempfile::tempdir().unwrap();
+    for name in ["recording.json", "quotes.csv"] {
+        std::fs::copy(fixture("accounting").join(name), directory.path().join(name)).unwrap();
+    }
+    for (name, header, rows) in files {
         std::fs::write(directory.path().join(name), format!("{header}\n{rows}\n")).unwrap();
     }
     run_of(&read_recording(directory.path()).unwrap(), setup, settings)
@@ -439,7 +449,7 @@ fn a_book_that_does_not_bind_the_source_refuses_either_file() {
     );
     assert_eq!(
         movements.to_string(),
-        "movements.csv: portfolio.books must bind backtest.accounting.source for a cash movement"
+        "movements.csv: portfolio.books must bind backtest.accounting.source for a cash movement or a conversion"
     );
 }
 
@@ -568,4 +578,63 @@ fn an_adopted_instrument_counts_as_booked_in_the_summary() {
     assert_eq!(positions.as_array().unwrap().len(), 1, "{positions}");
     assert_eq!(positions[0]["instrument"], "ZETA");
     assert_eq!(positions[0]["quantity"], "2");
+}
+
+/// One conversion of 100 dollars into 90 euros at 1.5 s, before the first quote.
+const CONVERSION: (&str, &str, &str) = (
+    "movements.csv",
+    "id,kind,currency,amount,effective_at,evidence,counter_currency,counter_amount",
+    "fx-1,conversion,USD,-100,1970-01-01T00:00:01.5Z,s#1,EUR,90",
+);
+
+/// `setup` with euros beside the dollars, and the accounting source bound for `kinds`.
+fn with_euros(kinds: &[&str]) -> NodeSetup {
+    let mut setup = bound(setup());
+    let book = &mut setup.settings.portfolio["books"][0];
+    book["opening_cash"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"currency": "EUR", "scale": 2, "amount": "500"}));
+    book["limits"]["currencies"] = json!(2);
+    book["accounting_sources"][1]["kinds"] = json!(kinds);
+    setup
+}
+
+#[test]
+fn a_conversion_row_changes_both_balances_of_the_report() {
+    let setup = with_euros(&["conversion"]);
+    let mut finished = try_written(&[CONVERSION], &setup, &settings(&["ACME"])).unwrap();
+    assert_eq!(finished.not_applied, 0);
+    assert_eq!(accounting_refusals(&mut finished.journal), 0);
+    let (report, _) = reported(&mut finished);
+    let of = |code: &str| {
+        report["currencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|currency| currency["currency"] == code)
+            .unwrap()
+            .clone()
+    };
+    // 1000 - 100, then the buy at 10.02 and the sale at 10.50, each with a fee of 0.01.
+    assert_eq!(of("USD")["ending_cash"], "900.46");
+    assert_eq!(of("EUR")["ending_cash"], "590");
+    // What was converted out counts as a fall of that currency's equity, with the 0.03 the buy lost
+    // at the mark and in fees.
+    assert_eq!(of("USD")["max_drawdown"], "100.03");
+    assert_eq!(of("EUR")["max_drawdown"], "0");
+}
+
+#[test]
+fn a_conversion_the_book_refuses_fails_the_run() {
+    let setup = with_euros(&["deposit"]);
+    let refused = failed(try_written(&[CONVERSION], &setup, &settings(&["ACME"])));
+    assert!(
+        matches!(
+            &refused,
+            AccountingFilesError::MovementNotTaken { id, reason: "accounting_evidence_missing" }
+                if id == "fx-1"
+        ),
+        "{refused:?}"
+    );
 }
