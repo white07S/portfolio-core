@@ -19,6 +19,12 @@ use zeroize::Zeroizing;
 
 use crate::{accounting, inbound, queries};
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "assembly is internal until the runner is attached")
+)]
+pub(crate) mod chain;
+
 /// A configuration failure. Diagnostics identify settings without including their values.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
@@ -36,7 +42,17 @@ use ConfigError::Invalid;
 pub(crate) type Result<T> = std::result::Result<T, ConfigError>;
 
 /// Validated settings. Construction reads secret references but retains no resolved credentials.
-pub struct Config(Document);
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "validated inputs retained for the runner")
+)]
+pub struct Config {
+    document: Document,
+    pub(crate) manifest: chain::Manifest,
+    data: data_engine::DataConfig,
+    risk: risk_engine::Config,
+    controls: controls_engine::Config,
+}
 
 impl Config {
     /// Read a JSON document. All relative references use the process working directory.
@@ -68,13 +84,12 @@ impl Config {
         // replace earlier entries. Check the original bytes before trusting those maps.
         serde_json::from_slice::<Unique>(bytes).map_err(|e| ConfigError::Document(e.to_string()))?;
         document.strategy.registrations.sort_by_key(|r| r.tag);
-        document.validate()?;
-        Ok(Self(document))
+        document.validate(bytes)
     }
 
     /// The implementations and parameters the caller must supply, in ascending tag order.
     pub fn registrations(&self) -> &[strategy_engine::RegistrationSettings] {
-        &self.0.strategy.registrations
+        &self.document.strategy.registrations
     }
 }
 
@@ -162,8 +177,8 @@ struct Document {
     classifications: Option<accounting_file::ClassificationsSettings>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize, Debug))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Orders {
     #[default]
@@ -471,12 +486,12 @@ impl Sources {
 }
 
 impl Document {
-    fn validate(&self) -> Result<()> {
+    fn validate(self, bytes: &[u8]) -> Result<Config> {
         let n = &self.node;
         if n.stream == n.manifest {
             return Err(Invalid("node.manifest"));
         }
-        journal::BuildId::new(&n.build).map_err(|_| Invalid("node.build"))?;
+        let build = journal::BuildId::new(&n.build).map_err(|_| Invalid("node.build"))?;
         let limits = journal::Limits::new(
             n.journal_outputs.get(),
             n.manifest_bytes.get(),
@@ -493,8 +508,8 @@ impl Document {
         sources.bind(n.runtime_source, "node.runtime_source")?;
         sources.bind(n.audit_source, "node.audit_source")?;
         sources.bind(self.session.source, "session.source")?;
-        self.validate_data(venue, &mut sources)?;
-        let controls = self.validate_engines(venue)?;
+        let data = self.validate_data(venue, &mut sources)?;
+        let (risk, controls) = self.validate_engines(venue)?;
         self.validate_profile(&controls, &mut sources)?;
         if let Some(p) = &self.publication {
             p.validate(self.facts.as_ref())?;
@@ -502,10 +517,17 @@ impl Document {
         n.writer.check("node.writer")?;
         n.current.check("node.current")?;
         n.audit.check("node.audit")?;
-        check_file(&self.data_client.auth.token_file, "data_client.auth.token_file")
+        check_file(&self.data_client.auth.token_file, "data_client.auth.token_file")?;
+        Ok(Config {
+            manifest: self.manifest(bytes, build, limits)?,
+            document: self,
+            data,
+            risk,
+            controls,
+        })
     }
 
-    fn validate_engines(&self, venue: VenueId) -> Result<controls_engine::Config> {
+    fn validate_engines(&self, venue: VenueId) -> Result<(risk_engine::Config, controls_engine::Config)> {
         let risk = self
             .risk
             .config()
@@ -580,7 +602,7 @@ impl Document {
         {
             return Err(Invalid("execution.venues"));
         }
-        Ok(controls)
+        Ok((risk, controls))
     }
 
     fn validate_profile(&self, controls: &controls_engine::Config, sources: &mut Sources) -> Result<()> {
@@ -688,7 +710,7 @@ impl Document {
         VenueId::new(&s.venue).map_err(|_| Invalid("session.venue"))
     }
 
-    fn validate_data(&self, venue: VenueId, sources: &mut Sources) -> Result<()> {
+    fn validate_data(&self, venue: VenueId, sources: &mut Sources) -> Result<data_engine::DataConfig> {
         let client = &self.data_client;
         queries::endpoint(&client.endpoint, "data_client.endpoint")?;
         queries::retry(client.retry, "data_client.retry")?;
@@ -790,12 +812,12 @@ impl Document {
         if !bound.is_empty() {
             return Err(Invalid("data.streams"));
         }
-        data_engine::DataState::try_new(&data_engine::DataConfig {
+        let data = data_engine::DataConfig {
             settings: self.data.clone(),
             revisions: revisions.into(),
             calendar: calendar.into(),
-        })
-        .map_err(|e| {
+        };
+        data_engine::DataState::try_new(&data).map_err(|e| {
             use data_engine::SettingsError::*;
             Invalid(match e {
                 Capacity | Memory => "data.capacity",
@@ -811,7 +833,7 @@ impl Document {
                 | Calendar { .. } => "data.streams",
             })
         })?;
-        Ok(())
+        Ok(data)
     }
 }
 
@@ -884,12 +906,11 @@ mod tests {
 
     // Isolate relative paths and environment variables from all other tests. The
     // documents live outside the working directory and are read byte for byte.
-    #[test]
-    fn examples_and_rejections() {
+    pub(super) fn with_examples(check: impl FnOnce()) {
         if std::env::var_os("NODE_APP_EXAMPLE_CHILD").is_none() {
             let dir = tempfile::tempdir().unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "config::tests::examples_and_rejections", "--nocapture"])
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
                 .current_dir(dir.path())
                 .env("NODE_APP_EXAMPLE_CHILD", "1")
                 .env("JOURNAL_URL", "private-value")
@@ -927,11 +948,18 @@ mod tests {
         for key in ["secrets/approval.pub", "secrets/operator.pub"] {
             fs::set_permissions(key, fs::Permissions::from_mode(0o644)).unwrap();
         }
-        let minimal = example("minimal.json", 0);
-        let full = example("full.json", 1);
-        profile_checks(&minimal, &full);
-        fs::set_permissions("secrets/current", fs::Permissions::from_mode(0o644)).unwrap();
-        rejected(&serde_json::to_vec(&minimal).unwrap(), "current");
+        check();
+    }
+
+    #[test]
+    fn examples_and_rejections() {
+        with_examples(|| {
+            let minimal = example("minimal.json", 0);
+            let full = example("full.json", 1);
+            profile_checks(&minimal, &full);
+            fs::set_permissions("secrets/current", fs::Permissions::from_mode(0o644)).unwrap();
+            rejected(&serde_json::to_vec(&minimal).unwrap(), "current");
+        });
     }
 
     fn example(name: &str, count: usize) -> Value {
@@ -939,11 +967,12 @@ mod tests {
         let bytes = fs::read(&path).unwrap();
         let disk = Config::load(&path).unwrap();
         let memory = Config::from_document(&bytes).unwrap();
-        assert_eq!(memory.0.node, disk.0.node);
-        assert_eq!(memory.0.publication, disk.0.publication);
+        assert_eq!(memory.manifest, disk.manifest);
+        assert_eq!(memory.document.node, disk.document.node);
+        assert_eq!(memory.document.publication, disk.document.publication);
         assert_eq!(disk.registrations().len(), count);
-        assert_eq!(disk.0.node.orders, Orders::Shadow);
-        assert_eq!(disk.0.session.venue, memory.0.session.venue);
+        assert_eq!(disk.document.node.orders, Orders::Shadow);
+        assert_eq!(disk.document.session.venue, memory.document.session.venue);
         let text = String::from_utf8(bytes).unwrap();
         for key in [
             "node",
@@ -1015,6 +1044,8 @@ mod tests {
         );
         change(&doc, "/node/manifest", doc["node"]["stream"].clone(), "manifest");
         change(&doc, "/node/journal_outputs", json!(1), "journal_outputs");
+        change(&doc, "/node/manifest_bytes", json!(1), "manifest_bytes");
+        change(&doc, "/node/audit_source", json!(1), "audit_source");
         change(&doc, "/node/audit_source", json!(10), "audit_source");
         change(&doc, "/data_client/streams/0/history", json!(0), "history");
         change(&doc, "/session/venue", json!("audit-log"), "venue");
