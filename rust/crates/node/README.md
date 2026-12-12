@@ -512,10 +512,12 @@ says the strategy may trade the instrument on the account. An accepted adoption 
 `Fact::Adoption`, with `BreachCause::Adoption` for risk's judgment of limits, and nobody
 subscribes to it by default (`Tag::AdoptionFact`). A refusal has the codes
 `adoption_outside_opening`, `adoption_position_held`, `unknown_instrument`, `strategy_scope` or
-`invalid_input`; too many lots fail the turn with `capacity_reached`. Its rules are in
+`invalid_input`; too many lots fail the turn with `capacity_reached`, a code only an adoption has
+for a full book. Its rules are in
 [`portfolio-engine`](../portfolio-engine/README.md#adopting-positions-an-account-already-holds).
 An adoption carries at most `MAX_ADOPTED_LOTS` (7) lots inline, so that every input keeps its fixed
-size and a turn allocates nothing; a record with more lots merges some. Its fact does not carry them.
+size and a turn allocates nothing; an instrument held in more lots is adopted by several adoptions,
+each appending its lots. Its fact does not carry them.
 
 Risk needs no subscription for these: it reads the book, and deducts the waiting fees from cash.
 A fee or withdrawal is booked even when it breaks a limit; [the restriction](#broken-limits)

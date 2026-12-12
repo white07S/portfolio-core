@@ -17,23 +17,30 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - **Adoption of existing positions.** A new stream can start with the positions an account already
   holds, without the account being flat first. An adoption is an accounting input, recorded in the
-  journal like a fee: one instrument, its lots (signed quantity and unit cost, oldest first), an
-  evidence id and optionally the owning strategy. It changes the position and its lots only, is
-  accepted only from a source bound for the new kind `adoption`, and only in the opening of the
-  stream, while its start-up hold has never been released. The start-up hold is still released
-  only when the books agree with the venue's report. The Portfolio part of the architecture
-  document describes it, and its paragraph on changing configuration no longer asks for a flat
-  account.
+  journal like a fee: one instrument, up to seven lots (signed quantity and unit cost, oldest
+  first), an evidence id and optionally the owning strategy. It changes the position and its lots
+  only, is accepted only from a source bound for the new kind `adoption`, and only in the opening
+  of the stream, while its start-up hold has never been released. An instrument held in more lots
+  is adopted by several adoptions, each appending its lots after those already adopted; a book
+  refuses an adoption for an instrument whose position was not made by adoptions alone. A wrong
+  adoption is not corrected in its stream: a new stream is needed. The start-up hold is still
+  released only when the books agree with the venue's report. The Portfolio part of the
+  architecture document describes it, and its paragraph on changing configuration no longer asks
+  for a flat account. The cash identity of a book has a term for the cost basis adopted, since an
+  adoption adds cost basis without cash.
   **Migration:** `portfolio::Book::adopt`, `Adoption`, `AdoptedLot`, `AdoptionRecord` and
   `Book::adoptions` are new; `RestoredAccounting` has a fifth type parameter and an `adoptions`
-  field; `ApplyError` has `InvalidAdoption` and `PositionHeld`. `portfolio_engine::accounting`
-  takes an `AdoptionTerms` (pass `AdoptionTerms::default()` to refuse adoptions);
-  `AccountingInput` has an `Adoption` variant (at most `MAX_ADOPTED_LOTS`, 7, lots, so that
-  it keeps its fixed size), and `AccountingKind` and `AccountingRefusal` have new ones; `Output`
-  has an `adopted` method; `restore_book` takes the adoptions. `node` has `Fact::Adoption`,
-  `BreachCause::Adoption`, `Tag::AdoptionFact` and the codes `adoption_outside_opening` and `adoption_position_held`; the saved form of the portfolio
-  partition has a required `adoptions` list per book, and the controls partition's is version 2
-  with a required `startup_released`, so earlier saved forms are refused.
+  field; `ApplyError` has `InvalidAdoption` and `PositionHeld`.
+  `portfolio_engine::accounting` takes an `AdoptionTerms` (pass `AdoptionTerms::default()` to
+  refuse adoptions); `AccountingInput` has an `Adoption` variant (at most `MAX_ADOPTED_LOTS`, 7,
+  lots, so that it keeps its fixed size), and `AccountingKind` and `AccountingRefusal` have new
+  ones; `Output` has an `adopted` method; `restore_book` takes the adoptions. `node` has
+  `Fact::Adoption`, `BreachCause::Adoption`, `Tag::AdoptionFact` and the codes
+  `adoption_outside_opening` and `adoption_position_held`; a full book fails an adoption's turn
+  with `capacity_reached`, while the other accounting inputs still fail with `invariant_violation`.
+  The saved form of the portfolio partition has a required `adoptions` list per book, and the
+  controls partition's is version 2 with a required `startup_released` (a state with neither that
+  nor the start-up hold is refused), so earlier saved forms are refused.
   `controls_engine::ControlsState::startup_released` and `strategy_engine::StrategyState::registered`
   are new.
 - Docs: the Architecture page opens with an overview diagram and a map of its sections. Six more

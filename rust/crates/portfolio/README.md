@@ -96,7 +96,10 @@ settlement boundary. A currency code must keep the same scale throughout a book.
 position without a fill history. An `Adoption` has the book's scope, the instrument, an
 `EvidenceId` for the record that shows the holding, an optional owning `StrategyTag` and the
 lots, oldest first, at most `MAX_ADOPTED_LOTS` (7) so that an input keeps its fixed size: each an
-`AdoptedLot` with a signed quantity and a unit cost. It changes the
+`AdoptedLot` with a signed quantity and a unit cost, kept in normal form. An instrument held in
+more lots is adopted by several adoptions, each with its own evidence id, each appending its lots
+after those already adopted; merging lots could not keep every cost basis exact, and nothing here
+rounds. It changes the
 position and its lots only. Cash, realized profit, orders and executions are untouched, except
 that a book without a balance in the instrument's settlement currency gets one with zero in it,
 because a position needs a currency to be held in.
@@ -105,17 +108,19 @@ It is all or nothing, and a refusal changes nothing:
 
 | Adoption | Result |
 |---|---|
-| No lots or more than seven (`Adoption::new`), a zero one, of both signs, or a quantity off the lot grid of `spec` | `ApplyError::InvalidAdoption` |
-| The book holds a lot of the instrument | `ApplyError::PositionHeld` |
-| More lots than `Limits::lots_per_position`, or no room for another position | `ApplyError::CapacityReached` |
-| New | `Applied`; the cost basis is the lots' |
-| Same evidence, same contents, and the position still holds those lots | `Duplicate`: nothing changes |
-| Same evidence, other contents | `ApplyError::AccountingConflict`; the original stands |
+| No lots or more than seven (`Adoption::new`), a zero one, of both signs, or a quantity off the lot grid of `spec`; a further adoption of another sign or owner than the earlier ones | `ApplyError::InvalidAdoption` |
+| The instrument's position was not made by adoptions alone: a fill opened it, or it was opened and closed again (flat, but with its entry) | `ApplyError::PositionHeld` |
+| More lots than `Limits::lots_per_position` in all, or no room for another position | `ApplyError::CapacityReached` |
+| New | `Applied`; the lots follow those already adopted, and the cost basis grows by theirs |
+| Same evidence, same contents, and the position still holds those lots where they were put, also after a later adoption of the instrument | `Duplicate`: nothing changes |
+| Same evidence, other contents, or the position no longer holds those lots | `ApplyError::AccountingConflict`; the original stands |
 
 Unit costs are the record's own and are checked against nothing but being prices. The book does
 not know whether it is the opening of an account: the caller decides when to accept an adoption.
-It remembers each applied adoption's evidence id, instrument and owner, at most one per position
-of the limit, and they are part of copy, restore and equality.
+It remembers each applied adoption's evidence id, instrument, owner and which lots of the position
+are its own (where they start and how many), at most one per lot the book can hold, and these are
+part of copy, restore and equality. A wrong adoption is not corrected in its stream: a new stream
+is needed.
 
 ## Fees
 

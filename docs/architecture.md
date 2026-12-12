@@ -1707,8 +1707,8 @@ redelivery, while the position still holds those lots where they were put, is a 
 after a later adoption of the same instrument, and other contents under the same evidence id are
 a conflict that asks for a halt, as for a fee. A wrong adoption is not corrected in its stream:
 it takes a new stream.
-An accepted adoption publishes one bounded fact with the position's signed quantity, its lots
-and cost basis, so the reports, the projections and risk's account-wide view, which read the
+An accepted adoption publishes one bounded fact with the position's signed quantity, the number
+of its open lots and its cost basis, so the reports, the projections and risk's account-wide view, which read the
 book, follow it.
 
 Quantities are not taken on the record's word: the start-up hold is released, as always, only

@@ -77,7 +77,9 @@ The default terms refuse every adoption, so a composition that does not adopt pa
 `adopted` fact, an `AdoptionChange` with the signed position, its open lots, its cost basis and
 the book's revision, never the lots; an identical redelivery as `refused` with `Duplicate`; the
 same evidence with other contents as `Conflict` and an `alert`; lots that are not valid as
-`InvalidAdoption`; a lot already held as `PositionHeld`. Too many lots fail the turn with
+`InvalidAdoption`; an instrument whose position adoptions did not make as `PositionHeld`. A
+further adoption of an instrument appends its lots, one sign and one owner throughout. Too many
+lots fail the turn with
 `ApplyError::CapacityReached(Capacity::Lots)`, as a full table does for a fee. An adoption makes
 an agreement of an earlier report out of date and leaves a comparison under way unaligned.
 

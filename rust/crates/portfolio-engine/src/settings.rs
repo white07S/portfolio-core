@@ -63,8 +63,8 @@ pub struct BookSettings {
     pub opening_cash: Vec<CashSettings>,
     /// What the book may hold, reserved at startup.
     pub limits: LimitSettings,
-    /// Which sources may report which fees and movements of this book, and confirm its
-    /// executions. An empty list accepts none. A source bound for `confirmation` is bound for no
+    /// Which sources may report which fees, movements and adoptions of this book, and confirm
+    /// its executions. An empty list accepts none. A source bound for `confirmation` is bound for no
     /// other kind of this book.
     pub accounting_sources: Vec<SourceSettings>,
 }
