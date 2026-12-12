@@ -7,7 +7,7 @@ mod orders_port;
 mod script;
 mod venue;
 
-pub use config::{Config, InvalidConfig};
+pub use config::{Config, InvalidConfig, Market};
 pub use facts::TimedFacts;
 pub use fees::{FeeSchedule, FeeTiming, InvalidFees};
 pub use orders_port::SimOrders;

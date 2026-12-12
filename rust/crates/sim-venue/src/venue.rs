@@ -1,11 +1,11 @@
 //! The simulated venue's state machine and its fill rules.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide, RejectCode};
-use ids::{EvidenceId, ExecutionPhase, FeeId, InvalidId, PhaseId, SessionId};
+use ids::{EvidenceId, ExecutionPhase, FeeId, InstrumentId, InvalidId, PhaseId, SessionId};
 use instruments::InstrumentError;
 use market_data::{Bar, Quote};
 use money::{MoneyError, Price, Quantity, Rounding, round_to_step};
@@ -14,6 +14,7 @@ use orders::{CancelOrder, Command, CommandOutcome, Execution, Fill, ModifyOrder,
 use portfolio::{ApplyError, Balance, ExecutionFee};
 use rust_decimal::Decimal;
 
+use crate::config::Market;
 use crate::{Action, Config, FeeTiming, Script};
 
 mod queries;
@@ -62,6 +63,8 @@ pub enum SimError {
     ExecutionCounter,
     #[error("a fee amount does not fit")]
     FeeAmount,
+    #[error("an order is held for an instrument the venue does not trade")]
+    UnknownInstrument,
     #[error(transparent)]
     Fee(#[from] ApplyError),
 }
@@ -77,6 +80,7 @@ enum Life {
 #[derive(Debug)]
 struct Entry {
     id: ClientOrderId,
+    instrument: InstrumentId,
     side: OrderSide,
     /// The order's total quantity, filled part included.
     quantity: Quantity,
@@ -153,17 +157,18 @@ enum Kind {
     Cancel,
 }
 
-/// The simulated venue for one instrument. Every method takes the simulated time `now` and
+/// The simulated venue for one or more instruments. Every method takes the simulated time `now` and
 /// returns what became visible; the venue reads no clock and keeps no I/O.
 ///
-/// Orders that match share what the market shows: a quote's size on a side is used up by the
-/// orders that fill against it, and a bar's volume budget (`participation`) is shared by the
-/// orders that fill on it, oldest order first.
+/// Orders that match share what their instrument's market shows: a quote's size on a side is
+/// used up by the orders that fill against it, and a bar's volume budget (`participation`) is
+/// shared by the orders that fill on it, oldest order first. Instruments do not share either.
 #[derive(Debug)]
 pub struct SimVenue {
     config: Config,
     orders: Vec<Entry>,
-    touch: Touch,
+    /// The last quote of each instrument that has had one.
+    touches: BTreeMap<InstrumentId, Touch>,
     /// Every execution made, oldest first; a report is answered from these.
     executions: Vec<Execution>,
     session: Option<SessionId>,
@@ -190,7 +195,7 @@ impl SimVenue {
         Self {
             config,
             orders: Vec::new(),
-            touch: Touch::default(),
+            touches: BTreeMap::new(),
             executions: Vec::new(),
             session: None,
             script: Script::new(),
@@ -302,12 +307,13 @@ impl SimVenue {
         Ok(Reply { outcome, reports })
     }
 
-    /// A quote replaces the last one and fills the working continuous orders it makes
-    /// marketable, at its price. Other instruments' quotes are ignored.
+    /// A quote replaces the last one and fills the working continuous orders of its
+    /// instrument it makes marketable, at its price. A quote of an instrument the venue does not
+    /// trade is ignored.
     pub fn on_quote(&mut self, now: Timestamp, quote: &Quote) -> Result<Vec<Timed>, SimError> {
         let mut out = Vec::new();
         self.expire(now, &mut out)?;
-        if quote.header.instrument != self.config.instrument {
+        if self.config.market(&quote.header.instrument).is_none() {
             return Ok(self.deliver(now, out));
         }
         let level = |side: Option<(Price, Quantity)>| {
@@ -316,19 +322,17 @@ impl SimVenue {
                 left: Some(size),
             })
         };
-        self.touch = Touch {
+        let touch = self.touches.entry(quote.header.instrument).or_default();
+        *touch = Touch {
             bid: level(quote.bid),
             ask: level(quote.ask),
         };
-        for entry in &mut self.orders {
-            fill_from_touch(
-                &self.config,
-                &mut self.executions,
-                &mut self.touch,
-                entry,
-                now,
-                &mut out,
-            )?;
+        for entry in self
+            .orders
+            .iter_mut()
+            .filter(|e| e.instrument == quote.header.instrument)
+        {
+            fill_from_touch(&self.config, &mut self.executions, touch, entry, now, &mut out)?;
         }
         Ok(self.deliver(now, out))
     }
@@ -338,7 +342,8 @@ impl SimVenue {
     ///
     /// A continuous order is eligible when the bar opened at or after the order was placed. A
     /// closing-auction order of the closing session fills at the bar's close when the close
-    /// satisfies its limit, in full. Other instruments' bars are ignored.
+    /// satisfies its limit, in full. A bar of an instrument the venue does not trade is
+    /// ignored.
     pub fn on_bar(
         &mut self,
         now: Timestamp,
@@ -347,11 +352,15 @@ impl SimVenue {
     ) -> Result<Vec<Timed>, SimError> {
         let mut out = Vec::new();
         self.expire(now, &mut out)?;
-        if bar.header.instrument != self.config.instrument {
+        let Some(market) = self.config.market(&bar.header.instrument) else {
             return Ok(self.deliver(now, out));
-        }
-        let mut budget = bar_budget(&self.config, bar)?;
-        for entry in &mut self.orders {
+        };
+        let mut budget = bar_budget(market, bar)?;
+        for entry in self
+            .orders
+            .iter_mut()
+            .filter(|e| e.instrument == bar.header.instrument)
+        {
             let Life::Open(left) = entry.life else { continue };
             let (qty, price) = match entry.phase.phase {
                 ExecutionPhase::Continuous => {
@@ -550,13 +559,13 @@ impl SimVenue {
         quirks: Quirks,
         out: &mut Vec<Timed>,
     ) -> Result<CommandOutcome, SimError> {
-        // The instance is one account trading one instrument.
+        // The instance is one account trading the instruments it was configured with.
         if place.scope != self.config.scope {
             return Ok(refused(RejectCode::NotPermitted));
         }
-        if place.instrument != self.config.instrument {
+        let Some(market) = self.config.market(&place.instrument) else {
             return Ok(refused(RejectCode::UnknownInstrument));
-        }
+        };
         if self.orders.iter().any(|e| e.id == place.client_order_id) {
             return Ok(refused(RejectCode::Other));
         }
@@ -567,12 +576,13 @@ impl SimVenue {
             // Only limit orders: a market order has no price to hold the fill rules to.
             return Ok(refused(RejectCode::NotPermitted));
         };
-        if let Err(code) = check_grid(&self.config, limit, place.quantity) {
+        if let Err(code) = check_grid(market, limit, place.quantity) {
             return Ok(refused(code));
         }
         out.push(order_report(now, place.client_order_id, OrderEvent::Acknowledged));
         self.orders.push(Entry {
             id: place.client_order_id,
+            instrument: place.instrument,
             side: place.side,
             quantity: place.quantity,
             limit,
@@ -589,7 +599,7 @@ impl SimVenue {
             fill_from_touch(
                 &self.config,
                 &mut self.executions,
-                &mut self.touch,
+                self.touches.entry(place.instrument).or_default(),
                 entry,
                 now,
                 out,
@@ -615,7 +625,12 @@ impl SimVenue {
         }
         let quantity = modify.quantity.unwrap_or(entry.quantity);
         let limit = modify.limit_price.unwrap_or(entry.limit);
-        if let Err(code) = check_grid(&self.config, limit, quantity) {
+        let instrument = entry.instrument;
+        let market = self
+            .config
+            .market(&instrument)
+            .ok_or(SimError::UnknownInstrument)?;
+        if let Err(code) = check_grid(market, limit, quantity) {
             return Ok(refused(code));
         }
         // What is left is the new total less what already filled; nothing left is a refusal.
@@ -655,7 +670,7 @@ impl SimVenue {
             fill_from_touch(
                 &self.config,
                 &mut self.executions,
-                &mut self.touch,
+                self.touches.entry(instrument).or_default(),
                 entry,
                 now,
                 out,
@@ -685,8 +700,8 @@ impl SimVenue {
 }
 
 /// The instrument's own grids, as the risk checks use them, so a node's rounding bug shows.
-fn check_grid(config: &Config, limit: Price, quantity: Quantity) -> Result<(), RejectCode> {
-    config.spec.check_order(limit, quantity).map_err(|e| match e {
+fn check_grid(market: &Market, limit: Price, quantity: Quantity) -> Result<(), RejectCode> {
+    market.spec.check_order(limit, quantity).map_err(|e| match e {
         InstrumentError::OffTick | InstrumentError::NonPositivePrice => RejectCode::InvalidPrice,
         InstrumentError::OffLot | InstrumentError::BelowMinNotional => RejectCode::InvalidQuantity,
         InstrumentError::Value(_) | InstrumentError::InvalidSpec | InstrumentError::InvalidTickTable => {
@@ -797,13 +812,13 @@ fn bar_price(entry: &Entry, bar: &Bar) -> Option<Price> {
 
 /// What the orders together may fill on a bar: the participation share of its volume, rounded
 /// down to the lot.
-fn bar_budget(config: &Config, bar: &Bar) -> Result<Option<Quantity>, MoneyError> {
+fn bar_budget(market: &Market, bar: &Bar) -> Result<Option<Quantity>, MoneyError> {
     let share = bar
         .volume
         .to_decimal()
-        .checked_mul(config.participation)
+        .checked_mul(market.participation)
         .ok_or(MoneyError::Overflow)?;
-    let share = round_to_step(share, config.spec.lot(), Rounding::Down)?;
+    let share = round_to_step(share, market.spec.lot(), Rounding::Down)?;
     if share.is_zero() {
         Ok(None)
     } else {
@@ -848,6 +863,9 @@ fn fill_once(
     let Life::Open(left) = entry.life else {
         return Ok(());
     };
+    let market = config
+        .market(&entry.instrument)
+        .ok_or(SimError::UnknownInstrument)?;
     entry.life = if qty >= left {
         Life::Filled
     } else {
@@ -871,7 +889,7 @@ fn fill_once(
     };
     let execution = Execution {
         scope: config.scope,
-        instrument: config.instrument,
+        instrument: entry.instrument,
         client_order_id: entry.id,
         side: entry.side,
         fill: Fill {
@@ -880,14 +898,14 @@ fn fill_once(
             price,
             executed_at: now,
         },
-        currency: config.spec.settlement(),
+        currency: market.spec.settlement(),
     };
     made.push(execution.clone());
     // The execution is listed before its fee, so equal times keep that order.
     if let Some((after, conflicting)) = entry.quirks.echo.take() {
         let mut copy = execution.clone();
         if conflicting {
-            let lot = Quantity::from_decimal(config.spec.lot())?;
+            let lot = Quantity::from_decimal(market.spec.lot())?;
             copy.fill.quantity = qty.checked_add(lot)?;
         }
         out.push(Timed {
@@ -917,6 +935,11 @@ fn fee_for(
     price: Price,
     now: Timestamp,
 ) -> Result<ExecutionFee, SimError> {
+    let settlement = config
+        .market(&entry.instrument)
+        .ok_or(SimError::UnknownInstrument)?
+        .spec
+        .settlement();
     let notional: Decimal = money::notional(price, qty).to_decimal()?;
     let filled = entry
         .filled
@@ -938,7 +961,7 @@ fn fee_for(
         config.scope,
         FeeId::new(format!("sim-fee-{counter}"))?,
         execution,
-        Balance::new(amount, config.spec.settlement()),
+        Balance::new(amount, settlement),
         now,
         EvidenceId::new(format!("sim-{counter}"))?,
     )?)

@@ -36,9 +36,11 @@ pub struct FeeSettings {
 pub struct RunSettings {
     /// When the node starts, in nanoseconds since the Unix epoch; before the first event.
     pub start: i64,
-    /// The one instrument the simulated venue trades, at the account of the node's one book.
-    pub instrument: String,
-    /// The largest share of a bar's volume that bar fills may take, in `(0, 1]`.
+    /// The instruments the simulated venue trades, at the account of the node's one book; each
+    /// needs a stream and a definition, and none is named twice.
+    pub instruments: Vec<String>,
+    /// The largest share of a bar's volume that bar fills may take, in `(0, 1]`, for each
+    /// instrument.
     #[serde(with = "journal::wire::decimal")]
     pub participation: Decimal,
     pub fees: FeeSettings,

@@ -1,7 +1,7 @@
 //! The report of a run, read from its journal alone: the manifest, and each turn's input, facts
 //! and commands. Nothing is run again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use clock::Timestamp;
@@ -79,9 +79,6 @@ pub enum ReportError {
     Decode(#[from] RestoreError),
     #[error("a figure cannot be computed exactly")]
     Money(#[from] MoneyError),
-    /// More than one open position in one currency, which a run of this crate cannot make.
-    #[error("the book holds more than one position in a currency")]
-    Positions,
     #[error("the journal records a change of an order whose terms it does not record")]
     Missing,
     #[error("cannot name a value of the journal")]
@@ -187,10 +184,28 @@ struct CurrencySummary {
     realized_profit: String,
     unrealized_profit: Option<String>,
     ending_equity: Option<String>,
-    /// The time of the reference price that values the open position; null when flat.
+    /// The time of the reference price that values the open position; null when flat. With
+    /// several open positions, the oldest of their valuations, null if one has none; see
+    /// `positions`.
     valued_at: Option<i64>,
     valuation_basis: Option<String>,
     max_drawdown: String,
+    /// Each open position with its own valuation; left out when one instrument was booked in
+    /// the currency and at most one position is open, so a run of one instrument writes what it
+    /// always wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    positions: Vec<PositionSummary>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+struct PositionSummary {
+    instrument: String,
+    quantity: String,
+    /// Null when the instrument never had an eligible reference price.
+    unrealized_profit: Option<String>,
+    valued_at: Option<i64>,
+    valuation_basis: Option<String>,
 }
 
 fn text(amount: Decimal) -> String {
@@ -249,6 +264,9 @@ struct Traded {
     notional: [Decimal; 2],
 }
 
+/// The instruments that had a fill booked in each currency.
+type Booked = BTreeMap<String, BTreeSet<InstrumentId>>;
+
 impl Traded {
     fn add(&mut self, side: OrderSide, quantity: Decimal, notional: Decimal) -> Result<(), MoneyError> {
         let side = usize::from(side == OrderSide::Sell);
@@ -285,6 +303,7 @@ struct Collected {
     order_rows: BTreeMap<ClientOrderId, usize>,
     fills: Vec<FillRow>,
     traded: BTreeMap<String, Traded>,
+    booked: Booked,
     fill_rows: BTreeMap<ExecutionId, usize>,
     fees: BTreeMap<ExecutionId, Decimal>,
     refusals: BTreeMap<String, u64>,
@@ -348,6 +367,7 @@ impl Collected {
             order_rows: BTreeMap::new(),
             fills: Vec::new(),
             traded: BTreeMap::new(),
+            booked: BTreeMap::new(),
             fill_rows: BTreeMap::new(),
             fees: BTreeMap::new(),
             refusals: BTreeMap::new(),
@@ -449,6 +469,10 @@ impl Collected {
                     self.holdings.filled(fill)?;
                     let notional = exact_mul(fill.filled.to_decimal(), fill.price.to_decimal())?;
                     let currency = fill.cash.currency().code().to_string();
+                    self.booked
+                        .entry(currency.clone())
+                        .or_default()
+                        .insert(fill.instrument);
                     self.traded.entry(currency.clone()).or_default().add(
                         fill.side,
                         fill.filled.to_decimal(),
@@ -539,14 +563,9 @@ impl Collected {
         Ok(())
     }
 
-    /// The one open position held in `currency`.
-    fn open(&self, currency: Currency) -> Result<Option<Open>, ReportError> {
-        let mut open = self.holdings.open(currency);
-        let first = open.next().transpose()?;
-        if open.next().is_some() {
-            return Err(ReportError::Positions);
-        }
-        Ok(first)
+    /// The open positions held in `currency`, by instrument.
+    fn open(&self, currency: Currency) -> Result<Vec<Open>, ReportError> {
+        Ok(self.holdings.open(currency).collect::<Result<_, _>>()?)
     }
 
     /// Marks the book at the prices usable now, and writes its rows if the turn changed it.
@@ -558,26 +577,39 @@ impl Collected {
         }
         for cash in self.holdings.cash() {
             let open = self.open(cash.currency())?;
-            let price = open.and_then(|open| self.references.price(&open.instrument));
-            let equity = Holdings::equity(cash.amount(), open, price)?;
+            let priced: Vec<_> = open
+                .iter()
+                .map(|open| (*open, self.references.price(&open.instrument)))
+                .collect();
+            let equity = Holdings::equity(cash.amount(), &priced)?;
             let currency = cash.currency().code().to_string();
             if let Some(equity) = equity {
                 self.drawdowns.entry(currency.clone()).or_default().mark(equity)?;
             }
-            if changed {
-                self.book.push(BookRow {
-                    turn,
-                    time: now.unix_nanos(),
-                    currency,
-                    instrument: open.map(|open| open.instrument.as_str().to_owned()),
-                    position: open.map(|open| text(open.quantity)),
-                    cash: text(cash.amount()),
-                    reference_price: price.map(|price| text(price.to_decimal())),
-                    valuation_basis: open
-                        .and_then(|open| self.references.basis(&open.instrument))
-                        .map(str::to_owned),
-                    equity: equity.map(text),
-                });
+            if !changed {
+                continue;
+            }
+            // A row for each open position; cash and equity are the currency's, so they repeat.
+            let row = |position: Option<(Open, Option<Price>)>| BookRow {
+                turn,
+                time: now.unix_nanos(),
+                currency: currency.clone(),
+                instrument: position.map(|(open, _)| open.instrument.as_str().to_owned()),
+                position: position.map(|(open, _)| text(open.quantity)),
+                cash: text(cash.amount()),
+                reference_price: position
+                    .and_then(|(_, price)| price)
+                    .map(|price| text(price.to_decimal())),
+                valuation_basis: position
+                    .and_then(|(open, _)| self.references.basis(&open.instrument))
+                    .map(str::to_owned),
+                equity: equity.map(text),
+            };
+            if priced.is_empty() {
+                self.book.push(row(None));
+            } else {
+                let rows: Vec<_> = priced.iter().map(|position| row(Some(*position))).collect();
+                self.book.extend(rows);
             }
         }
         Ok(())
@@ -632,15 +664,67 @@ impl Collected {
         };
         let [bought, sold] = traded.notional;
         let open = self.open(held)?;
-        let mark = open.and_then(|open| self.marks.get(&open.instrument));
-        let equity = Holdings::equity(cash, open, mark.map(|mark| mark.price))?;
-        let unrealized = match (open, mark) {
-            (None, _) => Some(Decimal::ZERO),
-            (Some(open), Some(mark)) => Some(exact_sub(
-                exact_mul(open.quantity, mark.price.to_decimal())?,
-                open.cost_basis,
-            )?),
-            (Some(_), None) => None,
+        let marked: Vec<_> = open
+            .iter()
+            .map(|open| (*open, self.marks.get(&open.instrument).copied()))
+            .collect();
+        let prices: Vec<_> = marked
+            .iter()
+            .map(|(open, mark)| (*open, mark.map(|mark| mark.price)))
+            .collect();
+        let equity = Holdings::equity(cash, &prices)?;
+        let mut positions = Vec::new();
+        for (open, mark) in &marked {
+            positions.push(PositionSummary {
+                instrument: open.instrument.as_str().to_owned(),
+                quantity: text(open.quantity),
+                unrealized_profit: mark
+                    .map(|mark| {
+                        exact_sub(
+                            exact_mul(open.quantity, mark.price.to_decimal())?,
+                            open.cost_basis,
+                        )
+                    })
+                    .transpose()?
+                    .map(text),
+                valued_at: mark.map(|mark| mark.at.unix_nanos()),
+                valuation_basis: self.references.basis(&open.instrument).map(str::to_owned),
+            });
+        }
+        let mut unrealized = Some(Decimal::ZERO);
+        for (open, mark) in &marked {
+            unrealized = match (unrealized, mark) {
+                (Some(total), Some(mark)) => Some(exact_add(
+                    total,
+                    exact_sub(
+                        exact_mul(open.quantity, mark.price.to_decimal())?,
+                        open.cost_basis,
+                    )?,
+                )?),
+                _ => None,
+            };
+        }
+        // Several positions are valued at different times and on different bases: the figure
+        // here is the oldest valuation, and the basis only when they agree.
+        let valued_at = marked
+            .iter()
+            .map(|(_, mark)| mark.map(|mark| mark.at.unix_nanos()))
+            .try_fold(None, |oldest: Option<i64>, at| {
+                at.map(|at| Some(oldest.map_or(at, |oldest| oldest.min(at))))
+            })
+            .flatten();
+        let mut bases = positions.iter().map(|position| position.valuation_basis.as_ref());
+        let valuation_basis = bases
+            .next()
+            .flatten()
+            .filter(|first| bases.all(|basis| basis == Some(*first)))
+            .cloned();
+        // A figure that names no instrument is only honest when one instrument was traded.
+        let several = self.booked.get(&currency).is_some_and(|booked| booked.len() > 1);
+        let positions = if several || positions.len() > 1 {
+            positions
+        } else {
+            Vec::new()
         };
         let mut drawdown = self.drawdowns.get(&currency).copied().unwrap_or_default();
         if let Some(equity) = equity {
@@ -662,11 +746,10 @@ impl Collected {
             realized_profit: text(self.holdings.realized(held)?),
             unrealized_profit: unrealized.map(text),
             ending_equity: equity.map(text),
-            valued_at: mark.map(|mark| mark.at.unix_nanos()),
-            valuation_basis: open
-                .and_then(|open| self.references.basis(&open.instrument))
-                .map(str::to_owned),
+            valued_at,
+            valuation_basis,
             max_drawdown: text(drawdown.worst),
+            positions,
         })
     }
 }
@@ -748,5 +831,24 @@ mod tests {
             std::fs::write(path, &generated).unwrap();
         }
         assert_eq!(std::fs::read_to_string(path).unwrap(), generated);
+    }
+
+    /// The summaries committed as expected output are valid under the committed schema.
+    #[test]
+    fn the_committed_summaries_are_valid_under_the_committed_schema() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let read = |path: String| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let validator = jsonschema::validator_for(&read(format!("{root}/summary.schema.json"))).unwrap();
+        for summary in [
+            "tests/golden/report/summary.json",
+            "../example-strategies/examples/ticks/expected/summary.json",
+            "../example-strategies/examples/bars/expected/summary.json",
+        ] {
+            let document = read(format!("{root}/{summary}"));
+            let errors: Vec<_> = validator.iter_errors(&document).map(|e| e.to_string()).collect();
+            assert!(errors.is_empty(), "{summary}: {errors:?}");
+        }
     }
 }

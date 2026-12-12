@@ -154,7 +154,7 @@ pub(crate) fn setup() -> NodeSetup {
 pub(crate) fn run_settings() -> RunSettings {
     serde_json::from_value(json!({
         "start": SECOND,
-        "instrument": "ACME",
+        "instruments": ["ACME"],
         "participation": "1",
         "fees": {"per_unit": "0.01", "rate": "0", "minimum": "0", "timing": "with_fill"},
         "latency": 1_000_000,

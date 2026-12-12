@@ -2252,14 +2252,21 @@ can be checked by hand:
   refused, using the same `instruments` rules as risk. It cannot hide a bug in the node's own
   rounding.
 
+**Several instruments.** One venue trades several instruments of its one account; it is not a
+composite of one venue for each, because order ids, execution and fee numbering, script counters,
+the link and the reports belong to the venue and would collide. Each instrument has its own grids,
+participation, last quote and bar budget, and a quote or bar reaches only the orders for its
+instrument. An order names its instrument. Fees follow one schedule, in each instrument's
+settlement currency. A venue of one instrument behaves, and writes a journal, as it always did.
+
 **Other refusals and failure.** A market order, a place for another account and a place for a
-session other than the one named are `NotPermitted`; another instrument is `UnknownInstrument`; a
+session other than the one named are `NotPermitted`; an instrument the venue does not trade is `UnknownInstrument`; a
 repeated client order id is `Other`. A command at or after its deadline is `TooLate`. If the
 simulator's own arithmetic fails (`SimError`), `SimOrders` stops: that command and every later
 one is answered as not sent with `invariant_violation`, no question is answered, and a backtest
 ends with the error.
 
-**Fees.** One `FeeSchedule` for the venue, which trades one instrument: an amount per unit, a
+**Fees.** One `FeeSchedule` for the venue: an amount per unit, a
 fraction of notional in exact decimal, and a minimum per order. Its `timing` is `WithFill`,
 `After(d)` or `Before(d)` the execution's report. A fee is its own evidenced record with its own
 id, associated with the execution, as the accounting input of
@@ -2344,7 +2351,7 @@ flowchart TB
    backwards within a stream) is a refusal before the run starts, with the row number.
 2. **Configuration:** the node's setup as a live node would have it (`NodeSetup`: engine
    settings, instrument definitions and calendar) and the run's own settings (`RunSettings`:
-   start, the instrument the venue trades, participation, fees, latency, operator and source
+   start, the instruments the venue trades, participation, fees, latency, operator and source
    tags). Neither has defaults. The venue's account and the opening cash are those of the node's
    one book. The fault script is not among them: it is an argument of the run.
 3. **Strategies:** supplied by the caller's composition root, as for a live node
@@ -2371,7 +2378,7 @@ latency.
   every instrument's reference is usable (or closed), it sends `Reconcile` for the account,
   completes the report with the book's opening cash and releases the start-up hold, as the
   configured `operator`.
-- One book, and one instrument traded at the venue.
+- One book and one account; the instruments traded at the venue are those the run's settings name.
 - A strategy that asks for an approval is never answered. With the audit log enabled the
   start-up hold stays, as a run has neither an approver nor a monitor.
 - `portfolio.report_max_age` must be longer than the recording, or the report agreement expires.

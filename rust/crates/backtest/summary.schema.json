@@ -87,6 +87,13 @@
         "opening_cash": {
           "type": "string"
         },
+        "positions": {
+          "description": "Each open position with its own valuation; left out when one instrument was booked in\nthe currency and at most one position is open, so a run of one instrument writes what it\nalways wrote.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PositionSummary"
+          }
+        },
         "realized_profit": {
           "type": "string"
         },
@@ -107,7 +114,7 @@
           ]
         },
         "valued_at": {
-          "description": "The time of the reference price that values the open position; null when flat.",
+          "description": "The time of the reference price that values the open position; null when flat. With\nseveral open positions, the oldest of their valuations, null if one has none; see\n`positions`.",
           "type": [
             "integer",
             "null"
@@ -125,6 +132,41 @@
         "fees",
         "realized_profit",
         "max_drawdown"
+      ]
+    },
+    "PositionSummary": {
+      "type": "object",
+      "properties": {
+        "instrument": {
+          "type": "string"
+        },
+        "quantity": {
+          "type": "string"
+        },
+        "unrealized_profit": {
+          "description": "Null when the instrument never had an eligible reference price.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valuation_basis": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valued_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "instrument",
+        "quantity"
       ]
     },
     "Sides": {

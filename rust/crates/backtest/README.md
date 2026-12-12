@@ -106,7 +106,8 @@ let finished = backtest::run(Backtest {
   place closes as `NeverSent`, and the run goes on. A run sends a command at the simulated time
   it was committed, so a hold comes from what changed in between, such as the outcome of an
   earlier send halting the account.
-- **Limits.** One book, and one instrument traded at the venue. A strategy that asks for an
+- **Limits.** One book, one account, and the instruments named in `instruments` traded at one
+  simulated venue. A strategy that asks for an
   approval is never answered, and with the audit log enabled the start-up hold stays, as a run
   has neither an approver nor a monitor. Report agreements age: set
   `portfolio.report_max_age` longer than the recording.
@@ -195,13 +196,14 @@ file has its header row, even with no rows.
 `side`, `quantity`, `price`, `notional`, `currency`, `fee` (the fees applied to it, empty if none
 was), `turn` and `time`.
 
-`book.csv` has, after each turn that changed the book, one row for each currency of its cash:
-`turn`, `time`, `currency`, `instrument` and `position` (empty when flat), `cash`,
-`reference_price`, `valuation_basis` and `equity`. Equity is the cash plus the position at the
-instrument's reference price by the data engine's eligibility rules at that time;
+`book.csv` has, after each turn that changed the book, one row for each currency of its cash, or
+for each open position in it: `turn`, `time`, `currency`, `instrument` and `position` (empty when
+flat), `cash`, `reference_price`, `valuation_basis` and `equity`. Equity is the cash plus each
+position at its instrument's reference price by the data engine's eligibility rules at that time;
+it and `cash` are the currency's, so they repeat on the rows of its positions;
 `valuation_basis` is the configured reference field (`midpoint`, `trade_price` or `bar_close`).
-With a position and no eligible price, `reference_price` and `equity` are empty: there is no
-fallback.
+With a position and no eligible price, `reference_price` is empty, and so is `equity` while any
+position of the currency has none: there is no fallback.
 
 `summary.json` is described by [`summary.schema.json`](summary.schema.json). `schema_version`
 is `1` and covers the CSV columns too. It holds the number of `turns`, `orders` by last status,
@@ -211,12 +213,13 @@ is `1` and covers the CSV columns too. It holds the number of `turns`, `orders` 
 | Figure | Meaning |
 |---|---|
 | `opening_cash`, `ending_cash` | The book's cash before the first turn and after the last. |
-| `filled_quantity`, `filled_notional` | Bought (`buy`) and sold (`sell`). |
+| `filled_quantity`, `filled_notional` | Bought (`buy`) and sold (`sell`). The quantity adds units of whatever instruments were traded in the currency, which are not alike; read it as a count of units only for one instrument. |
 | `turnover` | The notional bought and sold together. It is an amount, not a ratio. |
 | `fees` | The fees applied to the book. |
 | `realized_profit` | Before fees, as the book keeps it. |
-| `unrealized_profit`, `ending_equity` | The final book at the latest eligible reference price of the run; null with a position that never had one. |
-| `valued_at`, `valuation_basis` | The time and basis of that price; null when flat. |
+| `unrealized_profit`, `ending_equity` | The final book at the latest eligible reference price of the run, each position at its own; null with a position that never had one. |
+| `valued_at`, `valuation_basis` | The time and basis of that price; null when flat. With several positions: the oldest of their times, and the basis if they share one, else null. |
+| `positions` | When more than one instrument was booked in the currency, or more than one position is open: each open position's `instrument`, `quantity`, `unrealized_profit`, `valued_at` and `valuation_basis`, by instrument. Left out otherwise, so a run of one instrument writes what it always did. |
 | `max_drawdown` | The largest fall of equity from its highest so far, starting at the opening cash, over every turn at which equity is known, not only those in `book.csv`. |
 
 No figure needs floating point, so there is no Sharpe figure or other ratio.
@@ -239,8 +242,8 @@ There are no defaults. `NodeSetup` holds `settings` (`NodeSettings`), `definitio
 | Setting | Meaning |
 |---|---|
 | `start` | When the node starts, in nanoseconds since the Unix epoch; before the first event. |
-| `instrument` | The instrument the simulated venue trades. |
-| `participation` | As `sim-venue`'s setting, decimal text. |
+| `instruments` | The instruments the simulated venue trades, each with a stream and a definition; none twice. A recording may hold more; events of others reach the node, and the venue is handed them and ignores them. |
+| `participation` | As `sim-venue`'s setting, decimal text, for each instrument. |
 | `fees` | `per_unit`, `rate`, `minimum` (decimal text) and `timing`: `"with_fill"`, `{"after": ns}` or `{"before": ns}`. |
 | `latency` | Nanoseconds from when the venue reports something to when the node receives it; may be 0. The outcome of a send is immediate. |
 | `operator` | The principal tag the run reconciles and releases with; it needs the `release_hold` role at node scope. |

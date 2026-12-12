@@ -12,6 +12,17 @@ no stable API: a minor version may change any public item, and the entry says ho
   the new code `shadow_withheld`, so the order is closed as never sent, its reservation is released
   and no hold is raised. The journal records each command and that it was withheld. A `match` on
   `Transport` or on `Code` needs an arm for the new variant.
+- **Breaking:** `sim-venue`, `backtest`: one simulated venue trades several instruments, each with
+  its own resting orders, last quote, grids and participation. `Config::with_markets` and `Market`
+  are new and `Config::new` is unchanged; `InvalidConfig` gains `NoInstruments` and
+  `DuplicateInstrument`, and `SimError` gains `UnknownInstrument`. In `backtest`, the run
+  setting `instrument` is now `instruments`, a list of distinct instruments; `book.csv` has a row
+  for each open position of a currency, and `summary.json` lists each open position of a
+  currency in which more than one instrument was booked or more than one position is open (the
+  new, optional `positions`), where the report refused several (`ReportError::Positions` is
+  removed). `filled_quantity` adds units of different instruments. A run of one instrument
+  writes the same journal, files and summary as before. **Migration:** write
+  `instruments = ["ACME"]` where the settings had `instrument = "ACME"`.
 - `risk-engine`, `node`: an accepted adoption that names an owner counts as that strategy's own
   position of the instrument (`RiskState::adopt`, which adds the quantity the adoption added), so the strategy can reduce it under its rules
   and under reduce-only, and its caps and breach evaluation see it. An adoption without an owner

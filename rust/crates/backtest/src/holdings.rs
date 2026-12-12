@@ -126,18 +126,16 @@ impl Holdings {
             .map_or(Decimal::ZERO, |fees| fees.amount())
     }
 
-    /// Cash plus the position at `price`; unknown without a price for an open position.
+    /// Cash plus each position at its price; unknown while an open position has no price.
     pub(crate) fn equity(
         cash: Decimal,
-        open: Option<Open>,
-        price: Option<Price>,
+        positions: &[(Open, Option<Price>)],
     ) -> Result<Option<Decimal>, MoneyError> {
-        match (open, price) {
-            (None, _) => Ok(Some(cash)),
-            (Some(open), Some(price)) => {
-                exact_add(cash, exact_mul(open.quantity, price.to_decimal())?).map(Some)
-            }
-            (Some(_), None) => Ok(None),
+        let mut total = cash;
+        for (open, price) in positions {
+            let Some(price) = price else { return Ok(None) };
+            total = exact_add(total, exact_mul(open.quantity, price.to_decimal())?)?;
         }
+        Ok(Some(total))
     }
 }
