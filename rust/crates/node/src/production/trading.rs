@@ -631,4 +631,51 @@ mod tests {
             assert_eq!(risk_code(refusal), code, "{refusal:?}");
         }
     }
+
+    #[test]
+    fn a_full_book_is_capacity_reached_for_an_adoption_only() {
+        use ids::{EvidenceId, InstrumentId};
+        use money::Price;
+        use portfolio::{AdoptedLot, Adoption, ApplyError, Capacity, CashMovement, MovementKind};
+        use rust_decimal::Decimal;
+
+        let scope = orders::Scope::new("V1", "A1").unwrap();
+        let lot = AdoptedLot {
+            quantity: Decimal::ONE,
+            cost: Price::from_decimal(Decimal::TEN).unwrap(),
+        };
+        let adoption = AccountingInput::Adoption(
+            Adoption::new(
+                scope,
+                InstrumentId::new("ACME").unwrap(),
+                EvidenceId::new("holding-1").unwrap(),
+                None,
+                &[lot],
+            )
+            .unwrap(),
+        );
+        let movement = AccountingInput::Movement(
+            CashMovement::new(
+                scope,
+                ids::MovementId::new("move-1").unwrap(),
+                MovementKind::Deposit,
+                portfolio::Balance::new(Decimal::TEN, money::Currency::new("USD", 2).unwrap()),
+                clock::Timestamp::from_unix_nanos(0),
+                EvidenceId::new("statement-1").unwrap(),
+            )
+            .unwrap(),
+        );
+        type Failure = portfolio_engine::AccountingError<std::convert::Infallible>;
+        let full = || Failure::Book(ApplyError::CapacityReached(Capacity::Lots));
+        assert_eq!(accounting_failure(&adoption, full()).code, Code::CapacityReached);
+        assert_eq!(
+            accounting_failure(&movement, full()).code,
+            Code::InvariantViolation
+        );
+        let other = || Failure::Book(ApplyError::BrokenState);
+        assert_eq!(
+            accounting_failure(&adoption, other()).code,
+            Code::InvariantViolation
+        );
+    }
 }

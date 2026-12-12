@@ -2911,12 +2911,42 @@ fn an_adoption_is_refused_once_the_start_up_hold_was_released_also_after_a_resta
 }
 
 #[test]
-fn an_adoption_of_a_held_instrument_a_stranger_or_too_many_lots_changes_nothing() {
+fn a_further_adoption_of_an_instrument_appends_and_one_of_another_owner_or_too_many_lots_changes_nothing() {
+    let mut run = adopting();
+    // A second step of the same owner appends its lot after the two adopted.
+    let more = adoption_of(account(), "holding-2", Some(common::ME), &[lot(3, 12)]);
+    let outputs = run.step(108, more);
+    assert_eq!(adopted(&outputs).len(), 1, "{outputs:?}");
+    assert_eq!(position_of(&run), Decimal::from(13));
+    let before = partitions(&run)[5].clone();
+    // Another owner than the first adoption's.
+    let outputs = run.step(110, adoption_of(account(), "holding-3", None, &[lot(1, 10)]));
+    assert_eq!(refusals(&outputs), [Code::InvalidInput]);
+    // The other sign.
+    let outputs = run.step(
+        110,
+        adoption_of(account(), "holding-4", Some(common::ME), &[lot(-1, 10)]),
+    );
+    assert_eq!(refusals(&outputs), [Code::InvalidInput]);
+    // Three lots are held and four allowed: two more do not fit and the turn fails.
+    let (_, disposition) = run.apply(
+        SourceTag::new(1),
+        111,
+        adoption_of(
+            account(),
+            "holding-5",
+            Some(common::ME),
+            &[lot(1, 10), lot(1, 10)],
+        ),
+    );
+    assert_eq!(disposition, Disposition::NotApplied);
+    assert_eq!(partitions(&run)[5], before);
+}
+
+#[test]
+fn a_stranger_a_wrong_lot_or_too_many_lots_changes_nothing() {
     let mut run = adopting();
     let before = partitions(&run)[5].clone();
-    // A lot of the instrument is held.
-    let outputs = run.step(110, adoption_of(account(), "holding-2", None, &[lot(1, 10)]));
-    assert_eq!(refusals(&outputs), [Code::AdoptionPositionHeld]);
     // A source the book does not bind for adoption.
     let (outputs, _) = run.apply(
         SourceTag::new(9),
@@ -2930,11 +2960,18 @@ fn an_adoption_of_a_held_instrument_a_stranger_or_too_many_lots_changes_nothing(
         adoption_of(other_account(), "holding-4", Some(common::ME), &[lot(1, 10)]),
     );
     assert_eq!(refusals(&outputs), [Code::StrategyScope]);
-    // A quantity off the lot grid, and both signs.
+    // Both signs.
     let outputs = run.step(
         113,
         adoption_of(other_account(), "holding-5", None, &[lot(1, 10), lot(-1, 10)]),
     );
+    assert_eq!(refusals(&outputs), [Code::InvalidInput]);
+    // A quantity off the lot grid.
+    let off_grid = AdoptedLot {
+        quantity: Decimal::new(15, 1),
+        cost: Price::from_decimal(Decimal::TEN).unwrap(),
+    };
+    let outputs = run.step(113, adoption_of(other_account(), "holding-7", None, &[off_grid]));
     assert_eq!(refusals(&outputs), [Code::InvalidInput]);
     // The book holds four lots at most: the turn fails and nothing is kept.
     let five = [lot(1, 10), lot(1, 10), lot(1, 10), lot(1, 10), lot(1, 10)];
@@ -2946,4 +2983,55 @@ fn an_adoption_of_a_held_instrument_a_stranger_or_too_many_lots_changes_nothing(
     assert_eq!(disposition, Disposition::NotApplied);
     assert_eq!(position_of(&run), Decimal::from(10));
     assert_eq!(partitions(&run)[5], before, "no refusal touched the books");
+}
+
+#[test]
+fn an_instrument_the_selected_revision_does_not_have_is_refused() {
+    let mut run = adopting();
+    let before = partitions(&run)[5].clone();
+    let evidence = ids::EvidenceId::new("holding-8").unwrap();
+    let unknown = Adoption::new(other_account(), instrument("NOPE"), evidence, None, &[lot(1, 10)]).unwrap();
+    let outputs = run.step(115, Input::Accounting(AccountingInput::Adoption(unknown)));
+    assert_eq!(refusals(&outputs), [Code::UnknownInstrument]);
+    assert_eq!(partitions(&run)[5], before);
+}
+
+#[test]
+fn an_adoption_that_alone_breaks_a_limit_is_published_with_its_cause_and_asks_for_reduce_only() {
+    let mut run = Run::new(Setup::default());
+    run.start(100);
+    // The quote is 10: 600 units are 6000, over the exposure cap of 5000.
+    let outputs = run.step(105, adoption_of(account(), "holding-1", None, &[lot(600, 10)]));
+    assert_eq!(adopted(&outputs).len(), 1, "{outputs:?}");
+    assert_eq!(breach(&outputs), Some(BreachCause::Adoption), "{outputs:?}");
+    let breach_hold = run.node.read(|state| {
+        let controls = state.get().views().controls;
+        controls
+            .get()
+            .holds()
+            .find(|hold| matches!(hold.key.reason(), HoldReason::Breach))
+            .map(|hold| (hold.key.scope(), hold.restriction))
+    });
+    assert_eq!(breach_hold, Some((RiskScope::Node, Restriction::ReduceOnly)));
+}
+
+#[test]
+fn an_adoption_turn_allocates_nothing() {
+    let mut run = Run::new(Setup::default());
+    run.start(100);
+    run.turns += 1;
+    let received = ReceivedInput {
+        turn: TurnId::new(RecordSeq::BEFORE_FIRST.checked_add(run.turns * 100).unwrap()).unwrap(),
+        now: ms(105),
+        source: SourceTag::new(1),
+        source_key: None,
+        input: adopt_held("holding-1"),
+    };
+    let allocated = allocation_counter::measure(|| {
+        let candidate = run.node.step(&received, &mut run.chain);
+        assert_eq!(candidate.disposition(), Disposition::Applied);
+        candidate.commit();
+    });
+    assert_eq!(allocated.count_total, 0);
+    assert_eq!(position_of(&run), Decimal::from(10));
 }

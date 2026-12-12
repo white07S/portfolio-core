@@ -374,10 +374,10 @@ an arbitrary payload escape hatch. `node::Input` and `node::Output` hold:
 | Input: timer | `TimerFired { timer_id, generation, scheduled_at }` |
 | Input: operator | halt, kill, cancel, reconcile and release-hold, each with a command id and authenticated principal tag. No adapter in this repository produces them, so your program must |
 | Input: approval | decision, request id, scope, principal tag and expiry; authentication happens at the port, validity against current state in controls |
-| Input: accounting | a fee or cash movement, accepted only from a source bound to its book |
+| Input: accounting | a fee, cash movement or adoption of held positions, accepted only from a source bound to its book |
 | Input: lifecycle/fault | `Start`, `Stop`, `IngressGap`, `InputFault`, `DeliveryCheck`, `DeliveryFailed`, `ReportContinue` and `SweepContinue`, which come from the runtime |
 | Output: order command | the execution engine's place or cancel, with stable command and client order ids and a deadline; a place also carries its scope (venue and account) and instrument, and a cancel is tied to its order by client order id. **Modifying an order is not supported**: a strategy's modify is refused as an unsupported intent |
-| Output: fact to publish | data results; refusals and limit breaches; order, portfolio, fee and movement changes; report results and differences; timer scheduled, cancelled and rearmed; hold changes; operator and command dispositions; reconciliation results; findings, evidence and approvals; venue queries; and work left for a later turn |
+| Output: fact to publish | data results; refusals and limit breaches; order, portfolio, fee, movement and adoption changes; report results and differences; timer scheduled, cancelled and rearmed; hold changes; operator and command dispositions; reconciliation results; findings, evidence and approvals; venue queries; and work left for a later turn |
 | Output: notice | severity, stable code, scope and correlation ids |
 | Output: request for a hold | source, scope, reason and requested restriction; only controls turns it into a hold-change fact |
 
@@ -695,7 +695,7 @@ with its own manifest. Positions, lots, orders and the execution ledger do not c
 new stream starts from the configured opening cash, and its start-up hold is released only when
 its books agree with the venue's report. The account need not be flat: the new stream
 [adopts](#adopting-positions-the-account-already-holds) the holdings from a record your program
-keeps, one adoption per instrument, before its start-up hold is released. Orders working at the
+keeps, one or more adoptions per instrument, before its start-up hold is released. Orders working at the
 venue still do not carry over, so have none working, and set the opening cash to what the account
 holds. Plan this before a calendar's coverage ends: at the end the node halts.
 
@@ -1674,10 +1674,17 @@ A new stream starts from its opening cash with no positions. An account that alr
 positions starts the stream with an **adoption**, an accounting input recorded in the journal like
 a fee or a cash movement. It names the book's scope, one instrument, the lots held (a signed
 quantity and a unit cost each, oldest first, at most seven so that the input keeps its fixed
-size; a record with more merges some), an evidence id for the record that shows the
+size), an evidence id for the record that shows the
 holding, and optionally the strategy that owns it. It changes the position and its lots only: no
 cash, no realized profit, no order and no execution. Cash stays the opening cash of the
 configuration; a book that has no balance in the instrument's currency gets one with zero in it.
+
+An instrument held in more than seven lots is adopted lot for lot by several adoptions, each with
+its own evidence id: merging lots cannot always keep the cost basis exact (1 at 10 and 2 at 11
+have no exact unit cost) and nothing here rounds. Each further adoption of an instrument, in the
+opening, appends its lots after those already adopted, oldest first. All the adoptions of one
+instrument have one sign and one owner, and the position's lots stay within
+`lots_per_position`.
 
 An adoption is accepted only:
 
@@ -1688,14 +1695,18 @@ An adoption is accepted only:
   refused with `adoption_outside_opening`;
 - for an instrument of the data engine's selected revision, with every quantity on its lot grid
   and not zero, all lots of one sign, at most `portfolio.books[].limits.lots_per_position` of
-  them, and a valid price for each cost. A book that holds a lot of the instrument refuses it
-  (`adoption_position_held`); too many lots fail the turn with the capacity code, and nothing
-  changes. An adoption is all or nothing;
+  them, and a valid price for each cost. A book refuses (`adoption_position_held`) an adoption of
+  an instrument whose position was not made by adoptions alone: one a fill opened, and one that
+  was opened and closed again, though it is flat. Too many lots fail the turn with the capacity
+  code, and nothing changes. An adoption is all or nothing;
 - with an owner, if one is named, that is a strategy registered for the account and the
   instrument. Otherwise it is refused before anything changes.
 
-An identical redelivery, while the position still holds those lots, is a duplicate, and a
-different adoption under the same evidence id is a conflict that asks for a halt, as for a fee.
+The book's record of an adoption remembers which lots of the position are its own. An identical
+redelivery, while the position still holds those lots where they were put, is a duplicate, also
+after a later adoption of the same instrument, and other contents under the same evidence id are
+a conflict that asks for a halt, as for a fee. A wrong adoption is not corrected in its stream:
+it takes a new stream.
 An accepted adoption publishes one bounded fact with the position's signed quantity, its lots
 and cost basis, so the reports, the projections and risk's account-wide view, which read the
 book, follow it.
@@ -1864,7 +1875,10 @@ makes cash negative. Risk responds to that new fact. In each currency the extend
 
 ```text
 cash - opening_cash = gross_realized_trading_profit - signed_open_cost_basis
-                      - execution_fees + net_cash_movements
+                      + adopted_cost_basis - execution_fees + net_cash_movements
+adopted_cost_basis = the sum over adoptions of each lot's signed quantity times its cost:
+                     an adoption adds cost basis and no cash, so the term is fixed once
+                     adopted and zero for a book that adopted nothing
 net_cash_movements = deposits - withdrawals + interest + dividends - other_charges
 net_realized_income = gross_realized_trading_profit - execution_fees
                       + interest + dividends - other_charges
@@ -1940,7 +1954,7 @@ refusal, and a cash movement with a wrong sign cannot be built. **A limit:** an 
 the turn of a fee, movement, confirmation, classification or fee timer, a full table included, is
 reported as `invariant_violation`, not as a capacity or arithmetic code. A fill's booking does
 report `capacity_reached` or `arithmetic_overflow`, and so does an adoption whose book is full
-(`capacity_reached`); no other accounting input has a code of its own for it.
+(`capacity_reached`): that code is for adoptions only, and no other accounting input has one.
 
 ### Exact turn order and failure propagation
 
