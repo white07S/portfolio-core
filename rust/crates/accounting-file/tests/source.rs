@@ -12,7 +12,7 @@ mod support;
 
 use std::sync::Arc;
 
-use movements_file::{MovementsFaultKind as Kind, MovementsSource, StartError};
+use accounting_file::{MovementsFaultKind as Kind, MovementsSource, StartError};
 use portfolio::MovementKind;
 use support::*;
 
@@ -383,7 +383,7 @@ async fn a_file_that_cannot_be_used_is_a_fault_and_sends_nothing_until_it_is_men
 
 #[tokio::test]
 async fn a_book_that_does_not_bind_the_source_for_cash_movements_is_refused() {
-    let start = |settings: &movements_file::MovementsSettings, portfolio: &portfolio_engine::Settings| {
+    let start = |settings: &accounting_file::MovementsSettings, portfolio: &portfolio_engine::Settings| {
         MovementsSource::start(settings, portfolio, Arc::new(TestClock::default())).map(drop)
     };
     let good = settings("unused");

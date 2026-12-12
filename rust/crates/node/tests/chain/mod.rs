@@ -86,6 +86,10 @@ pub(crate) struct Setup {
     pub(crate) coverage_end_ms: Option<i64>,
     /// The books also bind source 1 for dividends.
     pub(crate) dividends: bool,
+    /// The books also bind source 1 for foreign evidence.
+    pub(crate) foreign_evidence: bool,
+    /// The most open lots of one position; 4 if not set.
+    pub(crate) lots_per_position: Option<usize>,
     /// Each account's book also holds 500 of EUR, beside its 1000 of USD.
     pub(crate) euro_cash: bool,
 }
@@ -401,11 +405,13 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
         "ledger": {"capacity": 8, "retention": retention}
     }))
     .unwrap();
-    let kinds: &[&str] = if setup.dividends {
-        &["fee", "deposit", "dividend", "adoption"]
-    } else {
-        &["fee", "deposit", "adoption"]
-    };
+    let mut kinds = vec!["fee", "deposit", "adoption"];
+    if setup.dividends {
+        kinds.push("dividend");
+    }
+    if setup.foreign_evidence {
+        kinds.push("foreign_evidence");
+    }
     let book = |account: &str| {
         let mut opening_cash = vec![serde_json::json!({"currency": "USD", "scale": 2, "amount": "1000"})];
         if setup.euro_cash {
@@ -414,7 +420,8 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
         serde_json::json!({
             "venue": "V1", "account": account,
             "opening_cash": opening_cash,
-            "limits": {"positions": 2, "lots_per_position": 4, "currencies": opening_cash.len()},
+            "limits": {"positions": 2, "lots_per_position": setup.lots_per_position.unwrap_or(4),
+                "currencies": opening_cash.len()},
             "accounting_sources": [{"source": 1, "kinds": kinds}]
         })
     };

@@ -272,11 +272,13 @@ both reject what cannot work.
 `ClosesSettings`; `ClosesSource::start` also takes the node's data state, and refuses a
 source tag that a data reference names ([details](rust/crates/closes-file/README.md)).
 
-**movements-file** takes the [`movements` settings](rust/crates/movements-file/config-schema.json) as
-`MovementsSettings`; `MovementsSource::start` also takes the `portfolio` settings and the runner's
-clock, and refuses a book it does not find, one with no opening cash or one that does not bind
-the source tag for a cash movement
-([details](rust/crates/movements-file/README.md)).
+**accounting-file** takes the [`movements`, `adoptions` and `classifications` settings](rust/crates/accounting-file/config-schema.json) as
+`MovementsSettings`, `AdoptionsSettings` and `ClassificationsSettings`. `MovementsSource::start` and
+`ClassificationsSource::start` also take the `portfolio` settings and the runner's clock, and
+refuse a book they do not find or one that does not bind the source tag for their kind (for
+movements also one with no opening cash). `AdoptionsSource::start` takes the `portfolio` settings
+and the node's instrument set, reads its file once and refuses it whole with the line at fault
+([details](rust/crates/accounting-file/README.md)).
 
 **controls-engine** takes the [`controls` settings](rust/crates/controls-engine/config-schema.json) (register, principals, capacities,
 detectors and approvals); `Settings::config` validates the register and the

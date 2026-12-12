@@ -1,6 +1,9 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from check_config_reference import differences, document_problems, options
+from check_config_reference import differences, document_problems, load, options
 
 SCHEMA = {
     "type": "object",
@@ -130,6 +133,49 @@ class ConfigReference(unittest.TestCase):
         self.assertEqual(self.documented(table), [
             "README.md:3: data.streams[].skew: a table of options; link its schema instead"])
         self.assertEqual(self.documented("| Rule | Check |\n|---|---|\n| `data` | x |\n"), [])
+
+
+class LoadingSchemas(unittest.TestCase):
+    def load(self, crates):
+        """load() over a schema file for each (crate directory, schema)."""
+        with tempfile.TemporaryDirectory() as root:
+            paths = []
+            for crate, schema in crates:
+                path = Path(root, crate, "config-schema.json")
+                path.parent.mkdir()
+                path.write_text(json.dumps(schema))
+                paths.append(path)
+            return load(paths)
+
+    def test_the_schemas_of_crates_with_sections_are_merged(self):
+        merged = self.load([
+            ("accounting-file", {"type": "object", "title": "first",
+                                 "properties": {"a": {"$ref": "#/$defs/D"}}, "required": ["a"],
+                                 "$defs": {"D": {"type": "string"}}}),
+            ("connector-client", {"type": "object", "title": "second",
+                                  "properties": {"b": {"$ref": "#/$defs/D"}}, "required": ["b"],
+                                  "$defs": {"D": {"type": "string"}, "E": {"type": "integer"}}}),
+        ])
+        self.assertEqual(list(merged), [""])
+        self.assertEqual(set(merged[""]["properties"]), {"a", "b"})
+        self.assertEqual(set(merged[""]["$defs"]), {"D", "E"})
+        self.assertEqual(merged[""]["required"], ["a", "b"])  # the union
+        self.assertEqual(merged[""]["title"], "first")  # other keywords are the first's
+
+    def test_a_definition_that_differs_between_them_raises(self):
+        with self.assertRaisesRegex(ValueError, "D is defined differently"):
+            self.load([
+                ("accounting-file", {"$defs": {"D": {"type": "string"}}}),
+                ("connector-client", {"$defs": {"D": {"type": "integer"}}}),
+            ])
+
+    def test_two_crates_for_one_ordinary_section_raise(self):
+        with self.assertRaisesRegex(ValueError, "another crate has the section data"):
+            self.load([("data-engine", {"properties": {}}), ("data-file", {"properties": {}})])
+
+    def test_a_crate_for_its_own_section_is_kept_as_it_is(self):
+        schema = {"properties": {"x": {"type": "string"}}}
+        self.assertEqual(self.load([("data-engine", schema)]), {"data": schema})
 
 
 if __name__ == "__main__":

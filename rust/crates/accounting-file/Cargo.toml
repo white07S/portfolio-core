@@ -1,6 +1,6 @@
 [package]
-name = "movements-file"
-description = "A source of cash movements (deposits, withdrawals, interest, dividends, charges) read from a file."
+name = "accounting-file"
+description = "Sources of accounting inputs read from files: cash movements, adopted positions and classifications of foreign executions."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 csv = "1.4"
 ids.workspace = true
+instruments.workspace = true
 jiff.workspace = true
 clock.workspace = true
 money.workspace = true
@@ -30,7 +31,6 @@ contracts.workspace = true
 controls-engine = { path = "../controls-engine" }
 data-engine = { path = "../data-engine" }
 execution-engine = { path = "../execution-engine" }
-instruments.workspace = true
 journal.workspace = true
 market-data = { path = "../market-data" }
 risk-engine.workspace = true
