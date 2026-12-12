@@ -1,9 +1,10 @@
 //! Reading the whole file, then validating it: a read yields every row's verdict or none.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Take};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use clock::Timestamp;
@@ -94,6 +95,30 @@ fn read_with(
     Ok(Some(bytes))
 }
 
+/// What one look at the file found.
+pub(crate) enum Fetched {
+    /// The same bytes as the look before.
+    Unchanged,
+    /// Written during the read: wait for the writer.
+    Dropped,
+    Failed(Refused),
+    /// New bytes and what is made of them.
+    Changed(Arc<[u8]>, Result<Table, Refused>),
+}
+
+/// Read the file and, if its bytes are not `previous`, validate them. Runs on a blocking thread.
+pub(crate) fn fetch(path: &Path, book: &Book, previous: Option<&Arc<[u8]>>) -> Fetched {
+    match read(path, book.max_rows) {
+        Err(refused) => Fetched::Failed(refused),
+        Ok(None) => Fetched::Dropped,
+        Ok(Some(bytes)) if previous.is_some_and(|previous| **previous == *bytes) => Fetched::Unchanged,
+        Ok(Some(bytes)) => {
+            let table = parse(&bytes, book);
+            Fetched::Changed(bytes.into(), table)
+        }
+    }
+}
+
 /// Where each column the reader takes is.
 struct Columns {
     id: usize,
@@ -132,8 +157,16 @@ fn csv_refused(error: &csv::Error) -> Refused {
     }
 }
 
-/// Validate every row. Two rows of one id that are the same are one movement; two that differ
-/// are both left out.
+/// What a row of one id came to.
+enum Entry {
+    /// The index in `rows` of the movement the id has.
+    Accepted(usize),
+    /// Two rows of the id differ, or one of them is refused: none is used.
+    Left,
+}
+
+/// Validate every row. Two rows of one id that are the same are one movement; two that differ,
+/// or one of which is refused, are both left out.
 pub(crate) fn parse(bytes: &[u8], book: &Book) -> Result<Table, Refused> {
     // A writer that has not finished may have cut the last number short.
     if bytes.last() != Some(&b'\n') {
@@ -142,55 +175,77 @@ pub(crate) fn parse(bytes: &[u8], book: &Book) -> Result<Table, Refused> {
     let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(bytes);
     let header = reader.headers().map_err(|error| csv_refused(&error))?;
     let columns = Columns::find(header).ok_or(whole(Kind::Malformed))?;
-    let mut table = Table::default();
-    let mut conflicted = BTreeSet::new();
+    let mut refused = Vec::new();
+    let mut rows: Vec<Option<Row>> = Vec::new();
+    let mut ids: BTreeMap<MovementId, Entry> = BTreeMap::new();
+    let conflict = |line| Refused {
+        kind: Kind::Conflict,
+        row: Some(line),
+    };
     for (index, record) in reader.records().enumerate() {
         let record = record.map_err(|error| csv_refused(&error))?;
         if u64::try_from(index).map_or(true, |index| index >= u64::from(book.max_rows)) {
             return Err(whole(Kind::TooManyRows));
         }
         let line = record.position().map_or(0, csv::Position::line);
-        let movement = match movement(&record, &columns, book) {
-            Ok(movement) => movement,
+        let refuse = |kind| Refused {
+            kind,
+            row: Some(line),
+        };
+        let Ok(id) = MovementId::new(record.get(columns.id).unwrap_or_default()) else {
+            refused.push(refuse(Kind::BadId));
+            continue;
+        };
+        let accepted = match movement(&record, &columns, book, id) {
+            Ok(accepted) => accepted,
             Err(kind) => {
-                table.refused.push(Refused {
-                    kind,
-                    row: Some(line),
-                });
+                refused.push(refuse(kind));
+                // A row refused for its own fault also leaves out the other rows of its id.
+                if let Some(Entry::Accepted(at)) = ids.insert(id, Entry::Left)
+                    && let Some(earlier) = rows.get_mut(at).and_then(Option::take)
+                {
+                    refused.push(conflict(earlier.line));
+                }
                 continue;
             }
         };
-        let id = movement.id();
-        let conflict = Refused {
-            kind: Kind::Conflict,
-            row: Some(line),
-        };
-        if conflicted.contains(&id) {
-            table.refused.push(conflict);
-        } else if let Some(position) = table.movements.iter().position(|row| row.movement.id() == id) {
-            if table
-                .movements
-                .get(position)
-                .is_some_and(|row| row.movement != movement)
-            {
-                let earlier = table.movements.remove(position);
-                conflicted.insert(id);
-                table.refused.push(Refused {
-                    row: Some(earlier.line),
-                    ..conflict
-                });
-                table.refused.push(conflict);
+        match ids.get(&id) {
+            None => {
+                ids.insert(id, Entry::Accepted(rows.len()));
+                rows.push(Some(Row {
+                    movement: accepted,
+                    line,
+                }));
             }
-        } else {
-            table.movements.push(Row { movement, line });
+            Some(Entry::Left) => refused.push(conflict(line)),
+            Some(Entry::Accepted(at)) => {
+                let at = *at;
+                if rows
+                    .get(at)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|row| row.movement != accepted)
+                    && let Some(earlier) = rows.get_mut(at).and_then(Option::take)
+                {
+                    ids.insert(id, Entry::Left);
+                    refused.push(conflict(earlier.line));
+                    refused.push(conflict(line));
+                }
+            }
         }
     }
-    Ok(table)
+    Ok(Table {
+        movements: rows.into_iter().flatten().collect(),
+        refused,
+    })
 }
 
-fn movement(record: &StringRecord, columns: &Columns, book: &Book) -> Result<CashMovement, Kind> {
+fn movement(
+    record: &StringRecord,
+    columns: &Columns,
+    book: &Book,
+    id: MovementId,
+) -> Result<CashMovement, Kind> {
     let cell = |index: usize| record.get(index).unwrap_or_default();
-    let id = MovementId::new(cell(columns.id)).map_err(|_| Kind::BadId)?;
     let evidence = EvidenceId::new(cell(columns.evidence)).map_err(|_| Kind::BadEvidence)?;
     let kind = match cell(columns.kind) {
         "deposit" => MovementKind::Deposit,
@@ -205,11 +260,11 @@ fn movement(record: &StringRecord, columns: &Columns, book: &Book) -> Result<Cas
         .iter()
         .find(|currency| currency.code() == cell(columns.currency))
         .ok_or(Kind::BadCurrency)?;
-    let amount = Decimal::from_str_exact(cell(columns.amount)).map_err(|_| Kind::BadAmount)?;
-    // Trailing zeros do not make an amount finer.
-    if amount.normalize().scale() > currency.scale() {
-        return Err(Kind::BadAmount);
-    }
+    // The book keeps an amount as it is, even finer than the currency's unit. Normalized, so
+    // that the journal, which writes decimals normalized, replays the amount the turn applied.
+    let amount = Decimal::from_str_exact(cell(columns.amount))
+        .map_err(|_| Kind::BadAmount)?
+        .normalize();
     let effective_at = effective_at(cell(columns.effective_at)).ok_or(Kind::BadTime)?;
     CashMovement::new(
         book.scope,

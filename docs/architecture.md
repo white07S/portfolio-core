@@ -110,7 +110,7 @@ A **port** is an interface the node owns. An **adapter** implements it against s
 
 | Port | Interface | Direction | Adapters in this repository |
 |---|---|---|---|
-| inputs: market data, session status | `Arrivals` | in | `connector-client` (bars, liveness), `closes-file`, `movements-file` (cash movements), `backtest`, the audit monitor of `projections-postgres` |
+| inputs: market data, session status, cash movements | `Arrivals` | in | `connector-client` (bars, liveness), `closes-file`, `movements-file` (cash movements), `backtest`, the audit monitor of `projections-postgres` |
 | inbound deliveries: venue facts, approvals | `Inbound` | in, acknowledged | `facts-nats`; `approval-http` publishes approvals to the broker it reads |
 | orders | `OrdersPort` | out, answered with the send outcome | `connector-client`, `sim-venue` |
 | venue queries (read-only) | `VenueQueries` | out, with an answer | `connector-client`, `sim-venue`; your program drives it, the runner does not |
@@ -2856,13 +2856,20 @@ source bound to the book for its kind, answers the same row again as a duplicate
 row under one id as a conflict. The adapter refuses to start for a book that does not bind its
 tag for a cash movement. Each row is sent once per run, in the file's order, and rows added later
 when the file is next read; a new start sends every row again, which the duplicate rule answers.
+A row dated after the node's time is held back, with no fault, until it is effective, because the
+book refuses a movement that is still ahead and the source would not ask again. The source takes
+the node's clock for this. A row whose turn the node does not apply is not sent again in the run.
 
-**Failure.** A missing file, an unreadable one, one that is unfinished or changed while it was
-read, or one that is not that CSV is a coded fault, not an empty answer. A row with an unknown
-kind, an amount that is not exact, is zero, has the wrong sign for its kind or is finer than its
-currency, a currency that is not one of the book's, a time that cannot be read, or an id or
-evidence that is missing or too long is left out with its line number. Two rows of one id that
-differ are both left out. No fault carries an amount or an account.
+**Failure.** A missing file, an unreadable one, one that is unfinished or is not that CSV is a
+coded fault, not an empty answer. A file that changed while it was read is dropped without a
+fault, and the rows of the read before stay in use. A row with an unknown kind, an amount that is
+not exact decimal text, is zero or has the wrong sign for its kind, a currency that is not one of
+the book's, a time that cannot be read, or an id or evidence that is missing or too long is left
+out with its line number. An amount is passed on exactly, even finer than its currency's unit, as
+the books keep unrounded amounts; it is normalized first, so that the journal, which writes a
+decimal normalized, replays what the turn applied. Two rows of one id that differ, or one of which
+is left out, are both left out. The source remembers what it sent only for the ids the file holds.
+No fault carries an amount or an account.
 
 **Configuration.** `movements.path`, `movements.source_tag`, `movements.venue`,
 `movements.account`, `movements.poll_interval` (positive, default 60 s) and `movements.max_rows`
@@ -3010,7 +3017,7 @@ The base types came first, then the node, the engines, the proof and the adapter
 
 ### What exists today
 
-Every crate below is part of v0.2.0; `money`, `session` and `session-uds` were also in v0.1.0.
+Every crate below is part of v0.2.0 except `movements-file`, which is not released yet; `money`, `session` and `session-uds` were also in v0.1.0.
 Each is in `rust/crates/<name>`, and the test paths are relative to
 `rust/crates`. `rust/tests` runs the adapters together, and `rust/benches` holds the
 decision-turn checks.

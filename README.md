@@ -273,8 +273,9 @@ both reject what cannot work.
 source tag that a data reference names ([details](rust/crates/closes-file/README.md)).
 
 **movements-file** takes the [`movements` settings](rust/crates/movements-file/config-schema.json) as
-`MovementsSettings`; `MovementsSource::start` also takes the `portfolio` settings, and refuses a
-book it does not find or one that does not bind the source tag for a cash movement
+`MovementsSettings`; `MovementsSource::start` also takes the `portfolio` settings and the runner's
+clock, and refuses a book it does not find, one with no opening cash or one that does not bind
+the source tag for a cash movement
 ([details](rust/crates/movements-file/README.md)).
 
 **controls-engine** takes the [`controls` settings](rust/crates/controls-engine/config-schema.json) (register, principals, capacities,

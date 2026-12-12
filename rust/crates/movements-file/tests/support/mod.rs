@@ -11,7 +11,11 @@
 
 use std::future::poll_fn;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
+
+use clock::{Clock, Timestamp};
 
 use movements_file::{MovementsFault, MovementsSettings, MovementsSource};
 use node::{AccountingInput, Input};
@@ -20,6 +24,25 @@ use portfolio::CashMovement;
 use tokio::sync::mpsc;
 
 pub const MAX_ROWS: u32 = 8;
+/// 2026-06-01T00:00:00Z: after every time the test files write, unless one is set ahead.
+pub const NOW: i64 = 1_780_272_000_000_000_000;
+
+/// A clock the test sets.
+#[derive(Debug, Default)]
+pub struct TestClock(AtomicI64);
+
+impl TestClock {
+    pub fn set(&self, nanos: i64) {
+        self.0.store(nanos, Ordering::SeqCst);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_nanos(self.0.load(Ordering::SeqCst))
+    }
+}
+
 pub const HEADER: &str = "id,kind,currency,amount,effective_at,evidence\n";
 
 /// The `portfolio` settings with one book whose source 1 is bound for `kinds`.
@@ -68,6 +91,7 @@ pub struct Run {
     pub source: MovementsSource,
     pub faults: mpsc::Receiver<MovementsFault>,
     pub path: PathBuf,
+    pub clock: Arc<TestClock>,
     directory: tempfile::TempDir,
 }
 
@@ -77,14 +101,27 @@ impl Run {
     }
 
     pub fn with(content: &str, portfolio: &portfolio_engine::Settings) -> Self {
+        Self::configured(content, portfolio, |_| ())
+    }
+
+    /// A run whose settings `change` has changed.
+    pub fn configured(
+        content: &str,
+        portfolio: &portfolio_engine::Settings,
+        change: impl FnOnce(&mut MovementsSettings),
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("movements.csv");
         std::fs::write(&path, content).unwrap();
-        let (source, faults) = MovementsSource::start(&settings(path.to_str().unwrap()), portfolio).unwrap();
+        let clock = Arc::new(TestClock(AtomicI64::new(NOW)));
+        let mut settings = settings(path.to_str().unwrap());
+        change(&mut settings);
+        let (source, faults) = MovementsSource::start(&settings, portfolio, clock.clone()).unwrap();
         Self {
             source,
             faults,
             path,
+            clock,
             directory,
         }
     }

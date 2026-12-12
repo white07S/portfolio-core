@@ -181,3 +181,24 @@ async fn a_journal_fed_from_a_file_replays_to_the_same_state_and_outputs() {
     };
     accepted(history, tail);
 }
+
+/// Written with 28 places, which the book's exact addition cannot take on a scale of two unless
+/// the amount is normalized, as the journal writes it.
+const WORDY: &str = "dep-2,deposit,USD,5.0000000000000000000000000000,1970-01-01T00:00:00.180Z,statement-1#7";
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_amount_written_with_trailing_zeros_replays_to_the_state_the_turn_made() {
+    let inputs = delivered(&rows(&[DIVIDEND, WORDY]), 2).await;
+    let history = || {
+        let mut process = Process::activated(setup());
+        process.step(200, inputs[0].clone());
+        run(process.runner.store_snapshot()).unwrap();
+        process.step(201, inputs[1].clone());
+        assert_eq!(cash(&process), Decimal::new(101_750, 2));
+        process
+    };
+    accepted(history, |process| {
+        assert_eq!(cash(process), Decimal::new(101_750, 2));
+        Vec::new()
+    });
+}

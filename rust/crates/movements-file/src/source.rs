@@ -7,9 +7,11 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use clock::Clock;
 use ids::MovementId;
 use money::Currency;
 use node::{AccountingInput, Input, SourceTag};
@@ -21,7 +23,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, OwnedPermit};
 use tokio::task::JoinSet;
 
-use crate::file::{Book, Refused, Table, parse, read};
+use crate::file::{Book, Fetched, Refused, Table, fetch};
 use crate::settings::MovementsSettings;
 
 /// Movements and faults waiting for the node and the program; the reader waits when full.
@@ -53,9 +55,7 @@ pub enum MovementsFaultKind {
     TooManyRows,
     #[error("the row's kind is not deposit, withdrawal, interest, dividend or charge")]
     UnknownKind,
-    #[error(
-        "the row's amount is not exact, is zero, has a sign its kind does not allow or is finer than its currency"
-    )]
+    #[error("the row's amount is not exact decimal text, is zero or has a sign its kind does not allow")]
     BadAmount,
     #[error("the row's currency is not one of the book's")]
     BadCurrency,
@@ -80,8 +80,6 @@ pub enum StartError {
     ZeroRows,
     #[error("movements.venue and movements.account are not those of a book in portfolio.books")]
     NoBook,
-    #[error("movements.venue and movements.account name an invalid scope")]
-    BadScope,
     #[error("the book's opening_cash holds no valid currency")]
     NoCurrency,
     #[error("portfolio.books must bind movements.source_tag for a cash movement of the book")]
@@ -92,8 +90,8 @@ pub enum StartError {
 
 /// An [`Arrivals`] source of cash movements read from a file.
 ///
-/// Each row is delivered once per run, in the file's order; rows added later are delivered when
-/// the file is next read, and a new start delivers every row again. If the task that reads ends,
+/// Each row is delivered once per run, in the file's order, once it is effective; rows added
+/// later are delivered when the file is next read, and a new start delivers every row again. If the task that reads ends,
 /// by a panic or with its runtime, that is reported as [`MovementsFaultKind::TaskEnded`] and it is
 /// not started again. Dropping the source stops the reads and is not reported.
 #[derive(Debug)]
@@ -106,11 +104,13 @@ impl MovementsSource {
     /// Checks the settings against the portfolio's, which say which book the file is for, its
     /// currencies and the sources that may report its movements, and starts reading.
     ///
-    /// The receiver yields the faults. Take them: the source waits while the channel is full.
+    /// `clock` must agree with the runner's: a row dated after its time is held back until it
+    /// is effective, which the book would otherwise refuse. The receiver yields the faults. Take them: the source waits while the channel is full.
     /// Dropping the receiver discards them.
     pub fn start(
         settings: &MovementsSettings,
         portfolio: &portfolio_engine::Settings,
+        clock: Arc<dyn Clock + Send + Sync>,
     ) -> Result<(Self, mpsc::Receiver<MovementsFault>), StartError> {
         let runtime = Handle::try_current().map_err(|_| StartError::NoRuntime)?;
         let book = book(settings, portfolio)?;
@@ -127,7 +127,8 @@ impl MovementsSource {
             source,
             path: PathBuf::from(&settings.path),
             poll_interval: Duration::from_millis(settings.poll_interval),
-            book,
+            book: Arc::new(book),
+            clock,
             inputs: input_sender,
             faults: fault_sender,
         };
@@ -174,8 +175,9 @@ fn book(settings: &MovementsSettings, portfolio: &portfolio_engine::Settings) ->
     if !bound {
         return Err(StartError::NotBound);
     }
+    // Both are valid ids already, so this fails for no book that could be found above.
     let scope =
-        Scope::new(settings.venue.as_str(), settings.account.as_str()).map_err(|_| StartError::BadScope)?;
+        Scope::new(settings.venue.as_str(), settings.account.as_str()).map_err(|_| StartError::NoBook)?;
     let currencies: Vec<Currency> = held
         .opening_cash
         .iter()
@@ -232,7 +234,8 @@ struct Reader {
     source: SourceTag,
     path: PathBuf,
     poll_interval: Duration,
-    book: Book,
+    book: Arc<Book>,
+    clock: Arc<dyn Clock + Send + Sync>,
     inputs: mpsc::Sender<External>,
     faults: mpsc::Sender<MovementsFault>,
 }
@@ -240,10 +243,11 @@ struct Reader {
 /// What the last read found, so that a fault is reported when it appears and not at every poll.
 #[derive(Default)]
 struct Seen {
-    bytes: Option<Vec<u8>>,
+    bytes: Option<Arc<[u8]>>,
     failed: Option<Refused>,
     table: Table,
-    /// What was delivered in this run, by id.
+    /// What was delivered in this run, by id, for the ids the file still holds: a row that
+    /// leaves the file and comes back is sent again, and the book answers it.
     delivered: BTreeMap<MovementId, CashMovement>,
 }
 
@@ -251,8 +255,8 @@ impl Reader {
     async fn run(self) {
         let mut seen = Seen::default();
         loop {
-            let (file, max_rows) = (self.path.clone(), self.book.max_rows);
-            let outcome = tokio::task::spawn_blocking(move || read(&file, max_rows)).await;
+            let (file, book, previous) = (self.path.clone(), Arc::clone(&self.book), seen.bytes.clone());
+            let outcome = tokio::task::spawn_blocking(move || fetch(&file, &book, previous.as_ref())).await;
             // The task is not cancelled and does not panic; if it did, read again later.
             if let Ok(outcome) = outcome {
                 self.take(outcome, &mut seen).await;
@@ -265,17 +269,14 @@ impl Reader {
     }
 
     /// Replace what is known of the file with a new read of it.
-    async fn take(&self, outcome: Result<Option<Vec<u8>>, Refused>, seen: &mut Seen) {
+    async fn take(&self, outcome: Fetched, seen: &mut Seen) {
         let result = match outcome {
-            // Written during the read: wait for the writer.
-            Ok(None) => return,
-            Ok(Some(bytes)) if seen.bytes.as_ref() == Some(&bytes) => return,
-            Ok(Some(bytes)) => {
-                let result = parse(&bytes, &self.book);
+            Fetched::Unchanged | Fetched::Dropped => return,
+            Fetched::Changed(bytes, result) => {
                 seen.bytes = Some(bytes);
                 result
             }
-            Err(refused) => {
+            Fetched::Failed(refused) => {
                 seen.bytes = None;
                 if seen.failed == Some(refused) {
                     return;
@@ -287,6 +288,13 @@ impl Reader {
             Ok(table) => {
                 seen.failed = None;
                 seen.table = table;
+                let held: BTreeMap<_, _> = seen
+                    .table
+                    .movements
+                    .iter()
+                    .map(|row| (row.movement.id(), ()))
+                    .collect();
+                seen.delivered.retain(|id, _| held.contains_key(id));
                 for refused in &seen.table.refused {
                     self.report(*refused).await;
                 }
@@ -328,10 +336,15 @@ impl Reader {
         let _ = self.faults.send(fault).await;
     }
 
-    /// Send the movements not sent yet, in the file's order. `false` once the source is dropped.
+    /// Send the movements not sent yet that are effective, in the file's order. `false` once
+    /// the source is dropped.
     async fn deliver(&self, seen: &mut Seen) -> bool {
         for row in &seen.table.movements {
-            if seen.delivered.contains_key(&row.movement.id()) {
+            // The book refuses a movement whose time is ahead of the node's and does not ask
+            // for it again: it is held back here, and sent at a later poll.
+            if seen.delivered.contains_key(&row.movement.id())
+                || row.movement.effective_at() > self.clock.now()
+            {
                 continue;
             }
             let input = Input::Accounting(AccountingInput::Movement(row.movement));
