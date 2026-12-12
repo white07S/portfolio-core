@@ -477,6 +477,7 @@ fn a_strategy_subscribes_only_to_accepted_data_accounting_and_timers() {
         Tag::PortfolioFact,
         Tag::FeeFact,
         Tag::MovementFact,
+        Tag::ConversionFact,
         Tag::TimerInput,
     ] {
         subscriptions.subscribe(tag, Engine::Strategy).unwrap();

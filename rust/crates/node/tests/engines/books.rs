@@ -364,12 +364,15 @@ fn configured(positions: usize, outputs: usize, heard: &[Tag], comparison_step: 
     let settings: Settings = serde_json::from_value(serde_json::json!({
         "books": [{
             "venue": "XNAS", "account": "ACC-0001",
-            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
-            "limits": {"positions": positions, "lots_per_position": 4, "currencies": 1},
+            "opening_cash": [
+                {"currency": "USD", "scale": 2, "amount": "1000"},
+                {"currency": "EUR", "scale": 2, "amount": "0"}
+            ],
+            "limits": {"positions": positions, "lots_per_position": 4, "currencies": 2},
             "accounting_sources": [{
                 "source": 1,
                 "kinds": ["fee", "deposit", "withdrawal", "interest", "dividend", "charge",
-                    "foreign_evidence"]
+                    "conversion", "foreign_evidence"]
             }, {"source": 2, "kinds": ["confirmation"]}]
         }, {
             "venue": "XNAS", "account": "ACC-0002",

@@ -26,9 +26,10 @@ use market_data::SourceTag;
 use money::Currency;
 use node::{
     AccountingId, AccountingInput, AccountingRefusal, Code, Confirmation, Fact, FeeChange, Input,
-    MovementChange, Node, Output, Reason, ReceivedInput, Recorder, Refused, Restriction, Scope, Selection,
-    decode_snapshot, decode_turn, received_input,
+    MovementChange, Node, Output, OutputData, Reason, ReceivedInput, Recorder, Refused, Restriction, Scope,
+    Selection, accounting_code, decode_snapshot, decode_turn, received_input,
 };
+use node::{CashConversion, ConversionChange, ConversionLeg};
 use portfolio::{Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind};
 use rust_decimal::Decimal;
 
@@ -76,6 +77,24 @@ fn movement(id: &str, kind: MovementKind, amount: i64) -> AccountingInput {
     )
 }
 
+fn euro(amount: i64) -> Balance {
+    Balance::new(Decimal::from(amount), Currency::new("EUR", 2).unwrap())
+}
+
+fn conversion(id: &str, sold: i64, bought: Balance) -> AccountingInput {
+    AccountingInput::Conversion(
+        CashConversion::new(
+            account(),
+            ids::MovementId::new(id).unwrap(),
+            usd(sold),
+            bought,
+            at(1),
+            ids::EvidenceId::new("statement-1").unwrap(),
+        )
+        .unwrap(),
+    )
+}
+
 fn arrived(input: AccountingInput, now: i64) -> ReceivedInput {
     ReceivedInput {
         turn: TurnId::new(RecordSeq::FIRST).unwrap(),
@@ -106,6 +125,7 @@ fn fill_at(now: i64) -> ReceivedInput {
 struct Seen {
     fees: Vec<FeeChange>,
     movements: Vec<MovementChange>,
+    conversions: Vec<ConversionChange>,
     refused: Vec<Refused>,
     /// The scope and code of each account halt asked for.
     halts: Vec<(Scope, Code)>,
@@ -121,6 +141,7 @@ fn run(node: &mut Node<Test>, input: &ReceivedInput) -> (Disposition, Seen) {
         match envelope.output() {
             Output::Fact(Fact::Fee(change)) => seen.fees.push(*change),
             Output::Fact(Fact::Movement(change)) => seen.movements.push(*change),
+            Output::Fact(Fact::Conversion(change)) => seen.conversions.push(*change),
             Output::Fact(Fact::AccountingRefused(refused)) => seen.refused.push(*refused),
             Output::Fact(Fact::TimerScheduled(timer)) => seen.timers_armed.push(timer.scheduled_at),
             Output::Fact(Fact::TimerCancelled(_)) => seen.timers_cancelled += 1,
@@ -396,6 +417,71 @@ fn every_kind_of_movement_changes_cash_and_its_total() {
 }
 
 #[test]
+fn a_conversion_is_one_fact_of_both_legs_and_a_conflict_halts_its_account() {
+    let mut node = node(1, 16);
+    let (disposition, seen) = run(&mut node, &arrived(conversion("fx-1", -110, euro(100)), 2));
+    assert_eq!(disposition, Disposition::Applied);
+    assert_eq!(
+        seen.conversions,
+        [ConversionChange {
+            scope: account(),
+            id: ids::MovementId::new("fx-1").unwrap(),
+            evidence: ids::EvidenceId::new("statement-1").unwrap(),
+            sold: ConversionLeg {
+                amount: usd(-110),
+                cash: dec(890),
+                converted: dec(-110),
+            },
+            bought: ConversionLeg {
+                amount: euro(100),
+                cash: dec(100),
+                converted: dec(100),
+            },
+            revision: 1,
+        }]
+    );
+    assert!(seen.movements.is_empty() && seen.halts.is_empty());
+    // [`book`] adds the two currencies' cash.
+    assert_eq!(book(&node, account()), (dec(990), dec(0), dec(0), 1));
+
+    let (_, seen) = run(&mut node, &arrived(conversion("fx-1", -110, euro(100)), 3));
+    assert_eq!(seen.refused[0].reason, AccountingRefusal::Duplicate);
+    assert!(seen.halts.is_empty());
+
+    for other in [
+        conversion("fx-1", -110, euro(101)),
+        movement("fx-1", MovementKind::Withdrawal, -110),
+    ] {
+        let (_, seen) = run(&mut node, &arrived(other, 4));
+        assert_eq!(seen.refused[0].reason, AccountingRefusal::Conflict);
+        assert_eq!(
+            seen.halts,
+            [(Scope::Account(account()), Code::AccountingConflict)]
+        );
+        assert!(seen.conversions.is_empty() && seen.movements.is_empty());
+        assert_eq!(book(&node, account()), (dec(990), dec(0), dec(0), 1));
+    }
+    assert_eq!(fault_hold(&node), Some(Code::AccountingConflict));
+}
+
+#[test]
+fn a_conversion_into_a_currency_the_book_does_not_hold_is_refused() {
+    let mut node = node(1, 16);
+    let pounds = Balance::new(dec(80), Currency::new("GBP", 2).unwrap());
+    let (disposition, seen) = run(&mut node, &arrived(conversion("fx-1", -100, pounds), 2));
+    assert_eq!(disposition, Disposition::Applied);
+    let [refused] = seen.refused[..] else {
+        unreachable!("{seen:?}")
+    };
+    assert_eq!(refused.reason, AccountingRefusal::CurrencyNotHeld);
+    assert_eq!(accounting_code(refused.reason), Code::InvalidInput);
+    let written = serde_json::to_string(&OutputData::<()>::Fact(Fact::AccountingRefused(refused))).unwrap();
+    assert!(written.contains(r#""currency_not_held""#), "{written}");
+    assert!(seen.conversions.is_empty() && seen.halts.is_empty());
+    assert_eq!(book(&node, account()), (dec(1000), dec(0), dec(0), 0));
+}
+
+#[test]
 fn accounts_are_separate() {
     let mut node = node(1, 16);
     let input = AccountingInput::Fee(fee_of(other(), "fee-1", "exec-1", 3));
@@ -646,11 +732,24 @@ fn a_saved_book_in_an_earlier_form_or_with_broken_accounting_is_refused() {
             Ok(snapshot) => assert!(node(1, 16).restore(STREAM, MANIFEST, &snapshot).is_err()),
         }
     };
-    for field in ["fees", "movements", "fee_totals", "movement_totals", "adoptions"] {
+    for field in [
+        "fees",
+        "movements",
+        "conversions",
+        "fee_totals",
+        "movement_totals",
+        "adoptions",
+    ] {
         refused(&|book| {
             book.as_object_mut().unwrap().remove(field);
         });
     }
+    refused(&|book| {
+        book["movement_totals"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("conversions");
+    });
     refused(&|book| {
         book["fees"][0].as_object_mut().unwrap().remove("waiting");
     });

@@ -63,7 +63,9 @@ use node::{
     fee_owner, fill_code, overdue_fee_account, overdue_fees_resolved, portfolio_timer_book, submit_code,
 };
 use orders::{Execution, Fill, Status};
-use portfolio::{Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, ReportedPosition};
+use portfolio::{
+    Balance, CashConversion, CashMovement, ExecutionFee, FeeStatus, MovementKind, ReportedPosition,
+};
 use portfolio_engine::PortfolioState;
 use risk_engine::{
     Check, CurrencyCaps, Denial, Excess, Mark, Measure, PassedOrder, Policies, RiskScope, RiskState, RuleId,
@@ -680,10 +682,13 @@ fn node(orders: usize) -> Node<Test> {
             "accounting_sources": [{"source": 1, "kinds": ["deposit"]}]
         }, {
             "venue": "V1", "account": "A1",
-            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
-            "limits": {"positions": 2, "lots_per_position": 4, "currencies": 1},
+            "opening_cash": [
+                {"currency": "USD", "scale": 2, "amount": "1000"},
+                {"currency": "EUR", "scale": 2, "amount": "0"}
+            ],
+            "limits": {"positions": 2, "lots_per_position": 4, "currencies": 2},
             "accounting_sources": [
-                {"source": 1, "kinds": ["fee", "deposit", "withdrawal"]},
+                {"source": 1, "kinds": ["fee", "deposit", "withdrawal", "conversion"]},
                 {"source": 2, "kinds": ["confirmation"]}
             ]
         }],
@@ -728,6 +733,7 @@ fn node(orders: usize) -> Node<Test> {
         (Tag::MarketInput, Engine::Data),
         (Tag::FeeFact, Engine::Strategy),
         (Tag::MovementFact, Engine::Strategy),
+        (Tag::ConversionFact, Engine::Strategy),
     ] {
         subscriptions.subscribe(tag, engine).unwrap();
     }
@@ -1345,6 +1351,21 @@ impl Run {
         self.step(now, Input::Accounting(AccountingInput::Movement(withdrawal)));
     }
 
+    /// Convert `amount` of dollars of A1 into as many euros.
+    fn convert(&mut self, amount: i64, now: i64) {
+        let eur = Currency::new("EUR", 2).unwrap();
+        let conversion = CashConversion::new(
+            account(),
+            ids::MovementId::new("fx-1").unwrap(),
+            Balance::new(dec(-amount), usd()),
+            Balance::new(dec(amount), eur),
+            ms(500),
+            ids::EvidenceId::new("statement-1").unwrap(),
+        )
+        .unwrap();
+        self.step(now, Input::Accounting(AccountingInput::Conversion(conversion)));
+    }
+
     fn broken(&self) -> Vec<Broken> {
         self.composed
             .excesses
@@ -1390,6 +1411,17 @@ fn a_withdrawal_is_booked_and_its_account_alone_reduces_only() {
     );
     // The other account's order is admitted, cleared and sent.
     assert_eq!(run.propose_for(other_account(), "other", 1, 602), 1);
+}
+
+#[test]
+fn a_conversion_out_of_the_reserved_currency_is_judged_as_a_movement() {
+    let mut run = Run::new();
+    assert_eq!(run.propose("a", 5, 600), 1);
+    // The euros it bought do not cover what is reserved in dollars.
+    run.convert(501, 601);
+    assert_eq!(run.broken(), [cash_broken(BreachCause::Movement, 500, 499)]);
+    assert_eq!(run.composed.halts, 1);
+    assert_eq!(run.trading(), TradingState::ReduceOnly);
 }
 
 #[test]

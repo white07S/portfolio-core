@@ -537,6 +537,22 @@ fn a_conversion_row_has_both_amounts_and_no_other_kind_has_counter_columns() {
     );
 }
 
+#[test]
+fn a_movement_and_a_conversion_of_one_id_are_a_conflict() {
+    let at = "2026-01-05T10:30:00Z";
+    let file = Written::new(&format!(
+        "{COUNTER_HEADER}c-1,withdrawal,USD,-10,{at},e#1,,\nc-1,conversion,USD,-10,{at},e#1,JPY,1600\n"
+    ));
+    let refused = accounting_file::read_movements(&settings(file.path()), &every_cash_kind()).unwrap_err();
+    assert_eq!(
+        refused,
+        accounting_file::ReadError::Refused {
+            kind: Kind::Conflict,
+            row: Some(2)
+        }
+    );
+}
+
 #[tokio::test]
 async fn a_conversion_dated_ahead_is_held_back() {
     let ahead = "2027-01-01T00:00:00Z";

@@ -14,7 +14,7 @@ use instruments::{InstrumentSpec, PriceSign};
 use market_data::SourceTag;
 use money::Currency;
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
-use portfolio::{Balance, CashMovement, ExecutionFee, MovementKind, Unattributed};
+use portfolio::{Balance, CashConversion, CashMovement, ExecutionFee, MovementKind, Unattributed};
 use portfolio_engine::{
     AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, Alert, Classification,
     ConversionChange, Defect, Difference, FeeChange, ForeignClass, MovementChange, Output, PortfolioChange,
@@ -28,18 +28,22 @@ use serde_json::{Value, json};
 const SOURCE: SourceTag = SourceTag::new(1);
 
 fn settings(step: usize) -> Value {
-    let book = |account: &str| {
+    let book = |account: &str, kinds: &[&str]| {
         json!({
             "venue": "XNAS", "account": account,
-            "opening_cash": [{"currency": "USD", "scale": 2, "amount": "1000"}],
+            "opening_cash": [
+                {"currency": "USD", "scale": 2, "amount": "1000"},
+                {"currency": "EUR", "scale": 2, "amount": "0"}
+            ],
             "limits": {"positions": 4, "lots_per_position": 4, "currencies": 2},
-            "accounting_sources": [
-                {"source": 1, "kinds": ["fee", "deposit", "foreign_evidence"]}
-            ]
+            "accounting_sources": [{"source": 1, "kinds": kinds}]
         })
     };
     json!({
-        "books": [book("ACC-0001"), book("ACC-0002")],
+        "books": [
+            book("ACC-0001", &["fee", "deposit", "foreign_evidence", "conversion"]),
+            book("ACC-0002", &["fee", "deposit", "foreign_evidence"])
+        ],
         "accounting_capacity": 8,
         "waiting_fee_capacity": 4,
         "fee_execution_grace": 1000,
@@ -140,6 +144,21 @@ fn deposit(id: &str, amount: i64, effective_at: i64) -> AccountingInput {
     )
 }
 
+fn conversion(scope: Scope, id: &str, bought: (i64, &str), effective_at: i64) -> AccountingInput {
+    let (amount, code) = bought;
+    AccountingInput::Conversion(
+        CashConversion::new(
+            scope,
+            MovementId::new(id).unwrap(),
+            Balance::new(Decimal::from(-amount), usd()),
+            Balance::new(Decimal::from(amount), Currency::new(code, 2).unwrap()),
+            at(effective_at),
+            EvidenceId::new("statement-1").unwrap(),
+        )
+        .unwrap(),
+    )
+}
+
 fn evidence(execution: &str, class: ForeignClass) -> AccountingInput {
     AccountingInput::Classification(Classification {
         scope: account(),
@@ -160,6 +179,7 @@ struct Seen {
     findings: Vec<Difference>,
     alerts: Vec<(Scope, Alert)>,
     refused: Vec<AccountingRefusal>,
+    conversions: Vec<ConversionChange>,
     pending: u32,
     timer: Option<(u32, Timestamp)>,
 }
@@ -171,6 +191,7 @@ impl Default for Seen {
             findings: Vec::with_capacity(32),
             alerts: Vec::with_capacity(32),
             refused: Vec::with_capacity(32),
+            conversions: Vec::with_capacity(32),
             pending: 0,
             timer: None,
         }
@@ -192,7 +213,8 @@ impl Output for Seen {
     fn movement(&mut self, _: MovementChange) -> Result<(), Full> {
         Ok(())
     }
-    fn conversion(&mut self, _: ConversionChange) -> Result<(), Full> {
+    fn conversion(&mut self, change: ConversionChange) -> Result<(), Full> {
+        self.conversions.push(change);
         Ok(())
     }
     fn adopted(&mut self, _: AdoptionChange) -> Result<(), Full> {
@@ -762,18 +784,20 @@ fn a_waiting_fee_after_the_cutoff_does_not_hold_up_a_report() {
 #[test]
 fn a_late_input_makes_an_agreement_out_of_date() {
     // Each is effective before the cutoff of 10 and arrives after the agreement.
-    let late: [fn(&mut Account); 4] = [
+    let late: [fn(&mut Account); 5] = [
         |subject| subject.input(&fee("fee-1", "exec-1", 1, 9), 20),
         |subject| subject.input(&fee("fee-2", "exec-9", 1, 10), 20),
         |subject| subject.input(&deposit("move-1", 5, 9), 20),
         |subject| subject.fill("exec-2", 10, 20),
+        |subject| subject.input(&conversion(account(), "fx-1", (5, "EUR"), 9), 20),
     ];
     // The same, effective after the cutoff: the agreement as of the cutoff stands.
-    let later: [fn(&mut Account); 4] = [
+    let later: [fn(&mut Account); 5] = [
         |subject| subject.input(&fee("fee-1", "exec-1", 1, 11), 20),
         |subject| subject.input(&fee("fee-2", "exec-9", 1, 11), 20),
         |subject| subject.input(&deposit("move-1", 5, 11), 20),
         |subject| subject.fill("exec-2", 11, 20),
+        |subject| subject.input(&conversion(account(), "fx-1", (5, "EUR"), 11), 20),
     ];
     for (inputs, stands) in [(late, false), (later, true)] {
         for (index, input) in inputs.into_iter().enumerate() {
@@ -783,6 +807,55 @@ fn a_late_input_makes_an_agreement_out_of_date() {
             input(&mut subject);
             assert_eq!(subject.reconciled(), stands, "case {index}");
         }
+    }
+}
+
+#[test]
+fn a_conversion_is_published_once_at_the_books_revision_and_a_conflict_halts() {
+    let mut subject = Account::new();
+    subject.input(&conversion(account(), "fx-1", (100, "EUR"), 5), 10);
+    let [change] = subject.seen.conversions[..] else {
+        unreachable!("{:?}", subject.seen)
+    };
+    assert_eq!(
+        (change.sold.cash, change.sold.converted),
+        (Decimal::from(900), Decimal::from(-100))
+    );
+    assert_eq!(
+        (change.bought.cash, change.bought.converted),
+        (Decimal::from(100), Decimal::from(100))
+    );
+    assert_eq!(change.revision, 1);
+    assert_eq!(subject.state.revision(&account()), Some(1));
+
+    subject.input(&conversion(account(), "fx-1", (100, "EUR"), 5), 11);
+    assert!(subject.seen.alerts.is_empty());
+    subject.input(&conversion(account(), "fx-1", (101, "EUR"), 5), 12);
+    assert_eq!(
+        subject.seen.refused,
+        [AccountingRefusal::Duplicate, AccountingRefusal::Conflict]
+    );
+    assert_eq!(subject.seen.alerts, [(account(), Alert::Conflict)]);
+    assert_eq!(subject.seen.conversions.len(), 1);
+    assert_eq!(subject.state.revision(&account()), Some(1));
+}
+
+#[test]
+fn a_conversion_needs_a_source_bound_for_it_and_cash_in_both_currencies() {
+    let mut subject = Account::new();
+    // The source of the other account is bound for deposits, not for conversions.
+    subject.input(&conversion(other(), "fx-1", (100, "EUR"), 5), 10);
+    subject.input(&conversion(account(), "fx-1", (100, "GBP"), 5), 10);
+    assert_eq!(
+        subject.seen.refused,
+        [
+            AccountingRefusal::EvidenceMissing,
+            AccountingRefusal::CurrencyNotHeld
+        ]
+    );
+    assert!(subject.seen.conversions.is_empty() && subject.seen.alerts.is_empty());
+    for scope in [account(), other()] {
+        assert_eq!(subject.state.revision(&scope), Some(0));
     }
 }
 

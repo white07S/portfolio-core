@@ -915,6 +915,18 @@ fn a_refused_snapshot_changes_nothing() {
 }
 
 #[test]
+fn a_movement_fact_in_the_earlier_form_is_refused() {
+    // The totals as they were before conversions had one of their own.
+    let earlier = r#"{"fact":{"movement":{"scope":{"venue":"XNAS","account":"ACC-0001"},"id":"move-1","kind":"deposit","evidence":"statement-1","amount":{"amount":"1","currency":{"code":"USD","scale":2}},"cash":"1001","totals":{"currency":{"code":"USD","scale":2},"deposits":"1","withdrawals":"0","interest":"0","dividends":"0","charges":"0"},"net_income":"0","revision":1}}}"#;
+    let refused = serde_json::from_str::<OutputData<u32>>(earlier).unwrap_err();
+    assert!(refused.to_string().contains("conversions"), "{refused}");
+
+    let mut whole: serde_json::Value = serde_json::from_str(earlier).unwrap();
+    whole["fact"]["movement"]["totals"]["conversions"] = serde_json::json!("0");
+    serde_json::from_str::<OutputData<u32>>(&whole.to_string()).unwrap();
+}
+
+#[test]
 fn a_booked_fact_in_the_earlier_form_is_refused() {
     // The fact as it was before it named the order and what the fill did.
     let earlier = r#"{"fact":{"portfolio":{"scope":{"venue":"XNAS","account":"ACC-0001"},"instrument":"ACME","execution_id":"execution-1","quantity":"1"}}}"#;

@@ -19,7 +19,10 @@ use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTabl
 use market_data::{Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity};
 use orders::{Scope, Status};
-use portfolio::{Balance, FeeChange, FeeStatus, MovementChange, MovementKind, MovementTotals};
+use portfolio::{
+    Balance, ConversionChange, ConversionLeg, FeeChange, FeeStatus, MovementChange, MovementKind,
+    MovementTotals,
+};
 use rust_decimal::Decimal;
 use strategy_engine::testing::{Probe, Recorded, Recorder};
 use strategy_engine::{
@@ -964,7 +967,7 @@ fn reading_the_views_and_raising_notices_allocates_nothing() {
     assert_eq!(out.records.len(), 1);
 }
 
-/// Counts the fees and the movements it is told of.
+/// Counts the fees, the movements and the conversions it is told of.
 struct Tally;
 
 impl Strategy for Tally {
@@ -976,7 +979,8 @@ impl Strategy for Tally {
     ) -> Result<(), StrategyFault> {
         match context.event {
             Event::Fee { .. } => state[0] = state[0].saturating_add(1),
-            Event::Movement(_) | Event::Conversion(_) => state[1] = state[1].saturating_add(1),
+            Event::Movement(_) => state[1] = state[1].saturating_add(1),
+            Event::Conversion(_) => state[2] = state[2].saturating_add(1),
             Event::Observation(_) | Event::Timer { .. } | Event::Order(_) => {}
         }
         Ok(())
@@ -1022,6 +1026,20 @@ fn accounting_facts_reach_the_account_and_an_applied_fee_only_its_owner() {
         net_income: Decimal::ZERO,
         revision: 1,
     };
+    let leg = |amount| ConversionLeg {
+        amount,
+        cash: Decimal::ONE,
+        converted: Decimal::ONE,
+    };
+    let conversion = |account: &str| ConversionChange {
+        scope: Scope::new("XNAS", account).unwrap(),
+        id: MovementId::new("fx-1").unwrap(),
+        evidence: EvidenceId::new("statement-1").unwrap(),
+        sold: leg(Balance::new(decimal("-1"), usd)),
+        bought: leg(Balance::new(decimal("1"), Currency::new("EUR", 2).unwrap())),
+        revision: 1,
+    };
+    let (converted, converted_elsewhere) = (conversion("main"), conversion("other"));
     let (mut state, data, mut out) = (state(), data(), Recorder::default());
     let inputs = Inputs {
         now: at(1),
@@ -1053,6 +1071,8 @@ fn accounting_facts_reach_the_account_and_an_applied_fee_only_its_owner() {
                 },
                 Event::Movement(&here),
                 Event::Movement(&there),
+                Event::Conversion(&converted),
+                Event::Conversion(&converted_elsewhere),
             ] {
                 deliver(&mut state, StrategyTag(tag), &Tally, &inputs, event, &mut out).unwrap();
             }
@@ -1060,6 +1080,6 @@ fn accounting_facts_reach_the_account_and_an_applied_fee_only_its_owner() {
     });
     assert_eq!(counted.count_total, 0);
     // A waiting fee has no verified owner yet; the applied one is its owner's alone.
-    assert_eq!(counts(&state, 1), [1, 1, 0]);
-    assert_eq!(counts(&state, 2), [2, 1, 0]);
+    assert_eq!(counts(&state, 1), [1, 1, 1]);
+    assert_eq!(counts(&state, 2), [2, 1, 1]);
 }

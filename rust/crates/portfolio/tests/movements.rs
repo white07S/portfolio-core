@@ -531,6 +531,31 @@ fn a_conversion_is_applied_once_and_its_id_is_a_movement_id() {
         b.admit_conversion(conversion("c1", "-110", "101"), secs(0)),
         Err(ApplyError::AccountingConflict)
     );
+    // A difference in any other field is one too.
+    let changed = |sold: &str, bought: Currency, at: i64, evidence: &str| {
+        CashConversion::new(
+            scope(),
+            applied.id(),
+            Balance::new(dec(sold), usd()),
+            Balance::new(dec("100"), bought),
+            secs(at),
+            EvidenceId::new(evidence).unwrap(),
+        )
+        .unwrap()
+    };
+    let gbp = Currency::new("GBP", 2).unwrap();
+    for other in [
+        changed("-111", eur(), 0, "evidence-c1"),
+        changed("-110", gbp, 0, "evidence-c1"),
+        changed("-110", eur(), -1, "evidence-c1"),
+        changed("-110", eur(), 0, "evidence-other"),
+    ] {
+        assert_eq!(
+            b.admit_conversion(other, secs(0)),
+            Err(ApplyError::AccountingConflict),
+            "{other:?}"
+        );
+    }
     // Neither a movement nor a conversion takes the other's id.
     assert_eq!(
         b.admit_conversion(conversion("m1", "-110", "100"), secs(0)),
