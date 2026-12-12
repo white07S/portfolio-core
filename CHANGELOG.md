@@ -26,7 +26,6 @@ no stable API: a minor version may change any public item, and the entry says ho
   `OperatorCommanded` an expiry, match `refusal` where you matched `missing`, give each
   reconcile or release of a run its own command id, start new journals for the nodes you
   upgrade, and set `controls.capacity.commands` if 64 is not the room you want.
-
 - `connector-client`, `example-strategies`: a bar stream can fetch the daily bars it lacks. The
   setting `data_client.streams[].history` (0 by default, at most 100; the new `MAX_HISTORY`) is how
   many expected bars before its next one the client asks for in one range request, when it starts
