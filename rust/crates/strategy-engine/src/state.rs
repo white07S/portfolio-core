@@ -173,6 +173,23 @@ impl StrategyState {
             })
     }
 
+    /// Whether strategy `tag` is registered for `account` and `instrument`: it may trade the
+    /// instrument on the account and receives data for it.
+    #[must_use]
+    pub fn registered(
+        &self,
+        tag: StrategyTag,
+        account: &orders::Scope,
+        instrument: &ids::InstrumentId,
+    ) -> bool {
+        self.tables
+            .index(tag)
+            .and_then(|index| self.tables.registrations.get(index))
+            .is_some_and(|registration| {
+                registration.accounts.contains(account) && registration.instruments.contains(instrument)
+            })
+    }
+
     #[must_use]
     pub fn strategy(&self, tag: StrategyTag) -> Option<StrategyView<'_>> {
         self.strategies().find(|view| view.tag == tag)

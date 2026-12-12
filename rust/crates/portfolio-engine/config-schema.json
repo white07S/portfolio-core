@@ -61,7 +61,8 @@
         "dividend",
         "charge",
         "confirmation",
-        "foreign_evidence"
+        "foreign_evidence",
+        "adoption"
       ]
     },
     "BookSettings": {
@@ -72,7 +73,7 @@
           "type": "string"
         },
         "accounting_sources": {
-          "description": "Which sources may report which fees and movements of this book, and confirm its\nexecutions. An empty list accepts none. A source bound for `confirmation` is bound for no\nother kind of this book.",
+          "description": "Which sources may report which fees, movements and adoptions of this book, and confirm\nits executions. An empty list accepts none. A source bound for `confirmation` is bound for no\nother kind of this book.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/SourceSettings"

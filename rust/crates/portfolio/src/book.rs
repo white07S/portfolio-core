@@ -7,11 +7,13 @@ use money::{Currency, MoneyError, Price, arithmetic::exact_add, notional};
 use rust_decimal::Decimal;
 
 use ids::{ExecutionId, FeeId, InstrumentId, MovementId};
+use instruments::InstrumentSpec;
 
 use orders::{Booking, FillBook, Scope};
 
 use crate::fee::{Waiting, post};
 use crate::position::Lot;
+use crate::{Adoption, AdoptionDisposition, AdoptionRecord, adoption::MAX_ADOPTED_LOTS};
 use crate::{ApplyError, Balance, Capacity, Position};
 use crate::{
     CashMovement, ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, MovementDisposition,
@@ -44,6 +46,8 @@ pub struct RestoredPosition<L> {
     pub quantity: Decimal,
     /// Its currency is the position's.
     pub realized: Balance,
+    /// [`Position::filled`].
+    pub filled: bool,
     /// [`Position::lots`], oldest first. The cost basis follows from them.
     pub lots: L,
 }
@@ -67,7 +71,7 @@ pub struct RestoredWaiting {
 
 /// What a saved book holds beyond its fills, as [`Book::restore`] takes it.
 #[derive(Debug, Clone)]
-pub struct RestoredAccounting<F, M, FT, MT> {
+pub struct RestoredAccounting<F, M, FT, MT, A> {
     /// Every admitted fee, in fee-id order.
     pub fees: F,
     /// Every admitted cash movement, in movement-id order.
@@ -76,6 +80,8 @@ pub struct RestoredAccounting<F, M, FT, MT> {
     pub fee_totals: FT,
     /// [`Book::movement_totals`].
     pub movement_totals: MT,
+    /// [`Book::adoptions`], in evidence-id order.
+    pub adoptions: A,
 }
 
 /// One venue/account book. Its state must be reconstructed by replay, or with
@@ -104,6 +110,8 @@ pub struct Book {
     movement_totals: Vec<MovementTotals>,
     /// Fees not yet applied, sorted by fee id.
     waiting: Vec<Waiting>,
+    /// Every adoption's record, sorted by evidence id; at most one per lot a book can hold.
+    adoptions: Vec<AdoptionRecord>,
     /// Scratch copies of `cash` and `fee_totals`: an update is made here and swapped in once
     /// every check has passed. Not part of the book's state.
     stage_cash: Vec<Balance>,
@@ -113,8 +121,8 @@ pub struct Book {
 
 impl Book {
     /// Start flat with explicit opening cash, reserving room for `limits`. An empty list means
-    /// zero cash. To adopt existing positions, replay their executions, with their orders,
-    /// before live processing.
+    /// zero cash. Positions an account already holds are taken with [`Book::adopt`]: their
+    /// lots, with no cash and no fill.
     pub fn new(scope: Scope, limits: Limits, opening_cash: Vec<Balance>) -> Result<Self, ApplyError> {
         for (index, balance) in opening_cash.iter().enumerate() {
             if opening_cash
@@ -170,6 +178,7 @@ impl Book {
             movements: Vec::new(),
             movement_totals: Vec::new(),
             waiting: Vec::new(),
+            adoptions: Vec::new(),
             stage_cash: Vec::new(),
             stage_fees: Vec::new(),
             stage_movements: Vec::new(),
@@ -194,6 +203,9 @@ impl Book {
             .try_reserve_exact(accounting_identities)
             .map_err(too_large)?;
         book.waiting.try_reserve_exact(waiting_fees).map_err(too_large)?;
+        book.adoptions
+            .try_reserve_exact(positions.saturating_mul(lots_per_position))
+            .map_err(too_large)?;
         for _ in 0..positions {
             let mut lots = VecDeque::new();
             lots.try_reserve_exact(lots_per_position).map_err(too_large)?;
@@ -228,6 +240,8 @@ impl Book {
         self.movement_totals.extend_from_slice(&source.movement_totals);
         self.waiting.clear();
         self.waiting.extend_from_slice(&source.waiting);
+        self.adoptions.clear();
+        self.adoptions.extend_from_slice(&source.adoptions);
     }
 
     /// Replace the whole state with saved state: cash, positions, the remembered fees and
@@ -236,11 +250,11 @@ impl Book {
     ///
     /// Cash and realized profit are taken as saved; they are not derived again. The totals must
     /// be what the saved movements, and the saved fees that are not waiting, add up to.
-    pub fn restore<C, P, L, F, M, FT, MT>(
+    pub fn restore<C, P, L, F, M, FT, MT, A>(
         &mut self,
         cash: C,
         positions: P,
-        accounting: RestoredAccounting<F, M, FT, MT>,
+        accounting: RestoredAccounting<F, M, FT, MT, A>,
     ) -> Result<(), ApplyError>
     where
         C: IntoIterator<Item = Balance> + Clone,
@@ -250,12 +264,14 @@ impl Book {
         M: IntoIterator<Item = CashMovement> + Clone,
         FT: IntoIterator<Item = Balance> + Clone,
         MT: IntoIterator<Item = MovementTotals> + Clone,
+        A: IntoIterator<Item = AdoptionRecord> + Clone,
     {
         let RestoredAccounting {
             fees,
             movements,
             fee_totals,
             movement_totals,
+            adoptions,
         } = accounting;
         for (index, balance) in cash.clone().into_iter().enumerate() {
             if index >= self.limits.currencies {
@@ -287,6 +303,44 @@ impl Book {
             Position::basis_of(position.quantity, position.lots, self.limits.lots_per_position)?;
         }
         self.check_accounting(&cash, &fees, &movements, &fee_totals, &movement_totals)?;
+        let mut previous = None;
+        for (index, record) in adoptions.clone().into_iter().enumerate() {
+            // In evidence order, each once, for an instrument the book holds, with lots inside
+            // the position's limit that no other adoption of the instrument claims.
+            let end = record.first.checked_add(record.count);
+            if index
+                >= self
+                    .limits
+                    .positions
+                    .saturating_mul(self.limits.lots_per_position)
+                || previous.is_some_and(|previous| previous >= record.evidence)
+                || record.count == 0
+                || record.count > MAX_ADOPTED_LOTS
+                || end.is_none_or(|end| end > self.limits.lots_per_position)
+                // Records of an instrument run from its first lot without a gap: each starts at
+                // lot 0 or where another record of the instrument ends. Evidence order need not
+                // be the order the adoptions were applied in.
+                || (record.first != 0
+                    && !adoptions.clone().into_iter().any(|other| {
+                        other.instrument == record.instrument
+                            && other.first.checked_add(other.count) == Some(record.first)
+                    }))
+                || !positions
+                    .clone()
+                    .into_iter()
+                    .any(|held| held.instrument == record.instrument)
+                || adoptions.clone().into_iter().any(|other| {
+                    other.evidence != record.evidence
+                        && other.instrument == record.instrument
+                        && (other.owner != record.owner
+                            || (other.first < record.first.saturating_add(record.count)
+                                && record.first < other.first.saturating_add(other.count)))
+                })
+            {
+                return Err(ApplyError::BrokenState);
+            }
+            previous = Some(record.evidence);
+        }
 
         self.spare
             .extend(self.positions.drain(..).map(|(_, position)| position.into_lots()));
@@ -298,6 +352,8 @@ impl Book {
         self.movements.extend(movements);
         self.movement_totals.clear();
         self.movement_totals.extend(movement_totals);
+        self.adoptions.clear();
+        self.adoptions.extend(adoptions);
         self.fees.clear();
         self.waiting.clear();
         for RestoredFee { fee, waiting } in fees {
@@ -325,6 +381,7 @@ impl Book {
                 saved.quantity,
                 Balance::new(basis, currency),
                 saved.realized,
+                saved.filled,
                 saved.lots,
             );
             self.positions.push((saved.instrument, position));
@@ -474,8 +531,11 @@ impl Book {
     }
     /// Fees applied so far, one balance per currency; waiting fees are not in it. Together with
     /// the book's realized profit and cost basis and [`Book::movement_totals`], this closes the
-    /// cash identity: `cash - opening cash = realized profit - signed open cost basis -
-    /// applied fees + net movements`.
+    /// cash identity: `cash - opening cash = realized profit - signed open cost basis +
+    /// adopted cost basis - applied fees + net movements`. The book keeps no figure for the
+    /// adopted cost basis: that term is the cost basis of the lots the adoptions brought in,
+    /// which a caller takes from the adoptions it delivered (each has its lots and prices), not
+    /// from the book; it has no cash.
     pub fn applied_fees(&self) -> &[Balance] {
         &self.fee_totals
     }
@@ -773,6 +833,157 @@ impl Book {
         Ok(MovementDisposition::Applied)
     }
 
+    /// The adoptions applied, in evidence-id order.
+    pub fn adoptions(&self) -> &[AdoptionRecord] {
+        &self.adoptions
+    }
+
+    /// Take the lots a book already holds, outside its fill history, as the position of
+    /// `adoption.instrument`, whose rules are `spec`. It changes the position and its lots only:
+    /// no cash balance, no realized profit and no cost basis other than the lots'. A cash balance
+    /// of the instrument's settlement currency is made if the book has none, with zero in it.
+    ///
+    /// Every quantity is on `spec`'s lot grid and not zero, and the lots are all long or all
+    /// short. An instrument held in more lots than one adoption carries is adopted by several, each
+    /// appending its lots after those already adopted, oldest first; all have one sign and one
+    /// owner, and together at most [`Limits::lots_per_position`] lots. A book refuses an adoption
+    /// ([`ApplyError::PositionHeld`]) for an instrument whose position was not made by adoptions
+    /// alone, a position opened and closed again included. Otherwise nothing changes. Unit costs
+    /// are checked against nothing but being prices. The same adoption again, while the position
+    /// still holds its lots where they were put, is a [`AdoptionDisposition::Duplicate`]; the same
+    /// evidence with other contents is an [`ApplyError::AccountingConflict`]. A wrong adoption is
+    /// not corrected here: it takes a new book. Whether this is the opening of the account is for
+    /// the caller to decide.
+    pub fn adopt(
+        &mut self,
+        adoption: &Adoption,
+        spec: &InstrumentSpec,
+    ) -> Result<AdoptionDisposition, ApplyError> {
+        if *adoption.scope() != self.scope {
+            return Err(ApplyError::ScopeMismatch);
+        }
+        let found = self.find(&adoption.instrument());
+        let slot = match self
+            .adoptions
+            .binary_search_by(|held| held.evidence.cmp(&adoption.evidence()))
+        {
+            Ok(index) => {
+                let same = self.adoptions.get(index).is_some_and(|record| {
+                    record.instrument == adoption.instrument()
+                        && record.owner == adoption.owner()
+                        && record.count == adoption.lots().len()
+                        && found
+                            .ok()
+                            .and_then(|i| self.positions.get(i))
+                            .is_some_and(|(_, position)| position.holds(record.first, adoption.lots()))
+                });
+                return if same {
+                    Ok(AdoptionDisposition::Duplicate)
+                } else {
+                    Err(ApplyError::AccountingConflict)
+                };
+            }
+            Err(slot) => slot,
+        };
+        let currency = spec.settlement();
+        let sign_negative = adoption
+            .lots()
+            .first()
+            .map(|lot| lot.quantity.is_sign_negative())
+            .ok_or(ApplyError::InvalidAdoption)?;
+        let mut quantity = Decimal::ZERO;
+        for lot in adoption.lots() {
+            if lot.quantity.is_zero()
+                || lot.quantity.is_sign_negative() != sign_negative
+                || spec.quantity(lot.quantity.abs()).is_err()
+            {
+                return Err(ApplyError::InvalidAdoption);
+            }
+            quantity = exact_add(quantity, lot.quantity)?;
+        }
+        // A position that exists must be made by earlier adoptions of the instrument alone: its
+        // lots are exactly theirs, and no fill has been booked on it.
+        let before = match found {
+            Ok(index) => {
+                let (_, position) = self.positions.get(index).ok_or(ApplyError::BrokenState)?;
+                let mut own = self
+                    .adoptions
+                    .iter()
+                    .filter(|record| record.instrument == adoption.instrument());
+                let owner = own.clone().next().map(|record| record.owner);
+                let adopted: usize = own.clone().map(|record| record.count).sum();
+                if own.next().is_none() || adopted != position.open_lots() || position.filled() {
+                    return Err(ApplyError::PositionHeld);
+                }
+                if owner != Some(adoption.owner()) || position.quantity().is_sign_negative() != sign_negative
+                {
+                    return Err(ApplyError::InvalidAdoption);
+                }
+                position.cost_basis().check_currency(currency)?;
+                Some((position.quantity(), position.cost_basis().amount, adopted))
+            }
+            Err(_) => None,
+        };
+        let held = adoption.lots().iter().map(|lot| (lot.quantity.abs(), lot.cost));
+        let (first, total, basis) = match before {
+            Some((have, basis, count)) => {
+                if count.saturating_add(adoption.lots().len()) > self.limits.lots_per_position {
+                    return Err(ApplyError::CapacityReached(Capacity::Lots));
+                }
+                let added = Position::basis_of(quantity, held.clone(), self.limits.lots_per_position)?;
+                (count, exact_add(have, quantity)?, exact_add(basis, added)?)
+            }
+            None => (
+                0,
+                quantity,
+                Position::basis_of(quantity, held.clone(), self.limits.lots_per_position)?,
+            ),
+        };
+        if self.adoptions.len()
+            >= self
+                .limits
+                .positions
+                .saturating_mul(self.limits.lots_per_position)
+        {
+            return Err(ApplyError::CapacityReached(Capacity::Lots));
+        }
+        // Every check but the last two comes first; the position is made once they pass.
+        self.reload_stage();
+        post(
+            &mut self.stage_cash,
+            self.limits.currencies,
+            currency,
+            Decimal::ZERO,
+        )?;
+        let index = match found {
+            Ok(index) => index,
+            Err(index) => {
+                let lots = self
+                    .spare
+                    .pop()
+                    .ok_or(ApplyError::CapacityReached(Capacity::Positions))?;
+                self.positions
+                    .insert(index, (adoption.instrument(), Position::flat(currency, lots)));
+                index
+            }
+        };
+        if let Some((_, position)) = self.positions.get_mut(index) {
+            position.append(total, Balance::new(basis, currency), held);
+        }
+        self.commit_stage(None);
+        self.adoptions.insert(
+            slot,
+            AdoptionRecord {
+                evidence: adoption.evidence(),
+                instrument: adoption.instrument(),
+                owner: adoption.owner(),
+                first,
+                count: adoption.lots().len(),
+            },
+        );
+        Ok(AdoptionDisposition::Applied)
+    }
+
     /// Fees and movements share one bounded identity table.
     fn check_identity_room(&self) -> Result<(), ApplyError> {
         if self.fees.len().saturating_add(self.movements.len()) >= self.limits.accounting_identities {
@@ -887,6 +1098,11 @@ impl Clone for Book {
             movements: Vec::with_capacity(self.limits.accounting_identities),
             movement_totals: Vec::with_capacity(self.limits.currencies),
             waiting: Vec::with_capacity(self.limits.waiting_fees),
+            adoptions: Vec::with_capacity(
+                self.limits
+                    .positions
+                    .saturating_mul(self.limits.lots_per_position),
+            ),
             stage_cash: Vec::with_capacity(self.limits.currencies),
             stage_fees: Vec::with_capacity(self.limits.currencies),
             stage_movements: Vec::with_capacity(self.limits.currencies),
@@ -908,6 +1124,7 @@ impl PartialEq for Book {
             && self.movements == other.movements
             && self.movement_totals == other.movement_totals
             && self.waiting == other.waiting
+            && self.adoptions == other.adoptions
     }
 }
 

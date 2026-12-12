@@ -1,5 +1,5 @@
-//! What the saved forms of the risk and controls partitions share: their version, and the
-//! adapters that put the engines' own types in a list or an option without copying them, so that
+//! What the saved forms of the risk and controls partitions share: the adapters
+//! that put the engines' own types in a list or an option without copying them, so that
 //! encoding a snapshot allocates nothing.
 
 use clock::Timestamp;
@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::wire::quantity;
 
-/// The version of the saved form of the risk and controls partitions.
+/// The version of the saved form of the risk partition.
 pub(crate) const VERSION: u32 = 1;
 
 /// A type with a saved form, given by a serde adapter.

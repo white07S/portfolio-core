@@ -25,6 +25,8 @@ pub struct Position {
     quantity: Decimal,
     basis: Balance,
     realized: Balance,
+    /// Whether a fill has been booked on this position, as opposed to adoptions alone.
+    filled: bool,
     lots: VecDeque<Lot>,
 }
 
@@ -49,6 +51,7 @@ impl Position {
             quantity: Decimal::ZERO,
             basis: Balance::new(Decimal::ZERO, currency),
             realized: Balance::new(Decimal::ZERO, currency),
+            filled: false,
             lots,
         }
     }
@@ -62,6 +65,10 @@ impl Position {
     pub fn realized_profit(&self) -> Balance {
         self.realized
     }
+    /// Whether a fill has been booked on this position. Adoptions alone leave it false.
+    pub fn filled(&self) -> bool {
+        self.filled
+    }
     /// How many FIFO lots are open, out of [`crate::Limits::lots_per_position`].
     pub fn open_lots(&self) -> usize {
         self.lots.len()
@@ -69,6 +76,17 @@ impl Position {
     /// The open lots, oldest first: each its unsigned quantity and the price it opened at.
     pub fn lots(&self) -> impl ExactSizeIterator<Item = (Decimal, Price)> + Clone {
         self.lots.iter().map(|lot| (lot.quantity, lot.price))
+    }
+
+    /// Whether the position holds the lots of `adopted`, oldest first and of one sign, from its
+    /// lot number `first` on; later lots may follow.
+    pub(crate) fn holds(&self, first: usize, adopted: &[crate::AdoptedLot]) -> bool {
+        self.lots.len() >= first.saturating_add(adopted.len())
+            && self.lots.iter().skip(first).zip(adopted).all(|(lot, adopted)| {
+                lot.price == adopted.cost
+                    && lot.quantity == adopted.quantity.abs()
+                    && self.quantity.is_sign_negative() == adopted.quantity.is_sign_negative()
+            })
     }
 
     /// The cost basis of a position of `quantity` held in `lots`, refusing lots that are not
@@ -109,12 +127,28 @@ impl Position {
         quantity: Decimal,
         basis: Balance,
         realized: Balance,
+        filled: bool,
         lots: impl IntoIterator<Item = (Decimal, Price)>,
     ) {
         self.quantity = quantity;
         self.basis = basis;
         self.realized = realized;
+        self.filled = filled;
         self.lots.clear();
+        self.lots
+            .extend(lots.into_iter().map(|(quantity, price)| Lot { quantity, price }));
+    }
+
+    /// Add lots, which [`Self::basis_of`] has checked, after the ones held, keeping the realized
+    /// profit.
+    pub(crate) fn append(
+        &mut self,
+        quantity: Decimal,
+        basis: Balance,
+        lots: impl IntoIterator<Item = (Decimal, Price)>,
+    ) {
+        self.quantity = quantity;
+        self.basis = basis;
         self.lots
             .extend(lots.into_iter().map(|(quantity, price)| Lot { quantity, price }));
     }
@@ -124,6 +158,7 @@ impl Position {
         self.quantity = source.quantity;
         self.basis = source.basis;
         self.realized = source.realized;
+        self.filled = source.filled;
         self.lots.clear();
         self.lots.extend(source.lots.iter().copied());
     }
@@ -200,6 +235,7 @@ impl Position {
         self.quantity = change.quantity;
         self.basis = change.basis;
         self.realized = change.realized;
+        self.filled = true;
         self.lots.drain(..change.closed);
         if let (Some(left), Some(lot)) = (change.reduced, self.lots.front_mut()) {
             lot.quantity = left;

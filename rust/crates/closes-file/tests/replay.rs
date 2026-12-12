@@ -555,6 +555,7 @@ fn consumers(runner: &Subject, limit: &str) -> (Result<(), DecisionCode>, [Resul
                 instrument: acme(),
                 quantity: self::data::decimal("100"),
                 realized: Balance::new(self::data::decimal("0"), usd),
+                filled: false,
                 lots: [(self::data::decimal("100"), self::data::price("90"))],
             }],
             RestoredAccounting {
@@ -562,6 +563,7 @@ fn consumers(runner: &Subject, limit: &str) -> (Result<(), DecisionCode>, [Resul
                 movements: [],
                 fee_totals: [],
                 movement_totals: [],
+                adoptions: [],
             },
         )
         .unwrap();

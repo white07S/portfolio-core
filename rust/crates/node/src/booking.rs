@@ -7,8 +7,8 @@ use ids::CommandId;
 use orders::{Applied, NewExecution, Order, Scope};
 use portfolio::ApplyError;
 use portfolio_engine::{
-    AccountingRefusal, Alert, BookingError, FeeChange, FillError, MovementChange, Output, PortfolioChange,
-    PortfolioState, Refused, ReportFinding, ReportSummary,
+    AccountingRefusal, AdoptionChange, Alert, BookingError, FeeChange, FillError, MovementChange, Output,
+    PortfolioChange, PortfolioState, Refused, ReportFinding, ReportSummary,
 };
 
 use crate::Code;
@@ -104,6 +104,11 @@ impl Output for Pending<'_> {
     }
 
     // A booking admits no input and raises no alert.
+    fn adopted(&mut self, _: AdoptionChange) -> Result<(), Infallible> {
+        self.0.lost = Some(Code::InvariantViolation);
+        Ok(())
+    }
+
     fn movement(&mut self, _: MovementChange) -> Result<(), Infallible> {
         self.0.lost = Some(Code::InvariantViolation);
         Ok(())
@@ -169,5 +174,10 @@ pub fn accounting_code(refusal: AccountingRefusal) -> Code {
         AccountingRefusal::Conflict => Code::AccountingConflict,
         AccountingRefusal::Duplicate => Code::DuplicateAccounting,
         AccountingRefusal::NothingWaiting => Code::AccountingNothingWaiting,
+        AccountingRefusal::OutsideOpening => Code::AdoptionOutsideOpening,
+        AccountingRefusal::UnknownInstrument => Code::UnknownInstrument,
+        AccountingRefusal::UnknownOwner => Code::StrategyScope,
+        AccountingRefusal::InvalidAdoption => Code::InvalidInput,
+        AccountingRefusal::PositionHeld => Code::AdoptionPositionHeld,
     }
 }

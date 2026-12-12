@@ -83,7 +83,10 @@ fn arrived(input: AccountingInput, now: i64) -> ReceivedInput {
         // The test books take confirmations from their own source.
         source: SourceTag::new(match input {
             AccountingInput::Confirmation(_) => 2,
-            AccountingInput::Fee(_) | AccountingInput::Movement(_) | AccountingInput::Classification(_) => 1,
+            AccountingInput::Fee(_)
+            | AccountingInput::Movement(_)
+            | AccountingInput::Classification(_)
+            | AccountingInput::Adoption(_) => 1,
         }),
         source_key: None,
         input: Input::Accounting(input),
@@ -642,7 +645,7 @@ fn a_saved_book_in_an_earlier_form_or_with_broken_accounting_is_refused() {
             Ok(snapshot) => assert!(node(1, 16).restore(STREAM, MANIFEST, &snapshot).is_err()),
         }
     };
-    for field in ["fees", "movements", "fee_totals", "movement_totals"] {
+    for field in ["fees", "movements", "fee_totals", "movement_totals", "adoptions"] {
         refused(&|book| {
             book.as_object_mut().unwrap().remove(field);
         });
@@ -659,6 +662,45 @@ fn a_saved_book_in_an_earlier_form_or_with_broken_accounting_is_refused() {
     refused(&|book| book["revision"] = serde_json::json!(1));
     // A wrong sign does not decode.
     refused(&|book| book["movements"][0]["amount"]["amount"] = serde_json::json!("-8"));
+}
+
+#[test]
+fn an_adoptions_journal_form_refuses_what_it_cannot_take() {
+    let lot = |quantity: i64| portfolio::AdoptedLot {
+        quantity: Decimal::from(quantity),
+        cost: money::Price::from_decimal(Decimal::TEN).unwrap(),
+    };
+    let adoption = |lots: &[portfolio::AdoptedLot]| {
+        portfolio::Adoption::new(
+            account(),
+            ids::InstrumentId::new("ACME").unwrap(),
+            ids::EvidenceId::new("holding-1").unwrap(),
+            None,
+            lots,
+        )
+        .unwrap()
+    };
+    let written = serde_json::to_value(node::InputData(Input::Accounting(AccountingInput::Adoption(
+        adoption(&[lot(2), lot(3)]),
+    ))))
+    .unwrap();
+    let read = |value: &serde_json::Value| serde_json::from_value::<node::InputData>(value.clone());
+    assert!(read(&written).is_ok(), "{written}");
+    let edited = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut value = written.clone();
+        edit(&mut value);
+        assert_ne!(value, written);
+        value
+    };
+    let unknown = edited(&|value| value["accounting"]["adoption"]["extra"] = serde_json::json!(1));
+    assert!(read(&unknown).is_err());
+    let none = edited(&|value| value["accounting"]["adoption"]["lots"] = serde_json::json!([]));
+    assert!(read(&none).is_err());
+    let eight = edited(&|value| {
+        let one = value["accounting"]["adoption"]["lots"][0].clone();
+        value["accounting"]["adoption"]["lots"] = serde_json::Value::Array(vec![one; 8]);
+    });
+    assert!(read(&eight).is_err());
 }
 
 #[test]
@@ -687,6 +729,7 @@ fn accounting_turns_do_not_allocate() {
 fn the_facts_have_fixed_sizes() {
     const fn copy<T: Copy>() {}
     copy::<AccountingInput>();
+    copy::<node::AdoptionChange>();
     copy::<FeeChange>();
     copy::<MovementChange>();
     copy::<Refused>();

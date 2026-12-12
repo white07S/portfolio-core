@@ -15,7 +15,8 @@ use money::{Quantity, Size};
 use orders::{CommandOutcome, Execution, OrderEvent, Status};
 use portfolio::{Balance, ReportedPosition};
 use portfolio_engine::{
-    AccountingInput, FeeChange, MovementChange, PortfolioChange, Refused, ReportFinding, ReportSummary,
+    AccountingInput, AdoptionChange, FeeChange, MovementChange, PortfolioChange, Refused, ReportFinding,
+    ReportSummary,
 };
 use rust_decimal::Decimal;
 use timers::{TimerFired, TimerId};
@@ -257,8 +258,8 @@ pub enum Input {
     Operator(OperatorInput),
     Approval(Approval),
     Lifecycle(LifecycleInput),
-    /// A fee or cash movement. The portfolio engine accepts it only from a source bound to its
-    /// book.
+    /// A fee, cash movement or adoption. The portfolio engine accepts it only from a source bound
+    /// to its book.
     Accounting(AccountingInput),
 }
 
@@ -465,6 +466,8 @@ pub enum BreachCause {
     Fee,
     /// A cash movement.
     Movement,
+    /// An adopted position.
+    Adoption,
 }
 
 /// A fact to publish.
@@ -490,7 +493,9 @@ pub enum Fact {
     /// A fee was admitted, applied or became overdue.
     Fee(FeeChange),
     Movement(MovementChange),
-    /// A fee or movement that changed nothing.
+    /// The positions an account already held in one instrument were adopted.
+    Adoption(AdoptionChange),
+    /// A fee, movement or adoption that changed nothing.
     AccountingRefused(Refused),
     /// How the books' comparison with a report ended.
     BookReport(ReportSummary),

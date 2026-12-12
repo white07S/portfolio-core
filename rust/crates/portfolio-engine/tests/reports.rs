@@ -16,10 +16,11 @@ use money::Currency;
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
 use portfolio::{Balance, CashMovement, ExecutionFee, MovementKind};
 use portfolio_engine::{
-    AccountingInput, AccountingRefusal, Alert, Classification, Defect, Difference, FeeChange, ForeignClass,
-    MovementChange, Output, PortfolioChange, PortfolioState, Refused, ReportEnd, ReportFault, ReportFinding,
-    ReportResult, ReportRow, ReportSummary, ReportedPosition, Settings, SettingsError, accounting, fee_timer,
-    fill, report_begin, report_continue, report_end, report_row, report_timer,
+    AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, Alert, Classification, Defect,
+    Difference, FeeChange, ForeignClass, MovementChange, Output, PortfolioChange, PortfolioState, Refused,
+    ReportEnd, ReportFault, ReportFinding, ReportResult, ReportRow, ReportSummary, ReportedPosition,
+    Settings, SettingsError, accounting, fee_timer, fill, report_begin, report_continue, report_end,
+    report_row, report_timer,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -191,6 +192,9 @@ impl Output for Seen {
     fn movement(&mut self, _: MovementChange) -> Result<(), Full> {
         Ok(())
     }
+    fn adopted(&mut self, _: AdoptionChange) -> Result<(), Full> {
+        Ok(())
+    }
     fn refused(&mut self, refused: Refused) -> Result<(), Full> {
         self.refused.push(refused.reason);
         Ok(())
@@ -277,6 +281,7 @@ impl Account {
             SOURCE,
             at(now),
             &self.ledger,
+            AdoptionTerms::default(),
             &mut self.seen,
         )
         .unwrap();
@@ -537,6 +542,7 @@ fn an_unknown_execution_is_foreign_until_recorded_evidence_classifies_it() {
         SOURCE,
         at(32),
         &subject.ledger,
+        AdoptionTerms::default(),
         &mut subject.seen,
     );
     assert!(matches!(

@@ -1,12 +1,13 @@
 //! The snapshot form of the portfolio partition.
 
 use clock::Timestamp;
-use ids::{CommandId, InstrumentId};
+use ids::{CommandId, EvidenceId, InstrumentId, StrategyTag};
 use money::Price;
 use orders::Execution;
 use portfolio::{
-    Balance, Book, CashMovement, Comparison, ComparisonStage, ExecutionFee, Limits, MovementTotals,
-    ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition, RestoredWaiting, SavedComparison,
+    AdoptionRecord, Balance, Book, CashMovement, Comparison, ComparisonStage, ExecutionFee, Limits,
+    MovementTotals, ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition, RestoredWaiting,
+    SavedComparison,
 };
 use portfolio_engine::{
     Agreement, Classification, Comparing, Defect, PortfolioState, ReportRow, ReportState, SavedReport,
@@ -19,7 +20,7 @@ use journal::wire::{decimal, timestamp};
 
 use crate::wire::{
     ClassificationDef, DefectDef, ExecutionDef, ReportedPositionDef, account, balance, cash_movement,
-    execution_fee, movement_totals, price,
+    execution_fee, movement_totals, optional_strategy, price,
 };
 use crate::{Persist, StateRefused};
 
@@ -57,6 +58,8 @@ struct SavedContents {
     movements: Vec<SavedMovement>,
     fee_totals: Vec<SavedCash>,
     movement_totals: Vec<SavedTotals>,
+    /// In evidence-id order. The field is required.
+    adoptions: Vec<SavedAdoption>,
 }
 
 /// The reports of one book: the one under way, the last agreement and the foreign evidence.
@@ -187,6 +190,17 @@ struct SavedMovement(#[serde(with = "cash_movement")] CashMovement);
 struct SavedTotals(#[serde(with = "movement_totals")] MovementTotals);
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedAdoption {
+    evidence: EvidenceId,
+    instrument: InstrumentId,
+    #[serde(with = "optional_strategy")]
+    owner: Option<StrategyTag>,
+    first: usize,
+    count: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 struct SavedCash(#[serde(with = "balance")] Balance);
 
@@ -198,6 +212,8 @@ struct SavedPosition {
     quantity: Decimal,
     #[serde(with = "balance")]
     realized: Balance,
+    /// Whether a fill has been booked on the position.
+    filled: bool,
     /// How many of the book's lots are this position's.
     lots: usize,
 }
@@ -283,6 +299,7 @@ impl SavedContents {
             movements: Vec::with_capacity(limits.accounting_identities),
             fee_totals: Vec::with_capacity(limits.currencies),
             movement_totals: Vec::with_capacity(limits.currencies),
+            adoptions: Vec::with_capacity(limits.positions.saturating_mul(limits.lots_per_position)),
         }
     }
 
@@ -294,6 +311,7 @@ impl SavedContents {
         self.movements.clear();
         self.fee_totals.clear();
         self.movement_totals.clear();
+        self.adoptions.clear();
     }
 
     fn save(&mut self, book: &Book) {
@@ -304,6 +322,7 @@ impl SavedContents {
                 instrument,
                 quantity: position.quantity(),
                 realized: position.realized_profit(),
+                filled: position.filled(),
                 lots: position.open_lots(),
             });
             self.lots.extend(
@@ -326,6 +345,14 @@ impl SavedContents {
             .extend(book.applied_fees().iter().copied().map(SavedCash));
         self.movement_totals
             .extend(book.movement_totals().iter().copied().map(SavedTotals));
+        self.adoptions
+            .extend(book.adoptions().iter().map(|record| SavedAdoption {
+                evidence: record.evidence,
+                instrument: record.instrument,
+                owner: record.owner,
+                first: record.first,
+                count: record.count,
+            }));
     }
 
     /// What [`Book::restore`] takes.
@@ -341,6 +368,7 @@ impl SavedContents {
                 impl Iterator<Item = CashMovement> + Clone,
                 impl Iterator<Item = Balance> + Clone,
                 impl Iterator<Item = MovementTotals> + Clone,
+                impl Iterator<Item = AdoptionRecord> + Clone,
             >,
         ),
         StateRefused,
@@ -360,6 +388,7 @@ impl SavedContents {
                 instrument: position.instrument,
                 quantity: position.quantity,
                 realized: position.realized,
+                filled: position.filled,
                 lots: self
                     .lots
                     .get(from..*start)?
@@ -380,6 +409,13 @@ impl SavedContents {
             movements: self.movements.iter().map(|saved| saved.0),
             fee_totals: self.fee_totals.iter().map(|saved| saved.0),
             movement_totals: self.movement_totals.iter().map(|saved| saved.0),
+            adoptions: self.adoptions.iter().map(|saved| AdoptionRecord {
+                evidence: saved.evidence,
+                instrument: saved.instrument,
+                owner: saved.owner,
+                first: saved.first,
+                count: saved.count,
+            }),
         };
         Ok((cash, positions, accounting))
     }

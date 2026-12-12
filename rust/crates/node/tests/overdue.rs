@@ -469,6 +469,7 @@ impl Engines<Test> for Composed {
                 received.source,
                 received.now,
                 views.execution.get().ledger(),
+                portfolio_engine::AdoptionTerms::default(),
                 &mut out,
             ),
             Event::Input(Input::Timer(fired)) => match portfolio_timer_book(fired.timer_id) {

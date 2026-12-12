@@ -11,13 +11,13 @@ license.workspace = true
 clock.workspace = true
 contracts.workspace = true
 ids.workspace = true
+instruments.workspace = true
 money.workspace = true
 orders.workspace = true
 rust_decimal.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-instruments.workspace = true
 proptest.workspace = true
 allocation-counter.workspace = true
 

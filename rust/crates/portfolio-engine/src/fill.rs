@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 
 use portfolio::{FeeChange, MovementChange};
 
-use crate::accounting::{Alert, Refused, fee_change, rearm};
+use crate::accounting::{AdoptionChange, Alert, Refused, fee_change, rearm};
 use crate::report::{ReportFinding, ReportSummary};
 use crate::state::PortfolioState;
 
@@ -49,7 +49,10 @@ pub trait Output {
     /// A cash movement was applied.
     fn movement(&mut self, change: MovementChange) -> Result<(), Self::Error>;
 
-    /// A fee or movement changed nothing.
+    /// An adoption was applied.
+    fn adopted(&mut self, change: AdoptionChange) -> Result<(), Self::Error>;
+
+    /// A fee, movement or adoption changed nothing.
     fn refused(&mut self, refused: Refused) -> Result<(), Self::Error>;
 
     /// Ask for a halt of the account `scope`.

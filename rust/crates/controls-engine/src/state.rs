@@ -367,6 +367,9 @@ pub struct ControlsSnapshot {
     pub fault: FaultGate,
     /// When the venue session was first reported up since it was last lost.
     pub session_restored: Option<Timestamp>,
+    /// Whether the startup hold has been released in this stream: see
+    /// [`ControlsState::startup_released`].
+    pub startup_released: bool,
     /// In ascending detector id order.
     pub detectors: Vec<DetectorSlot>,
     pub next_finding: u64,
@@ -398,6 +401,8 @@ pub struct ControlsState {
     pub(crate) startup: StartupGate,
     fault: FaultGate,
     session_restored: Option<Timestamp>,
+    /// Set when the startup hold is released; a start never clears it.
+    startup_released: bool,
     pub(crate) detectors: Arc<Detectors>,
     /// Beside each detector.
     pub(crate) slots: Vec<DetectorSlot>,
@@ -498,6 +503,7 @@ impl State for ControlsState {
             startup: StartupGate::default(),
             fault: FaultGate::default(),
             session_restored: None,
+            startup_released: false,
         };
         Ok(Self {
             partition: config.partition,
@@ -511,6 +517,7 @@ impl State for ControlsState {
             startup: StartupGate::default(),
             fault: FaultGate::default(),
             session_restored: None,
+            startup_released: false,
             detectors: Arc::clone(&config.detectors),
             slots,
             outcomes,
@@ -525,6 +532,7 @@ impl State for ControlsState {
         self.startup = source.startup;
         self.fault = source.fault;
         self.session_restored = source.session_restored;
+        self.startup_released = source.startup_released;
         copy_slots(&mut self.slots, &source.slots);
         self.next_finding = source.next_finding;
         self.approvals.copy_from(&source.approvals);
@@ -850,6 +858,14 @@ impl ControlsState {
         })
     }
 
+    /// Whether the startup hold has ever been released in this stream. Starting the node again
+    /// places the hold again but does not clear this: the stream's opening is over for good, and
+    /// only a new stream opens again.
+    #[must_use]
+    pub fn startup_released(&self) -> bool {
+        self.startup_released
+    }
+
     /// The kernel starts or stops: place the node-wide start-up halt again, in its reserved
     /// slot, and require every start-up prerequisite anew. A venue session reported up before
     /// no longer counts as restored.
@@ -1085,6 +1101,9 @@ impl ControlsState {
         if matches!(result, Ok(change) if matches!(change.hold.key.reason, Reason::Fault(_))) {
             self.fault = FaultGate::default();
         }
+        if matches!(result, Ok(change) if change.hold.key.reason == Reason::Startup) {
+            self.startup_released = true;
+        }
         if matches!(result, Ok(change) if change.hold.key.reason == Reason::SessionLost) {
             self.session_restored = None;
         }
@@ -1136,6 +1155,7 @@ impl ControlsState {
         out.startup = self.startup;
         out.fault = self.fault;
         out.session_restored = self.session_restored;
+        out.startup_released = self.startup_released;
         if out.detectors.len() == self.slots.len() {
             // Keeps each detector's storage, which cloning a slot would not.
             copy_slots(&mut out.detectors, &self.slots);
@@ -1196,12 +1216,18 @@ impl ControlsState {
                 return Err(InvalidSnapshot::Duplicate);
             }
         }
+        // The start-up hold is only ever out of its slot once it was released, so a state with
+        // neither would reopen the opening of the stream.
+        if !snapshot.startup_released && snapshot.holds.slots.get(STARTUP).is_none_or(Option::is_none) {
+            return Err(InvalidSnapshot::ReservedSlot);
+        }
         // The last check, and it writes only if it passes.
         self.holds.load(&snapshot.holds)?;
         self.last_runs.copy_from_slice(&snapshot.last_runs);
         self.startup = snapshot.startup;
         self.fault = snapshot.fault;
         self.session_restored = snapshot.session_restored;
+        self.startup_released = snapshot.startup_released;
         copy_slots(&mut self.slots, &snapshot.detectors);
         self.approvals.slots.clone_from(&snapshot.approvals);
         self.approvals.next = snapshot.next_approval;

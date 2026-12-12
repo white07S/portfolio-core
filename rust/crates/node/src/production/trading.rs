@@ -12,10 +12,11 @@ use strategy_engine::{Intent, Proposal};
 use super::controls::missing_role;
 use super::{Cleared, Passed, Production, ProductionChain, definition, failed, with_books};
 use crate::{
-    ApprovalFact, Code, Correlation, DataEmitter, DataFact, Event, ExecutionEmitter, Fact, Input,
-    LifecycleInput, MarketData, OperatorCommand, PortfolioEmitter, Reason, ReceivedInput, Restriction,
-    RiskEmitter, RiskViews, Scope, TurnError, VenueFact, account_end, account_row, data_timer,
-    execution_code, killed_scope, portfolio_timer_book, report_row, report_timer_book, requested_report,
+    AccountingInput, AdoptionTerms, ApprovalFact, Code, Correlation, DataEmitter, DataFact, Event,
+    ExecutionEmitter, Fact, Input, LifecycleInput, MarketData, OperatorCommand, PortfolioEmitter,
+    PortfolioViews, Reason, ReceivedInput, Restriction, RiskEmitter, RiskViews, Scope, TurnError, VenueFact,
+    account_end, account_row, data_timer, execution_code, killed_scope, portfolio_timer_book, report_row,
+    report_timer_book, requested_report,
 };
 
 pub(super) fn full(_: QueueFull) -> TurnError {
@@ -171,6 +172,7 @@ impl<S> Production<S> {
             | Fact::Breach { .. }
             | Fact::Fee(_)
             | Fact::Movement(_)
+            | Fact::Adoption(_)
             | Fact::AccountingRefused(_)
             | Fact::BookReport(_)
             | Fact::BookDifference(_)
@@ -476,14 +478,25 @@ pub(super) fn portfolio(
     received: &ReceivedInput,
     event: Event<'_>,
     mut state: Write<'_, PortfolioState>,
-    execution: &ExecutionState,
+    views: &PortfolioViews<'_, ProductionChain>,
+    revisions: &[data_engine::Revision],
     mut out: PortfolioEmitter<'_, ProductionChain>,
 ) -> Result<(), TurnError> {
     let (state, now) = (state.get_mut(), received.now);
+    let execution = views.execution.get();
     match event {
         Event::Input(Input::Accounting(input)) => {
-            portfolio_engine::accounting(state, input, received.source, now, execution.ledger(), &mut out)
-                .map_err(|_| failed(Code::InvariantViolation))
+            let terms = adoption_terms(input, views, revisions);
+            portfolio_engine::accounting(
+                state,
+                input,
+                received.source,
+                now,
+                execution.ledger(),
+                terms,
+                &mut out,
+            )
+            .map_err(|error| accounting_failure(input, error))
         }
         Event::Input(Input::Timer(fired)) => {
             let fired = fired.timer_id;
@@ -554,6 +567,56 @@ pub(super) fn continuation(execution: &ExecutionState, portfolio: &PortfolioStat
         .map(|(request_id, scope)| LifecycleInput::ReportContinue { request_id, scope })
 }
 
+/// What an adoption needs of the other partitions: whether the stream is in its opening, the
+/// rules of the instrument in the revision data has selected, and whether its owner is a strategy
+/// registered for the account and instrument. Nothing for any other input.
+fn adoption_terms<'a>(
+    input: &AccountingInput,
+    views: &PortfolioViews<'_, ProductionChain>,
+    revisions: &'a [data_engine::Revision],
+) -> AdoptionTerms<'a> {
+    let AccountingInput::Adoption(adoption) = input else {
+        return AdoptionTerms::default();
+    };
+    let spec = views
+        .data
+        .get()
+        .revision(&adoption.instrument())
+        .and_then(|revision| revisions.iter().find(|loaded| loaded.revision == revision))
+        .and_then(|loaded| loaded.instruments.get(&adoption.instrument()))
+        .map(|instrument| &instrument.spec);
+    AdoptionTerms {
+        opening: !views.controls.get().startup_released(),
+        spec,
+        owner_registered: adoption.owner().is_some_and(|owner| {
+            views
+                .strategy
+                .get()
+                .registered(owner, adoption.scope(), &adoption.instrument())
+        }),
+    }
+}
+
+/// The code a turn fails with when the books cannot take an accounting input. A full book is
+/// `capacity_reached` for an adoption only; every other accounting input reports any failure as
+/// `invariant_violation`, as it always has.
+fn accounting_failure<E: std::error::Error>(
+    input: &AccountingInput,
+    error: portfolio_engine::AccountingError<E>,
+) -> TurnError {
+    match error {
+        portfolio_engine::AccountingError::Book(portfolio::ApplyError::CapacityReached(_))
+            if matches!(input, AccountingInput::Adoption(_)) =>
+        {
+            failed(Code::CapacityReached)
+        }
+        portfolio_engine::AccountingError::Book(_)
+        | portfolio_engine::AccountingError::RevisionExhausted
+        | portfolio_engine::AccountingError::EvidenceFull
+        | portfolio_engine::AccountingError::Output(_) => failed(Code::InvariantViolation),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,5 +633,52 @@ mod tests {
         ] {
             assert_eq!(risk_code(refusal), code, "{refusal:?}");
         }
+    }
+
+    #[test]
+    fn a_full_book_is_capacity_reached_for_an_adoption_only() {
+        use ids::{EvidenceId, InstrumentId};
+        use money::Price;
+        use portfolio::{AdoptedLot, Adoption, ApplyError, Capacity, CashMovement, MovementKind};
+        use rust_decimal::Decimal;
+
+        let scope = orders::Scope::new("V1", "A1").unwrap();
+        let lot = AdoptedLot {
+            quantity: Decimal::ONE,
+            cost: Price::from_decimal(Decimal::TEN).unwrap(),
+        };
+        let adoption = AccountingInput::Adoption(
+            Adoption::new(
+                scope,
+                InstrumentId::new("ACME").unwrap(),
+                EvidenceId::new("holding-1").unwrap(),
+                None,
+                &[lot],
+            )
+            .unwrap(),
+        );
+        let movement = AccountingInput::Movement(
+            CashMovement::new(
+                scope,
+                ids::MovementId::new("move-1").unwrap(),
+                MovementKind::Deposit,
+                portfolio::Balance::new(Decimal::TEN, money::Currency::new("USD", 2).unwrap()),
+                clock::Timestamp::from_unix_nanos(0),
+                EvidenceId::new("statement-1").unwrap(),
+            )
+            .unwrap(),
+        );
+        type Failure = portfolio_engine::AccountingError<std::convert::Infallible>;
+        let full = || Failure::Book(ApplyError::CapacityReached(Capacity::Lots));
+        assert_eq!(accounting_failure(&adoption, full()).code, Code::CapacityReached);
+        assert_eq!(
+            accounting_failure(&movement, full()).code,
+            Code::InvariantViolation
+        );
+        let other = || Failure::Book(ApplyError::BrokenState);
+        assert_eq!(
+            accounting_failure(&adoption, other()).code,
+            Code::InvariantViolation
+        );
     }
 }

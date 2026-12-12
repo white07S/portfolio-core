@@ -7,7 +7,7 @@ use ids::FeeId;
 use money::Price;
 use orders::{Booking, FillBook, Scope};
 use portfolio::{
-    ApplyError, Balance, Book, CashMovement, MovementTotals, RestoredAccounting, RestoredFee,
+    AdoptionRecord, ApplyError, Balance, Book, CashMovement, MovementTotals, RestoredAccounting, RestoredFee,
     RestoredPosition,
 };
 use rust_decimal::Decimal;
@@ -89,13 +89,13 @@ impl PortfolioState {
     /// Replace the book of `scope` and its revision with saved ones, as [`Book::restore`]
     /// does. Each fill that opened a position and each admitted fee and movement raised the
     /// revision, so a lower revision than their number is refused. A refusal changes nothing.
-    pub fn restore_book<C, P, L, F, M, FT, MT>(
+    pub fn restore_book<C, P, L, F, M, FT, MT, A>(
         &mut self,
         scope: &Scope,
         revision: u64,
         cash: C,
         positions: P,
-        accounting: RestoredAccounting<F, M, FT, MT>,
+        accounting: RestoredAccounting<F, M, FT, MT, A>,
     ) -> Result<(), BookingError>
     where
         C: IntoIterator<Item = Balance> + Clone,
@@ -105,6 +105,7 @@ impl PortfolioState {
         M: IntoIterator<Item = CashMovement> + Clone,
         FT: IntoIterator<Item = Balance> + Clone,
         MT: IntoIterator<Item = MovementTotals> + Clone,
+        A: IntoIterator<Item = AdoptionRecord> + Clone,
     {
         let held = self
             .find(scope)

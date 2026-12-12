@@ -4,13 +4,14 @@
 use std::time::Duration;
 
 use clock::Timestamp;
-use ids::{ClientOrderId, EvidenceId, ExecutionId, FeeId, MovementId};
+use ids::{ClientOrderId, EvidenceId, ExecutionId, FeeId, InstrumentId, MovementId, StrategyTag};
+use instruments::InstrumentSpec;
 use market_data::SourceTag;
 use money::Currency;
 use orders::{ExecutionLedger, Scope};
 use portfolio::{
-    ApplyError, Balance, Book, CashMovement, ExecutionConfirmation, ExecutionFee, FeeChange, FeeDisposition,
-    FeeStatus, MovementChange, MovementDisposition, MovementKind,
+    Adoption, AdoptionDisposition, ApplyError, Balance, Book, CashMovement, ExecutionConfirmation,
+    ExecutionFee, FeeChange, FeeDisposition, FeeStatus, MovementChange, MovementDisposition, MovementKind,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -19,9 +20,9 @@ use crate::fill::Output;
 use crate::report::{Classification, ReportFault};
 use crate::state::{Held, PortfolioState};
 
-/// A fee, a cash movement or an execution confirmation that arrived on a port. The values of a
-/// fee and a movement are checked by the constructors of [`ExecutionFee`] and
-/// [`CashMovement`]; whether the source may report the input is checked here, against
+/// A fee, a cash movement, an adoption or an execution confirmation that arrived on a port. The
+/// values of a fee and a movement are checked by the constructors of [`ExecutionFee`] and
+/// [`CashMovement`], those of an adoption by [`Book::adopt`]; whether the source may report the input is checked here, against
 /// `portfolio.books[].accounting_sources`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountingInput {
@@ -30,6 +31,9 @@ pub enum AccountingInput {
     Confirmation(Confirmation),
     /// Evidence about an execution a report lists and the ledger does not know.
     Classification(Classification),
+    /// The positions an account already holds in one instrument, taken at the opening of a
+    /// stream. See [`Adoption`] and [`AdoptionTerms`].
+    Adoption(Adoption),
 }
 
 /// Retained evidence that an execution was booked earlier, for fees that arrive after the
@@ -52,6 +56,7 @@ impl AccountingInput {
             Self::Movement(movement) => movement.scope(),
             Self::Confirmation(confirmation) => &confirmation.scope,
             Self::Classification(classification) => &classification.scope,
+            Self::Adoption(adoption) => adoption.scope(),
         }
     }
 
@@ -62,6 +67,7 @@ impl AccountingInput {
             Self::Movement(movement) => AccountingId::Movement(movement.id()),
             Self::Confirmation(confirmation) => AccountingId::Confirmation(confirmation.execution),
             Self::Classification(classification) => AccountingId::Classification(classification.execution),
+            Self::Adoption(adoption) => AccountingId::Adoption(adoption.evidence()),
         }
     }
 
@@ -72,6 +78,7 @@ impl AccountingInput {
             Self::Movement(movement) => movement.evidence(),
             Self::Confirmation(confirmation) => confirmation.evidence,
             Self::Classification(classification) => classification.evidence,
+            Self::Adoption(adoption) => adoption.evidence(),
         }
     }
 
@@ -81,6 +88,7 @@ impl AccountingInput {
             Self::Fee(_) => AccountingKind::Fee,
             Self::Confirmation(_) => AccountingKind::Confirmation,
             Self::Classification(_) => AccountingKind::ForeignEvidence,
+            Self::Adoption(_) => AccountingKind::Adoption,
             Self::Movement(movement) => match movement.kind() {
                 MovementKind::Deposit => AccountingKind::Deposit,
                 MovementKind::Withdrawal => AccountingKind::Withdrawal,
@@ -105,11 +113,12 @@ pub enum AccountingKind {
     Charge,
     Confirmation,
     ForeignEvidence,
+    Adoption,
 }
 
 impl AccountingKind {
-    pub(crate) const fn bit(self) -> u8 {
-        1 << self as u8
+    pub(crate) const fn bit(self) -> u16 {
+        1 << self as u16
     }
 }
 
@@ -120,6 +129,8 @@ pub enum AccountingId {
     Movement(MovementId),
     Confirmation(ExecutionId),
     Classification(ExecutionId),
+    /// The record that shows an adoption's holding.
+    Adoption(EvidenceId),
 }
 
 /// Why an input changed nothing. A committed, ordinary outcome.
@@ -137,6 +148,48 @@ pub enum AccountingRefusal {
     Duplicate,
     /// A confirmation of an execution no fee is waiting for. It is not remembered.
     NothingWaiting,
+    /// An adoption after the start-up hold was released in this stream. Only the opening takes one.
+    OutsideOpening,
+    /// An adoption of an instrument the book's set does not have.
+    UnknownInstrument,
+    /// An adoption names an owner that is not a strategy registered for the account and
+    /// instrument.
+    UnknownOwner,
+    /// An adoption whose lots are none, zero, of both signs or off the lot grid.
+    InvalidAdoption,
+    /// An adoption of an instrument whose position adoptions alone did not make: a fill was
+    /// booked on it. An adoption of another sign or owner than the earlier ones is
+    /// [`Self::InvalidAdoption`].
+    PositionHeld,
+}
+
+/// What an adoption needs besides the input and the book, which only the composition knows. The
+/// default has no instrument and is not the opening: it refuses any adoption.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AdoptionTerms<'a> {
+    /// The stream is in its opening: its start-up hold has never been released.
+    pub opening: bool,
+    /// The rules of the adopted instrument, `None` when the book's set does not have it.
+    pub spec: Option<&'a InstrumentSpec>,
+    /// A named owner is a strategy registered for the account and the instrument. Ignored when
+    /// the adoption names none.
+    pub owner_registered: bool,
+}
+
+/// What an accepted adoption left in the book, bounded: not the lots, which the book keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdoptionChange {
+    pub scope: Scope,
+    pub instrument: InstrumentId,
+    pub evidence: EvidenceId,
+    pub owner: Option<StrategyTag>,
+    /// The signed position after the adoption.
+    pub quantity: Decimal,
+    /// Its open lots.
+    pub lots: usize,
+    pub cost_basis: Balance,
+    /// The book's revision.
+    pub revision: u64,
 }
 
 /// An input that changed nothing.
@@ -175,13 +228,16 @@ pub enum AccountingError<E: std::error::Error> {
 
 /// Admit `input`, which arrived from `source`, at `now`. A fee is applied at once when
 /// `ledger` has recorded its execution in the same scope, and waits for it otherwise. A
-/// confirmation applies the fees waiting for its execution, in fee-id order.
+/// confirmation applies the fees waiting for its execution, in fee-id order. An adoption takes
+/// the positions the account already holds, and only in the opening of the stream: see
+/// [`AdoptionTerms`] and [`Book::adopt`].
 pub fn accounting<O: Output>(
     state: &mut PortfolioState,
     input: &AccountingInput,
     source: SourceTag,
     now: Timestamp,
     ledger: &ExecutionLedger,
+    adoption: AdoptionTerms<'_>,
     out: &mut O,
 ) -> Result<(), AccountingError<O::Error>> {
     let refused = |reason| Refused {
@@ -204,6 +260,9 @@ pub fn accounting<O: Output>(
     if let AccountingInput::Classification(classification) = input {
         return classify(held, classification, refused, out);
     }
+    if let AccountingInput::Adoption(adopted) = input {
+        return adopt(held, adopted, adoption, refused, out);
+    }
     // Checked before the book changes.
     let revision = held
         .revision
@@ -213,7 +272,7 @@ pub fn accounting<O: Output>(
     let mut order = None;
     let admitted = match input {
         // Returned above.
-        AccountingInput::Classification(_) => return Ok(()),
+        AccountingInput::Classification(_) | AccountingInput::Adoption(_) => return Ok(()),
         AccountingInput::Confirmation(confirmation) => {
             let applied = confirm(state, index, confirmation, revision)?;
             if applied == 0 {
@@ -257,11 +316,15 @@ pub fn accounting<O: Output>(
             _ => held.reports.admitted(fee.effective_at()),
         },
         AccountingInput::Movement(movement) => held.reports.posted(movement.effective_at()),
-        AccountingInput::Confirmation(_) | AccountingInput::Classification(_) => {}
+        AccountingInput::Confirmation(_)
+        | AccountingInput::Classification(_)
+        | AccountingInput::Adoption(_) => {}
     }
     match input {
         // Returned above.
-        AccountingInput::Confirmation(_) | AccountingInput::Classification(_) => {}
+        AccountingInput::Confirmation(_)
+        | AccountingInput::Classification(_)
+        | AccountingInput::Adoption(_) => {}
         AccountingInput::Fee(fee) => {
             let change = fee_change(&held.book, fee.id(), order, true, revision)?;
             out.fee(change).map_err(AccountingError::Output)?;
@@ -304,6 +367,63 @@ fn classify<O: Output>(
         }
     }
     Ok(())
+}
+
+/// Take an adoption into the book, or say why not. A refusal changes nothing; a conflict also
+/// asks for a halt.
+fn adopt<O: Output>(
+    held: &mut Held,
+    adoption: &Adoption,
+    terms: AdoptionTerms<'_>,
+    refused: impl Fn(AccountingRefusal) -> Refused,
+    out: &mut O,
+) -> Result<(), AccountingError<O::Error>> {
+    let refuse = |reason, out: &mut O| out.refused(refused(reason)).map_err(AccountingError::Output);
+    if !terms.opening {
+        return refuse(AccountingRefusal::OutsideOpening, out);
+    }
+    if adoption.owner().is_some() && !terms.owner_registered {
+        return refuse(AccountingRefusal::UnknownOwner, out);
+    }
+    let Some(spec) = terms.spec else {
+        return refuse(AccountingRefusal::UnknownInstrument, out);
+    };
+    // Checked before the book changes.
+    let revision = held
+        .revision
+        .checked_add(1)
+        .ok_or(AccountingError::RevisionExhausted)?;
+    match held.book.adopt(adoption, spec) {
+        Ok(AdoptionDisposition::Applied) => {}
+        Ok(AdoptionDisposition::Duplicate) => return refuse(AccountingRefusal::Duplicate, out),
+        Err(ApplyError::AccountingConflict) => {
+            refuse(AccountingRefusal::Conflict, out)?;
+            return out
+                .alert(*adoption.scope(), Alert::Conflict)
+                .map_err(AccountingError::Output);
+        }
+        Err(ApplyError::InvalidAdoption) => return refuse(AccountingRefusal::InvalidAdoption, out),
+        Err(ApplyError::PositionHeld) => return refuse(AccountingRefusal::PositionHeld, out),
+        Err(error) => return Err(error.into()),
+    }
+    held.revision = revision;
+    // The holding is as of the start: a report concluded or begun before it no longer holds.
+    held.reports.posted(Timestamp::from_unix_nanos(i64::MIN));
+    let position = held
+        .book
+        .position(&adoption.instrument())
+        .ok_or(ApplyError::BrokenState)?;
+    out.adopted(AdoptionChange {
+        scope: *adoption.scope(),
+        instrument: adoption.instrument(),
+        evidence: adoption.evidence(),
+        owner: adoption.owner(),
+        quantity: position.quantity(),
+        lots: position.open_lots(),
+        cost_basis: position.cost_basis(),
+        revision,
+    })
+    .map_err(AccountingError::Output)
 }
 
 /// Apply the fees waiting for the confirmed execution and note their ids in the scratch list.

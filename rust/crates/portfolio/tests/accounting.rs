@@ -19,9 +19,9 @@ use orders::{
     PlaceOrder, Scope, Status,
 };
 use portfolio::{
-    ApplyError, Balance, Book, Capacity, CashMovement, Difference, ExecutionFee, ForeignPolicy, Limits,
-    MovementKind, MovementTotals, Reconciliation, Report, ReportedPosition, RestoredAccounting, RestoredFee,
-    RestoredPosition, Snapshot, SnapshotError,
+    AdoptionRecord, ApplyError, Balance, Book, Capacity, CashMovement, Difference, ExecutionFee,
+    ForeignPolicy, Limits, MovementKind, MovementTotals, Reconciliation, Report, ReportedPosition,
+    RestoredAccounting, RestoredFee, RestoredPosition, Snapshot, SnapshotError,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -802,6 +802,7 @@ fn restore_from(target: &mut Book, source: &Book) -> Result<(), ApplyError> {
             instrument,
             quantity: position.quantity(),
             realized: position.realized_profit(),
+            filled: position.filled(),
             lots: position.lots(),
         })
         .collect();
@@ -813,17 +814,26 @@ fn restore_from(target: &mut Book, source: &Book) -> Result<(), ApplyError> {
             movements: source.movements().copied().collect::<Vec<_>>(),
             fee_totals: source.applied_fees().iter().copied(),
             movement_totals: source.movement_totals().iter().copied(),
+            adoptions: source.adoptions().iter().copied(),
         },
     )
 }
 
-fn nothing_accounted()
--> RestoredAccounting<[RestoredFee; 0], [CashMovement; 0], [Balance; 0], [MovementTotals; 0]> {
+type Nothing = RestoredAccounting<
+    [RestoredFee; 0],
+    [CashMovement; 0],
+    [Balance; 0],
+    [MovementTotals; 0],
+    [AdoptionRecord; 0],
+>;
+
+fn nothing_accounted() -> Nothing {
     RestoredAccounting {
         fees: [],
         movements: [],
         fee_totals: [],
         movement_totals: [],
+        adoptions: [],
     }
 }
 
@@ -913,6 +923,7 @@ fn restored_totals_must_be_what_the_fees_and_movements_add_up_to() {
                 movements,
                 fee_totals: [cash(fee_total)],
                 movement_totals: [movement_total],
+                adoptions: [],
             },
         );
         if result.is_err() {
@@ -943,6 +954,7 @@ fn a_refused_restore_changes_nothing() {
         instrument: instrument(),
         quantity: dec("2"),
         realized: cash("0"),
+        filled: false,
         lots,
     };
     assert_eq!(

@@ -108,6 +108,14 @@ pub(crate) fn changes(turn: &journal::Turn<InputData, OutputData<serde_json::Val
                 quantity: change.quantity.to_string(),
                 seq,
             }),
+            // An adopted position is projected like a booked one: its quantity after the change.
+            OutputData::Fact(Fact::Adoption(change)) => found.push(Change::Position {
+                venue: change.scope.venue().to_string(),
+                account: change.scope.account().to_string(),
+                instrument: change.instrument.to_string(),
+                quantity: change.quantity.to_string(),
+                seq,
+            }),
             OutputData::Fact(Fact::Order(change)) => found.push(Change::Order {
                 client_order_id: change.client_order_id.to_string(),
                 status: status(change.status),
@@ -222,7 +230,57 @@ fn reason(reason: Reason) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::escape;
+    use clock::Timestamp;
+    use ids::{EvidenceId, InstrumentId};
+    use journal::test_support::{MANIFEST, STREAM, seq};
+    use journal::{Disposition, Record, Turn};
+    use money::Currency;
+    use node::{AdoptionChange, Fact, Input, InputData, LifecycleInput, OutputData, SourceTag};
+    use portfolio::Balance;
+    use rust_decimal::Decimal;
+
+    use super::{Change, changes, escape};
+
+    #[test]
+    fn an_adoption_projects_the_position_it_leaves() {
+        let input = Record::input(
+            STREAM,
+            seq(1),
+            Timestamp::from_unix_nanos(1),
+            SourceTag::new(7),
+            None,
+            InputData(Input::Lifecycle(LifecycleInput::Start)),
+        )
+        .unwrap();
+        let change = AdoptionChange {
+            scope: orders::Scope::new("V1", "A1").unwrap(),
+            instrument: InstrumentId::new("ACME").unwrap(),
+            evidence: EvidenceId::new("holding-1").unwrap(),
+            owner: None,
+            quantity: Decimal::from(-4),
+            lots: 2,
+            cost_basis: Balance::new(Decimal::from(-40), Currency::new("USD", 2).unwrap()),
+            revision: 1,
+        };
+        let output = Record::output(
+            &input,
+            0,
+            SourceTag::new(0),
+            OutputData::<serde_json::Value>::Fact(Fact::Adoption(change)),
+        )
+        .unwrap();
+        let turn = Turn::new(MANIFEST, input, vec![output], Disposition::Applied).unwrap();
+        assert_eq!(
+            changes(&turn),
+            [Change::Position {
+                venue: "V1".to_string(),
+                account: "A1".to_string(),
+                instrument: "ACME".to_string(),
+                quantity: "-4".to_string(),
+                seq: 2,
+            }]
+        );
+    }
 
     #[test]
     fn escaping_keeps_account_scopes_apart() {

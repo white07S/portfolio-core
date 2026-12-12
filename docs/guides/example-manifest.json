@@ -259,6 +259,14 @@
     "poll_interval": 60000,
     "max_rows": 10000
   },
+  "movements": {
+    "path": "/srv/example/movements.csv",
+    "source_tag": 4,
+    "venue": "V1",
+    "account": "A1",
+    "poll_interval": 60000,
+    "max_rows": 10000
+  },
   "example-strategies": {
     "journal": {"turns": 512, "bytes": 4194304, "obligations": 64},
     "parameters": {"venue": "V1", "account": "A1", "instrument": "ACME", "fast": "2",

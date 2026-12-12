@@ -67,13 +67,13 @@ different contents under the same key are a conflict. A fill the order or the bo
 leaves both unchanged and the id new; keep the input and error
 in the caller's unapplied event log and halt/reconcile. This library has no durable storage.
 Persist accepted events atomically with the application's state, and replay them in their
-original acceptance order, with the same opening cash. Existing positions are adopted by
-replaying their fills, each with its order.
+original acceptance order, with the same opening cash. Positions the account already holds,
+whose fills are not known, are [adopted](#adopting-existing-positions).
 
 A snapshot reader can instead call `Book::restore` with saved cash, for each position its
-`quantity`, `realized_profit` and `lots` (`RestoredPosition`; the cost basis follows from the
+`quantity`, `realized_profit`, `filled` (whether a fill was booked on it) and `lots` (`RestoredPosition`; the cost basis follows from the
 lots), and a `RestoredAccounting`: `saved_fees()` with the admission time and deadline of each
-waiting one, `movements()`, `applied_fees()` and `movement_totals()`. It checks the limits, the
+waiting one, `movements()`, `applied_fees()`, `movement_totals()` and `adoptions()`. It checks the limits, the
 order of the identities, that the lots add up and that the saved movements, and the saved fees
 that are not waiting, add up to the totals; a refusal changes nothing. Cash and realized profit
 are taken as saved. `net_income(currency)` is realized profit less applied
@@ -84,11 +84,43 @@ crossing zero closes old lots before opening the remainder at the new price. Neg
 are supported when the supplied `money::Price` allows them. Transfers, corporate actions,
 contract multipliers and tax accounting are outside this API; cash is opening cash plus signed
 price-times-quantity for accepted fills. Instruments must already be normalized into these
-units. For each currency, realized profit minus signed open cost basis equals cash minus
-opening cash. All operations use `money`'s exact checked arithmetic. Overflow or implicit
+units. For each currency, realized profit minus signed open cost basis plus the cost basis
+adopted (zero without an adoption) equals cash minus opening cash. All operations use `money`'s exact checked arithmetic. Overflow or implicit
 rounding is refused; **there is no rounding site in this crate**. `Balance` holds unrounded
 currency-aware totals; the caller uses `Money::settle(total, currency, explicit_mode)` at its
 settlement boundary. A currency code must keep the same scale throughout a book.
+
+## Adopting existing positions
+
+`Book::adopt(&adoption, &spec)` takes the lots an account already holds in one instrument, as a
+position without a fill history. An `Adoption` has the book's scope, the instrument, an
+`EvidenceId` for the record that shows the holding, an optional owning `StrategyTag` and the
+lots, oldest first, at most `MAX_ADOPTED_LOTS` (7) so that an input keeps its fixed size: each an
+`AdoptedLot` with a signed quantity and a unit cost, kept in normal form. An instrument held in
+more lots is adopted by several adoptions, each with its own evidence id, each appending its lots
+after those already adopted; merging lots could not keep every cost basis exact, and nothing here
+rounds. It changes the
+position and its lots only. Cash, realized profit, orders and executions are untouched, except
+that a book without a balance in the instrument's settlement currency gets one with zero in it,
+because a position needs a currency to be held in.
+
+It is all or nothing, and a refusal changes nothing:
+
+| Adoption | Result |
+|---|---|
+| No lots or more than seven (`Adoption::new`), a zero one, of both signs, or a quantity off the lot grid of `spec`; a further adoption of another sign or owner than the earlier ones | `ApplyError::InvalidAdoption` |
+| The instrument's position was not made by adoptions alone: a fill opened it, or it was opened and closed again (flat, but with its entry); a position carries a mark that a fill was booked, and a sale at cost does not clear it | `ApplyError::PositionHeld` |
+| More lots than `Limits::lots_per_position` in all, or no room for another position | `ApplyError::CapacityReached` |
+| New | `Applied`; the lots follow those already adopted, and the cost basis grows by theirs |
+| Same evidence, same contents, and the position still holds those lots where they were put, also after a later adoption of the instrument | `Duplicate`: nothing changes |
+| Same evidence, other contents, or the position no longer holds those lots | `ApplyError::AccountingConflict`; the original stands |
+
+Unit costs are the record's own and are checked against nothing but being prices. The book does
+not know whether it is the opening of an account: the caller decides when to accept an adoption.
+It remembers each applied adoption's evidence id, instrument, owner and which lots of the position
+are its own (where they start and how many), at most one per lot the book can hold, and these are
+part of copy, restore and equality. A wrong adoption is not corrected in its stream: a new stream
+is needed.
 
 ## Fees
 
@@ -116,8 +148,10 @@ the same from retained evidence. `expire_fees(now, f)` marks waiting fees whose 
 overdue fee stays deducted until its execution is booked. `next_fee_deadline()` is the one
 deadline to arm a timer for. The book holds no clock: `now` and `grace` are arguments.
 
-For each currency, `cash - opening cash = realized profit - signed open cost basis -
-applied fees`. Waiting fees are not in it: they are an availability deduction, not a posting.
+For each currency, `cash - opening cash = realized profit - signed open cost basis +
+adopted cost basis - applied fees`, where the adopted cost basis is what the adoptions brought in
+(each lot's signed quantity times its cost, summed; fixed once adopted, zero for a book that
+adopted nothing), since an adoption adds cost basis without cash. Waiting fees are not in it: they are an availability deduction, not a posting.
 Copy, restore and equality include the identities, waiting entries and totals.
 
 ## Cash movements
@@ -139,8 +173,8 @@ A fee and a movement may share a text id: they are different identities. A movem
 `now` is `NotEffective`; one in another scope is `ScopeMismatch`. `movement_totals()` gives, per
 currency, `deposits`, `withdrawals`, `dividends` and `charges` as nonnegative totals,
 `interest` signed, and `net()`. Deposits and withdrawals are capital flows, not profit. The
-identity per currency is `cash - opening cash = realized profit - signed open cost basis -
-applied fees + net movements`. Replaying the same history, in any order and with repeats,
+identity per currency is `cash - opening cash = realized profit - signed open cost basis +
+adopted cost basis - applied fees + net movements`. Replaying the same history, in any order and with repeats,
 gives an equal book; copy, restore and equality include the movements and totals.
 
 ## Capacity

@@ -1,7 +1,7 @@
 # The crates
 
 A **crate** is one Rust library or program of this project. All of those below are part of
-v0.2.0 except `operator-http` and `signed-http`, which are on main only. [How it works](how-it-works.md) shows how they fit together.
+v0.2.0 except `operator-http`, `signed-http` and `movements-file`, which are on main only. [How it works](how-it-works.md) shows how they fit together.
 
 ## Trading words used here
 
@@ -121,6 +121,10 @@ What connects the node to things outside it, through ports (interfaces the node 
 - `closes-file`: daily closes read from a CSV file as a second, reference-only bar source for the
   price comparison; it never supplies a valuation, risk or order price
   ([file format and rules](../../rust/crates/closes-file/README.md));
+- `movements-file`: deposits, withdrawals, interest, dividends and charges read from a CSV file
+  as the cash movements of one book, each with the evidence it rests on, so that the book's cash
+  follows the account
+  ([file format and rules](../../rust/crates/movements-file/README.md));
 - `ibkr-mapping`: pure mapping from Interactive Brokers records to the connector wire types:
   decimals, the account's ledger of each currency, request pacing, trading hours and history
   windows, with made-up fixtures; no I/O ([the ledger](../../rust/crates/ibkr-mapping/README.md));

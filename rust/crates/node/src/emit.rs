@@ -4,8 +4,8 @@ use bus::{InvalidCapacity, Queue, QueueFull};
 use clock::Timestamp;
 use journal::TurnId;
 use portfolio_engine::{
-    Alert, Defect, FeeChange, MovementChange, PortfolioChange, Refused, ReportFault, ReportFinding,
-    ReportResult, ReportSummary,
+    AdoptionChange, Alert, Defect, FeeChange, MovementChange, PortfolioChange, Refused, ReportFault,
+    ReportFinding, ReportResult, ReportSummary,
 };
 
 use controls_engine::Restriction as HoldRestriction;
@@ -497,6 +497,10 @@ impl<C: Chain> portfolio_engine::Output for PortfolioEmitter<'_, C> {
 
     fn movement(&mut self, change: MovementChange) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::Movement(change)))
+    }
+
+    fn adopted(&mut self, change: AdoptionChange) -> Result<(), QueueFull> {
+        self.queue.push(Message::Fact(Fact::Adoption(change)))
     }
 
     fn refused(&mut self, refused: Refused) -> Result<(), QueueFull> {
