@@ -20,7 +20,10 @@ use std::task::{Context, Poll};
 use common::{
     A, B, Held, Live, envelope, filled, placed, runner, runner_holding, settings, translate, turns,
 };
-use contracts::{ApprovalDecided, ApprovalScope, CommandId, Envelope, Event, EventId, Source, Subject};
+use contracts::{
+    ApprovalDecided, ApprovalScope, CommandId, Envelope, Event, EventId, OperatorCommand, OperatorCommanded,
+    OperatorScope, Source, Subject,
+};
 use facts_nats::{Broker, FactsInbound, Publisher, Received, UNKNOWN_PUBLISHER};
 use inbox::PoisonReason;
 use node::{Code, Input, LifecycleInput, PrincipalTag, SourceTag, VenueFact};
@@ -338,10 +341,14 @@ fn a_lost_link_is_a_gap_of_every_publisher() {
 }
 
 const APPROVALS: SourceTag = SourceTag::new(9);
+const OPERATORS: SourceTag = SourceTag::new(10);
 
 fn with_approvals(from: SourceTag, envelope: &Envelope) -> Result<Input, PoisonReason> {
     if from == APPROVALS {
         return approval_http::approval_input(APPROVALS, from, envelope);
+    }
+    if from == OPERATORS {
+        return operator_http::operator_input(OPERATORS, from, envelope);
     }
     translate(from, envelope)
 }
@@ -391,5 +398,53 @@ fn an_approval_published_twice_is_admitted_once() {
             })
             .collect();
         assert_eq!(admitted, [(APPROVALS, PrincipalTag(1))]);
+    });
+}
+
+/// A command envelope goes the way of every fact, and one published twice is admitted once.
+#[test]
+fn an_operator_command_published_twice_is_admitted_once() {
+    let commanded = Envelope {
+        id: EventId::new("operator-0001").unwrap(),
+        occurred_at_ms: 1_700_000_000_000,
+        source: Source::new("operators").unwrap(),
+        subject: Subject::new("facts.operators").unwrap(),
+        event: Event::OperatorCommand(OperatorCommanded {
+            command_id: CommandId::new("op-1").unwrap(),
+            principal: 2,
+            command: OperatorCommand::Halt {
+                scope: OperatorScope::Node,
+            },
+        }),
+    }
+    .encode()
+    .unwrap()
+    .into_bytes();
+    run(async {
+        let mut runner = live().await;
+        let mut settings = settings();
+        settings.publishers.push(Publisher {
+            name: "operators".to_owned(),
+            subject: "facts.operators".to_owned(),
+            source_tag: 10,
+        });
+        let mut broker_with = TestBroker::default();
+        broker_with.publish("facts.operators", commanded.clone());
+        broker_with.publish("facts.operators", commanded);
+        // The same bytes from a connector are not a command.
+        broker_with.publish("facts.a", envelope("ord-1", "connector-a"));
+        let inbound = FactsInbound::new(&settings, broker_with, with_approvals as Translate).unwrap();
+        let mut bridge = Bridge::new(inbound, settings.max_deliveries().unwrap());
+        drain(&mut bridge, &mut runner).await;
+        assert_eq!(broker(&mut bridge).pending(), 0);
+        let admitted: Vec<_> = inputs(&mut runner)
+            .await
+            .into_iter()
+            .filter_map(|(source, input)| match input {
+                Input::Operator(command) => Some((source, command.principal)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(admitted, [(OPERATORS, PrincipalTag(2))]);
     });
 }

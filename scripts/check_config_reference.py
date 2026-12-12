@@ -30,6 +30,7 @@ DOCUMENTS = ("README.md", "CHANGELOG.md", "docs/**/*.md", "rust/crates/*/README.
 # {document: a key only its blocks of another format have}
 NOT_SETTINGS = {
     "rust/crates/approval-http/README.md": "request_id",  # the body of an approval request
+    "rust/crates/operator-http/README.md": "command_id",  # the body of an operator command
     "rust/crates/backtest/README.md": "sources",  # the manifest of a data set
 }
 

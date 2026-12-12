@@ -40,6 +40,107 @@ pub struct ApprovalDecided {
     pub expires_at_ns: i64,
 }
 
+/// A scope in an operator command, written as the node's journal writes a scope: `"node"`,
+/// `{"account": {"venue": …, "account": …}}`, `{"strategy": 3}` or `{"instrument": "…"}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OperatorScope {
+    Node,
+    Account(AccountScope),
+    /// A strategy's registration number.
+    Strategy(u16),
+    Instrument(InstrumentId),
+}
+
+/// One account at one venue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountScope {
+    pub venue: VenueId,
+    pub account: AccountId,
+}
+
+/// Which part of the node placed a hold. The names are the node's `Engine`; a test keeps the two
+/// lists equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldSource {
+    Validators,
+    Data,
+    Strategy,
+    Risk,
+    Controls,
+    Execution,
+    Portfolio,
+    Kernel,
+}
+
+/// Why a hold was placed. The names are the node's `Reason`; a test keeps the two lists equal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum HoldReason {
+    /// A node fault, named by the node's code (`invalid_input`, …). The name is checked where the
+    /// command is read into the node, which knows the codes.
+    Fault(String),
+    Strategy,
+    Startup,
+    Operator,
+    Shutdown,
+    Kill,
+    Finding {
+        control: u32,
+        number: Option<u16>,
+    },
+    Breach {
+        rule: Option<u32>,
+    },
+    AuditLog,
+    SessionLost,
+    IngressGap,
+}
+
+/// What an operator asks of the node, written as the node's journal writes it:
+/// `{"halt": {"scope": …}}`, `{"reconcile": {"scope": {"venue": …, "account": …}}}`. Unknown names
+/// and fields are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OperatorCommand {
+    Halt {
+        scope: OperatorScope,
+    },
+    /// Halt `scope` and cancel its open orders.
+    Kill {
+        scope: OperatorScope,
+    },
+    Cancel {
+        client_order_id: ClientOrderId,
+    },
+    /// Ask for a reconciliation of one account.
+    Reconcile {
+        scope: AccountScope,
+    },
+    /// Release the one hold of `source` at `scope` for `reason`.
+    ReleaseHold {
+        source: HoldSource,
+        scope: OperatorScope,
+        reason: HoldReason,
+    },
+}
+
+/// `operator.command`: an operator, authenticated by the publisher, gave a command.
+///
+/// Whoever may publish on that publisher's subject can halt, cancel and release holds, so a
+/// reader takes this event only from the publisher it trusts with commands. The node's
+/// `controls.principals` still decides what `principal` may do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorCommanded {
+    pub command_id: CommandId,
+    /// The principal's tag, as the node's settings know it.
+    pub principal: u16,
+    pub command: OperatorCommand,
+}
+
 /// Whether a broker gateway is logged in to its broker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -231,9 +332,11 @@ pub enum Event {
     OrderCancelled(OrderCancelled),
     OrderModified(OrderModified),
     ApprovalDecided(ApprovalDecided),
+    OperatorCommand(OperatorCommanded),
 }
 
 pub(crate) const APPROVAL_DECIDED: &str = "approval.decided";
+pub(crate) const OPERATOR_COMMAND: &str = "operator.command";
 pub(crate) const GATEWAY_LOGIN_CHANGED: &str = "gateway.login_state_changed";
 pub(crate) const SESSION_LOGON: &str = "session.logon";
 pub(crate) const SESSION_LOGOUT: &str = "session.logout";
@@ -267,6 +370,7 @@ impl Event {
             Self::OrderCancelled(_) => ORDER_CANCELLED,
             Self::OrderModified(_) => ORDER_MODIFIED,
             Self::ApprovalDecided(_) => APPROVAL_DECIDED,
+            Self::OperatorCommand(_) => OPERATOR_COMMAND,
         }
     }
 
@@ -286,7 +390,8 @@ impl Event {
             | Self::OrderFilled(_)
             | Self::OrderCancelled(_)
             | Self::OrderModified(_)
-            | Self::ApprovalDecided(_) => 1,
+            | Self::ApprovalDecided(_)
+            | Self::OperatorCommand(_) => 1,
         }
     }
 }
@@ -309,6 +414,7 @@ impl Serialize for Event {
             Self::OrderCancelled(e) => e.serialize(serializer),
             Self::OrderModified(e) => e.serialize(serializer),
             Self::ApprovalDecided(e) => e.serialize(serializer),
+            Self::OperatorCommand(e) => e.serialize(serializer),
         }
     }
 }

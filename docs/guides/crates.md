@@ -1,7 +1,7 @@
 # The crates
 
 A **crate** is one Rust library or program of this project. All of those below are part of
-v0.2.0. [How it works](how-it-works.md) shows how they fit together.
+v0.2.0 except `operator-http` and `signed-http`, which are on main only. [How it works](how-it-works.md) shows how they fit together.
 
 ## Trading words used here
 
@@ -126,6 +126,11 @@ What connects the node to things outside it, through ports (interfaces the node 
   windows, with made-up fixtures; no I/O ([the ledger](../../rust/crates/ibkr-mapping/README.md));
 - `approval-http`: the approvals port over HTTP: signed, expiring operator requests become
   approval envelopes on the message broker ([request and security](../../rust/crates/approval-http/README.md));
+- `operator-http`: the operator port over HTTP: signed, expiring operator commands (halt, kill,
+  cancel, reconcile, release a hold) become command envelopes on the message broker
+  ([request and security](../../rust/crates/operator-http/README.md));
+- `signed-http`: what `approval-http` and `operator-http` share: the signature, age and nonce
+  rules, the loopback-only server and the publish to the broker;
 - `notify-http`: sends each of the node's notices to a URL you configure, as one JSON document;
   the node never waits for it ([contract](../../rust/crates/notify-http/README.md)).
 

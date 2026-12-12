@@ -1,0 +1,34 @@
+[package]
+name = "operator-http"
+description = "An endpoint that turns an operator's signed command into an operator-command envelope on the facts broker."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+clock.workspace = true
+contracts.workspace = true
+ids.workspace = true
+inbox = { path = "../inbox" }
+node = { path = "../node" }
+orders.workspace = true
+risk-engine.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+signed-http = { path = "../signed-http" }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "sync", "time", "macros"] }
+
+[dev-dependencies]
+facts-nats = { path = "../facts-nats" }
+base64 = "0.22"
+ring = "0.17"
+schemars = "1"
+signed-http = { path = "../signed-http", features = ["schema"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
+
+[lints]
+workspace = true

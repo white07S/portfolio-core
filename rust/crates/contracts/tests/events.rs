@@ -8,10 +8,11 @@
 //! Every event: its golden JSON (the wire format, fixed), its round trip, and the version rule.
 
 use contracts::{
-    AccountId, ApprovalDecided, ApprovalScope, ClientOrderId, CommandId, DecodeError, Envelope, Event,
-    EventId, ExecutionId, ExecutionPhase, GatewayLoginChanged, InstrumentId, LoginState, LogoutReason,
-    OrderAcknowledged, OrderCancel, OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace,
-    OrderRejected, OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
+    AccountId, AccountScope, ApprovalDecided, ApprovalScope, ClientOrderId, CommandId, DecodeError, Envelope,
+    Event, EventId, ExecutionId, ExecutionPhase, GatewayLoginChanged, HoldReason, HoldSource, InstrumentId,
+    LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope, OrderAcknowledged,
+    OrderCancel, OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected,
+    OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
     SessionPeerStatusChanged, Source, Subject, VenueId,
 };
 
@@ -45,8 +46,83 @@ fn golden(event_type: &str, data: &str) -> String {
     )
 }
 
+fn operator(command: OperatorCommand) -> Event {
+    Event::OperatorCommand(OperatorCommanded {
+        command_id: cmd("op-1"),
+        principal: 3,
+        command,
+    })
+}
+
 fn cases() -> Vec<(Event, String)> {
     vec![
+        (
+            operator(OperatorCommand::Halt {
+                scope: OperatorScope::Node,
+            }),
+            golden(
+                "operator.command",
+                r#"{"command_id":"op-1","principal":3,"command":{"halt":{"scope":"node"}}}"#,
+            ),
+        ),
+        (
+            operator(OperatorCommand::Kill {
+                scope: OperatorScope::Account(AccountScope {
+                    venue: VenueId::new("example-venue").unwrap(),
+                    account: AccountId::new("ACC-0001").unwrap(),
+                }),
+            }),
+            golden(
+                "operator.command",
+                r#"{"command_id":"op-1","principal":3,"command":{"kill":{"scope":{"account":{"venue":"example-venue","account":"ACC-0001"}}}}}"#,
+            ),
+        ),
+        (
+            operator(OperatorCommand::Cancel {
+                client_order_id: order("ord-1"),
+            }),
+            golden(
+                "operator.command",
+                r#"{"command_id":"op-1","principal":3,"command":{"cancel":{"client_order_id":"ord-1"}}}"#,
+            ),
+        ),
+        (
+            operator(OperatorCommand::Reconcile {
+                scope: AccountScope {
+                    venue: VenueId::new("example-venue").unwrap(),
+                    account: AccountId::new("ACC-0001").unwrap(),
+                },
+            }),
+            golden(
+                "operator.command",
+                r#"{"command_id":"op-1","principal":3,"command":{"reconcile":{"scope":{"venue":"example-venue","account":"ACC-0001"}}}}"#,
+            ),
+        ),
+        (
+            operator(OperatorCommand::ReleaseHold {
+                source: HoldSource::Controls,
+                scope: OperatorScope::Strategy(4),
+                reason: HoldReason::Finding {
+                    control: 7,
+                    number: None,
+                },
+            }),
+            golden(
+                "operator.command",
+                r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"controls","scope":{"strategy":4},"reason":{"finding":{"control":7,"number":null}}}}}"#,
+            ),
+        ),
+        (
+            operator(OperatorCommand::ReleaseHold {
+                source: HoldSource::Kernel,
+                scope: OperatorScope::Node,
+                reason: HoldReason::Startup,
+            }),
+            golden(
+                "operator.command",
+                r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"kernel","scope":"node","reason":"startup"}}}"#,
+            ),
+        ),
         (
             Event::ApprovalDecided(ApprovalDecided {
                 request_id: cmd("approval-1"),
@@ -417,4 +493,28 @@ fn an_over_long_id_fails_the_decode() {
         matches!(decoded, Err(DecodeError::InvalidData { .. })),
         "{decoded:?}"
     );
+}
+
+#[test]
+fn an_operator_command_with_an_unknown_name_or_field_is_refused() {
+    for data in [
+        r#"{"command_id":"op-1","principal":3,"command":{"flatten":{"scope":"node"}}}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"halt":{"scope":"node","extra":1}}}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"halt":{"scope":"everything"}}}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"nobody","scope":"node","reason":"startup"}}}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"risk","scope":"node","reason":"whim"}}}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"halt":{"scope":"node"}},"extra":1}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"risk","scope":"node","reason":{"finding":{"control":7,"number":null,"extra":1}}}}}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"risk","scope":"node","reason":{"breach":{"rule":4,"extra":1}}}}}"#,
+        r#"{"command_id":"op-1","principal":3,"command":{"reconcile":{"venue":"example-venue","account":"ACC-0001"}}}"#,
+    ] {
+        let json = golden("operator.command", data);
+        assert!(
+            matches!(
+                Envelope::decode(json.as_bytes()),
+                Err(DecodeError::InvalidData { .. })
+            ),
+            "{data}"
+        );
+    }
 }

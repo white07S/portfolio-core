@@ -286,6 +286,9 @@ passing test of its configured version, is refused.
 **approval-http** takes the [`approval` settings](rust/crates/approval-http/config-schema.json) as
 `ApprovalSettings` ([details](rust/crates/approval-http/README.md)).
 
+**operator-http** takes the [`operator` settings](rust/crates/operator-http/config-schema.json) as
+`OperatorSettings` ([details](rust/crates/operator-http/README.md)).
+
 **strategy-engine** takes the [`strategy` settings](rust/crates/strategy-engine/config-schema.json)
 ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
 implementations; the settings only register them.
