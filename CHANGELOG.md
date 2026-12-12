@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node-app` adds `start`, `start_with_poster`, a status receiver and supervised shutdown
+  for data-only nodes. **Migration** Existing configurations and schemas need no changes.
+  Keep `notify` for HTTP or omit it when supplying a custom `NoticePoster`.
+
 - **Breaking:** `connector-client` adds `LivenessClient::start_with_peer_uid` to require a
   specific Unix user on every connection. **Migration** Keep `LivenessClient::start` for
   the same-user default. Add an arm for `BadPeerUid` to exhaustive matches on

@@ -7,7 +7,6 @@ use node_runtime::Turned;
 use serde_json::json;
 use sqlx::{Connection, Executor};
 use tokio::time::timeout;
-use url::Url;
 
 use super::*;
 use crate::runner::{Driver, SharedClock};
@@ -17,58 +16,11 @@ const LIMIT: Duration = Duration::from_secs(15);
 const INTERVAL_SECS: NonZeroU64 = NonZeroU64::MIN;
 const SOURCE: SourceTag = SourceTag::new(23);
 
-struct Database {
-    owner: PgConnection,
-    url: Url,
-    schema: String,
-}
+#[path = "../../tests/support/mod.rs"]
+mod support;
+use support::Database;
 
 impl Database {
-    async fn new() -> Self {
-        let url = Url::parse(&std::env::var("JOURNAL_TEST_DATABASE_URL").unwrap()).unwrap();
-        let mut owner = PgConnection::connect(url.as_str()).await.unwrap();
-        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut owner)
-            .await
-            .unwrap();
-        let schema = format!("audit_test_{pid}");
-        let setup = format!(
-            "CREATE SCHEMA {schema}; SET search_path = {schema};
-             CREATE ROLE {schema}_writer; CREATE ROLE {schema}_current; CREATE ROLE {schema}_audit"
-        );
-        owner.execute(setup.as_str()).await.unwrap();
-        migrate(
-            &mut owner,
-            &Roles {
-                writer: &format!("{schema}_writer"),
-                current: &format!("{schema}_current"),
-                audit: &format!("{schema}_audit"),
-                relay: None,
-            },
-        )
-        .await
-        .unwrap();
-        Self { owner, url, schema }
-    }
-
-    fn url(&self, role: &str) -> Url {
-        let mut url = self.url.clone();
-        let schema = &self.schema;
-        url.query_pairs_mut().append_pair(
-            "options",
-            &format!("-c role={schema}_{role} -c search_path={schema}"),
-        );
-        url
-    }
-
-    async fn close(mut self) {
-        let schema = self.schema;
-        let cleanup = format!(
-            "DROP SCHEMA {schema} CASCADE; DROP ROLE {schema}_writer, {schema}_current, {schema}_audit"
-        );
-        self.owner.execute(cleanup.as_str()).await.unwrap();
-    }
-
     async fn projections(
         &self,
         runtime: &node_runtime::Config,
@@ -219,7 +171,7 @@ async fn restore(db: &Database) -> (Driver, node_runtime::Config, Settings) {
     doc["projections-postgres"]["batch"] = json!(1);
     let config = Config::from_document(&serde_json::to_vec(&doc).unwrap()).unwrap();
     let clock = SharedClock(Arc::new(SimulatedClock::new(Timestamp::from_unix_nanos(0))));
-    let driver = Driver::restore(&config, clock).await.unwrap();
+    let driver = Driver::restore(&config, clock, vec![]).await.unwrap();
     (
         driver,
         config.runtime().unwrap().0,

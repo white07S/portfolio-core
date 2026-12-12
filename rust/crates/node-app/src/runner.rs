@@ -17,7 +17,7 @@ use tokio::time::sleep;
 use crate::{Config, ConfigError, audit, config::chain::NoStrategy, data, notices, store};
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
+pub enum Error {
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error("journal connection timed out")]
@@ -53,7 +53,6 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    #[cfg_attr(test, expect(dead_code, reason = "tests substitute scripted sources"))]
     pub(crate) fn new(data: data::Inputs, monitor: audit::AuditMonitor) -> Self {
         let mut sources: Vec<Source> = vec![Box::new(data.bars), Box::new(data.session), Box::new(monitor)];
         if let Some(closes) = data.closes {
@@ -118,13 +117,18 @@ type Live = Runner<ProductionChain, Production<NoStrategy>, PostgresJournal, Sha
 pub(crate) struct Driver {
     pub(crate) runner: Live,
     clock: SharedClock,
+    pub(crate) status: watch::Sender<crate::Status>,
     pub(crate) commits: notices::Commits,
 }
 
 impl Driver {
-    pub(crate) async fn restore(config: &Config, clock: SharedClock) -> Result<Self, Error> {
+    pub(crate) async fn restore(
+        config: &Config,
+        clock: SharedClock,
+        strategies: Vec<crate::Implementation<NoStrategy>>,
+    ) -> Result<Self, Error> {
         let (settings, capacity) = config.runtime()?;
-        let (node, engines) = config.compose::<NoStrategy>(vec![])?;
+        let (node, engines) = config.compose(strategies)?;
         let mut writer = store::open(config, Codec::new(settings.limits)).await?;
         let (node, engines) = node_runtime::restore(
             node,
@@ -138,8 +142,9 @@ impl Driver {
 
         let position = node.read(|state| state.get().views().kernel.get().position);
         let (wake, commits) = watch::channel(position);
+        let status = watch::Sender::new(crate::Status::default());
         let dispatcher = Dispatcher::try_new(
-            store::Committed(wake),
+            store::Committed(wake, status.clone()),
             ShadowOrders::try_new(capacity)?,
             engines.dispatch_guard(),
             store::COMMANDS,
@@ -150,50 +155,52 @@ impl Driver {
             runner,
             clock,
             commits,
+            status,
         })
     }
 
     /// Drive one turn and its dispatches. Return after progress so the owner can
     /// service supervisor work even when inputs never run dry.
     pub(crate) async fn step(&mut self, sources: &mut Sources) -> Result<Turned, Error> {
-        loop {
-            let turned = match self.runner.turn(sources).await {
-                Ok(turned) => turned,
-                Err(RunError::NotCommitted(error)) => {
-                    // A broken session also appears as Unavailable. Check it on
-                    // the same connection before retrying the retained turn.
-                    if matches!(error, StoreError::Unavailable) {
-                        self.check_writer().await?;
-                    }
-                    sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-                Err(RunError::ClockBehind { now, last }) => {
-                    let behind = last.since(now);
-                    sleep(behind.min(WRITER_CHECK)).await;
-                    if behind >= WRITER_CHECK {
-                        self.check_writer().await?;
-                    }
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            };
-            // A failed lifecycle turn is committed but cannot start the node.
-            if let Some(reason) = self.runner.stopped() {
-                return Err(RunError::Stopped { reason, cause: None }.into());
+        let turned = loop {
+            match self.runner.turn(sources).await {
+                Ok(turned) => break turned,
+                Err(error) => self.backoff(error).await?,
             }
-            if turned == Turned::ShutDown {
-                return Ok(turned);
-            }
-            while !matches!(
-                self.runner.dispatch().await?,
-                Dispatched::Idle | Dispatched::Blocked
-            ) {}
-            if turned != Turned::Idle {
-                return Ok(turned);
-            }
-            self.wait(sources).await?;
+        };
+        if turned == Turned::Idle && self.status.borrow().retry.is_some() {
+            self.status.send_modify(|s| s.retry = None);
         }
+        if let Some(reason) = self.runner.stopped() {
+            return Err(RunError::Stopped { reason, cause: None }.into());
+        }
+        while !matches!(
+            self.runner.dispatch().await?,
+            Dispatched::Idle | Dispatched::Blocked
+        ) {}
+        Ok(turned)
+    }
+
+    /// The runner retains the turn. Report even the first retry, including
+    /// during Start and Stop, before waiting on a potentially broken writer.
+    pub(crate) async fn backoff(&mut self, error: RunError) -> Result<(), Error> {
+        let (delay, check) = match &error {
+            RunError::NotCommitted(cause) => (
+                Duration::from_millis(100),
+                matches!(cause, StoreError::Unavailable),
+            ),
+            RunError::ClockBehind { now, last } => {
+                let behind = last.since(*now);
+                (behind.min(WRITER_CHECK), behind >= WRITER_CHECK)
+            }
+            RunError::Stopped { .. } => return Err(error.into()),
+        };
+        self.status.send_modify(|s| s.retry = Some(error));
+        if check {
+            self.check_writer().await?;
+        }
+        sleep(delay).await;
+        Ok(())
     }
 
     async fn check_writer(&mut self) -> Result<(), StoreError> {
@@ -205,7 +212,7 @@ impl Driver {
         Ok(())
     }
 
-    async fn wait(&mut self, sources: &mut Sources) -> Result<(), Error> {
+    pub(crate) async fn wait(&mut self, sources: &mut Sources) -> Result<(), Error> {
         let deadline = self
             .runner
             .node()

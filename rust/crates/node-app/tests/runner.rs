@@ -116,11 +116,11 @@ async fn refuses_publication_and_rechecks_writer_credentials_before_open() {
     let publishing = load(&document);
     drop(secret);
     assert!(matches!(
-        Driver::restore(&publishing, clock.clone()).await,
+        Driver::restore(&publishing, clock.clone(), vec![]).await,
         Err(Error::Config(ConfigError::Invalid("publication")))
     ));
     assert!(matches!(
-        Driver::restore(&config, clock).await,
+        Driver::restore(&config, clock, vec![]).await,
         Err(Error::Config(ConfigError::Secret("node.writer")))
     ));
 }
@@ -197,9 +197,9 @@ async fn restore_suffix_gap_under_load_and_timer() {
     let close = 57_600_000_000_000;
     let manual = Arc::new(Manual(AtomicI64::new(close)));
     let clock = SharedClock(manual.clone());
-    let mut driver = Driver::restore(&config, clock.clone()).await.unwrap();
+    let mut driver = Driver::restore(&config, clock.clone(), vec![]).await.unwrap();
     assert!(matches!(
-        Driver::restore(&config, clock.clone()).await,
+        Driver::restore(&config, clock.clone(), vec![]).await,
         Err(Error::WriterBusy)
     ));
 
@@ -229,7 +229,7 @@ async fn restore_suffix_gap_under_load_and_timer() {
 
     document["node"]["build"] = json!("example-2");
     assert!(matches!(
-        Driver::restore(&load(&document), clock.clone()).await,
+        Driver::restore(&load(&document), clock.clone(), vec![]).await,
         Err(Error::Store(StoreError::WrongStream))
     ));
     // A replay from genesis would now fail. Keep the snapshot's turn
@@ -237,7 +237,7 @@ async fn restore_suffix_gap_under_load_and_timer() {
     db.execute("UPDATE journal_turn SET document = 'unreadable' WHERE first_seq = 1")
         .await
         .unwrap();
-    let mut driver = Driver::restore(&config, clock).await.unwrap();
+    let mut driver = Driver::restore(&config, clock, vec![]).await.unwrap();
     assert_eq!(*driver.commits.borrow(), end);
     assert!(!driver.commits.has_changed().unwrap());
     assert!(holds(&driver, Reason::IngressGap));

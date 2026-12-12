@@ -1,5 +1,4 @@
 //! Local sources keep their own bounded queues. The merge never reads ahead.
-#![cfg_attr(not(test), allow(dead_code, reason = "assembled during supervised startup"))]
 
 use closes_file::{ClosesFault, ClosesSettings, ClosesSource};
 use connector_client::{
@@ -19,7 +18,7 @@ pub(crate) struct Inputs {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
+pub enum Error {
     #[error("closes requires a matching controls.detectors.price_comparison for each instrument")]
     Comparison,
     #[error(transparent)]
@@ -31,7 +30,7 @@ pub(crate) enum Error {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fault {
+pub enum Fault {
     Bars(DataFault),
     Closes(ClosesFault),
 }

@@ -1,0 +1,352 @@
+//! Assemble a restored data-only node. The caller drives the single writer
+//! future. The adapter handles and task sets belong to that same run.
+
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
+
+use journal::{Codec, Disposition, StoreError};
+use node::{CommandData, DurableTurn, Input, LifecycleInput, SourceTag, VenueFact};
+use node_runtime::{RunError, ShutdownError, Turned};
+use notify_http::{Notifier, PostError};
+use sqlx::{Connection, PgConnection};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
+use zeroize::Zeroizing;
+
+use crate::runner::{self, Driver, SharedClock, Sources};
+use crate::{
+    Config, ConfigError, Implementation, NoStrategy, NoticePoster, audit, data, deliveries, notices,
+};
+
+/// Latest observations, without documents, connection strings or credentials.
+#[derive(Debug, Default)]
+pub struct Status {
+    pub started: bool,
+    pub stopping: bool,
+    pub session_connected: bool,
+    pub audit_healthy: bool,
+    pub broken_at: Option<u64>,
+    /// Journal positions still to apply to the current projection.
+    pub projection_lag: Option<u64>,
+    /// A permanent source failure survives later transient faults.
+    pub source_ended: bool,
+    pub last_input_fault: Option<data::Fault>,
+    pub last_post_error: Option<PostError>,
+    /// The runner is backing off. A commit clears this indication.
+    pub retry: Option<RunError>,
+}
+
+impl Status {
+    /// Input readiness only. The startup hold remains in force.
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.started
+            && !self.stopping
+            && self.session_connected
+            && self.audit_healthy
+            && self.broken_at.is_none()
+            && !self.source_ended
+            && self.retry.is_none()
+    }
+
+    // Only the release handler sees these readings, after installation. A
+    // reconnect can already be queued behind a loss by the time it commits.
+    pub(crate) fn committed(&mut self, turn: &DurableTurn<CommandData>) {
+        self.retry = None;
+        let applied = turn.footer().disposition == Disposition::Applied;
+        match &turn.input().payload().0 {
+            Input::Lifecycle(LifecycleInput::Start) => self.started = applied,
+            Input::Venue(VenueFact::SessionStatus { venue, connected }) => {
+                if venue.as_str() == node::AUDIT_LOG_VENUE {
+                    self.audit_healthy = applied && *connected;
+                } else {
+                    self.session_connected = applied && *connected;
+                }
+            }
+            Input::Market(_)
+            | Input::Venue(_)
+            | Input::Timer(_)
+            | Input::Operator(_)
+            | Input::Approval(_)
+            | Input::Lifecycle(_)
+            | Input::Accounting(_) => {}
+        }
+    }
+
+    fn fault(&mut self, fault: data::Fault) {
+        self.source_ended |= match fault {
+            data::Fault::Bars(f) => f.kind == connector_client::DataFaultKind::TaskEnded,
+            data::Fault::Closes(f) => f.kind == closes_file::ClosesFaultKind::TaskEnded,
+        };
+        self.last_input_fault = Some(fault);
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Notify(#[from] notify_http::ConfigError),
+    #[error(transparent)]
+    Runner(#[from] runner::Error),
+    #[error(transparent)]
+    Projection(#[from] audit::Error),
+    #[error(transparent)]
+    Input(#[from] data::Error),
+    #[error(transparent)]
+    Delivery(#[from] notices::Error),
+    #[error("cannot connect to {0}")]
+    Connection(&'static str),
+    #[error("supervised task ended unexpectedly")]
+    TaskEnded,
+    #[error("shutdown deadline expired")]
+    Deadline,
+    #[error("shutdown deadline expired draining notices")]
+    DrainDeadline,
+    #[error("shutdown deadline expired storing a snapshot")]
+    SnapshotDeadline,
+    #[error("run failed ({cause}) and shutdown failed ({shutdown})")]
+    Shutdown { cause: Box<Error>, shutdown: Box<Error> },
+    #[error("snapshot failed")]
+    Snapshot(#[source] StoreError),
+}
+
+pub(crate) struct Settings<'a> {
+    pub(crate) runtime: node_runtime::Config,
+    pub(crate) inputs: data::Settings<'a>,
+    pub(crate) projections: projections_postgres::Settings,
+    pub(crate) audit_source: SourceTag,
+    pub(crate) interval: NonZeroU64,
+    pub(crate) shutdown: Duration,
+    pub(crate) current: Zeroizing<String>,
+    pub(crate) audit: Zeroizing<String>,
+}
+
+/// Restore with the document's required HTTP notice destination.
+pub async fn start(
+    config: Config,
+    strategies: Vec<Implementation<NoStrategy>>,
+) -> Result<Running<Notifier>, Error> {
+    let poster = Notifier::new(config.notify().ok_or(ConfigError::Invalid("notify"))?)?;
+    assemble(config, strategies, poster).await
+}
+
+/// Restore with one custom destination. Omit the document's `notify` section.
+pub async fn start_with_poster<P: NoticePoster>(
+    config: Config,
+    strategies: Vec<Implementation<NoStrategy>>,
+    poster: P,
+) -> Result<Running<P>, Error> {
+    if config.notify().is_some() {
+        return Err(ConfigError::Invalid("notify").into());
+    }
+    assemble(config, strategies, poster).await
+}
+
+async fn connect(key: &'static str, url: &str) -> Result<PgConnection, Error> {
+    timeout(Duration::from_secs(30), PgConnection::connect(url.trim()))
+        .await
+        .map_err(|_| Error::Connection(key))?
+        .map_err(|_| Error::Connection(key))
+}
+
+async fn assemble<P: NoticePoster>(
+    config: Config,
+    strategies: Vec<Implementation<NoStrategy>>,
+    poster: P,
+) -> Result<Running<P>, Error> {
+    let settings = config.startup()?;
+    let clock = SharedClock(Arc::new(clock::RealClock::new()));
+    let driver = Driver::restore(&config, clock.clone(), strategies).await?;
+    let projections = audit::start(
+        &settings.runtime,
+        settings.projections,
+        settings.audit_source,
+        settings.interval,
+        connect("node.current", &settings.current).await?,
+        connect("node.audit", &settings.audit).await?,
+        connect("node.audit", &settings.audit).await?,
+    )
+    .await?;
+    let status = driver.status.clone();
+    status.send_modify(|s| s.broken_at = *projections.broken_at.borrow());
+    let (inputs, drains) = data::start(settings.inputs, driver.runner.node(), &clock, move |fault| {
+        status.send_modify(|s| s.fault(fault));
+    })?;
+    let notices = deliveries::start(
+        Codec::new(settings.runtime.limits),
+        driver.commits.clone(),
+        poster,
+        driver.status.clone(),
+    );
+    Ok(Running {
+        sources: Sources::new(inputs, projections.monitor),
+        drains,
+        tasks: projections.tasks,
+        broken_at: projections.broken_at,
+        lag: projections.lag,
+        shutdown: settings.shutdown,
+        notices,
+        driver,
+    })
+}
+
+/// A single run. Dropping the handle or cancelling `run_until` requires a
+/// fresh restore. The writer is deliberately the last resource released.
+#[must_use]
+pub struct Running<P: NoticePoster> {
+    sources: Sources,
+    drains: JoinSet<()>,
+    tasks: JoinSet<audit::Error>,
+    broken_at: watch::Receiver<Option<u64>>,
+    lag: watch::Receiver<Option<u64>>,
+    shutdown: Duration,
+    notices: notices::Notices<P>,
+    driver: Driver,
+}
+
+impl<P: NoticePoster> Running<P> {
+    #[must_use]
+    pub fn status(&self) -> watch::Receiver<Status> {
+        self.driver.status.subscribe()
+    }
+
+    /// Drive turns until the signal completes or a supervised task fails.
+    /// A shutdown error means the next run must recover from the journal.
+    pub async fn run_until(mut self, shutdown: impl Future<Output = ()>) -> Result<(), Error> {
+        let status = self.driver.status.clone();
+        let result = tokio::select! {
+            biased;
+            error = supervise(&mut self.tasks, &mut self.drains, &mut self.broken_at, &mut self.lag, &status) => Err(error),
+            () = shutdown => Ok(()),
+            result = drive(&mut self.driver, &mut self.sources, &mut self.notices) => result,
+        };
+        status.send_modify(|s| {
+            s.stopping = true;
+            if let Err(Error::Projection(audit::Error::Unrecorded { position })) = &result {
+                s.broken_at = Some(*position);
+            }
+        });
+        // A stopped runner or a lost writer can only be restored. Do not
+        // relaunch a failed poster during drain. Its record stays pending.
+        let stopped = if matches!(result, Err(Error::Runner(_))) {
+            Ok(())
+        } else {
+            let drain = if matches!(result, Err(Error::Delivery(_))) {
+                None
+            } else {
+                Some(&mut self.notices)
+            };
+            stop(&mut self.driver, drain, self.shutdown).await
+        };
+        self.notices.stop().await;
+        self.drains.shutdown().await;
+        self.tasks.shutdown().await;
+        match (result, stopped) {
+            (Err(cause), Err(shutdown)) => Err(Error::Shutdown {
+                cause: Box::new(cause),
+                shutdown: Box::new(shutdown),
+            }),
+            (result, Ok(())) | (Ok(()), result) => result,
+        }
+    }
+}
+
+impl<P: NoticePoster> Drop for Running<P> {
+    fn drop(&mut self) {
+        // Cancellation must not leave the receiver's final value ready.
+        self.driver
+            .status
+            .send_if_modified(|s| !std::mem::replace(&mut s.stopping, true));
+    }
+}
+
+async fn supervise(
+    tasks: &mut JoinSet<audit::Error>,
+    drains: &mut JoinSet<()>,
+    broken: &mut watch::Receiver<Option<u64>>,
+    lag: &mut watch::Receiver<Option<u64>>,
+    status: &watch::Sender<Status>,
+) -> Error {
+    loop {
+        tokio::select! {
+            exit = tasks.join_next() => return match exit {
+                Some(Ok(error)) => Error::Projection(error),
+                _ => Error::TaskEnded,
+            },
+            exit = drains.join_next(), if !drains.is_empty() => {
+                // Normal completion follows the source's final TaskEnded fault.
+                if let Some(Err(_)) = exit {
+                    return Error::TaskEnded;
+                }
+            }
+            Ok(()) = broken.changed() => status.send_modify(|s| s.broken_at = *broken.borrow_and_update()),
+            Ok(()) = lag.changed() => status.send_modify(|s| s.projection_lag = *lag.borrow_and_update()),
+        }
+    }
+}
+
+async fn drive(
+    driver: &mut Driver,
+    sources: &mut Sources,
+    notices: &mut notices::Notices<impl NoticePoster>,
+) -> Result<(), Error> {
+    loop {
+        let turned = {
+            // An append can retry indefinitely. Notice task loss must still
+            // reach the supervisor without interrupting an ordinary commit.
+            let mut step = std::pin::pin!(driver.step(sources));
+            tokio::select! {
+                result = step.as_mut() => result?,
+                result = notices.wait() => {
+                    result?;
+                    step.await?
+                }
+            }
+        };
+        notices.step(driver.runner.journal_mut()).await?;
+        if turned == Turned::Idle {
+            tokio::select! {
+                result = notices.wait() => result?,
+                result = driver.wait(sources) => result?,
+            }
+        }
+    }
+}
+
+async fn stop(
+    driver: &mut Driver,
+    mut notices: Option<&mut notices::Notices<impl NoticePoster>>,
+    budget: Duration,
+) -> Result<(), Error> {
+    let mut deadline = std::pin::pin!(sleep(budget));
+    loop {
+        let mut drained = Ok(());
+        let report = driver
+            .runner
+            .shutdown(deadline.as_mut(), async |writer| {
+                if let Some(notices) = notices.as_deref_mut() {
+                    drained = deliveries::drain(notices, writer).await;
+                }
+            })
+            .await;
+        match report {
+            Err(ShutdownError::Deadline) => return Err(Error::Deadline),
+            Err(ShutdownError::Run(error)) => tokio::select! {
+                () = deadline.as_mut() => return Err(Error::Deadline),
+                result = driver.backoff(error) => result?,
+            },
+            Ok(report) => {
+                drained?;
+                if !report.drained {
+                    return Err(Error::DrainDeadline);
+                }
+                return report
+                    .snapshot
+                    .ok_or(Error::SnapshotDeadline)?
+                    .map_err(Error::Snapshot);
+            }
+        }
+    }
+}
