@@ -96,6 +96,15 @@ paths, and never both:
   `Acknowledged` or `Suppressed` with `Deliveries::settle`. Each destination progresses on its
   own, so a record waiting here holds back neither another destination nor the relay.
 
+For a destination that receives outputs, pass a position from `Deliveries::pending` to
+`store.turn_for_output(seq).await?`. It returns the original bytes of the complete committed
+turn. The lookup fetches at most one document within the codec's turn size limit and checks
+its framing, stream, manifest and sequence bounds. A missing turn, an input position or a
+damaged frame returns a store error. The lookup leaves delivery progress unchanged.
+
+Decode the bytes with your domain schema (for a node, use `node::decode_turn`), find the
+output whose `seq()` matches the position and check its payload before sending it.
+
 ```rust,no_run
 use contracts::{Event, GatewayLoginChanged, LoginState, Source, Subject};
 use journal::{Destination, StoreError};
