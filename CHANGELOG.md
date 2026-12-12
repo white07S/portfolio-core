@@ -22,6 +22,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   configurations from files or JSON bytes, including source bindings and secret references.
 - Proposed [a library to run a node with the shipped adapters](docs/design/node-library.md),
   starting with a data-only example.
+- `journal-postgres` adds `PostgresJournal::turn_for_output` to read the committed turn
+  for a pending output position. Existing callers and database schemas need no changes.
 
 ## [0.3.0]
 

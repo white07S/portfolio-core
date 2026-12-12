@@ -90,6 +90,76 @@ async fn shared_delivery_contract() {
 
 #[tokio::test]
 #[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn pending_output_finds_its_whole_turn_and_rejects_a_gap() {
+    let mut env = Env::new("output_turn").await;
+    let codec = Codec::new(Limits::new(3, 4096, 4096).unwrap());
+    let mut store = PostgresJournal::open(env.connection().await, codec, &manifest())
+        .await
+        .unwrap();
+    let input = turn(3, None, "in", "out").input().clone();
+    let outputs = (0..3)
+        .map(|index| Record::output(&input, index, input.source(), format!("out-{index}")).unwrap())
+        .collect();
+    let middle = Turn::new(MANIFEST, input, outputs, Disposition::Applied).unwrap();
+    let turns = [turn(1, None, "a", "b"), middle, turn(7, None, "c", "d")];
+    append(&mut store, 0, &turns, &[owed(5, ORDERS)]).await.unwrap();
+
+    let positions = pending(&mut store, ORDERS).await;
+    assert_eq!(positions, [seq(5)]);
+    let document = store.turn_for_output(positions[0]).await.unwrap();
+    let decoded: Turn<String, String> = codec.decode_turn(&document).unwrap();
+    assert_eq!(decoded, turns[1]);
+    assert_eq!(store.turn_for_output(seq(6)).await.unwrap(), document);
+    for at in [0, 3, 9] {
+        assert!(matches!(
+            store.turn_for_output(seq(at)).await,
+            Err(StoreError::Corrupt)
+        ));
+    }
+
+    env.admin
+        .execute("DELETE FROM journal_turn WHERE first_seq = 3")
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.turn_for_output(seq(5)).await,
+        Err(StoreError::Corrupt)
+    ));
+    assert_eq!(pending(&mut store, ORDERS).await, positions);
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn output_lookup_rejects_uncommitted_mismatched_and_corrupt_turns() {
+    let mut env = Env::new("corrupt_output").await;
+    let mut store = env.open().await;
+    let turns = [turn(1, None, "a", "b"), turn(3, None, "c", "d")];
+    append(&mut store, 0, &turns, &[owed(4, ORDERS)]).await.unwrap();
+    for statement in [
+        "UPDATE journal_stream SET committed_end = 3",
+        "UPDATE journal_stream SET committed_end = 4; \
+         UPDATE journal_turn SET document = (SELECT document FROM journal_turn WHERE first_seq = 1) \
+         WHERE first_seq = 3",
+        "UPDATE journal_turn SET document = repeat('x', 100000)::bytea WHERE first_seq = 3",
+    ] {
+        env.admin.execute(sqlx::raw_sql(statement)).await.unwrap();
+        assert!(matches!(
+            store.turn_for_output(seq(4)).await,
+            Err(StoreError::Corrupt)
+        ));
+    }
+    env.admin
+        .execute("UPDATE journal_turn SET document = ''::bytea WHERE first_seq = 3")
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.turn_for_output(seq(4)).await,
+        Err(StoreError::Codec(_))
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
 async fn projection_commits_with_its_turn_under_stable_ids() {
     let mut env = Env::new("projection").await;
     let mut store = publishing(&env).await;
