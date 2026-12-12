@@ -11,11 +11,11 @@ use clock::Timestamp;
 use connector_client::order_event_input;
 use contracts::{
     AccountId, ApprovalDecided, ApprovalScope, ClientOrderId, CommandId, DecodeError, Envelope, Event,
-    EventId, ExecutionId, ExecutionPhase, GatewayLoginChanged, HoldReason, HoldSource, InstrumentId,
-    LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope, OrderAcknowledged,
-    OrderCancel, OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected,
-    OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
-    SessionPeerStatusChanged, Source, Subject, VenueId,
+    EventId, EvidenceId, ExecutionId, ExecutionPhase, FeeId, GatewayLoginChanged, HoldReason, HoldSource,
+    InstrumentId, LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope,
+    OrderAcknowledged, OrderCancel, OrderCancelled, OrderFee, OrderFilled, OrderModified, OrderModify,
+    OrderPlace, OrderRejected, OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout,
+    SessionPeerDead, SessionPeerStatusChanged, Source, Subject, VenueId,
 };
 use inbox::PoisonReason;
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
@@ -418,4 +418,77 @@ fn a_fill_whose_time_is_not_a_number_never_decodes() {
             "{bad}"
         );
     }
+}
+
+fn fee() -> OrderFee {
+    OrderFee {
+        venue: venue(),
+        account: account(),
+        execution_id: ExecutionId::new("exec-1").unwrap(),
+        fee_id: FeeId::new("fee-1").unwrap(),
+        amount: "1.0050".into(),
+        currency: "USD".into(),
+        charged_at_ns: 60,
+        evidence_id: EvidenceId::new("rpt-1").unwrap(),
+    }
+}
+
+#[test]
+fn a_fee_event_is_the_books_fee_input_with_its_amount_exact() {
+    let expected = portfolio::ExecutionFee::new(
+        scope(),
+        FeeId::new("fee-1").unwrap(),
+        ExecutionId::new("exec-1").unwrap(),
+        portfolio::Balance::new(Decimal::new(10050, 4).normalize(), usd()),
+        Timestamp::from_unix_nanos(60),
+        EvidenceId::new("rpt-1").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        translate(Event::OrderFee(fee())),
+        Ok(Input::Accounting(node::AccountingInput::Fee(expected)))
+    );
+    // Finer than the currency's unit, and zero, are kept as they are.
+    let mut fine = fee();
+    fine.amount = "0.000001".into();
+    let Ok(Input::Accounting(node::AccountingInput::Fee(got))) = translate(Event::OrderFee(fine)) else {
+        panic!("a fine fee is refused");
+    };
+    assert_eq!(got.amount().amount(), Decimal::new(1, 6));
+    let mut zero = fee();
+    zero.amount = "0".into();
+    assert!(translate(Event::OrderFee(zero)).is_ok());
+}
+
+#[test]
+fn a_fee_that_cannot_be_read_is_refused_without_its_amount() {
+    let refused = Err(PoisonReason::Undecodable);
+    let wrong = |change: fn(&mut OrderFee)| {
+        let mut fee = fee();
+        change(&mut fee);
+        translate(Event::OrderFee(fee))
+    };
+    assert_eq!(wrong(|f| f.amount = "-0.01".into()), refused);
+    assert_eq!(wrong(|f| f.amount = "much".into()), refused);
+    assert_eq!(wrong(|f| f.amount = String::new()), refused);
+    assert_eq!(wrong(|f| f.currency = "EUR".into()), refused);
+    assert_eq!(wrong(|f| f.currency = String::new()), refused);
+    // A fee of another account, or from another publisher, is not this connector's to report.
+    let mut elsewhere = fee();
+    elsewhere.account = AccountId::new("ACC-0002").unwrap();
+    assert_eq!(
+        translate(Event::OrderFee(elsewhere)),
+        Err(PoisonReason::UnknownType)
+    );
+    let other = SourceTag::new(8);
+    assert_eq!(
+        order_event_input(
+            CONNECTOR,
+            &[scope()],
+            other,
+            &envelope(Event::OrderFee(fee())),
+            &instruments()
+        ),
+        Err(PoisonReason::UnknownType)
+    );
 }

@@ -50,13 +50,15 @@ as its translation:
 |---|---|
 | `order.acknowledged`, `order.rejected`, `order.cancelled`, `order.modified` | `VenueFact::Order` of the event's venue and account |
 | `order.filled` | `VenueFact::Execution`, with the event's instrument and side and the currency its instrument settles in |
+| `order.fee` (version 1) | `Input::Accounting` with the fee: the execution it belongs to, its own id, the exact amount, the currency, the time and the evidence id |
 
 It keeps no state and decides nothing about the order: the node judges a fact against its own
 order. A delivery is parked (`PoisonReason`), never dropped, when it comes from another
 publisher, names a scope that is not one of `scopes`, is any other kind of event (the session and
 login events are not inputs of the node in this version), or is a fill whose instrument is not in
 the set, whose `currency` is not the code the instrument settles in, or whose quantity (not above
-zero) or price (not a valid price) cannot be represented. The amounts of a fill and of an
+zero) or price (not a valid price) cannot be represented, or is a fee whose currency is not one
+an instrument of the set settles in, or whose amount is negative or not decimal text. The amounts of a fill and of an
 `order.modified` are read as the venue states them: nothing checks them against a lot and tick
 grid, which is a rule for the orders the node sends. A fill's time is a number and any value
 passes; nothing bounds it against the node's clock, and a time that is not a number fails the
@@ -68,8 +70,9 @@ A connector owes the node three things:
 - It brings the liveness session down once the venue has been out of reach for longer than a
   grace of its own, a gateway that stays logged out included. A short interruption, such as a
   gateway's restart, does not halt the node.
-- Once it reaches the venue again it publishes the executions it missed. Fees are left to the
-  change that adds their event.
+- Once it reaches the venue again it publishes the executions it missed. It publishes one `order.fee` for every
+  commission report, also for executions it reads again after a reconnect: an execution read by a
+  question carries no fee, and the same fee again is a duplicate the book ignores.
 - It publishes these events only for orders the node placed. An execution of the account that is
   not the node's (a trade made by hand) belongs in a report: published as an event it is refused
   by the node, and one in an instrument the node does not have is parked and halts it.

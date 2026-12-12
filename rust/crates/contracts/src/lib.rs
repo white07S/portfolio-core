@@ -67,13 +67,14 @@ pub use envelope::{DecodeError, Envelope};
 pub use events::{
     AccountScope, ApprovalDecided, ApprovalScope, Event, GatewayLoginChanged, HoldReason, HoldSource,
     LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope, OrderAcknowledged,
-    OrderCancel, OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected,
-    OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
+    OrderCancel, OrderCancelled, OrderFee, OrderFilled, OrderModified, OrderModify, OrderPlace,
+    OrderRejected, OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
     SessionPeerStatusChanged,
 };
 /// The order ids, from the `ids` crate: [`ClientOrderId::new`] and the others refuse with
 /// [`InvalidId`].
 pub use ids::{
-    AccountId, ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InstrumentId, InvalidId, VenueId,
+    AccountId, ClientOrderId, CommandId, EvidenceId, ExecutionId, ExecutionPhase, FeeId, InstrumentId,
+    InvalidId, VenueId,
 };
 pub use name::{EventId, InvalidName, Source, Subject};

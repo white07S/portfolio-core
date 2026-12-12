@@ -1,10 +1,13 @@
 //! A connector's order events as the node's facts.
 
-use contracts::{Envelope, Event};
+use clock::Timestamp;
+use contracts::{Envelope, Event, OrderFee};
 use inbox::PoisonReason;
 use instruments::InstrumentSet;
-use node::{Input, SourceTag, VenueFact};
+use node::{AccountingInput, Input, SourceTag, VenueFact};
 use orders::{Execution, Fill, OrderEvent, Scope};
+use portfolio::{Balance, ExecutionFee};
+use rust_decimal::Decimal;
 
 /// The node's fact for one delivery from a connector, or the reason it is parked.
 ///
@@ -31,6 +34,13 @@ use orders::{Execution, Fill, OrderEvent, Scope};
 /// nothing bounds it against the node's clock. A venue or account that is not a valid id never
 /// gets here: the envelope's decode refused it. The reasons are a fixed set, so none carries venue
 /// text, an account or an amount.
+///
+/// An `order.fee` event of the same scopes becomes `Input::Accounting` with the fee. It is refused
+/// as `Undecodable` when its currency is not one an instrument of `instruments` settles in, when
+/// its amount is not decimal text or is negative, or when an id does not fit the book's; the
+/// amount is passed on exactly, never rounded, and its time is read as a fill's is. Whether the
+/// fee's source may report fees, whether its execution is known and whether it is a duplicate
+/// are for the book to decide.
 #[allow(
     clippy::wildcard_enum_match_arm,
     reason = "every other kind of event, now or later, is not an order event"
@@ -52,6 +62,7 @@ pub fn order_event_input(
         Event::OrderCancelled(e) => Scope::from_ids(e.venue, e.account),
         Event::OrderModified(e) => Scope::from_ids(e.venue, e.account),
         Event::OrderFilled(e) => Scope::from_ids(e.venue, e.account),
+        Event::OrderFee(e) => Scope::from_ids(e.venue, e.account),
         _ => return Err(PoisonReason::UnknownType),
     };
     if !scopes.contains(&scope) {
@@ -59,6 +70,9 @@ pub fn order_event_input(
     }
     if let Event::OrderFilled(filled) = event {
         return execution(scope, filled, event, instruments);
+    }
+    if let Event::OrderFee(fee) = event {
+        return fee_input(scope, fee, instruments);
     }
     let (client_order_id, event) = OrderEvent::from_event(event).map_err(|_| PoisonReason::Undecodable)?;
     Ok(Input::Venue(VenueFact::Order {
@@ -91,4 +105,27 @@ fn execution(
         fill,
         currency,
     })))
+}
+
+fn fee_input(scope: Scope, fee: &OrderFee, instruments: &InstrumentSet) -> Result<Input, PoisonReason> {
+    let currency = instruments
+        .iter()
+        .map(|instrument| instrument.spec.settlement())
+        .find(|currency| currency.code() == fee.currency)
+        .ok_or(PoisonReason::Undecodable)?;
+    // Normalized, so that the journal, which writes decimals normalized, replays the amount the
+    // turn applied.
+    let amount = Decimal::from_str_exact(&fee.amount)
+        .map_err(|_| PoisonReason::Undecodable)?
+        .normalize();
+    let fee = ExecutionFee::new(
+        scope,
+        fee.fee_id,
+        fee.execution_id,
+        Balance::new(amount, currency),
+        Timestamp::from_unix_nanos(fee.charged_at_ns),
+        fee.evidence_id,
+    )
+    .map_err(|_| PoisonReason::Undecodable)?;
+    Ok(Input::Accounting(AccountingInput::Fee(fee)))
 }

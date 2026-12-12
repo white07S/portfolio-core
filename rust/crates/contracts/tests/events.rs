@@ -9,11 +9,11 @@
 
 use contracts::{
     AccountId, AccountScope, ApprovalDecided, ApprovalScope, ClientOrderId, CommandId, DecodeError, Envelope,
-    Event, EventId, ExecutionId, ExecutionPhase, GatewayLoginChanged, HoldReason, HoldSource, InstrumentId,
-    LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope, OrderAcknowledged,
-    OrderCancel, OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected,
-    OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
-    SessionPeerStatusChanged, Source, Subject, VenueId,
+    Event, EventId, EvidenceId, ExecutionId, ExecutionPhase, FeeId, GatewayLoginChanged, HoldReason,
+    HoldSource, InstrumentId, LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope,
+    OrderAcknowledged, OrderCancel, OrderCancelled, OrderFee, OrderFilled, OrderModified, OrderModify,
+    OrderPlace, OrderRejected, OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout,
+    SessionPeerDead, SessionPeerStatusChanged, Source, Subject, VenueId,
 };
 
 fn cmd(raw: &str) -> CommandId {
@@ -337,6 +337,22 @@ fn cases() -> Vec<(Event, String)> {
                 r#"{"venue":"example-venue","account":"ACC-0001","client_order_id":"ord-1","quantity":"8","limit_price":null}"#,
             ),
         ),
+        (
+            Event::OrderFee(OrderFee {
+                venue: venue(),
+                account: account(),
+                execution_id: ExecutionId::new("exec-1").unwrap(),
+                fee_id: FeeId::new("fee-1").unwrap(),
+                amount: "0.0100".into(),
+                currency: "USD".into(),
+                charged_at_ns: 1_700_000_000_000_000_002,
+                evidence_id: EvidenceId::new("rpt-1").unwrap(),
+            }),
+            golden(
+                "order.fee",
+                r#"{"venue":"example-venue","account":"ACC-0001","execution_id":"exec-1","fee_id":"fee-1","amount":"0.0100","currency":"USD","charged_at_ns":1700000000000000002,"evidence_id":"rpt-1"}"#,
+            ),
+        ),
     ]
 }
 
@@ -603,5 +619,17 @@ fn an_operator_command_with_an_unknown_name_or_field_is_refused() {
             ),
             "{data}"
         );
+    }
+}
+
+#[test]
+fn a_fee_event_refuses_unknown_fields_and_a_number_for_its_amount() {
+    let good = r#"{"venue":"example-venue","account":"ACC-0001","execution_id":"exec-1","fee_id":"fee-1","amount":"0.01","currency":"USD","charged_at_ns":5,"evidence_id":"rpt-1"}"#;
+    assert!(Envelope::decode(golden("order.fee", good).as_bytes()).is_ok());
+    let extra = good.replace(r#""amount""#, r#""rebate":"1","amount""#);
+    let number = good.replace(r#""amount":"0.01""#, r#""amount":0.01"#);
+    let v2 = golden("order.fee", good).replace(r#""version":1,"#, r#""version":2,"#);
+    for json in [golden("order.fee", &extra), golden("order.fee", &number), v2] {
+        assert!(Envelope::decode(json.as_bytes()).is_err(), "{json}");
     }
 }
