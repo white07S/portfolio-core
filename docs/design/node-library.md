@@ -62,7 +62,7 @@ no strategy instances. No setting can switch it to the full profile while it run
   independently. Start with `shadow` and read-only queries. Require **both**
   `"orders": "send"` in `node` and `orders_client.access` set to `read_write` to send.
   Reject incomplete combinations, write access in shadow, and sending without a strategy.
-  In v0.5.0 validation covers this profile and startup refuses it.
+  In v0.5.1 validation covers this profile and startup refuses it.
 
 ### Configuration contract
 
@@ -100,7 +100,7 @@ settings. See the [minimal](../../rust/crates/node-app/examples/minimal.json) an
   `["nats://127.0.0.1:4222"]`), publisher name and subject (strings, e.g. `example` and
   `data.example`). A broker credential reference is optional for anonymous loopback.
   Apply the broker transport checks of `facts-nats`. Use the relay's existing retry and
-  parking defaults in the planned publication loop. Startup rejects this section in v0.5.0.
+  parking defaults in the planned publication loop. Startup rejects this section in v0.5.1.
 - **Notices.** Require exactly one destination even with no strategies. Use the existing
   `notify` section for `start`. Omit it for `start_with_poster`, where the caller supplies
   a configured destination. Reject a missing or double binding before opening the journal.
@@ -221,7 +221,7 @@ delivery also polls when idle.
 
 ### Optional publication of data facts
 
-In v0.5.0 `node-app` uses `PostgresJournal::open`. It journals data facts locally
+In v0.5.1 `node-app` uses `PostgresJournal::open`. It journals data facts locally
 without publication obligations, a relay connection or a data publisher.
 The [journal](../../rust/crates/journal-postgres/README.md#delivery) fixes the choice on
 first open and refuses a change on restart.
@@ -367,7 +367,7 @@ on the schema and apply these rules before commit.
 
 ## Lifecycle
 
-The following sequence applies to data-only runs in v0.5.0.
+The following sequence applies to data-only runs in v0.5.1.
 
 1. **Check the schema.** Run migrations separately before startup. The running process
    verifies the expected versions and needs no owner credentials or DDL rights.
@@ -429,7 +429,7 @@ P2 calls for a separate JetStream test of publication and event ids across retri
 
 ## Maintainer decisions
 
-| Decision | v0.5.0 | Reason |
+| Decision | v0.5.1 | Reason |
 |---|---|---|
 | Crate | `node-app` | One place above the adapters keeps their dependencies out of the engines and reusable runtime. |
 | Migrations | Explicit `migrate` library call, also offered as `node-migrate` | Callers can supply the owner connection. The writer never needs the owner's privileges. |

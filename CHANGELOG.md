@@ -6,9 +6,17 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- `node-app` adds `Config::open_reader` to read a stopped node's committed turns
-  in order. This change is additive. A journal written by v0.5.0 is read and
-  replayed unchanged.
+## [0.5.1]
+
+You can now use a stopped node's validated configuration to read its journal.
+
+There are no breaking changes. A journal written by v0.5.0 is read and replayed
+unchanged under v0.5.1. The [v0.5.0 warning](#050) still applies to streams
+written by v0.4.0. **Do not open a v0.4.0 stream with v0.5.1.**
+
+- **Additive:** `node-app` adds [`Config::open_reader`](rust/crates/node-app/README.md#read-a-stopped-nodes-journal).
+  It returns a read-only `JournalReader` that pages through committed turns in
+  order. `ReaderError` reports failures when opening, reading or closing the stream.
 
 ## [0.5.0]
 
@@ -1590,7 +1598,8 @@ First release of the Rust workspace in `rust/`.
 
 Depend on the crates from this repository at this tag (see the README's quick start). Minimum Rust version 1.97.
 
-[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/white07S/portfolio-core/releases/tag/v0.5.1
 [0.5.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.5.0
 [0.4.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.3.0

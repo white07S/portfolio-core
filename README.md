@@ -10,7 +10,7 @@ and configuration.
 It is a set of libraries, not a ready-made trading program. The strategies it ships are examples,
 and the crates are not on crates.io.
 
-**v0.5.0** includes the node, its six engines, a simulated venue with backtests and
+**v0.5.1** includes the node, its six engines, a simulated venue with backtests and
 adapters. [`node-app`](rust/crates/node-app/README.md) runs a data-only node with PostgreSQL.
 There is no stable API before 1.0. [The crates](docs/guides/crates.md) lists what you can use, and
 [Not built yet](docs/architecture.md#not-built-yet) what is missing.
@@ -56,15 +56,19 @@ The crates are not on crates.io. Depend on them by release tag, and use the same
 
 ```toml
 [dependencies]
-money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.0" }
-instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.0" }
-session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.0" }
+money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.1" }
+instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.1" }
+session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.1" }
 rust_decimal = "1.43"
 ```
 
-**Do not open a v0.4.0 stream with v0.5.0.** Before starting v0.5.0 for the first
-time, set `node.stream` to a new stream ID and change `node.build` so the node will
-refuse to open the old stream. Keep the v0.4.0 build for existing journals.
+Upgrading from v0.5.0 requires no migration. [v0.5.1](CHANGELOG.md#051) reads and
+replays v0.5.0 journals unchanged. Keep your existing stream.
+
+**Do not open a v0.4.0 stream with v0.5.1.** When upgrading from v0.4.0, before
+starting v0.5.1 for the first time, set `node.stream` to a new stream ID and change
+`node.build` so the node will refuse to open the old stream. Keep the v0.4.0 build
+for existing journals.
 See the [v0.5.0 migration notes](CHANGELOG.md#050).
 From v0.3.0, read the [v0.4.0 migration notes](CHANGELOG.md#040) first.
 For earlier versions, start with the [price and quantity changes](CHANGELOG.md#price-and-quantity-migration-from-v010)

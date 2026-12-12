@@ -1,7 +1,7 @@
 # The crates
 
 A **crate** is one Rust library or program of this project. All of those below are part of
-v0.5.0. [How it works](how-it-works.md) shows how they fit together.
+v0.5.1. [How it works](how-it-works.md) shows how they fit together.
 
 ## Trading words used here
 
@@ -55,7 +55,9 @@ decided).
   after a last check; replays recorded inputs and compares outputs and state ([API and examples](../../rust/crates/node-runtime/README.md));
 - [`node-app`](../../rust/crates/node-app/README.md) runs a data-only node with the shipped
   adapters. It validates configuration, migrates PostgreSQL schemas and supervises inputs,
-  projections, audit checks and notices. Try the [data-only example](data-only.md).
+  projections, audit checks and notices. Use the validated configuration to
+  [read a stopped node's journal](../../rust/crates/node-app/README.md#read-a-stopped-nodes-journal).
+  Try the [data-only example](data-only.md).
 - `journal`: versioned durable records, turn framing, manifests and snapshots with a bounded
   JSON codec, the storage port (the interface a store implements) and an in-memory store ([API and examples](../../rust/crates/journal/README.md));
 - `cache`: generic state banks with bounded restoration and borrowed partition read/write
