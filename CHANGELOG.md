@@ -15,6 +15,16 @@ no stable API: a minor version may change any public item, and the entry says ho
   moving-average crossover takes every admitted bar into its window and decides only on a current
   one. `DataStreamSettings` has a new field `history` and `StartError` a new variant
   `HistoryTooLong`. **Migration:** set `history: 0` where `DataStreamSettings` is built.
+- `node-runtime`, `node`: `ShadowOrders`, an orders port that sends nothing, for running a node on
+  live data with no order able to leave it. It answers each placement with the new
+  `Transport::Withheld`, which only it can make; the runner returns that as a `DeliveryCheck` with
+  the new code `shadow_withheld`, so the order is closed as never sent, its reservation is released
+  and no hold is raised. The journal records each command and that it was withheld. The proof,
+  `Withheld`, is made only by the crate and is for one record: under another it is an unknown
+  outcome. **Migration:** an exhaustive `match` on `Transport` (such as a test double of an orders
+  port, or `connector_client::contract`'s harness) and on `Code` needs an arm for the new
+  variant; an earlier version cannot read a journal that holds the new code `shadow_withheld`, so
+  do not run one over a journal a shadow run wrote.
 - **Breaking:** `sim-venue`, `backtest`: one simulated venue trades several instruments, each with
   its own resting orders, last quote, grids and participation. `Config::with_markets` and `Market`
   are new and `Config::new` is unchanged; `InvalidConfig` gains `NoInstruments` and
