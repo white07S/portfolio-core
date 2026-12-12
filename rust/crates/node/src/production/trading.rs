@@ -610,7 +610,10 @@ fn accounting_failure<E: std::error::Error>(
         {
             failed(Code::CapacityReached)
         }
-        _ => failed(Code::InvariantViolation),
+        portfolio_engine::AccountingError::Book(_)
+        | portfolio_engine::AccountingError::RevisionExhausted
+        | portfolio_engine::AccountingError::EvidenceFull
+        | portfolio_engine::AccountingError::Output(_) => failed(Code::InvariantViolation),
     }
 }
 
