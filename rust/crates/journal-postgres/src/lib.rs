@@ -14,7 +14,7 @@ use journal::{
     Append, Appended, Codec, Frame, Journal, Manifest, ManifestId, Page, RecordSeq, StoreError, StreamId,
 };
 use serde::Serialize;
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{Connection, PgConnection, Postgres, Row, Transaction};
 
 /// Apply atomically after `inbox::MIGRATION`, using your migration runner.
 pub const MIGRATION: &str = include_str!("../migrations/0001_journal.sql");
@@ -31,7 +31,7 @@ pub enum Error {
     Store(#[from] StoreError),
     #[error(transparent)]
     Database(#[from] sqlx::Error),
-    #[error("another writer owns this stream")]
+    #[error("another reader or writer owns this stream")]
     WriterBusy,
     #[error("PostgreSQL requires fsync and full_page_writes enabled")]
     UnsafeDurability,
@@ -63,10 +63,7 @@ impl From<Error> for StoreError {
 /// No automatic reconnect: after connection loss, open again and resolve the durable history.
 #[derive(Debug)]
 pub struct PostgresJournal {
-    connection: PgConnection,
-    codec: Codec,
-    stream: StreamId,
-    manifest_id: ManifestId,
+    session: PostgresReader,
     manifest: Vec<u8>,
     publication: Option<Publication>,
     /// The original delivery for appends through the `Journal` port.
@@ -104,17 +101,7 @@ impl PostgresJournal {
         manifest: &Manifest<C, D, L, B, K>,
         publication: Option<Publication>,
     ) -> Result<Self, Error> {
-        let mut encoded = vec![0; codec.limits().manifest_bytes()];
-        let len = codec
-            .encode_manifest(manifest, &mut encoded)
-            .map_err(StoreError::from)?;
-        encoded.truncate(len);
-        let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM journal_schema")
-            .fetch_all(&mut connection)
-            .await?;
-        if versions != [3] {
-            return Err(Error::SchemaVersion);
-        }
+        let encoded = prepare_open(&mut connection, codec, manifest).await?;
         let durable: bool = sqlx::query_scalar(
             "SELECT current_setting('fsync') = 'on' AND current_setting('full_page_writes') = 'on'",
         )
@@ -133,22 +120,7 @@ impl PostgresJournal {
         .bind(&encoded)
         .execute(&mut *tx)
         .await?;
-        let row = sqlx::query("SELECT writer_key, manifest FROM journal_stream WHERE stream_id = $1")
-            .bind(manifest.stream_id().bytes().as_slice())
-            .fetch_one(&mut *tx)
-            .await?;
-        let stored: Vec<u8> = row.try_get("manifest")?;
-        if stored != encoded {
-            return Err(StoreError::WrongStream.into());
-        }
-        let acquired: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_lock('journal_stream'::regclass::oid::int, $1)")
-                .bind(row.try_get::<i32, _>("writer_key")?)
-                .fetch_one(&mut *tx)
-                .await?;
-        if !acquired {
-            return Err(Error::WriterBusy);
-        }
+        lock_stream(&mut tx, manifest.stream_id(), &encoded).await?;
         let selected = publication
             .as_ref()
             .map_or(-1, |publication| i32::from(publication.destination().0));
@@ -165,10 +137,12 @@ impl PostgresJournal {
         }
         tx.commit().await.map_err(|_| StoreError::UnknownOutcome)?;
         Ok(Self {
-            connection,
-            codec,
-            stream: manifest.stream_id(),
-            manifest_id: manifest.manifest_id(),
+            session: PostgresReader {
+                connection,
+                codec,
+                stream: manifest.stream_id(),
+                manifest_id: manifest.manifest_id(),
+            },
             manifest: encoded,
             publication,
             held: None,
@@ -177,9 +151,109 @@ impl PostgresJournal {
 
     /// Release ownership synchronously. A dropped journal also closes its session.
     pub async fn close(self) -> Result<(), Error> {
+        self.session.close().await
+    }
+}
+
+/// Exclusive, read-only access to the committed turns of an existing stream.
+#[derive(Debug)]
+pub struct PostgresReader {
+    connection: PgConnection,
+    codec: Codec,
+    stream: StreamId,
+    manifest_id: ManifestId,
+}
+
+/// Opening a reader can also fail because the stream has never been created.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenReaderError {
+    #[error("no such stream")]
+    NoSuchStream,
+    #[error(transparent)]
+    Journal(#[from] Error),
+}
+
+impl PostgresReader {
+    /// Check the exact manifest and take the same session lock as [`PostgresJournal::open`].
+    /// A competing owner gives [`OpenReaderError::Journal`] with [`Error::WriterBusy`].
+    /// Closing or dropping the reader releases the lock, as does losing the session.
+    pub async fn open<C: Serialize, D: Serialize, L: Serialize, B: Serialize, K: Serialize>(
+        mut connection: PgConnection,
+        codec: Codec,
+        manifest: &Manifest<C, D, L, B, K>,
+    ) -> Result<Self, OpenReaderError> {
+        let encoded = prepare_open(&mut connection, codec, manifest).await?;
+        let stream = manifest.stream_id();
+        let mut tx = begin_read(&mut connection).await?;
+        match lock_stream(&mut tx, stream, &encoded).await {
+            Err(Error::Database(sqlx::Error::RowNotFound)) => return Err(OpenReaderError::NoSuchStream),
+            result => result?,
+        }
+        // The session lock survives the end of this transaction and every page read.
+        tx.rollback().await.map_err(Error::from)?;
+        Ok(Self {
+            connection,
+            codec,
+            stream,
+            manifest_id: manifest.manifest_id(),
+        })
+    }
+
+    /// Close the dedicated session and release ownership.
+    pub async fn close(self) -> Result<(), Error> {
         self.connection.close().await?;
         Ok(())
     }
+}
+
+async fn prepare_open<C: Serialize, D: Serialize, L: Serialize, B: Serialize, K: Serialize>(
+    connection: &mut PgConnection,
+    codec: Codec,
+    manifest: &Manifest<C, D, L, B, K>,
+) -> Result<Vec<u8>, Error> {
+    let mut encoded = vec![0; codec.limits().manifest_bytes()];
+    let len = codec
+        .encode_manifest(manifest, &mut encoded)
+        .map_err(StoreError::from)?;
+    encoded.truncate(len);
+    let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM journal_schema")
+        .fetch_all(connection)
+        .await?;
+    if versions != [3] {
+        return Err(Error::SchemaVersion);
+    }
+    Ok(encoded)
+}
+
+async fn lock_stream(connection: &mut PgConnection, stream: StreamId, encoded: &[u8]) -> Result<(), Error> {
+    let row = sqlx::query("SELECT writer_key, manifest FROM journal_stream WHERE stream_id = $1")
+        .bind(stream.bytes().as_slice())
+        .fetch_one(&mut *connection)
+        .await?;
+    let stored: Vec<u8> = row.try_get("manifest")?;
+    if stored != encoded {
+        return Err(StoreError::WrongStream.into());
+    }
+    let acquired: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_lock('journal_stream'::regclass::oid::int, $1)")
+            .bind(row.try_get::<i32, _>("writer_key")?)
+            .fetch_one(&mut *connection)
+            .await?;
+    if !acquired {
+        return Err(Error::WriterBusy);
+    }
+    Ok(())
+}
+
+// The journal's SELECT policies use the same transaction-local marker as writes.
+const JOURNAL_ACCESS: &str = "SET LOCAL journal.writer = 'on'";
+
+async fn begin_read(connection: &mut PgConnection) -> Result<Transaction<'_, Postgres>, Error> {
+    let mut tx = connection
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED, READ ONLY")
+        .await?;
+    sqlx::query(JOURNAL_ACCESS).execute(&mut *tx).await?;
+    Ok(tx)
 }
 
 // A fresh transaction for each operation. Explicit READ COMMITTED is needed for the inbox's
@@ -188,7 +262,7 @@ async fn configure(connection: &mut PgConnection) -> Result<(), Error> {
     for statement in [
         "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
         "SET LOCAL synchronous_commit = on",
-        "SET LOCAL journal.writer = 'on'",
+        JOURNAL_ACCESS,
         "SET LOCAL inbox.consumer = 'on'",
     ] {
         sqlx::query(statement).execute(&mut *connection).await?;
@@ -242,6 +316,6 @@ impl Journal for PostgresJournal {
         bytes: &mut [u8],
         frames: &mut [Frame],
     ) -> Result<Page, StoreError> {
-        self.read_page(after, bytes, frames).await.map_err(Into::into)
+        self.session.read(after, bytes, frames).await
     }
 }

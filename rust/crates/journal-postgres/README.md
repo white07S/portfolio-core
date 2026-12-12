@@ -82,6 +82,41 @@ frame capacity. They validate journal framing, stream/manifest and contiguous se
 gaps, corrupt framing and unknown versions stop recovery. The caller decodes the domain payload
 with its strict DTO schema. Historical rows and receipts must never be edited or pruned.
 
+## Inspect an existing stream offline
+
+Stop the writer before using `PostgresReader::open` to inspect committed turns. Supply the same
+dedicated connection type, codec and exact manifest as for a writer. The reader takes the same
+exclusive session lock and keeps it across pages until you close or drop it or lose the connection.
+A competing owner gives `OpenReaderError::Journal(Error::WriterBusy)`. A missing stream gives
+`OpenReaderError::NoSuchStream` and stays absent.
+
+The reader never sets a publication destination and exposes no append, settlement or snapshot
+operations. It works in read-only transactions with schema USAGE and SELECT on `journal_schema`,
+`journal_stream` and `journal_turn`. Its `read` uses the same checks and buffers as `Journal::read`.
+
+```rust,no_run
+use journal::{Frame, RecordSeq};
+use journal_postgres::PostgresReader;
+
+# async fn inspect(connection: sqlx::PgConnection, codec: journal::Codec,
+#     manifest: &journal::Manifest<(), (), (), (), ()>) -> Result<(), Box<dyn std::error::Error>> {
+let mut reader = PostgresReader::open(connection, codec, manifest).await?;
+let mut bytes = vec![0; codec.limits().turn_bytes()];
+let mut frames = [Frame::default()];
+let mut after = RecordSeq::BEFORE_FIRST;
+loop {
+    let page = reader.read(after, &mut bytes, &mut frames).await?;
+    if page.turns == 0 {
+        break;
+    }
+    // Decode the turn in &bytes[..frames[0].len] with your domain schema.
+    after = frames[0].end;
+}
+reader.close().await?;
+# Ok(())
+# }
+```
+
 ## Delivery
 
 An append's obligations say which records are owed to which destination. They commit with their

@@ -1,20 +1,20 @@
-use crate::{Error, PostgresJournal, configure, position, sql_position};
+use crate::{Error, PostgresJournal, PostgresReader, begin_read, position, sql_position};
 use journal::{Codec, Frame, ManifestId, Page, RecordSeq, StoreError, StreamId};
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{PgConnection, Row};
 
 impl PostgresJournal {
     /// Return the original encoded turn containing output `at` in this stream.
     /// The caller selects positions with `Deliveries::pending` and decodes the domain payload.
     /// Missing records, input positions and inconsistent framing are store errors.
     pub async fn turn_for_output(&mut self, at: RecordSeq) -> Result<Vec<u8>, StoreError> {
-        let mut tx = self.connection.begin().await.map_err(Error::from)?;
+        let mut tx = begin_read(&mut self.session.connection).await?;
         let result = async {
-            let committed_end = read_end(&mut tx, self.stream).await?;
+            let committed_end = read_end(&mut tx, self.session.stream).await?;
             let (first, _, document) = read_turn(
                 &mut tx,
-                self.codec,
-                self.stream,
-                self.manifest_id,
+                self.session.codec,
+                self.session.stream,
+                self.session.manifest_id,
                 committed_end,
                 at,
             )
@@ -30,14 +30,17 @@ impl PostgresJournal {
         tx.rollback().await.map_err(Error::from)?;
         result.map_err(Into::into)
     }
+}
 
-    pub(crate) async fn read_page(
+impl PostgresReader {
+    /// Fill a page of whole committed turns after `after`, as in [`journal::Journal::read`].
+    pub async fn read(
         &mut self,
         after: RecordSeq,
         bytes: &mut [u8],
         frames: &mut [Frame],
-    ) -> Result<Page, Error> {
-        let mut tx = self.connection.begin().await?;
+    ) -> Result<Page, StoreError> {
+        let mut tx = begin_read(&mut self.connection).await?;
         let result = async {
             let committed_end = read_end(&mut tx, self.stream).await?;
             if after != RecordSeq::BEFORE_FIRST {
@@ -88,18 +91,17 @@ impl PostgresJournal {
             })
         }
         .await;
-        tx.rollback().await?;
-        result
+        tx.rollback().await.map_err(Error::from)?;
+        result.map_err(Into::into)
     }
 }
 
 async fn read_end(connection: &mut PgConnection, stream: StreamId) -> Result<RecordSeq, Error> {
-    configure(connection).await?;
-    let end: i64 =
-        sqlx::query_scalar("SELECT committed_end FROM journal_stream WHERE stream_id = $1 FOR SHARE")
-            .bind(stream.bytes().as_slice())
-            .fetch_one(connection)
-            .await?;
+    // The session lock excludes appends across pages. A row lock would require UPDATE.
+    let end: i64 = sqlx::query_scalar("SELECT committed_end FROM journal_stream WHERE stream_id = $1")
+        .bind(stream.bytes().as_slice())
+        .fetch_one(connection)
+        .await?;
     position(end)
 }
 

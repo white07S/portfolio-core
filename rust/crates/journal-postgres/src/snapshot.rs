@@ -6,30 +6,31 @@ use crate::{Error, PostgresJournal, configure, position, read::require_turn_end,
 
 impl PostgresJournal {
     async fn publish_snapshot<S: Serialize + Sync>(&mut self, snapshot: &Snapshot<S>) -> Result<(), Error> {
-        if snapshot.stream_id() != self.stream || snapshot.manifest_id() != self.manifest_id {
+        if snapshot.stream_id() != self.session.stream || snapshot.manifest_id() != self.session.manifest_id {
             return Err(StoreError::WrongStream.into());
         }
-        let mut document = vec![0; self.codec.limits().snapshot_bytes()];
+        let mut document = vec![0; self.session.codec.limits().snapshot_bytes()];
         let len = self
+            .session
             .codec
             .encode_snapshot(snapshot, &mut document)
             .map_err(StoreError::from)?;
         document.truncate(len);
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         let result = async {
             configure(&mut tx).await?;
             let end: i64 = sqlx::query_scalar(
                 "SELECT committed_end FROM journal_stream WHERE stream_id = $1 FOR UPDATE",
             )
-            .bind(self.stream.bytes().as_slice())
+            .bind(self.session.stream.bytes().as_slice())
             .fetch_one(&mut *tx)
             .await?;
-            require_turn_end(&mut tx, self.stream, snapshot.at(), position(end)?).await?;
+            require_turn_end(&mut tx, self.session.stream, snapshot.at(), position(end)?).await?;
             let latest: Option<(i64, bool)> = sqlx::query_as(
                 "SELECT at_seq, document = $2 FROM journal_snapshot WHERE stream_id = $1 \
                  ORDER BY at_seq DESC LIMIT 1",
             )
-            .bind(self.stream.bytes().as_slice())
+            .bind(self.session.stream.bytes().as_slice())
             .bind(&document)
             .fetch_optional(&mut *tx)
             .await?;
@@ -43,7 +44,7 @@ impl PostgresJournal {
                 }
             }
             sqlx::query("INSERT INTO journal_snapshot (stream_id, at_seq, document) VALUES ($1, $2, $3)")
-                .bind(self.stream.bytes().as_slice())
+                .bind(self.session.stream.bytes().as_slice())
                 .bind(sql_position(snapshot.at())?)
                 .bind(&document)
                 .execute(&mut *tx)
@@ -64,13 +65,13 @@ impl PostgresJournal {
     }
 
     async fn load_snapshot(&mut self, out: &mut [u8]) -> Result<Option<StoredSnapshot>, Error> {
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         let result = async {
             configure(&mut tx).await?;
             let end: i64 = sqlx::query_scalar(
                 "SELECT committed_end FROM journal_stream WHERE stream_id = $1 FOR SHARE",
             )
-            .bind(self.stream.bytes().as_slice())
+            .bind(self.session.stream.bytes().as_slice())
             .fetch_one(&mut *tx)
             .await?;
             let end = position(end)?;
@@ -83,10 +84,10 @@ impl PostgresJournal {
                      WHERE s.stream_id = $1 AND s.at_seq <= $2 AND ($3::bigint IS NULL OR s.at_seq < $3) \
                      ORDER BY s.at_seq DESC LIMIT 1",
                 )
-                .bind(self.stream.bytes().as_slice())
+                .bind(self.session.stream.bytes().as_slice())
                 .bind(sql_position(end)?)
                 .bind(before)
-                .bind(i64::try_from(self.codec.limits().snapshot_bytes()).map_err(|_| Error::Corrupt)?)
+                .bind(i64::try_from(self.session.codec.limits().snapshot_bytes()).map_err(|_| Error::Corrupt)?)
                 .fetch_optional(&mut *tx)
                 .await?;
                 let Some(row) = row else { return Ok(None); };
@@ -94,10 +95,10 @@ impl PostgresJournal {
                 before = Some(at);
                 let document: Option<Vec<u8>> = row.try_get("document")?;
                 let Some(document) = document else { continue; };
-                let Ok(snapshot) = self.codec.decode_snapshot::<serde_json::Value>(&document) else {
+                let Ok(snapshot) = self.session.codec.decode_snapshot::<serde_json::Value>(&document) else {
                     continue;
                 };
-                if snapshot.stream_id() != self.stream || snapshot.manifest_id() != self.manifest_id
+                if snapshot.stream_id() != self.session.stream || snapshot.manifest_id() != self.session.manifest_id
                     || sql_position(snapshot.at())? != at {
                     continue;
                 }

@@ -13,7 +13,7 @@ use contracts::{EventId, Source};
 use inbox::{Delivery, ReceiptRef};
 use journal::test_support::{self, *};
 use journal::*;
-use journal_postgres::{Error, InputReceipt, PostgresJournal, source_key};
+use journal_postgres::{Error, InputReceipt, OpenReaderError, PostgresJournal, PostgresReader, source_key};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{Connection, Executor, PgConnection};
 
@@ -468,6 +468,119 @@ async fn exclusive_writer_manifest_and_dead_session() {
         PostgresJournal::open(env.connection().await, codec(), &manifest()).await,
         Err(Error::SchemaVersion)
     ));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn reader_requires_an_existing_stream_and_exact_manifest() {
+    let mut env = Env::new("reader_open").await;
+    assert!(matches!(
+        PostgresReader::open(env.connection().await, codec(), &manifest()).await,
+        Err(OpenReaderError::NoSuchStream)
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM journal_stream")
+        .fetch_one(&mut env.admin)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    env.open().await.close().await.unwrap();
+    let mut changed = manifest().data().clone();
+    changed.build_id = BuildId::new("build-v2").unwrap();
+    let wrong = Manifest::new(STREAM, MANIFEST, changed);
+    assert!(matches!(
+        PostgresReader::open(env.connection().await, codec(), &wrong).await,
+        Err(OpenReaderError::Journal(Error::Store(StoreError::WrongStream)))
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn reader_and_writer_exclude_each_other_across_pages() {
+    let env = Env::new("reader_lock").await;
+    let mut writer = env.open().await;
+    let turns = [turn(1, None, "a", "b"), turn(3, None, "c", "d")];
+    append(&mut writer, 0, &turns, &[]).await.unwrap();
+    assert!(matches!(
+        PostgresReader::open(env.connection().await, codec(), &manifest()).await,
+        Err(OpenReaderError::Journal(Error::WriterBusy))
+    ));
+    writer.close().await.unwrap();
+
+    let mut reader = PostgresReader::open(env.connection().await, codec(), &manifest())
+        .await
+        .unwrap();
+    let mut bytes = vec![0; codec().limits().turn_bytes()];
+    let mut frames = [Frame::default()];
+    let mut after = RecordSeq::BEFORE_FIRST;
+    for turn in turns {
+        let page = reader.read(after, &mut bytes, &mut frames).await.unwrap();
+        assert_eq!(
+            page,
+            Page {
+                turns: 1,
+                committed_end: seq(4)
+            }
+        );
+        assert_eq!(frames[0].end, turn.footer().end);
+        assert_eq!(codec().decode_turn(&bytes[..frames[0].len]).unwrap(), turn);
+        after = frames[0].end;
+        assert!(matches!(
+            PostgresJournal::open(env.connection().await, codec(), &manifest()).await,
+            Err(Error::WriterBusy)
+        ));
+    }
+    reader.close().await.unwrap();
+    env.open().await.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn reader_with_only_select_in_read_only_transactions() {
+    let mut env = Env::new("reader_grants").await;
+    let mut writer = env.open().await;
+    append(&mut writer, 0, &[turn(1, None, "in", "out")], &[])
+        .await
+        .unwrap();
+    let mut expected = vec![0; codec().limits().turn_bytes()];
+    let mut expected_frames = [Frame::default()];
+    let page = writer
+        .read(seq(0), &mut expected, &mut expected_frames)
+        .await
+        .unwrap();
+    writer.close().await.unwrap();
+
+    // Restrict the existing non-owner role in this test's schema alone.
+    for statement in [
+        format!(
+            "REVOKE ALL ON ALL TABLES IN SCHEMA {} FROM journal_test_app",
+            env.schema
+        ),
+        format!(
+            "REVOKE ALL ON ALL SEQUENCES IN SCHEMA {} FROM journal_test_app",
+            env.schema
+        ),
+        "GRANT SELECT ON journal_schema, journal_stream, journal_turn TO journal_test_app".to_owned(),
+    ] {
+        env.admin.execute(statement.as_str()).await.unwrap();
+    }
+    let mut connection = env.connection().await;
+    connection
+        .execute("SET default_transaction_read_only = on")
+        .await
+        .unwrap();
+    let mut reader = PostgresReader::open(connection, codec(), &manifest())
+        .await
+        .unwrap();
+    let mut bytes = vec![0; expected.len()];
+    let mut frames = [Frame::default()];
+    assert!(matches!(
+        reader.read(seq(1), &mut bytes, &mut frames).await,
+        Err(StoreError::NotATurnEnd)
+    ));
+    assert_eq!(reader.read(seq(0), &mut bytes, &mut frames).await.unwrap(), page);
+    assert_eq!(frames, expected_frames);
+    assert_eq!(bytes, expected);
 }
 
 #[tokio::test]

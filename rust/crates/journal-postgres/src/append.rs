@@ -20,25 +20,26 @@ impl PostgresJournal {
         append: Append<'_, I, O>,
         receipts: &[InputReceipt<'_>],
     ) -> Result<Appended, Error> {
-        let end = append.validate(self.stream, self.manifest_id)?;
+        let end = append.validate(self.session.stream, self.session.manifest_id)?;
         validate_receipts(&append, receipts)?;
         let mut documents = Vec::with_capacity(append.turns.len());
         for turn in append.turns {
-            let mut document = vec![0; self.codec.limits().turn_bytes()];
+            let mut document = vec![0; self.session.codec.limits().turn_bytes()];
             let len = self
+                .session
                 .codec
                 .encode_turn(turn, &mut document)
                 .map_err(StoreError::from)?;
             document.truncate(len);
             documents.push(document);
         }
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         let result = async {
             configure(&mut tx).await?;
             let committed: i64 = sqlx::query_scalar(
                 "SELECT committed_end FROM journal_stream WHERE stream_id = $1 FOR UPDATE",
             )
-            .bind(self.stream.bytes().as_slice())
+            .bind(self.session.stream.bytes().as_slice())
             .fetch_one(&mut *tx)
             .await?;
             let committed_end = position(committed)?;
@@ -50,7 +51,7 @@ impl PostgresJournal {
                 };
                 let result = ResultRef {
                     version: 1,
-                    stream: self.stream,
+                    stream: self.session.stream,
                     turn: turn.input().turn_id(),
                     end: turn.footer().end,
                     disposition: turn.footer().disposition,
@@ -66,7 +67,7 @@ impl PostgresJournal {
                     Recorded::Inserted { .. } => {}
                     Recorded::Conflict { .. } => return Err(StoreError::ReceiptConflict { index }.into()),
                     Recorded::Duplicate { result, .. } => {
-                        if result.stream != self.stream {
+                        if result.stream != self.session.stream {
                             return Err(StoreError::WrongStream.into());
                         }
                         if recorded.is_none() && result.turn != turn.input().turn_id() {
@@ -89,7 +90,7 @@ impl PostgresJournal {
                     let stored: Option<Vec<u8>> = sqlx::query_scalar(
                         "SELECT document FROM journal_turn WHERE stream_id = $1 AND first_seq = $2",
                     )
-                    .bind(self.stream.bytes().as_slice())
+                    .bind(self.session.stream.bytes().as_slice())
                     .bind(sql_position(turn.input().seq())?)
                     .fetch_optional(&mut *tx)
                     .await?;
@@ -99,8 +100,14 @@ impl PostgresJournal {
                     }
                 }
                 identical = identical
-                    && same_obligations(&mut tx, self.stream, append.expected_end, end, append.obligations)
-                        .await?;
+                    && same_obligations(
+                        &mut tx,
+                        self.session.stream,
+                        append.expected_end,
+                        end,
+                        append.obligations,
+                    )
+                    .await?;
                 return if identical {
                     Ok(Appended::Retried { end })
                 } else {
@@ -116,7 +123,7 @@ impl PostgresJournal {
                     "INSERT INTO journal_turn (stream_id, first_seq, end_seq, document, receipt_ref) VALUES \
                  ($1, $2, $3, $4, $5)",
                 )
-                .bind(self.stream.bytes().as_slice())
+                .bind(self.session.stream.bytes().as_slice())
                 .bind(sql_position(turn.input().seq())?)
                 .bind(sql_position(turn.footer().end)?)
                 .bind(document)
@@ -125,8 +132,8 @@ impl PostgresJournal {
                 .await?;
             }
             record_obligations(
-                self.codec,
-                self.stream,
+                self.session.codec,
+                self.session.stream,
                 self.publication.as_ref(),
                 &mut tx,
                 &append,
@@ -137,7 +144,7 @@ impl PostgresJournal {
                 "UPDATE journal_stream SET committed_end = $1 WHERE stream_id = $2 AND committed_end = $3",
             )
             .bind(sql_position(end)?)
-            .bind(self.stream.bytes().as_slice())
+            .bind(self.session.stream.bytes().as_slice())
             .bind(committed)
             .execute(&mut *tx)
             .await?

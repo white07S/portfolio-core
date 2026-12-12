@@ -150,13 +150,13 @@ impl PostgresJournal {
         out: &mut [RecordSeq],
     ) -> Result<usize, Error> {
         let limit = i64::try_from(out.len()).unwrap_or(i64::MAX);
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         configure(&mut tx).await?;
         let rows: Vec<i64> = sqlx::query_scalar(
             "SELECT seq FROM journal_obligation WHERE stream_id = $1 AND destination = $2 AND seq > $3 \
              AND NOT projected AND NOT acknowledged AND suppressed_by IS NULL ORDER BY seq LIMIT $4",
         )
-        .bind(self.stream.bytes().as_slice())
+        .bind(self.session.stream.bytes().as_slice())
         .bind(i32::from(destination.0))
         .bind(sql_position(after)?)
         .bind(limit)
@@ -176,10 +176,10 @@ impl PostgresJournal {
             Progress::Acknowledged => None,
             Progress::Suppressed { by } => Some(sql_position(by.seq())?),
         };
-        let stream = self.stream.bytes();
+        let stream = self.session.stream.bytes();
         let seq = sql_position(obligation.seq)?;
         let destination = i32::from(obligation.destination.0);
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         let result = async {
             configure(&mut tx).await?;
             let stored: Option<(bool, Option<i64>)> = sqlx::query_as(

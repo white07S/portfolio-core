@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Additive:** `journal-postgres` adds [`PostgresReader`](rust/crates/journal-postgres/README.md#inspect-an-existing-stream-offline)
+  to read committed turns from an existing stream with SELECT privileges. It excludes
+  writers across pages and requires no migration.
 - **Breaking:** `node` emits `Code::HoldPlaced` and `Code::HoldReleased` notices even
   when trading stays halted. Repeated requests for an active hold add no notice.
   **Migration** Handle both codes in exhaustive matches and add `hold_reason: None`

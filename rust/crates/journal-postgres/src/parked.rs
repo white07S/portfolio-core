@@ -33,7 +33,7 @@ impl PoisonHandler for PostgresJournal {
     /// An identical row, with the same bytes and reason, is kept as it is.
     async fn park(&mut self, poison: Poison<'_>) -> Result<(), Error> {
         let reason = name(poison.reason)?;
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         configure(&mut tx).await?;
         // Serialize attempts for one identity, also across streams that share the table.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || ' ' || $2, 0))")
@@ -59,7 +59,7 @@ impl PoisonHandler for PostgresJournal {
     /// Marks the parked row's obligation resolved. It sends nothing.
     async fn alert(&mut self, poison: Poison<'_>) -> Result<(), Error> {
         let reason = name(poison.reason)?;
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         configure(&mut tx).await?;
         sqlx::query(
             "UPDATE inbox_poison SET alerted_at = now() WHERE source = $1 AND delivery_id = $2 \
@@ -95,7 +95,7 @@ impl InboxStore for PostgresJournal {
     /// A receipt of these bytes from another stream is [`StoreError::WrongStream`], as for an
     /// append.
     async fn lookup(&mut self, delivery: Delivery<'_>) -> Result<Lookup<Self::Original>, Error> {
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         configure(&mut tx).await?;
         let row =
             sqlx::query("SELECT payload, result FROM inbox_receipt WHERE source = $1 AND delivery_id = $2")
@@ -111,14 +111,14 @@ impl InboxStore for PostgresJournal {
             return Ok(Lookup::Conflict);
         }
         let result = result_ref(&row.try_get::<Vec<u8>, _>("result")?)?;
-        if result.stream != self.stream {
+        if result.stream != self.session.stream {
             return Err(StoreError::WrongStream.into());
         }
         Ok(Lookup::Duplicate((result.turn, result.end)))
     }
 
     async fn resolved(&mut self, delivery: Delivery<'_>) -> Result<bool, Error> {
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         configure(&mut tx).await?;
         let resolved = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM inbox_poison WHERE source = $1 AND delivery_id = $2 \
@@ -134,7 +134,7 @@ impl InboxStore for PostgresJournal {
     }
 
     async fn unresolved(&mut self) -> Result<Option<Parked>, Error> {
-        let mut tx = self.connection.begin().await?;
+        let mut tx = self.session.connection.begin().await?;
         configure(&mut tx).await?;
         let row = sqlx::query(
             "SELECT source, delivery_id, payload, reason FROM inbox_poison WHERE alerted_at IS NULL \
