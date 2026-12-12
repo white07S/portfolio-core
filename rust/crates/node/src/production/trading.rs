@@ -373,7 +373,7 @@ pub(super) fn execution(
     match event {
         Event::Input(Input::Operator(input)) => match input.command {
             // Controls has journalled the refusal.
-            _ if !controls.command_carried(input.command_id) => Ok(()),
+            _ if !controls.command_carried(u64::from(received.turn.seq()), input.command_id) => Ok(()),
             OperatorCommand::Cancel { client_order_id } => state.cancel(client_order_id, None, now, &mut out),
             OperatorCommand::Reconcile { scope } => state.reconcile(input.command_id, scope, now, &mut out),
             OperatorCommand::Halt { .. }

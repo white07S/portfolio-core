@@ -66,4 +66,4 @@ impl<const N: u32> From<SchemaVersion<N>> for u32 {
 /// The version of the records' layout, and of manifests and snapshots.
 type Version = SchemaVersion<1>;
 /// The version of the messages a record's payload carries.
-type MessageVersion = SchemaVersion<2>;
+type MessageVersion = SchemaVersion<3>;

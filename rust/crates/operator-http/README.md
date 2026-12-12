@@ -90,23 +90,31 @@ the inbox admits once.
 
 The node's controls judge both, from what the envelope carries:
 
-- **A late command is refused.** The envelope holds the request's `expires_at_ms`. A command whose
-  expiry is not after the time of the turn that reads it, whichever of the five it is, is not
+- **A late reconcile or release is refused.** The envelope holds the request's `expires_at_ms`. A
+  reconcile or a release whose expiry is not after the time of the turn that reads it is not
   carried out: the node journals `OperatorRefused` with the reason `expired`. A release that the
-  broker delivers late, because the link was down or the node was behind, releases nothing.
-- **A reconcile or a release is carried out once.** The node remembers the `command_id` of each
-  reconcile and release it has taken until that command's expiry. The same id with the same content
-  again changes nothing and is journalled as `duplicate`; the same id with another content is
-  refused as a `conflict`. So a command signed again after `not published` cannot release a hold of
-  the same key that was placed in between, or start a second report under one request id. The
-  memory holds at most `controls.capacity.commands` ids; when it is full a reconcile or a release
-  is refused with `capacity_reached`.
-- A halt, a kill and a cancel are not remembered: repeating them is harmless, and they are never
-  refused for want of room. Only their expiry is checked.
+  broker delivers late, because the link was down or the node was behind, releases nothing. One
+  whose expiry lies further ahead than the node's `controls.command_lifetime_ms` (one hour by
+  default) is refused with `lifetime_too_long`, so sign these with a short expiry.
+- **A reconcile or a release is carried out at most once while it is valid.** The node remembers
+  the `command_id`, content and expiry of each one it admits until that expiry. The same signed
+  request again, however many envelopes carry it, changes nothing and is journalled as
+  `duplicate`. The same id with another content or another expiry is a `conflict` (the code
+  `duplicate_conflict`): **signing a command again under the same id is a conflict until the first
+  has expired, and after that it is a new command, which the node takes.** So before signing again
+  after `not published`, look at the node's holds, and send the *same* signed request when the
+  first attempt may have arrived. The memory holds at most `controls.capacity.commands` ids; when
+  it is full a reconcile or a release is refused with `capacity_reached`.
+- **A command is remembered when it is admitted, not when it has had an effect.** A release that
+  its own conditions refuse, or that names no hold, stays remembered, and the same command again is
+  a `duplicate` that judges nothing: a late copy must not release at a time its signer did not
+  choose. To try again, send a new command id.
+- A halt, a kill and a cancel are judged by their role alone and are carried out whenever they
+  arrive, however late: the endpoint has already answered that they were published, and a kill the
+  node dropped would be recorded as a fact nobody is sent. They are not remembered either:
+  repeating them is harmless, and they are never refused for want of room.
 
-Give a command the shortest `expires_at_ms` that suits it. To sign a command again after `not
-published`, keep its `command_id` and its content: the node then takes it once, however many of the
-envelopes arrive.
+Give a command the shortest `expires_at_ms` that suits it.
 
 ## Use
 

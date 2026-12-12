@@ -143,7 +143,9 @@ pub struct OperatorCommanded {
     /// The principal's tag, as the node's settings know it.
     pub principal: u16,
     /// The time, in milliseconds since the epoch, from which the request this command was
-    /// signed in is no longer valid. The node carries the command out only before it.
+    /// signed in is no longer valid. The node refuses a reconcile or a release from this time; a
+    /// halt, a kill and a cancel are carried out whenever they arrive. Required: version 1 of this
+    /// event was amended in place, as no release carried it without.
     pub expires_at_ms: i64,
     pub command: OperatorCommand,
 }

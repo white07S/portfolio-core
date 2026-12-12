@@ -218,3 +218,65 @@ pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<
     }
     Ok(found)
 }
+
+#[cfg(test)]
+mod tests {
+    use clock::Timestamp;
+    use ids::{CommandId, PrincipalTag};
+    use journal::test_support::{MANIFEST, STREAM, seq};
+    use journal::{Disposition, Record};
+    use node::{OperatorInput, OperatorRefusal, RequiredRole, SourceTag};
+
+    use super::*;
+
+    /// A command refused, for whatever reason, is a decision of a control in the audit log, under
+    /// the scope the command named, with the reason in its written form.
+    #[test]
+    fn every_refusal_of_an_operator_command_is_a_control_decision() {
+        let command = OperatorCommand::Halt { scope: Scope::Node };
+        let input = Record::input(
+            STREAM,
+            seq(1),
+            Timestamp::from_unix_nanos(1),
+            SourceTag::new(7),
+            None,
+            InputData(Input::Operator(OperatorInput {
+                command_id: CommandId::new("command-1").unwrap(),
+                principal: PrincipalTag(3),
+                expires_at: Timestamp::from_unix_nanos(2),
+                command,
+            })),
+        )
+        .unwrap();
+        let refusals = [
+            (
+                OperatorRefusal::MissingRole(RequiredRole::HaltCancel),
+                r#"{"missing_role":"halt_cancel"}"#,
+            ),
+            (OperatorRefusal::Expired, r#""expired""#),
+            (OperatorRefusal::Duplicate, r#""duplicate""#),
+            (OperatorRefusal::Conflict, r#""conflict""#),
+            (OperatorRefusal::LifetimeTooLong, r#""lifetime_too_long""#),
+            (OperatorRefusal::CapacityReached, r#""capacity_reached""#),
+        ];
+        for (refusal, written) in refusals {
+            let refused = OutputData::Fact(Fact::OperatorRefused {
+                command_id: CommandId::new("command-1").unwrap(),
+                principal: PrincipalTag(3),
+                command,
+                refusal,
+            });
+            let output = Record::output(&input, 0, SourceTag::new(0), refused).unwrap();
+            let turn = Turn::new(MANIFEST, input.clone(), vec![output], Disposition::Applied).unwrap();
+            let rows = entries(&turn, &mut Some(String::new())).unwrap();
+            let decisions: Vec<_> = rows.iter().filter(|row| row.kind == "control_decision").collect();
+            assert_eq!(decisions.len(), 1, "{refusal:?}");
+            assert_eq!(decisions[0].scope, Some(scope(Scope::Node)), "{refusal:?}");
+            assert!(
+                decisions[0].detail.contains(&format!(r#""refusal":{written}"#)),
+                "{}",
+                decisions[0].detail
+            );
+        }
+    }
+}

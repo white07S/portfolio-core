@@ -590,7 +590,7 @@ impl Run {
         let input = OperatorInput {
             command_id: CommandId::new("op-1").unwrap(),
             principal: common::OPERATOR,
-            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
+            expires_at: clock::Timestamp::from_unix_nanos(3_000_000_000_000),
             command,
         };
         self.step(now, Input::Operator(input))
@@ -772,7 +772,7 @@ fn a_wait_and_its_approval_allocate_nothing() {
         Input::Operator(OperatorInput {
             command_id: CommandId::new("op-2").unwrap(),
             principal: common::OPERATOR,
-            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
+            expires_at: clock::Timestamp::from_unix_nanos(3_000_000_000_000),
             command: OperatorCommand::Reconcile { scope: account() },
         }),
         600,

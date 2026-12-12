@@ -281,6 +281,8 @@ struct Run {
     /// What a restart replays: each input with the order its strategy then wished for and
     /// where its turn was made to fail.
     log: Vec<Logged>,
+    /// What each turn of `log` put out, in the same order.
+    emitted: Vec<Outputs>,
 }
 
 impl Run {
@@ -296,6 +298,7 @@ impl Run {
             reports: 0,
             commands: 0,
             log: Vec::new(),
+            emitted: Vec::new(),
         }
     }
 
@@ -346,6 +349,7 @@ impl Run {
             .push((now, SourceTag::new(1), input.clone(), wish, Some(at)));
         let (outputs, disposition) = self.apply(SourceTag::new(1), now, input);
         assert_eq!(disposition, Disposition::NotApplied, "{outputs:?}");
+        self.emitted.push(outputs.clone());
         assert_eq!(self.chain.fail, None, "the turn never reached {at:?}");
         outputs
     }
@@ -388,6 +392,7 @@ impl Run {
         self.log.push((now, source, input.clone(), wish, None));
         let (outputs, disposition) = self.apply(source, now, input);
         assert_eq!(disposition, Disposition::Applied, "{outputs:?}");
+        self.emitted.push(outputs.clone());
         outputs
     }
 
@@ -428,7 +433,8 @@ impl Run {
         for (now, source, input, wish, fail) in &self.log {
             next.script.0.borrow_mut().next = *wish;
             next.chain.fail = *fail;
-            next.apply(*source, *now, input.clone());
+            let (outputs, _) = next.apply(*source, *now, input.clone());
+            next.emitted.push(outputs);
         }
         next.quotes = self.quotes;
         next.reports = self.reports;
@@ -463,7 +469,7 @@ impl Run {
     fn operator(&mut self, command: OperatorCommand, now: i64) -> Outputs {
         self.commands += 1;
         let id = format!("op-{}", self.commands);
-        self.command(&id, i64::MAX / 1_000_000, command, now)
+        self.command(&id, now + 50, command, now)
     }
 
     /// The operator's command `id`, valid until `expires_ms`.
@@ -557,7 +563,7 @@ impl Run {
         let asked = OperatorInput {
             command_id: request_id,
             principal: OPERATOR,
-            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
+            expires_at: ms(now + 50),
             command: OperatorCommand::Reconcile { scope },
         };
         (request_id, self.step(now, Input::Operator(asked)))
@@ -1923,7 +1929,7 @@ fn a_failed_turn_leaves_all_six_partitions_as_committed() {
                 Input::Operator(OperatorInput {
                     command_id: CommandId::new("halt").unwrap(),
                     principal: OPERATOR,
-                    expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
+                    expires_at: clock::Timestamp::from_unix_nanos(3_000_000_000_000),
                     command: OperatorCommand::Halt { scope: Scope::Node },
                 })
             },
@@ -2248,7 +2254,7 @@ fn a_restored_node_goes_on_alike_and_allocates_nothing_in_a_turn() {
         Input::Operator(OperatorInput {
             command_id: CommandId::new("op-2").unwrap(),
             principal: OPERATOR,
-            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
+            expires_at: clock::Timestamp::from_unix_nanos(3_000_000_000_000),
             command: OperatorCommand::Kill { scope: Scope::Node },
         }),
         Input::Lifecycle(LifecycleInput::SweepContinue),
@@ -2566,7 +2572,7 @@ fn command_by(
     let input = OperatorInput {
         command_id,
         principal,
-        expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
+        expires_at: clock::Timestamp::from_unix_nanos(3_000_000_000_000),
         command,
     };
     let outputs = run.step(now, Input::Operator(input));
@@ -3319,46 +3325,52 @@ fn operator_release() -> OperatorCommand {
     }
 }
 
+/// What each kind of command does, read back from the node.
+type Effect = fn(&Run, &Outputs) -> bool;
+
+fn reconcile_asks_the_venue(_: &Run, outputs: &Outputs) -> bool {
+    asks_the_venue(outputs) == 1
+}
+
+fn release_frees_the_hold(run: &Run, _: &Outputs) -> bool {
+    !run.holds().contains(&HoldReason::Operator)
+}
+
+fn kill_is_held(run: &Run, _: &Outputs) -> bool {
+    run.holds().contains(&HoldReason::Kill)
+}
+
+fn halt_is_held(run: &Run, _: &Outputs) -> bool {
+    run.holds().contains(&HoldReason::Operator)
+}
+
+fn cancel_is_sent(_: &Run, outputs: &Outputs) -> bool {
+    outputs
+        .iter()
+        .any(|output| matches!(output, OutputData::Command(_)))
+}
+
+fn cancel_of_a() -> OperatorCommand {
+    OperatorCommand::Cancel {
+        client_order_id: ClientOrderId::new("a").unwrap(),
+    }
+}
+
 #[test]
-fn each_command_is_carried_out_before_its_expiry_and_refused_after_it() {
-    // What each command does, read back from the node.
-    type Effect = fn(&Run, &Outputs) -> bool;
-    let cases: [(&str, OperatorCommand, Effect); 5] = [
-        ("halt", operator_halt(), |run, _| {
-            run.holds().contains(&HoldReason::Operator)
-        }),
-        (
-            "kill",
-            OperatorCommand::Kill {
-                scope: Scope::Instrument(instrument("ACME")),
-            },
-            |run, _| run.holds().contains(&HoldReason::Kill),
-        ),
-        (
-            "cancel",
-            OperatorCommand::Cancel {
-                client_order_id: ClientOrderId::new("a").unwrap(),
-            },
-            |_, outputs| {
-                outputs
-                    .iter()
-                    .any(|output| matches!(output, OutputData::Command(_)))
-            },
-        ),
+fn a_reconcile_and_a_release_are_carried_out_before_their_expiry_and_refused_after_it() {
+    let cases: [(&str, OperatorCommand, Effect); 2] = [
         (
             "reconcile",
             OperatorCommand::Reconcile { scope: account() },
-            |_, outputs| asks_the_venue(outputs) == 1,
+            reconcile_asks_the_venue,
         ),
-        // The hold to release is placed first, under another id.
-        ("release", operator_release(), |run, _| {
-            !run.holds().contains(&HoldReason::Operator)
-        }),
+        ("release", operator_release(), release_frees_the_hold),
     ];
     for (name, command, took_effect) in cases {
-        for (at, fresh) in [(300, true), (400, false)] {
+        for (at, fresh) in [(300, true), (400, false), (5_000, false)] {
             let mut run = Run::working(Setup::default());
             if name == "release" {
+                // The hold to release is placed first, under another id.
                 run.command("held", 10_000, operator_halt(), 250);
                 assert!(run.holds().contains(&HoldReason::Operator));
             }
@@ -3367,6 +3379,32 @@ fn each_command_is_carried_out_before_its_expiry_and_refused_after_it() {
             assert_eq!(took_effect(&run, &outputs), fresh, "{name} at {at}");
             let expected: &[OperatorRefusal] = if fresh { &[] } else { &[OperatorRefusal::Expired] };
             assert_eq!(operator_refusals(&outputs), expected, "{name} at {at}");
+        }
+    }
+}
+
+#[test]
+fn a_halt_a_kill_and_a_cancel_are_carried_out_whenever_they_arrive() {
+    // The endpoint has already answered that they were published: a late one that takes effect is
+    // seen and can be released, one dropped silently would not be.
+    let cases: [(&str, OperatorCommand, Effect); 3] = [
+        ("halt", operator_halt(), halt_is_held),
+        (
+            "kill",
+            OperatorCommand::Kill {
+                scope: Scope::Instrument(instrument("ACME")),
+            },
+            kill_is_held,
+        ),
+        ("cancel", cancel_of_a(), cancel_is_sent),
+    ];
+    for (name, command, took_effect) in cases {
+        // Valid until 400 ms; the turns are at 300, at 400 and long after.
+        for at in [300, 400, 5_000] {
+            let mut run = Run::working(Setup::default());
+            let outputs = run.command("c-1", 400, command, at);
+            assert!(took_effect(&run, &outputs), "{name} at {at}");
+            assert_eq!(operator_refusals(&outputs), [], "{name} at {at}");
         }
     }
 }
@@ -3399,7 +3437,43 @@ fn the_same_id_with_another_content_is_a_conflict() {
     };
     let outputs = run.command("release-1", 10_000, other, 203);
     assert_eq!(operator_refusals(&outputs), [OperatorRefusal::Conflict]);
-    assert!(rejected_with(&outputs, Code::InvalidInput));
+    assert!(rejected_with(&outputs, Code::DuplicateConflict));
+    assert!(run.holds().contains(&HoldReason::Operator));
+}
+
+#[test]
+fn the_same_id_with_another_expiry_is_a_conflict_until_the_first_has_expired() {
+    let mut run = Run::activated(Setup::default());
+    run.command("halt-1", 10_000, operator_halt(), 200);
+    run.command("release-1", 1_000, operator_release(), 201);
+    run.command("halt-2", 10_000, operator_halt(), 202);
+
+    // Signed again with a later expiry while the first is valid: refused, nothing released.
+    let outputs = run.command("release-1", 2_000, operator_release(), 203);
+    assert_eq!(operator_refusals(&outputs), [OperatorRefusal::Conflict]);
+    assert!(rejected_with(&outputs, Code::DuplicateConflict));
+    assert!(run.holds().contains(&HoldReason::Operator));
+
+    // From the first one's expiry it is a new command, and it is taken: it releases the hold that
+    // was placed in between.
+    let outputs = run.command("release-1", 2_000, operator_release(), 1_000);
+    assert_eq!(operator_refusals(&outputs), []);
+    assert!(!run.holds().contains(&HoldReason::Operator));
+}
+
+#[test]
+fn a_command_without_an_effect_is_still_remembered() {
+    let mut run = Run::activated(Setup::default());
+    // No hold of its key yet: the release names nothing and is rejected.
+    let first = run.command("release-1", 10_000, operator_release(), 200);
+    assert!(rejected_with(&first, Code::InvalidInput));
+    assert_eq!(operator_refusals(&first), []);
+
+    // The same command again judges nothing, even though a hold of the key now exists: a late
+    // copy must not release at a time its signer did not choose.
+    run.command("halt-1", 10_000, operator_halt(), 201);
+    let again = run.command("release-1", 10_000, operator_release(), 202);
+    assert_eq!(operator_refusals(&again), [OperatorRefusal::Duplicate]);
     assert!(run.holds().contains(&HoldReason::Operator));
 }
 
@@ -3414,28 +3488,72 @@ fn a_reconcile_of_the_same_id_twice_starts_one_report() {
 }
 
 #[test]
-fn with_the_memory_full_a_release_is_refused_and_a_halt_is_still_carried_out() {
+fn a_reconcile_or_a_release_valid_for_longer_than_an_hour_is_refused_and_not_remembered() {
     let setup = Setup {
-        commands: Some(4),
+        commands: Some(3),
         ..Setup::default()
     };
     let mut run = Run::activated(setup);
-    run.command("halt-1", 10_000, operator_halt(), 200);
-    run.command("release-1", 10_000, operator_release(), 201);
-    run.command("halt-2", 10_000, operator_halt(), 202);
-    let full = run.command("release-2", 10_000, operator_release(), 203);
-    assert_eq!(operator_refusals(&full), [OperatorRefusal::CapacityReached]);
-    assert!(rejected_with(&full, Code::CapacityReached));
-    assert!(run.holds().contains(&HoldReason::Operator));
-
-    // Halts, kills and cancels are never refused for want of room, and a reconcile is.
-    let kill = OperatorCommand::Kill { scope: Scope::Node };
-    let killed = run.command("kill-1", 10_000, kill, 204);
-    assert!(operator_refusals(&killed).is_empty());
-    assert!(run.holds().contains(&HoldReason::Kill));
+    // Memory for three: were the long ones remembered, the fourth would be refused for room. The
+    // turns are at 200 ms; an hour is 3 600 000 ms.
     let reconcile = OperatorCommand::Reconcile { scope: account() };
-    let asked = run.command("report-y", 10_000, reconcile, 205);
-    assert_eq!(operator_refusals(&asked), [OperatorRefusal::CapacityReached]);
+    let too_far = [200 + 3_600_001, 200 + 7_200_000, 1 << 40, i64::MAX / 1_000_000];
+    for (n, expires) in too_far.into_iter().enumerate() {
+        let outputs = run.command(&format!("report-{n}"), expires, reconcile, 200);
+        assert_eq!(operator_refusals(&outputs), [OperatorRefusal::LifetimeTooLong]);
+        assert!(rejected_with(&outputs, Code::InvalidInput));
+        assert_eq!(asks_the_venue(&outputs), 0);
+    }
+    run.command("halt-1", 10_000, operator_halt(), 201);
+    let released = run.command("release-1", 201 + 3_600_000, operator_release(), 201);
+    assert_eq!(operator_refusals(&released), []);
+    assert!(!run.holds().contains(&HoldReason::Operator));
+
+    // A halt, a kill and a cancel are not judged by it.
+    let far = i64::MAX / 1_000_000;
+    let halted = run.command("halt-2", far, operator_halt(), 202);
+    assert_eq!(operator_refusals(&halted), []);
+    assert!(run.holds().contains(&HoldReason::Operator));
+}
+
+#[test]
+fn with_the_memory_full_a_release_is_refused_and_a_halt_a_kill_and_a_cancel_are_carried_out() {
+    let setup = Setup {
+        commands: Some(3),
+        ..Setup::default()
+    };
+    let mut run = Run::working(setup);
+    // Fill the memory, whatever the activation left in it.
+    let mut at = 300;
+    let reconcile = OperatorCommand::Reconcile { scope: account() };
+    loop {
+        at += 1;
+        let outputs = run.command(&format!("fill-{at}"), at + 10_000, reconcile, at);
+        if operator_refusals(&outputs) == [OperatorRefusal::CapacityReached] {
+            assert!(rejected_with(&outputs, Code::CapacityReached));
+            break;
+        }
+        assert!(at < 310, "the memory never filled");
+    }
+    at += 1;
+    let released = run.command("release-full", at + 10_000, operator_release(), at);
+    assert_eq!(operator_refusals(&released), [OperatorRefusal::CapacityReached]);
+
+    // A halt places its hold, a kill its own, and a cancel reaches the venue.
+    assert!(!run.holds().contains(&HoldReason::Operator));
+    at += 1;
+    let halted = run.command("halt-full", at + 10_000, operator_halt(), at);
+    assert_eq!(operator_refusals(&halted), []);
+    assert!(halt_is_held(&run, &halted));
+    at += 1;
+    let cancelled = run.command("cancel-full", at + 10_000, cancel_of_a(), at);
+    assert_eq!(operator_refusals(&cancelled), []);
+    assert!(cancel_is_sent(&run, &cancelled));
+    at += 1;
+    let kill = OperatorCommand::Kill { scope: Scope::Node };
+    let killed = run.command("kill-full", at + 10_000, kill, at);
+    assert_eq!(operator_refusals(&killed), []);
+    assert!(kill_is_held(&run, &killed));
 }
 
 #[test]
@@ -3447,23 +3565,55 @@ fn an_id_is_forgotten_after_its_expiry() {
     let mut run = Run::activated(setup);
     run.command("halt-1", 10_000, operator_halt(), 200);
     run.command("release-1", 300, operator_release(), 201);
-    // Valid until 300 ms; at 300 the id is gone, and so is its room.
+    // Valid until 300 ms; at 300 the id is gone, and so is its room. Another expiry is another
+    // command from then on, which is taken.
     run.command("halt-2", 10_000, operator_halt(), 299);
     let outputs = run.command("release-1", 10_000, operator_release(), 300);
     assert!(operator_refusals(&outputs).is_empty(), "{outputs:?}");
     assert!(!run.holds().contains(&HoldReason::Operator));
-    let next = run.command("release-2", 10_000, operator_release(), 301);
-    assert_eq!(operator_refusals(&next), [OperatorRefusal::CapacityReached]);
+}
+
+/// A history with a command of each refusal in it: a release taken, one expired, a duplicate, a
+/// conflict, a reconcile too long, and, with the memory of two full, one with no room.
+fn history_with_refusals(run: &mut Run) {
+    let reconcile = OperatorCommand::Reconcile { scope: account() };
+    run.command("halt-1", 10_000, operator_halt(), 200);
+    run.command("release-1", 10_000, operator_release(), 201);
+    run.command("halt-2", 10_000, operator_halt(), 202);
+    run.command("release-1", 10_000, operator_release(), 203);
+    run.command("release-1", 11_000, operator_release(), 204);
+    run.command("release-2", 100, operator_release(), 205);
+    run.command("report-far", 206 + 3_600_001, reconcile, 206);
+    run.command("report-1", 10_000, reconcile, 207);
+    run.command("report-2", 10_000, reconcile, 208);
+    run.command("report-late", 10_000, reconcile, 209);
 }
 
 #[test]
 fn the_commands_taken_survive_a_replay_from_genesis_and_a_restore_from_a_snapshot() {
-    let mut live = Run::activated(Setup::default());
-    live.command("halt-1", 10_000, operator_halt(), 200);
-    live.command("release-1", 10_000, operator_release(), 201);
-    live.command("halt-2", 10_000, operator_halt(), 202);
+    let setup = Setup {
+        commands: Some(3),
+        ..Setup::default()
+    };
+    // Each refusal is in the history, so that the comparison below has them to compare.
+    let mut live = Run::new(setup);
+    live.start(100);
+    live.activate(110);
+    history_with_refusals(&mut live);
+    let refusals: Vec<_> = live.emitted.iter().flat_map(operator_refusals).collect();
+    for kind in [
+        OperatorRefusal::Expired,
+        OperatorRefusal::Duplicate,
+        OperatorRefusal::Conflict,
+        OperatorRefusal::LifetimeTooLong,
+        OperatorRefusal::CapacityReached,
+    ] {
+        assert!(refusals.contains(&kind), "{kind:?} is not in {refusals:?}");
+    }
 
+    // The replay puts out, turn by turn, what the live run put out.
     let mut replayed = live.restart();
+    assert_eq!(replayed.emitted, live.emitted);
     let bytes = document(&live.node);
     assert_eq!(document(&replayed.node), bytes);
 
@@ -3482,9 +3632,55 @@ fn the_commands_taken_survive_a_replay_from_genesis_and_a_restore_from_a_snapsho
         .unwrap();
     assert_eq!(document(&restored.node), bytes);
 
+    // All three judge a copy alike: the same command again is a duplicate, and what has been
+    // refused for room still is.
+    let mut next = Vec::new();
     for run in [&mut live, &mut replayed, &mut restored] {
-        let again = run.command("release-1", 10_000, operator_release(), 203);
-        assert_eq!(operator_refusals(&again), [OperatorRefusal::Duplicate]);
-        assert!(run.holds().contains(&HoldReason::Operator));
+        let again = run.command("release-1", 10_000, operator_release(), 212);
+        let full = run.command(
+            "report-3",
+            10_000,
+            OperatorCommand::Reconcile { scope: account() },
+            213,
+        );
+        next.push((again, full));
     }
+    assert_eq!(operator_refusals(&next[0].0), [OperatorRefusal::Duplicate]);
+    assert_eq!(operator_refusals(&next[0].1), [OperatorRefusal::CapacityReached]);
+    assert_eq!(next[1], next[0]);
+    assert_eq!(next[2], next[0]);
+}
+
+#[test]
+fn a_refusal_is_written_as_the_changelog_says() {
+    let written = |refusal| {
+        let fact = Fact::OperatorRefused {
+            command_id: CommandId::new("c-1").unwrap(),
+            principal: OPERATOR,
+            command: operator_release(),
+            refusal,
+        };
+        serde_json::to_value(OutputData::<CommandData>::Fact(fact)).unwrap()
+    };
+    for (refusal, text) in [
+        (OperatorRefusal::Expired, "expired"),
+        (OperatorRefusal::Duplicate, "duplicate"),
+        (OperatorRefusal::Conflict, "conflict"),
+        (OperatorRefusal::LifetimeTooLong, "lifetime_too_long"),
+        (OperatorRefusal::CapacityReached, "capacity_reached"),
+    ] {
+        let value = written(refusal);
+        assert_eq!(
+            value
+                .pointer("/fact/operator_refused/refusal")
+                .or_else(|| value.pointer("/Fact/operator_refused/refusal")),
+            Some(&serde_json::json!(text)),
+            "{value}"
+        );
+    }
+    let value = written(OperatorRefusal::MissingRole(RequiredRole::HaltCancel));
+    assert!(
+        value.to_string().contains(r#"{"missing_role":"halt_cancel"}"#),
+        "{value}"
+    );
 }

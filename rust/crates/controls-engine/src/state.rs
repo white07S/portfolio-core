@@ -29,7 +29,14 @@ use crate::watch::DetectorSlot;
 static NEXT_PARTITION: AtomicU64 = AtomicU64::new(1);
 
 /// How many reconcile and release-hold commands are remembered when the configuration says nothing.
-pub const DEFAULT_COMMAND_CAPACITY: usize = 64;
+pub const DEFAULT_COMMAND_CAPACITY: NonZeroUsize = match NonZeroUsize::new(64) {
+    Some(capacity) => capacity,
+    None => unreachable!(),
+};
+
+/// The longest a reconcile or release-hold command may be valid, when the configuration says
+/// nothing: one hour.
+pub const DEFAULT_COMMAND_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// What the partition is built from. The register and principals are validated when they are made,
 /// and [`Self::new`] checks the register against risk's rules, so this cannot hold an inactive
@@ -43,7 +50,8 @@ pub struct Config {
     holds: NonZeroUsize,
     detectors: Arc<Detectors>,
     approvals: Arc<Approvals>,
-    commands: usize,
+    commands: NonZeroUsize,
+    command_lifetime: Duration,
     /// Which bundle of emitters the states built from this accept; zero is none.
     partition: u64,
 }
@@ -88,6 +96,7 @@ impl Config {
             detectors: Arc::default(),
             approvals: Arc::default(),
             commands: DEFAULT_COMMAND_CAPACITY,
+            command_lifetime: DEFAULT_COMMAND_LIFETIME,
             partition: 0,
         })
     }
@@ -124,8 +133,17 @@ impl Config {
     /// The same configuration remembering at most `commands` reconcile and release-hold commands
     /// at once, each until its expiry. When it is full such a command is refused; no other is.
     #[must_use]
-    pub fn with_command_capacity(mut self, commands: usize) -> Self {
+    pub fn with_command_capacity(mut self, commands: NonZeroUsize) -> Self {
         self.commands = commands;
+        self
+    }
+
+    /// The same configuration refusing a reconcile or release-hold command whose expiry lies more
+    /// than `lifetime` ahead of the turn's time. Without a bound a far expiry would keep its id
+    /// for good and could fill the memory.
+    #[must_use]
+    pub fn with_command_lifetime(mut self, lifetime: Duration) -> Self {
+        self.command_lifetime = lifetime;
         self
     }
 
@@ -396,6 +414,14 @@ pub struct ControlsSnapshot {
     pub commands: Vec<Option<TakenCommand>>,
 }
 
+/// What controls decided about an operator command in one turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CommandVerdict {
+    turn: u64,
+    id: CommandId,
+    carried: bool,
+}
+
 /// The controls engine's partition: holds in force, the control register's live side and the
 /// release prerequisites. Everything is sized by [`Config`] at construction; nothing grows, and
 /// [`State::copy_from`] replaces all of it without allocating, even when full.
@@ -411,6 +437,7 @@ pub struct ControlsState {
     pub(crate) policies: Arc<Approvals>,
     pub(crate) approvals: ApprovalBook,
     commands: CommandBook,
+    command_lifetime: Duration,
     /// The holds control, whose id and version stamp this partition's own evidence.
     pub(crate) holds_control: (ControlId, u32),
     pub(crate) holds: Holds,
@@ -425,9 +452,8 @@ pub struct ControlsState {
     pub(crate) slots: Vec<DetectorSlot>,
     /// Where one evaluation writes, sized for the largest. Not part of the state.
     pub(crate) outcomes: Vec<Outcome>,
-    /// Whether the latest operator command controls judged is to be carried out, for the engines
-    /// that handle it after controls in the same turn. Not part of the saved state.
-    command_verdict: Option<(CommandId, bool)>,
+    /// The verdict of the turn that last judged an operator command. Not part of the saved state.
+    command_verdict: Option<CommandVerdict>,
     pub(crate) next_finding: u64,
     /// What [`Self::snapshot`] refreshes and returns.
     image: ControlsSnapshot,
@@ -498,7 +524,8 @@ impl State for ControlsState {
         let slots = detector_slots(&config.detectors).ok_or(InvalidConfig::CapacityTooLarge)?;
         let approvals =
             ApprovalBook::with_slots(config.approvals.capacity()).ok_or(InvalidConfig::CapacityTooLarge)?;
-        let commands = CommandBook::with_slots(config.commands).ok_or(InvalidConfig::CapacityTooLarge)?;
+        let commands =
+            CommandBook::with_slots(config.commands.get()).ok_or(InvalidConfig::CapacityTooLarge)?;
         let mut outcomes = Vec::new();
         outcomes
             .try_reserve_exact(
@@ -519,7 +546,7 @@ impl State for ControlsState {
                 .slots,
             next_approval: 0,
             approval_timer: None,
-            commands: CommandBook::with_slots(config.commands)
+            commands: CommandBook::with_slots(config.commands.get())
                 .ok_or(InvalidConfig::CapacityTooLarge)?
                 .slots,
             holds: holds.snapshot(),
@@ -536,6 +563,7 @@ impl State for ControlsState {
             policies: Arc::clone(&config.approvals),
             approvals,
             commands,
+            command_lifetime: config.command_lifetime,
             holds_control,
             holds,
             last_runs,
@@ -1281,9 +1309,12 @@ impl ControlsState {
     }
 
     /// Takes or refuses a reconcile or release-hold command, after `now` has forgotten the commands
-    /// that expired by it: the same id with the same content is a duplicate, with another content a
-    /// conflict, and a new id is taken only while there is room. Call it once a command has been
-    /// found fresh and permitted, and leave halts, kills and cancels out of it.
+    /// that expired by it. An expiry more than the configured lifetime ahead of `now` is
+    /// [`CommandAdmission::TooLong`] and not remembered. The same id with the same content and the
+    /// same expiry is a duplicate, with another content or another expiry a conflict, and a new id
+    /// is taken only while there is room. A command taken is remembered whether or not it then has
+    /// an effect. Call it once a command is found fresh and permitted, and leave halts, kills and
+    /// cancels out of it.
     pub fn admit_command(
         &mut self,
         id: CommandId,
@@ -1291,19 +1322,29 @@ impl ControlsState {
         expires_at: Timestamp,
         now: Timestamp,
     ) -> CommandAdmission {
+        if expires_at > now.plus(self.command_lifetime) {
+            return CommandAdmission::TooLong;
+        }
         self.commands.admit(id, content, expires_at, now)
     }
 
-    /// Records whether the command `id`, which controls has just judged, is to be carried out by
-    /// the engines that handle it after controls in the same turn.
-    pub fn set_command_verdict(&mut self, id: CommandId, carried: bool) {
-        self.command_verdict = Some((id, carried));
+    /// Records whether the command `id`, which controls judged in `turn`, is to be carried out by
+    /// the engines that handle it after controls in that turn.
+    pub fn set_command_verdict(&mut self, turn: u64, id: CommandId, carried: bool) {
+        self.command_verdict = Some(CommandVerdict { turn, id, carried });
     }
 
-    /// Whether controls judged the command `id` fit to be carried out in this turn.
+    /// Whether controls judged the command `id` fit to be carried out in `turn`. A verdict of
+    /// another turn never answers true. The node fixes the order that makes this meaningful:
+    /// controls handles an operator input before execution does, in the same turn.
     #[must_use]
-    pub fn command_carried(&self, id: CommandId) -> bool {
-        self.command_verdict == Some((id, true))
+    pub fn command_carried(&self, turn: u64, id: CommandId) -> bool {
+        self.command_verdict
+            == Some(CommandVerdict {
+                turn,
+                id,
+                carried: true,
+            })
     }
 
     /// Whether the holds in force allow `order`: a halt stops everything, reduce-only stops an

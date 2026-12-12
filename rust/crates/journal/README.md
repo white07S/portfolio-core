@@ -50,7 +50,7 @@ accepts 0 through `i64::MAX`: 0 means before the first record. `TurnId` must be 
 the input's position. `checked_add` checks the whole reservation, so admission can reserve its
 maximum outputs and fault path before doing work. Exhaustion never wraps.
 
-A record contains explicit `format_version` (1) and `message_version` (2) integers, a stable
+A record contains explicit `format_version` (1) and `message_version` (3) integers, a stable
 `input` or `output` kind, stream, sequence, turn, cause, output index, processing time, source,
 optional source key and typed payload. Times are signed nanoseconds. Sources reuse
 `market_data::SourceTag`; `SourceKey` and `BuildId` reuse the validated 64-byte ID representation

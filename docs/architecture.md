@@ -1501,20 +1501,34 @@ A command without its role changes nothing and sends nothing. The refusal is jou
 missing role (`release_hold_or_halt_cancel` for a reconciliation), and the audit log holds it as a
 control decision.
 
-An operator command is also carried out only while fresh, and a reconcile or a release only once.
-The command carries the expiry its request was signed with (`expires_at`), from the operator
-endpoint into the node's operator input. Controls refuses a command whose expiry is not after the
-turn's time, whichever command it is, and records it as `OperatorRefused` with the reason
-`expired`; so a release that the broker delivers late releases nothing. Controls remembers the ids
-of the reconcile and release-hold commands it has taken, each until its expiry. The same id with
-the same content changes nothing and is recorded as `duplicate`; with another content it is
-refused as a `conflict`. So a command signed again after `not published` cannot release a hold of
-the same key placed in between, or start a second report under a request id already used. The
-memory is bounded by `controls.capacity.commands`: when it is full a reconcile or a release is
-refused with the capacity code (`capacity_reached`), and no other command is. Halt, kill and
-cancel are not remembered, for repeating them is harmless, and they are never refused for want of
-room; only their expiry is checked. The memory is part of the controls state: it is copied, saved
-and restored with it, and replays the same from genesis and from a snapshot. Approval decisions need the approve order role, or the activate role for an activation.
+A reconcile or a release is also carried out only while its request is valid, and at most once
+while it is valid. The command carries the expiry its request was signed with (`expires_at`),
+from the operator endpoint into the node's operator input. Controls refuses a reconcile or a
+release whose expiry is not after the turn's time, and records it as `OperatorRefused` with the
+reason `expired`; so a release that the broker delivers late releases nothing. It also refuses one
+whose expiry lies further ahead of the turn's time than `controls.command_lifetime_ms` (one hour
+by default), with the reason `lifetime_too_long`, and does not remember it: no signer can keep an
+id, or fill the memory, for longer. A halt, a kill and a cancel are judged by their role alone and
+are carried out whenever they arrive: the endpoint has already answered that they were published,
+a halt that takes effect late is seen and can be released, and a kill the node dropped would be
+recorded as a fact nobody is sent.
+
+Controls remembers each reconcile and release it admits, with its id, its content and its expiry,
+until that expiry. The same id with the same content and expiry changes nothing and is recorded as
+`duplicate`; the same id with another content or another expiry is refused as a `conflict`, with
+the code `duplicate_conflict`. So sending the same signed request again cannot release a hold of
+the same key placed in between, or start a second report. Signing it again under the same id is a
+conflict until the first has expired, and after that it is a new command, which is taken: look at
+the node's holds before signing again. A command is remembered when it is admitted, not when it
+has had an effect: a release that its own conditions then refuse, or that names no hold, stays
+remembered, and the same command again is a duplicate that judges nothing, so a late copy never
+releases at a time its signer did not choose; to try again, send a new command id. The memory is
+bounded by `controls.capacity.commands` (positive): when it is full a reconcile or a release is
+refused with `capacity_reached`, and no other command is. The memory is part of the controls
+state: it is copied, saved and restored with it, and replays the same from genesis and from a
+snapshot.
+
+Approval decisions need the approve order role, or the activate role for an activation.
 There is no role for attesting accounting evidence: nothing attests it, as accounting inputs are
 accepted by their source's permission and carry no principal.
 
@@ -2944,10 +2958,9 @@ connections and 4096 remembered nonces for each credential, so one credential ca
 out. The envelope's id is a digest of the envelope, which holds the signing time but no nonce:
 for a command, the same request sent again is the same delivery, but a command signed again at
 another time (after a `not published`, say) is another delivery, and a command whose first envelope did arrive reaches the
-node twice. The node does not look a command up by its id, so it carries it out twice, and a
-command's expiry is checked by the endpoint only: one that the broker delivers late is carried out
-when it arrives. A follow-up change in the node closes both (a command carried out only while
-fresh, and a reconciliation or a release only once).
+node twice. The node judges that itself: a reconcile or a release is carried out at most once
+while it is valid, and not after its expiry, however many envelopes arrive (see the operator roles
+above); a halt, a kill and a cancel are carried out whenever they arrive.
 
 **Failure.** An unreachable endpoint means approvals do not arrive and waiting orders expire
 by their own deadline; nothing is released by default. With the operator endpoint or the broker

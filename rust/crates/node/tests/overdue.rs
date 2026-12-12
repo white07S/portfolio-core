@@ -890,7 +890,7 @@ impl Run {
         let asked = OperatorInput {
             command_id: request_id,
             principal: common::OPERATOR,
-            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
+            expires_at: clock::Timestamp::from_unix_nanos(3_000_000_000_000),
             command: OperatorCommand::Reconcile { scope },
         };
         self.step(now, Input::Operator(asked));
@@ -930,7 +930,7 @@ impl Run {
         let input = OperatorInput {
             command_id: CommandId::new("op-1").unwrap(),
             principal: common::OPERATOR,
-            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
+            expires_at: clock::Timestamp::from_unix_nanos(3_000_000_000_000),
             command,
         };
         self.step(now, Input::Operator(input))

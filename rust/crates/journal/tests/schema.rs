@@ -117,7 +117,7 @@ fn record_encoding_is_explicit_stable_and_nanosecond_exact() {
     assert_eq!(
         std::str::from_utf8(&buffer[..len]).unwrap(),
         concat!(
-            "{\"format_version\":1,\"message_version\":2,\"kind\":\"input\",",
+            "{\"format_version\":1,\"message_version\":3,\"kind\":\"input\",",
             "\"stream_id\":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],\"seq\":1,\"turn_id\":1,",
             "\"cause_seq\":null,\"output_index\":null,\"now\":-1,\"source\":7,",
             "\"source_key\":\"receipt-1\",\"payload\":\"start\"}"
@@ -175,6 +175,7 @@ fn every_record_field_is_required_and_duplicates_unknown_fields_tags_versions_fa
         ("format_version", json!(2)),
         ("message_version", json!(0)),
         ("message_version", json!(1)),
+        ("message_version", json!(2)),
         ("format_version", json!("1")),
         ("message_version", json!(1.5)),
         ("kind", json!("future")),

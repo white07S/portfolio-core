@@ -12,6 +12,7 @@ use controls_engine::{
 use data_engine::{Cause, DataState};
 use execution_engine::{Command, ExecutionState, Issued, ReportAgreement, SendState, Tracked};
 use ids::InstrumentId;
+use journal::TurnId;
 use orders::Status;
 use portfolio_engine::PortfolioState;
 use risk_engine::{Owner, RiskScope, RiskState};
@@ -107,8 +108,8 @@ fn orders_agree(
 }
 
 /// What a command of a kind that is remembered asks for, as controls compares it: a reconcile or a
-/// release. Halts, kills and cancels are not remembered, for repeating them is harmless and they
-/// are never refused for want of room.
+/// release. Halts, kills and cancels are not remembered: repeating them is harmless, they are
+/// carried out whenever they arrive and never refused for want of room.
 fn taken_content(command: &OperatorCommand) -> Option<CommandContent> {
     match *command {
         OperatorCommand::Reconcile { scope } => Some(CommandContent::Reconcile { scope }),
@@ -117,7 +118,7 @@ fn taken_content(command: &OperatorCommand) -> Option<CommandContent> {
             scope,
             reason,
         } => Some(CommandContent::ReleaseHold {
-            source: source as u8,
+            source: source_number(source),
             scope: risk_scope(scope),
             reason: reason_number(reason),
         }),
@@ -125,17 +126,28 @@ fn taken_content(command: &OperatorCommand) -> Option<CommandContent> {
     }
 }
 
-/// A reason as two numbers, equal for equal reasons and different for different ones.
-fn reason_number(reason: Reason) -> ReasonNumber {
+/// A hold's source as the number the memory of taken commands saves. These numbers are saved: a
+/// new source gets a new number, and no number is reused.
+pub(crate) fn source_number(source: Engine) -> u8 {
+    match source {
+        Engine::Validators => 0,
+        Engine::Data => 1,
+        Engine::Strategy => 2,
+        Engine::Risk => 3,
+        Engine::Controls => 4,
+        Engine::Execution => 5,
+        Engine::Portfolio => 6,
+        Engine::Kernel => 7,
+    }
+}
+
+/// A reason as two numbers, equal for equal reasons and different for different ones. These
+/// numbers are saved: a new kind gets a new number, and no number is reused. A fault's detail is
+/// the number the controls partition records it under.
+pub(crate) fn reason_number(reason: Reason) -> ReasonNumber {
     let number = |kind, detail| ReasonNumber { kind, detail };
     match reason {
-        Reason::Fault(code) => number(
-            1,
-            Code::ALL
-                .iter()
-                .position(|each| *each == code)
-                .map_or(0, |at| at as u64),
-        ),
+        Reason::Fault(code) => number(1, u64::from(fault_number(code))),
         Reason::Strategy => number(2, 0),
         Reason::Startup => number(3, 0),
         Reason::Operator => number(4, 0),
@@ -247,7 +259,9 @@ impl<S: Strategy> Production<S> {
         let (state, now) = (state.get_mut(), received.now);
         let data = views.data.get();
         match event {
-            Event::Input(Input::Operator(input)) => self.operator(*input, now, state, views, &mut out),
+            Event::Input(Input::Operator(input)) => {
+                self.operator(*input, received.turn, now, state, views, &mut out)
+            }
             Event::Input(Input::Approval(approval)) => state
                 .decide_approval(&approval_decision(approval), now, &mut out)
                 .map_err(watch_failure),
@@ -432,11 +446,13 @@ impl<S: Strategy> Production<S> {
     fn operator(
         &mut self,
         input: OperatorInput,
+        turn: TurnId,
         now: Timestamp,
         state: &mut ControlsState,
         views: &ControlsViews<'_, ProductionChain>,
         out: &mut Out<'_>,
     ) -> Result<(), TurnError> {
+        let turn = u64::from(turn.seq());
         let reject = |code| TurnError {
             code,
             scope: match input.command {
@@ -450,8 +466,12 @@ impl<S: Strategy> Production<S> {
                 ..Correlation::default()
             },
         };
-        if now >= input.expires_at {
-            state.set_command_verdict(input.command_id, false);
+        let content = taken_content(&input.command);
+        // Only a reconcile and a release are refused for their expiry: a halt, a kill and a
+        // cancel only restrict, and the endpoint has already answered that they were published.
+        // A late one that takes effect is seen and can be released; one dropped silently is not.
+        if content.is_some() && now >= input.expires_at {
+            state.set_command_verdict(turn, input.command_id, false);
             return out
                 .operator_refused(input, OperatorRefusal::Expired)
                 .map_err(full);
@@ -461,18 +481,23 @@ impl<S: Strategy> Production<S> {
             out.operator_refused(input, OperatorRefusal::MissingRole(missing))
                 .map_err(full)?;
         }
-        let admission = match (missing, taken_content(&input.command)) {
+        // Remembered when admitted, not when it has had an effect: a release that its own
+        // conditions then refuse stays remembered, so a late copy cannot release at a time its
+        // signer did not choose.
+        let admission = match (missing, content) {
             (None, Some(content)) => state.admit_command(input.command_id, content, input.expires_at, now),
             _ => CommandAdmission::Taken,
         };
         state.set_command_verdict(
+            turn,
             input.command_id,
             missing.is_none() && admission == CommandAdmission::Taken,
         );
         let (refusal, code) = match admission {
             CommandAdmission::Taken => (None, None),
             CommandAdmission::Duplicate => (Some(OperatorRefusal::Duplicate), None),
-            CommandAdmission::Conflict => (Some(OperatorRefusal::Conflict), Some(Code::InvalidInput)),
+            CommandAdmission::Conflict => (Some(OperatorRefusal::Conflict), Some(Code::DuplicateConflict)),
+            CommandAdmission::TooLong => (Some(OperatorRefusal::LifetimeTooLong), Some(Code::InvalidInput)),
             CommandAdmission::Full => (
                 Some(OperatorRefusal::CapacityReached),
                 Some(Code::CapacityReached),
@@ -776,6 +801,69 @@ impl<S: Strategy> Production<S> {
                 };
                 Ok(Verdict::Refuse { code })
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The numbers the memory of taken commands is saved under: a change here is a change of the
+    /// saved form, and needs a new version of it.
+    #[test]
+    fn the_saved_numbers_of_a_source_and_a_reason_are_pinned() {
+        let sources = [
+            (Engine::Validators, 0),
+            (Engine::Data, 1),
+            (Engine::Strategy, 2),
+            (Engine::Risk, 3),
+            (Engine::Controls, 4),
+            (Engine::Execution, 5),
+            (Engine::Portfolio, 6),
+            (Engine::Kernel, 7),
+        ];
+        for (source, number) in sources {
+            assert_eq!(source_number(source), number, "{source:?}");
+        }
+        let reasons = [
+            (Reason::Strategy, 2, 0),
+            (Reason::Startup, 3, 0),
+            (Reason::Operator, 4, 0),
+            (Reason::Shutdown, 5, 0),
+            (Reason::Kill, 6, 0),
+            (Reason::Breach { rule: None }, 8, 0),
+            (Reason::Breach { rule: Some(4) }, 8, 5),
+            (Reason::AuditLog, 9, 0),
+            (Reason::SessionLost, 10, 0),
+            (Reason::IngressGap, 11, 0),
+            (
+                Reason::Finding {
+                    control: 3,
+                    number: None,
+                },
+                7,
+                3 << 17,
+            ),
+            (
+                Reason::Finding {
+                    control: 3,
+                    number: Some(9),
+                },
+                7,
+                (3 << 17) | 10,
+            ),
+        ];
+        for (reason, kind, detail) in reasons {
+            assert_eq!(reason_number(reason), ReasonNumber { kind, detail }, "{reason:?}");
+        }
+        // A fault's detail is the number the controls partition records the fault under.
+        for (at, code) in Code::ALL.iter().enumerate() {
+            let expected = ReasonNumber {
+                kind: 1,
+                detail: at as u64,
+            };
+            assert_eq!(reason_number(Reason::Fault(*code)), expected, "{code:?}");
         }
     }
 }

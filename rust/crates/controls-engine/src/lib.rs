@@ -68,12 +68,15 @@
 //! # Operator commands taken
 //!
 //! A reconcile or a release-hold command is carried out once. [`ControlsState::admit_command`]
-//! remembers its id and [`CommandContent`] until the command's expiry: the same id with the same
-//! content is a [`CommandAdmission::Duplicate`], with another content a
+//! remembers its id, [`CommandContent`] and expiry until that expiry: the same id with the same
+//! content and expiry is a [`CommandAdmission::Duplicate`], with another content or expiry a
 //! [`CommandAdmission::Conflict`], and a new id is taken only while the memory has room
-//! ([`Config::with_command_capacity`]). The memory is preallocated, copied, saved and restored
-//! with the partition. Halts, kills and cancels are not remembered. Whether a command is stale
-//! is the caller's to judge before it asks.
+//! ([`Config::with_command_capacity`]) and its expiry is within the longest lifetime
+//! ([`Config::with_command_lifetime`]). A command is remembered when taken, whether or not it then
+//! has an effect, so "once" holds while the command is valid: after its expiry the same id may be
+//! taken again. The memory is preallocated, copied, saved and restored with the partition. Halts,
+//! kills and cancels are not remembered. Whether a command is stale is the caller's to judge
+//! before it asks.
 //!
 //! # Both barriers
 //!
@@ -230,7 +233,7 @@ pub use settings::{
 };
 pub use state::{
     AccountAccounting, BrokenLimits, Config, ControlsSnapshot, ControlsState, DEFAULT_COMMAND_CAPACITY,
-    FindingId, InvalidConfig, KillError, LastRun, OrderDecision, Permit, PlaceError, ReleaseDecision,
-    ReleaseError, RunResult, SweptOrders,
+    DEFAULT_COMMAND_LIFETIME, FindingId, InvalidConfig, KillError, LastRun, OrderDecision, Permit,
+    PlaceError, ReleaseDecision, ReleaseError, RunResult, SweptOrders,
 };
 pub use watch::{DetectorSlot, FindingRecord, Output, WatchError};

@@ -445,6 +445,21 @@ fn a_command_without_a_phase_is_refused_and_never_defaulted() {
 }
 
 #[test]
+fn an_operator_command_without_its_expiry_is_refused_and_never_defaulted() {
+    for (event, json) in cases() {
+        if !matches!(event, Event::OperatorCommand(_)) {
+            continue;
+        }
+        let missing = json.replace(r#""expires_at_ms":1700000060000,"#, "");
+        assert_ne!(missing, json);
+        assert!(matches!(
+            Envelope::decode(missing.as_bytes()),
+            Err(DecodeError::InvalidData { .. })
+        ));
+    }
+}
+
+#[test]
 fn an_order_event_of_version_1_is_refused_and_one_without_its_scope_is_not_defaulted() {
     for (event, json) in cases() {
         let ty = event.type_name();

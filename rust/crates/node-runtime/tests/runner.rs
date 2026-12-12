@@ -387,7 +387,7 @@ fn operator(id: &str) -> Input {
     Input::Operator(OperatorInput {
         command_id: CommandId::new(id).unwrap(),
         principal: PrincipalTag(1),
-        expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
+        expires_at: clock::Timestamp::from_unix_nanos(3_000_000_000_000),
         command: OperatorCommand::Halt { scope: Scope::Node },
     })
 }

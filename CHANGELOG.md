@@ -6,26 +6,42 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- **Breaking:** `contracts`, `operator-http`, `node`, `controls-engine`: an operator command is
-  carried out only while fresh, and a reconcile or a release only once. `operator.command`
-  (version 1) gains a required `expires_at_ms`, the expiry its request was signed with, which
-  `operator-http` copies from the request. `node::OperatorInput` gains `expires_at`, and its
-  journal form gains `expires_at` (nanoseconds, as other times): **journals and snapshots
-  written before this change do not read**, and the saved controls state is now version 3, with
-  the commands taken. Controls refuses a command, whichever it is, whose expiry is not after the
-  turn's time. It remembers the ids of the reconcile and release-hold commands it takes until
-  their expiry: the same id with the same content changes nothing, with another content it is
-  refused. `Fact::OperatorRefused` carries `refusal: OperatorRefusal` in place of `missing`:
-  `MissingRole(RequiredRole)`, `Expired`, `Duplicate`, `Conflict` or `CapacityReached`, written
-  `{"missing_role": "halt_cancel"}`, `"expired"`, `"duplicate"`, `"conflict"` and
-  `"capacity_reached"`. A new setting `controls.capacity.commands` (default 64) bounds the memory;
-  when it is full a reconcile or a release is refused with the capacity code and no other command
-  is. `controls_engine::Config::with_command_capacity`, `ControlsState::admit_command`,
+- **Breaking:** `contracts`, `operator-http`, `node`, `controls-engine`, `journal`: a reconcile or a
+  release is carried out only while fresh and at most once while it is valid. `operator.command`
+  gains a required `expires_at_ms`, the expiry its request was signed with, which `operator-http`
+  copies from the request. No release carried the event without it, so it is amended in place at
+  version 1, and a record without it is refused with `InvalidData`. `node::OperatorInput` gains
+  `expires_at`, and its journal form gains `expires_at` (nanoseconds, as other times). **The
+  journal's message version is now 3**, and the saved controls state is version 3, with the
+  commands taken: an older journal is refused by its version, and an older snapshot of the
+  controls partition is refused by its version. Controls refuses a reconcile or a release whose
+  expiry is not after the turn's time (`expired`); a halt, a kill and a cancel are judged by their
+  role alone and are carried out whenever they arrive. It remembers the id, content and expiry of
+  each reconcile and release it admits until that expiry: the same id with the same content and
+  expiry changes nothing (`duplicate`); with another content or another expiry it is refused
+  (`conflict`) and the turn is rejected with `Code::DuplicateConflict`. "Once" holds only while the
+  command is valid: after its expiry the same id signed again is a new command and is taken. A
+  command is remembered when it is admitted, even if it then has no effect, so a retry is a new
+  command id. `Fact::OperatorRefused` carries `refusal: OperatorRefusal` in place of `missing`:
+  `MissingRole(RequiredRole)`, `Expired`, `Duplicate`, `Conflict`, `LifetimeTooLong` or
+  `CapacityReached`, written `{"missing_role": "halt_cancel"}`, `"expired"`, `"duplicate"`,
+  `"conflict"`, `"lifetime_too_long"` and `"capacity_reached"`; the parameter of
+  `ControlsEmitter::operator_refused` changes the same way. Two new settings bound the memory:
+  `controls.capacity.commands` (default 64, at least 1: zero is refused at configuration) is how
+  many ids it holds, and `controls.command_lifetime_ms` (default one hour) is the longest a
+  reconcile or a release may be valid; one whose expiry lies further ahead of the turn's time is
+  refused as `lifetime_too_long`, rejected with `InvalidInput` and not remembered. When the memory
+  is full a reconcile or a release is refused as `capacity_reached` and no other command is.
+  `controls_engine::Config::with_command_capacity` (taking a `NonZeroUsize`),
+  `Config::with_command_lifetime`, `DEFAULT_COMMAND_CAPACITY`, `DEFAULT_COMMAND_LIFETIME`,
+  `ControlsState::admit_command`, `ControlsState::set_command_verdict`,
+  `ControlsState::command_carried` (which the node's execution reads, for the turn that set it),
   `CommandContent`, `CommandAdmission`, `ReasonNumber` and `TakenCommand` are new, and
   `ControlsSnapshot` has a `commands` field. **Migration:** give each `OperatorInput` and
-  `OperatorCommanded` an expiry, match `refusal` where you matched `missing`, give each
-  reconcile or release of a run its own command id, start new journals for the nodes you
-  upgrade, and set `controls.capacity.commands` if 64 is not the room you want.
+  `OperatorCommanded` an expiry, match `refusal` where you matched `missing`, give each reconcile
+  or release of a run its own command id and an expiry within the lifetime, start new journals for
+  the nodes you upgrade, and set `controls.capacity.commands` and `controls.command_lifetime_ms`
+  if their defaults are not what you want.
 - `connector-client`, `example-strategies`: a bar stream can fetch the daily bars it lacks. The
   setting `data_client.streams[].history` (0 by default, at most 100; the new `MAX_HISTORY`) is how
   many expected bars before its next one the client asks for in one range request, when it starts
@@ -145,8 +161,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   matches `Event` exhaustively adds the variant. The event is read strictly: an unknown field,
   at any depth, refuses it, so a field added to it is a new version. A reconcile names its account
   in a `scope`, as the node's journal writes it. A command signed again is another delivery; the
-  node does not yet carry a command out once only or only while fresh (see the README of
-  `operator-http`).
+  node carries a reconcile or a release out at most once while it is valid (see the entry on
+  operator commands below, and the README of `operator-http`).
 - **Connector account answer (breaking):** `/v1/account` gains `ledger` (each account's base
   currency and, for each currency, the cash balance and the exchange rate to the base currency)
   and `ledger_unavailable`; both may be absent on reading. A report's cash rows now come from the

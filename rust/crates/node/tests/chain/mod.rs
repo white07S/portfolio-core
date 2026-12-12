@@ -271,7 +271,9 @@ pub(crate) fn controls_config_with(setup: Setup, checked: &Policies) -> controls
     .with_command_capacity(
         setup
             .commands
-            .unwrap_or(controls_engine::DEFAULT_COMMAND_CAPACITY),
+            .map_or(controls_engine::DEFAULT_COMMAND_CAPACITY, |commands| {
+                NonZeroUsize::new(commands).unwrap()
+            }),
     );
     if setup.compared {
         let registration = Registration {

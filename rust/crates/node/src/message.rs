@@ -195,8 +195,9 @@ pub enum OperatorCommand {
 pub struct OperatorInput {
     pub command_id: CommandId,
     pub principal: PrincipalTag,
-    /// From this time the request the command was signed in is no longer valid: controls refuses
-    /// the command at a turn whose time is not before it.
+    /// From this time the request the command was signed in is no longer valid: controls refuses a
+    /// reconcile or a release at a turn whose time is not before it. A halt, a kill and a cancel
+    /// are carried out whenever they arrive.
     pub expires_at: Timestamp,
     pub command: OperatorCommand,
 }
@@ -206,12 +207,16 @@ pub struct OperatorInput {
 pub enum OperatorRefusal {
     /// The principal lacks the role for the command in its scope.
     MissingRole(RequiredRole),
-    /// The command's expiry had passed at the turn's time.
+    /// A reconcile or release whose expiry had passed at the turn's time.
     Expired,
-    /// A reconcile or release of this id with this content was taken before and has not expired.
+    /// A reconcile or release of this id with this content and expiry was taken before and has
+    /// not expired.
     Duplicate,
-    /// A reconcile or release of this id with another content was taken before.
+    /// A reconcile or release of this id with another content or expiry was taken before and has
+    /// not expired.
     Conflict,
+    /// A reconcile or release whose expiry lies further ahead than the longest lifetime allowed.
+    LifetimeTooLong,
     /// The memory of taken commands is full.
     CapacityReached,
 }

@@ -803,6 +803,7 @@ enum OperatorRefusalDef {
     Expired,
     Duplicate,
     Conflict,
+    LifetimeTooLong,
     CapacityReached,
 }
 

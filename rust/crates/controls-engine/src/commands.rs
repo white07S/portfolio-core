@@ -1,13 +1,14 @@
 //! The reconcile and release-hold commands an operator gave and controls took, each remembered
-//! until its expiry, so that the same command delivered again is not carried out again.
+//! until its expiry, so that the same command delivered again while it is valid is not carried out
+//! again.
 
 use clock::Timestamp;
 use ids::CommandId;
 use orders::Scope;
 use risk_engine::RiskScope;
 
-/// What a remembered command asked for. Two commands of one id are the same only if these are
-/// equal. A release names its hold as the node's journal names it, which controls does not read:
+/// What a remembered command asked for. Two commands of one id are the same only if these and the
+/// expiry are equal. A release names its hold as the node's journal names it, which controls does not read:
 /// `source` and `reason` are the caller's stable numbers for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandContent {
@@ -43,10 +44,12 @@ pub struct TakenCommand {
 pub enum CommandAdmission {
     /// New: now remembered, and to be carried out.
     Taken,
-    /// Taken before with this content: nothing changes.
+    /// Taken before with this content and this expiry: nothing changes.
     Duplicate,
-    /// Taken before with another content.
+    /// Taken before, and not yet expired, with another content or another expiry.
     Conflict,
+    /// Its expiry is further ahead than the longest lifetime allows: not remembered.
+    TooLong,
     /// New, and the memory has no room for it.
     Full,
 }
@@ -69,7 +72,7 @@ impl CommandBook {
         self.slots.clone_from(&source.slots);
     }
 
-    /// Forgets what has expired at `now`, then judges the command.
+    /// Forgets what has expired at `now`, then judges the command by its id, content and expiry.
     pub(crate) fn admit(
         &mut self,
         id: CommandId,
@@ -83,7 +86,7 @@ impl CommandBook {
             }
         }
         if let Some(taken) = self.slots.iter().flatten().find(|taken| taken.id == id) {
-            return if taken.content == content {
+            return if taken.content == content && taken.expires_at == expires_at {
                 CommandAdmission::Duplicate
             } else {
                 CommandAdmission::Conflict

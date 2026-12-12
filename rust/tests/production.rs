@@ -196,14 +196,6 @@ impl Publish for Recorded {
     }
 }
 
-struct Fixed;
-
-impl clock::Clock for Fixed {
-    fn now(&self) -> clock::Timestamp {
-        clock::Timestamp::from_unix_nanos(1_700_000_000_000 * 1_000_000)
-    }
-}
-
 fn operator_keys(
     directory: &std::path::Path,
     seed: u8,
@@ -258,7 +250,7 @@ async fn a_start_up_hold_is_released_through_the_endpoint_only_by_a_principal_wi
     }))
     .unwrap();
     let (to, mut recorded) = tokio::sync::mpsc::unbounded_channel();
-    let endpoint = Endpoint::new(&settings, Recorded(to), Fixed).unwrap();
+    let endpoint = Endpoint::new(&settings, Recorded(to), AtMs(100)).unwrap();
 
     let mut nonce = 0;
     let mut release =
@@ -268,8 +260,8 @@ async fn a_start_up_hold_is_released_through_the_endpoint_only_by_a_principal_wi
                 "version": 1,
                 "command_id": format!("release-{nonce}"),
                 "nonce": format!("nonce-{nonce:016}"),
-                "signed_at_ms": 1_700_000_000_000_i64 - 1_000,
-                "expires_at_ms": 1_700_000_000_000_i64 + 30_000,
+                "signed_at_ms": 99,
+                "expires_at_ms": 100 + 30_000,
                 "command": {"release_hold": {"source": "kernel", "scope": "node", "reason": "startup"}},
             })
             .to_string()

@@ -8,6 +8,9 @@
 
 mod common;
 
+use std::num::NonZeroUsize;
+use std::time::Duration;
+
 use cache::State;
 use common::{account, at};
 use controls_engine::{CommandAdmission, CommandContent, ControlsState, InvalidSnapshot, ReasonNumber};
@@ -31,7 +34,7 @@ fn release(kind: u8) -> CommandContent {
 }
 
 fn state(commands: usize) -> ControlsState {
-    let config = common::config(4).with_command_capacity(commands);
+    let config = common::config(4).with_command_capacity(NonZeroUsize::new(commands).unwrap());
     let (config, _) = config.issue_emitters();
     ControlsState::try_new(&config).unwrap()
 }
@@ -76,8 +79,73 @@ fn a_command_is_taken_once_with_one_content_and_until_its_expiry() {
 }
 
 #[test]
+fn the_expiry_is_part_of_what_is_compared() {
+    let mut state = state(2);
+    let now = at(1);
+    assert_eq!(
+        state.admit_command(id("a"), reconcile(), at(10), now),
+        CommandAdmission::Taken
+    );
+    // Signed again with a later expiry: a conflict until the first has expired.
+    assert_eq!(
+        state.admit_command(id("a"), reconcile(), at(11), now),
+        CommandAdmission::Conflict
+    );
+    assert_eq!(
+        state.admit_command(id("a"), reconcile(), at(11), at(9)),
+        CommandAdmission::Conflict
+    );
+    // After that it is a new command, and is taken.
+    assert_eq!(
+        state.admit_command(id("a"), reconcile(), at(11), at(10)),
+        CommandAdmission::Taken
+    );
+}
+
+#[test]
+fn an_expiry_beyond_the_longest_lifetime_is_refused_and_not_remembered() {
+    let config = common::config(4)
+        .with_command_capacity(NonZeroUsize::new(1).unwrap())
+        .with_command_lifetime(Duration::from_secs(10));
+    let (config, _) = config.issue_emitters();
+    let mut state = ControlsState::try_new(&config).unwrap();
+    let now = at(1);
+    assert_eq!(
+        state.admit_command(id("a"), reconcile(), at(12), now),
+        CommandAdmission::TooLong
+    );
+    assert_eq!(
+        state.admit_command(
+            id("a"),
+            reconcile(),
+            clock::Timestamp::from_unix_nanos(i64::MAX),
+            now
+        ),
+        CommandAdmission::TooLong
+    );
+    // Nothing was kept, so the one slot is free, and the longest lifetime itself is allowed.
+    assert_eq!(
+        state.admit_command(id("a"), reconcile(), at(11), now),
+        CommandAdmission::Taken
+    );
+}
+
+#[test]
+fn a_verdict_answers_only_for_its_own_turn_and_command() {
+    let mut state = state(1);
+    assert!(!state.command_carried(1, id("a")));
+    state.set_command_verdict(1, id("a"), true);
+    assert!(state.command_carried(1, id("a")));
+    assert!(!state.command_carried(2, id("a")));
+    assert!(!state.command_carried(1, id("b")));
+    state.set_command_verdict(2, id("b"), false);
+    assert!(!state.command_carried(1, id("a")));
+    assert!(!state.command_carried(2, id("b")));
+}
+
+#[test]
 fn the_commands_taken_are_copied_saved_and_restored() {
-    let config = common::config(4).with_command_capacity(2);
+    let config = common::config(4).with_command_capacity(NonZeroUsize::new(2).unwrap());
     let (config, _) = config.issue_emitters();
     let mut taken = ControlsState::try_new(&config).unwrap();
     taken.admit_command(id("a"), release(1), at(10), at(1));

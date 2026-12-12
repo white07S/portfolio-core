@@ -49,6 +49,11 @@ pub struct Settings {
     /// Nanoseconds an approval request, and an activation, lasts. Required unless the policy
     /// turns approval off for the node.
     pub approval_ttl: Option<u64>,
+    /// Milliseconds a reconcile or release-hold command may be valid at most: one whose expiry lies
+    /// further ahead of the turn's time is refused and not remembered. Halts, kills and cancels
+    /// are not judged by it. One hour when absent.
+    #[serde(default = "default_command_lifetime_ms")]
+    pub command_lifetime_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -180,15 +185,20 @@ pub struct CapacitySettings {
     /// The most approval requests remembered at once. Required where approval is enabled.
     #[serde(default)]
     pub approvals: usize,
-    /// The most reconcile and release-hold commands remembered at once, each until its expiry.
-    /// When it is full such a command is refused with the capacity code; halts, kills and
-    /// cancels are not remembered and never refused for it.
+    /// The most reconcile and release-hold commands remembered at once, each until its expiry;
+    /// positive, or the start-up hold could never be released. When it is full such a command is
+    /// refused with the capacity code; halts, kills and cancels are not remembered and never
+    /// refused for it.
     #[serde(default = "default_commands")]
     pub commands: usize,
 }
 
 fn default_commands() -> usize {
-    crate::state::DEFAULT_COMMAND_CAPACITY
+    crate::state::DEFAULT_COMMAND_CAPACITY.get()
+}
+
+fn default_command_lifetime_ms() -> u64 {
+    u64::try_from(crate::state::DEFAULT_COMMAND_LIFETIME.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -342,6 +352,8 @@ pub enum InvalidSettings {
     Config(#[from] InvalidConfig),
     #[error("controls.capacity.holds must be above zero")]
     ZeroHolds,
+    #[error("controls.capacity.commands must be above zero")]
+    ZeroCommands,
     #[error("controls.register[control {}]: a period belongs to a timer trigger, and a timer needs one", .control)]
     Period { control: u32 },
     #[error("controls.principals[tag {tag}]: a scope is not valid for its kind")]
@@ -540,6 +552,7 @@ impl Settings {
         implementations: &[Arc<dyn Detector>],
     ) -> Result<Config, InvalidSettings> {
         let holds = NonZeroUsize::new(self.capacity.holds).ok_or(InvalidSettings::ZeroHolds)?;
+        let commands = NonZeroUsize::new(self.capacity.commands).ok_or(InvalidSettings::ZeroCommands)?;
         let controls = self
             .register
             .iter()
@@ -586,7 +599,8 @@ impl Settings {
             Duration::from_nanos(self.timer_lateness),
         )?
         .with_approvals(approvals)
-        .with_command_capacity(self.capacity.commands))
+        .with_command_capacity(commands)
+        .with_command_lifetime(Duration::from_millis(self.command_lifetime_ms)))
     }
 }
 
@@ -690,6 +704,10 @@ mod tests {
             config(&json(RISK_RULE, OPERATOR, 0)).unwrap_err(),
             InvalidSettings::ZeroHolds
         );
+        // With no room for a command the start-up hold could never be released.
+        let no_commands =
+            json(RISK_RULE, OPERATOR, 8).replace("\"approvals\": 4", "\"approvals\": 4, \"commands\": 0");
+        assert_eq!(config(&no_commands).unwrap_err(), InvalidSettings::ZeroCommands);
         // A rule number needs the risk enforcer.
         let wrong = RISK_RULE.replace("\"enforcer\": \"risk\"", "\"enforcer\": \"data\"");
         assert_eq!(

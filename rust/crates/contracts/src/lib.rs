@@ -59,6 +59,11 @@
 //! version 2, so it is amended in place: a record without them is refused with
 //! [`DecodeError::InvalidData`] and never read with a default. Upgrade publishers and readers
 //! together, with no earlier command still waiting to be read.
+//!
+//! **`operator.command` now also requires `expires_at_ms`.** No release carried version 1 of it, so
+//! it is amended in place: a record without it is refused with [`DecodeError::InvalidData`] and
+//! never read with a default. Upgrade publishers and readers together, with no earlier command
+//! still waiting to be read.
 
 mod envelope;
 mod events;

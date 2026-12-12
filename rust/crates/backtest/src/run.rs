@@ -44,10 +44,10 @@ use crate::setup::{NodeSetup, RunManifest, Setting, SetupError};
 use crate::verify::{RunState, SnapshotError, state_of};
 use crate::{Recording, RunSettings};
 
-/// The destination of the journal's command obligations.
 /// How long the run's own commands stay valid.
 const COMMAND_TTL: Duration = Duration::from_secs(60);
 
+/// The destination of the journal's command obligations.
 const ORDERS: Destination = Destination(1);
 
 /// What one run is made of.

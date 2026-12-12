@@ -80,6 +80,7 @@
   "controls": {
     "capacity": {"holds": 64, "approvals": 64, "commands": 64},
     "timer_lateness": 1000000000,
+    "command_lifetime_ms": 3600000,
     "approval_policy": [
       {"scope": {"scope": "node"}, "policy": "each_order"},
       {"scope": {"scope": "account", "venue": "V1", "account": "A1"}, "policy": "each_order"},
