@@ -298,11 +298,11 @@ fn a_run_adopts_a_position_takes_cash_at_its_times_and_trades() {
             "turn,time,currency,instrument,position,cash,reference_price,valuation_basis,equity",
             "5,1500000000,USD,,,1100,,,1100",
             "10,2000000000,USD,ACME,3,1100,9.99,midpoint,1129.97",
-            "23,3000000000,USD,ACME,3,1104.5,9.99,midpoint,1134.47",
-            "37,3001000000,USD,ACME,4,1094.48,10.01,midpoint,1134.52",
-            "40,3001000000,USD,ACME,4,1094.47,10.01,midpoint,1134.51",
-            "60,5001000000,USD,ACME,3,1104.97,10.51,midpoint,1136.5",
-            "63,5001000000,USD,ACME,3,1104.96,10.51,midpoint,1136.49",
+            "24,3000000000,USD,ACME,3,1104.5,9.99,midpoint,1134.47",
+            "38,3001000000,USD,ACME,4,1094.48,10.01,midpoint,1134.52",
+            "41,3001000000,USD,ACME,4,1094.47,10.01,midpoint,1134.51",
+            "61,5001000000,USD,ACME,3,1104.97,10.51,midpoint,1136.5",
+            "64,5001000000,USD,ACME,3,1104.96,10.51,midpoint,1136.49",
         ]
     );
 

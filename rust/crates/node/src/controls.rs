@@ -313,9 +313,8 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
         placed: controls_engine::HoldChange,
         record: Evidence,
     ) -> Result<(), QueueFull> {
-        let changed = change(placed);
-        ControlsEmitter::hold_changed(self, changed)?;
-        self.evidence(evidence_fact(record, record.cause.map(|_| changed.hold.reason)))
+        let reason = self.publish_hold(placed)?;
+        self.evidence(evidence_fact(record, record.cause.map(|_| reason)))
     }
 
     fn approval(&mut self, record: ApprovalRecord, evidence: Evidence) -> Result<(), QueueFull> {

@@ -47,6 +47,7 @@ fn turn(after: RecordSeq, severity: Severity) -> DurableTurn<CommandData> {
 
 fn notice(severity: Severity) -> Notice {
     Notice {
+        hold_reason: None,
         source: Engine::Kernel,
         severity,
         code: Code::TimerLate,

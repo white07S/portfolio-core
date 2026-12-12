@@ -69,19 +69,22 @@ Source 2 supplies closes on the same adjustment basis, so both ACME bar streams 
 1. **Ready for data.** The node has committed Start, a connected session and a healthy
    audit reading. The startup hold stays in force. There are no strategies and the
    guarded shadow dispatcher has no order transport.
-2. **Missing bar.** The connector supplies January 1 and 2, 1970 as history. The next
-   scheduled bar closes five seconds into the demonstration. Only the CSV has that
-   price. The node records a missing bar. A one-nanosecond lateness threshold makes the
-   timer produce a warning. The receiver records the notice but loses the reply, even
-   on retry. The example requests shutdown and deliberately reaches the notice drain
-   deadline with delivery still pending.
+2. **Missing bars.** Start checks the calendar before the connector supplies January 1
+   and 2, 1970 as history. The overdue bars place one halt on ACME even though trading
+   is already halted. The receiver records a critical `hold_placed` notice and loses
+   the reply, even on retry. Its `hold_reason` is `{"finding":{"control":4,"number":3}}`,
+   the holds control's ingress gap in this configuration. Five seconds into the run,
+   only the CSV has the next close. The node records the miss at the grace deadline.
+   The same hold still stands, so there is no second gap notice. The example requests
+   shutdown and reaches the notice drain deadline with delivery still pending.
 3. **Ready again.** The example adds the missing bar and calls `start_with_poster` again
    with the same document. The connector fetches only the missing date. The new baseline
    clears the missing-bar defect. The receiver acknowledges the pending notice using
    the same stream and position key, so retries have one effect.
 4. **Stopped.** Once both projectors reach recovery, the example resolves the shutdown
    future, drains notices and saves a snapshot. Expect nine connector reads, six before
-   restart, and at least three attempts for one distinct notice ID.
+   restart, and at least three attempts for the same gap notice ID. The audit hold's
+   placement and release have their own notice IDs on each run.
 
 ## Inspect the results
 
@@ -92,10 +95,11 @@ cluster's administrator to inspect all three.
 ```sh
 psql -X -h "$work" -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
 SET search_path = node_data;
-SELECT first_seq, output->'payload'->'fact'->'data' AS data_fact
+SELECT first_seq, output->'payload'->'fact'->'data' AS data_fact,
+       output->'payload'->'notice' AS notice
 FROM journal_turn
 CROSS JOIN LATERAL jsonb_array_elements(convert_from(document, 'UTF8')::jsonb->'outputs') AS output
-WHERE output->'payload'->'fact' ? 'data'
+WHERE output->'payload'->'fact' ? 'data' OR output->'payload' ? 'notice'
 ORDER BY first_seq, (output->>'seq')::bigint;
 SELECT reason, placed, state FROM projection_hold WHERE reason = 'startup';
 SELECT c.applied_end, a.applied_end AS audit_end, a.broken_at

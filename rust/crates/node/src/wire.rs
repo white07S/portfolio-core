@@ -911,6 +911,8 @@ pub(crate) struct NoticeDef {
     severity: Severity,
     #[serde(with = "code")]
     code: Code,
+    #[serde(default, with = "optional_reason", skip_serializing_if = "Option::is_none")]
+    hold_reason: Option<Reason>,
     #[serde(with = "ScopeDef")]
     scope: Scope,
     #[serde(with = "CorrelationDef")]
@@ -1902,7 +1904,8 @@ mod optional_phase {
     }
 }
 
-mod optional_reason {
+/// The optional reason on evidence and hold notices.
+pub mod optional_reason {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     use super::{Reason, ReasonDef};
@@ -1911,7 +1914,7 @@ mod optional_reason {
     #[serde(transparent)]
     struct Cause(#[serde(with = "ReasonDef")] Reason);
 
-    pub(super) fn serialize<S: Serializer>(value: &Option<Reason>, serializer: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(value: &Option<Reason>, serializer: S) -> Result<S::Ok, S::Error> {
         value.map(Cause).serialize(serializer)
     }
 

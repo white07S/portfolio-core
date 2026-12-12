@@ -37,6 +37,10 @@ impl NoticePoster for Filter {
 
 fn document(dir: &tempfile::TempDir, db: Option<&Database>) -> Value {
     let mut doc: Value = serde_json::from_str(include_str!("../examples/minimal.json")).unwrap();
+    // Runs with a database deliver the audit and session notices to a test poster.
+    if db.is_some() {
+        doc.as_object_mut().unwrap().remove("notify");
+    }
     for role in ["writer", "current", "audit"] {
         let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         let secret = db.map_or_else(|| "invalid:example".to_string(), |db| db.url(role).to_string());
@@ -82,7 +86,7 @@ async fn ready_while_held_then_disconnect_and_stop() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let doc = document(&dir, Some(&db));
     let listener = UnixListener::bind(dir.path().join("session.sock")).unwrap();
-    let running = start(load(&doc), vec![]).await.unwrap();
+    let running = start_with_poster(load(&doc), vec![], Filter).await.unwrap();
     let mut status = running.status();
     assert!(!status.borrow().ready());
     timeout(LIMIT, running.run_until(async {
@@ -129,7 +133,6 @@ async fn reports_retained_turn_and_restores_after_stop_deadline() {
     let mut db = Database::new().await;
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let mut doc = document(&dir, Some(&db));
-    doc.as_object_mut().unwrap().remove("notify");
     doc["node"]["shutdown_secs"] = json!(1);
     let running = start_with_poster(load(&doc), vec![], Filter).await.unwrap();
     let mut status = running.status();
@@ -178,7 +181,7 @@ async fn current_projector_failure_stops_a_ready_run() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let doc = document(&dir, Some(&db));
     let listener = UnixListener::bind(dir.path().join("session.sock")).unwrap();
-    let running = start(load(&doc), vec![]).await.unwrap();
+    let running = start_with_poster(load(&doc), vec![], Filter).await.unwrap();
     let mut status = running.status();
     let result = timeout(
         LIMIT,
@@ -215,7 +218,6 @@ async fn notice_left_by_deadline_drains_before_the_next_snapshot() {
     let mut db = Database::new().await;
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let mut doc = document(&dir, Some(&db));
-    doc.as_object_mut().unwrap().remove("notify");
     doc["node"]["shutdown_secs"] = json!(1);
     // The expired coverage timer produces a late-timer notice. Exhausting the
     // calendar also ends the bar reader without stopping the node.

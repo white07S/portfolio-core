@@ -87,11 +87,15 @@ pub enum Code {
     AdoptionPositionHeld,
     /// A shadow run's orders port withheld the command: nothing was sent, by design.
     ShadowWithheld,
+    /// Controls placed a new hold.
+    HoldPlaced,
+    /// Controls released a hold.
+    HoldReleased,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 48] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -138,6 +142,8 @@ impl Code {
         Self::AdoptionOutsideOpening,
         Self::AdoptionPositionHeld,
         Self::ShadowWithheld,
+        Self::HoldPlaced,
+        Self::HoldReleased,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -190,6 +196,8 @@ impl Code {
             Self::AdoptionOutsideOpening => "adoption_outside_opening",
             Self::AdoptionPositionHeld => "adoption_position_held",
             Self::ShadowWithheld => "shadow_withheld",
+            Self::HoldPlaced => "hold_placed",
+            Self::HoldReleased => "hold_released",
         }
     }
 }

@@ -9,14 +9,17 @@ a failing receiver delays only its own progress.
   header. Delivery is at least once; the receiver deduplicates by that id.
 - **Allow-listed document.** `id`, `severity`, `source`, `code`, `scope` (`kind`, plus the
   strategy number or instrument id), and `correlation` (command, client order and execution
-  ids). An account scope names only its kind. Nothing else is posted.
+  ids). An account scope names only its kind. A `hold_placed` or `hold_released` notice
+  also carries `hold_reason` in the journal's format, for example `"operator"` or
+  `{"finding":{"control":4,"number":3}}`. A `hold_placed` notice is `critical` for a halt
+  and `warning` for a reduce-only restriction. Every `hold_released` notice is `info`.
 - **Failure.** `Notifier::post` returns `PostError::Status`, `Timeout` or `Transport` and never
   retries; the caller keeps the obligation and posts again with the same id. A redirect is a
   failure, not followed. Errors carry no body, header or URL.
 - **Credential.** With `notify.token_file` the token in that file is sent as `Authorization:
   Bearer <token>`, read once when the `Notifier` is built (a file readable by group or others is refused) and never shown in errors or `Debug`.
 - **Minimum severity.** A notice below `notify.min_severity` is not sent and returns
-  `Posted::BelowMinimum`.
+  `Posted::BelowMinimum`. Set `notify.min_severity` to `info` to receive releases.
 - **Transport.** `https`, or `http` only to a loopback address; anything else is refused when the
   `Notifier` is built.
 

@@ -18,7 +18,7 @@ use std::num::NonZeroU32;
 use connector_wire::data::DailyBarsRequest;
 use data_engine::Defects;
 use journal::{Disposition, StreamId};
-use node::{DataFact, Fact, OutputData};
+use node::{Code, DataFact, Fact, OutputData, Reason, Scope, Severity};
 use node_app::{Roles, migrate};
 use projections_postgres::{Verification, verify_audit_log};
 
@@ -75,6 +75,7 @@ fn check_journal(turns: &[node::DurableTurn<node::CommandData>], report: example
     let mut missed = false;
     let mut recovered = None;
     let mut notices = std::collections::BTreeMap::new();
+    let mut gap_id = None;
     let mut starts = 0_u8;
     for turn in turns {
         assert_eq!(turn.footer().disposition, Disposition::Applied);
@@ -88,7 +89,22 @@ fn check_journal(turns: &[node::DurableTurn<node::CommandData>], report: example
             match output.payload() {
                 OutputData::Command(_) => panic!("unexpected order command"),
                 OutputData::Notice(n) => {
-                    notices.insert(notify_http::notice_id(STREAM, output.seq()), *n);
+                    let id = notify_http::notice_id(STREAM, output.seq());
+                    if n.code == Code::HoldPlaced
+                        && n.scope == Scope::Instrument(ids::InstrumentId::new("ACME").unwrap())
+                    {
+                        assert_eq!(n.severity, Severity::Critical);
+                        assert_eq!(
+                            n.hold_reason,
+                            Some(Reason::Finding {
+                                control: 4,
+                                number: Some(3)
+                            })
+                        );
+                        assert!(example::missed_bar(turn));
+                        assert!(gap_id.replace(id.clone()).is_none(), "duplicate gap notice");
+                    }
+                    notices.insert(id, *n);
                 }
                 OutputData::Fact(Fact::Data(DataFact::Admitted(a))) => {
                     let obs = a.observation;
@@ -134,12 +150,15 @@ fn check_journal(turns: &[node::DurableTurn<node::CommandData>], report: example
     assert_eq!(bars[2], (2, 3, 3, closes[0]));
 
     let received = report.received;
-    assert!(notices.values().any(|n| n.code == node::Code::TimerLate));
+    let gap_id = gap_id.expect("notice for the missed ACME bar");
     assert_eq!(received.notices, notices);
-    let (lost, resumed) = received.attempts.split_at(report.attempts_before_restart);
-    assert!(lost.len() >= 2, "expected a retry before restart");
-    assert_eq!(resumed.len(), notices.len());
-    assert!(lost.iter().all(|id| id == &resumed[0]));
+    let (before, resumed) = received.attempts.split_at(report.attempts_before_restart);
+    assert!(
+        before.iter().filter(|id| **id == gap_id).count() >= 2,
+        "expected a retry before restart"
+    );
+    assert_eq!(resumed.first(), Some(&gap_id));
+    assert_eq!(resumed.iter().filter(|id| **id == gap_id).count(), 1);
 
     i64::try_from(recovered.expect("committed recovery")).unwrap()
 }

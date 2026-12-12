@@ -258,6 +258,19 @@ enforces it. The node starts halted. A lost venue session or an ingress gap halt
 reconciliation agrees and an operator releases that hold. Holds are journal records, so a restart
 never clears one.
 
+In the production chain, controls emits one `hold_placed` notice when it adds a hold and
+one `hold_released` notice when it removes one. Each names the scope and the full reason
+from the hold fact, including a finding's control and number or a breach's rule.
+Placing a halt is critical and placing a reduce-only restriction is a warning.
+Every release has severity `info`.
+The trading state can stay unchanged throughout. For example, a missed bar can halt an
+instrument while the start-up hold already halts the node.
+
+A repeat request updates the existing hold and still produces a fact. It adds no notice,
+even when the request restarts a kill sweep. Once released, the same hold can produce a
+new placement notice. Budget one extra message and output per placement or release.
+The [reserved fault path](#errors-and-holds) keeps its own critical fault notice.
+
 ## The journal
 
 - The journal and the outbox are one record.
@@ -385,7 +398,7 @@ an arbitrary payload escape hatch. `node::Input` and `node::Output` hold:
 | Input: lifecycle/fault | `Start`, `Stop`, `IngressGap`, `InputFault`, `DeliveryCheck`, `DeliveryFailed`, `ReportContinue` and `SweepContinue`, which come from the runtime |
 | Output: order command | the execution engine's place or cancel, with stable command and client order ids and a deadline; a place also carries its scope (venue and account) and instrument, and a cancel is tied to its order by client order id. **Modifying an order is not supported**: a strategy's modify is refused as an unsupported intent |
 | Output: fact to publish | data results; refusals and limit breaches; order, portfolio, fee, movement, conversion and adoption changes; report results and differences; timer scheduled, cancelled and rearmed; hold changes; operator and command dispositions; reconciliation results; findings, evidence and approvals; venue queries; and work left for a later turn |
-| Output: notice | severity, stable code, scope and correlation ids |
+| Output: notice | severity, stable code, scope, correlation ids and the reason for a hold placement or release |
 | Output: request for a hold | source, scope, reason and requested restriction; only controls turns it into a hold-change fact |
 
 Reconciliation is a sequence of bounded rows plus an end marker, not a vector in one message.
@@ -3012,6 +3025,9 @@ or a custom `NoticePoster`. The writer acknowledges delivery or filtering below
 `notify.min_severity`. Failed posts retry without blocking commits. Receivers must
 deduplicate by the stable notice id across retries and restarts. The payload
 carries codes and ids only, no venue text, account numbers, quantities or prices.
+For `hold_placed` and `hold_released`, `hold_reason` uses the journal's reason format.
+For example, `{"finding":{"control":4,"number":3}}` identifies finding 3 of control 4.
+Replay checks these notices in output order along with the hold facts.
 
 **Approvals (in).** `approval-http` is a small endpoint that verifies an operator's signature,
 turns one request into an `approval.decided` envelope (decision, request id, scope, principal tag,

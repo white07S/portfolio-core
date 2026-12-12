@@ -594,6 +594,7 @@ impl<N: Chain + Partitions> Turn<N> {
             .get_mut()
             .apply_fault_hold(error.code, received.now);
         let notice = Notice {
+            hold_reason: None,
             source: Engine::Kernel,
             severity: Severity::Critical,
             code: error.code,
@@ -620,6 +621,7 @@ impl<N: Chain + Partitions> Turn<N> {
             LifecycleInput::Stop => Reason::Shutdown,
             LifecycleInput::InputFault { code, .. } => {
                 let notice = Notice {
+                    hold_reason: None,
                     source: Engine::Kernel,
                     severity: Severity::Critical,
                     code,
@@ -655,6 +657,7 @@ impl<N: Chain + Partitions> Turn<N> {
         let lateness = i128::from(now.unix_nanos()).saturating_sub(fired.scheduled_at.unix_nanos().into());
         if u128::try_from(lateness).is_ok_and(|late| late > self.timer_late_after.as_nanos()) {
             let notice = Notice {
+                hold_reason: None,
                 source: Engine::Kernel,
                 severity: Severity::Warning,
                 code: Code::TimerLate,

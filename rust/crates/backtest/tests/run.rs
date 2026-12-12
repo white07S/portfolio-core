@@ -382,11 +382,10 @@ fn a_journal_that_ends_elsewhere_than_the_run_does_not_verify() {
     );
 }
 
-/// The files in `tests/golden` were written by the driver as it was before its dispatch was
-/// guarded. Nothing is held in these runs, so the guard must leave their journals as they were.
-/// A change meant to alter what a run records writes the files again.
+/// These runs release the startup hold and dispatch every command. Only a deliberate
+/// change to what a run records should change the journals in `tests/golden`.
 #[test]
-fn a_run_with_nothing_held_writes_the_journal_it_wrote_before_the_guard() {
+fn a_run_with_no_command_held_matches_the_recorded_journal() {
     let setup = setup();
     let mut tied = run_settings();
     tied.latency = SECOND as u64;
@@ -640,5 +639,5 @@ fn a_venues_rejection_and_a_refusal_with_no_order_are_counted_apart() {
     // No order came of what risk refused.
     assert_eq!(summary["orders"], json!({"cancelled": 1, "rejected": 1}));
     let buy = files[0].1.lines().find(|line| line.starts_with("buy,")).unwrap();
-    assert!(buy.contains(",rejected,26,other,"), "{buy}");
+    assert!(buy.contains(",rejected,27,other,"), "{buy}");
 }

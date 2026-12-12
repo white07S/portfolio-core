@@ -105,6 +105,12 @@ fn a_rearmed_coverage_timer_restores_and_asks_for_the_calendar_halt() {
             asks_for(&outputs, Engine::Kernel, Code::CalendarUnavailable),
             "{outputs:?}"
         );
+        // The coverage fault replaces the failure's code in the same reserved slot.
+        assert!(outputs.iter().any(|output| {
+            matches!(output, OutputData::Notice(notice)
+                if notice.code == Code::HoldPlaced
+                    && notice.hold_reason == Some(Reason::Fault(Code::CalendarUnavailable)))
+        }));
         process
     });
 }

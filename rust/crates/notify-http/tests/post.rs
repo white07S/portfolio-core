@@ -95,6 +95,7 @@ fn at(seq: u64) -> NoticeAt {
 
 fn notice(severity: Severity, scope: Scope) -> Notice {
     Notice {
+        hold_reason: None,
         source: Engine::Risk,
         severity,
         code: Code::TimerLate,
@@ -164,6 +165,35 @@ async fn the_document_holds_exactly_the_listed_fields() {
     assert_eq!(
         body(&seen[1])["scope"],
         serde_json::json!({"kind": "instrument", "instrument": "ACME"})
+    );
+}
+
+#[tokio::test]
+async fn a_hold_notice_names_the_finding_and_its_scope() {
+    let server = receiver(200, Duration::ZERO).await;
+    let notifier = Notifier::new(&settings(&server.url, 2000, MinSeverity::Info)).unwrap();
+    let n = Notice {
+        source: Engine::Controls,
+        code: Code::HoldPlaced,
+        hold_reason: Some(node::Reason::Finding {
+            control: 4,
+            number: Some(3),
+        }),
+        ..notice(
+            Severity::Critical,
+            Scope::Instrument(InstrumentId::new("ACME").unwrap()),
+        )
+    };
+    notifier.post(at(1), &n).await.unwrap();
+    let doc = body(&server.seen.lock().await[0]);
+    assert_eq!(doc["code"], "hold_placed");
+    assert_eq!(
+        doc["hold_reason"],
+        serde_json::json!({"finding":{"control":4,"number":3}})
+    );
+    assert_eq!(
+        doc["scope"],
+        serde_json::json!({"kind":"instrument","instrument":"ACME"})
     );
 }
 

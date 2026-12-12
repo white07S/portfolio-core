@@ -351,16 +351,20 @@ fn a_late_finding_stops_a_staged_command() {
     let mut node = node();
     let candidate = node.step(&received(1, 1, selected(1)), &mut Wiring);
     assert_eq!(candidate.fault(), None);
+    let mut notices = Vec::new();
     let facts: Vec<Fact> = candidate
         .outputs()
         .iter()
-        .map(|envelope| match envelope.output() {
-            Output::Fact(fact) => *fact,
-            other @ (Output::Command(()) | Output::Notice(_) | Output::HoldRequest(_)) => {
-                panic!("only facts leave this turn, not {other:?}")
+        .filter_map(|envelope| match envelope.output() {
+            Output::Fact(fact) => Some(*fact),
+            Output::Notice(notice) => {
+                notices.push(*notice);
+                None
             }
+            other @ (Output::Command(()) | Output::HoldRequest(_)) => panic!("unexpected output {other:?}"),
         })
         .collect();
+    assert_eq!(notices.len(), 2);
     // Each detector's finding, hold and evidence. Same reason and scope, yet two holds.
     for (control, found) in [(20, &facts[0..3]), (21, &facts[3..6])] {
         let reason = node::Reason::Finding {
@@ -371,6 +375,9 @@ fn a_late_finding_stops_a_staged_command() {
             matches!(found[0], Fact::Finding(finding) if finding.control == control && finding.reason == Some(4))
         );
         assert!(matches!(found[1], Fact::Hold(change) if change.placed && change.hold.reason == reason));
+        assert!(notices.iter().any(|notice| notice.code == Code::HoldPlaced
+            && notice.hold_reason == Some(reason)
+            && notice.severity == node::Severity::Critical));
         assert!(
             matches!(found[2], Fact::Evidence(record) if record.control == control
             && record.version == 3
@@ -418,6 +425,18 @@ fn a_condition_release_is_published_with_its_evidence() {
         control: 21,
         number: Some(4),
     };
+    let notices: Vec<_> = candidate
+        .outputs()
+        .iter()
+        .filter_map(|envelope| match envelope.output() {
+            Output::Notice(notice) => Some(*notice),
+            Output::Fact(_) | Output::Command(()) | Output::HoldRequest(_) => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].code, Code::HoldReleased);
+    assert_eq!(notices[0].hold_reason, Some(reason));
+    assert_eq!(notices[0].severity, node::Severity::Info);
     assert!(matches!(released[0], Fact::Hold(change) if !change.placed && change.hold.reason == reason));
     assert!(
         matches!(released[1], Fact::Evidence(record) if record.control == 21
