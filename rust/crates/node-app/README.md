@@ -39,14 +39,30 @@ writer session or a stopped runner requires a fresh restore.
 The runner commits `Start` before taking external inputs. It polls local sources in rotation
 and checks gaps and permanent source loss even when the ingress queue is full. When idle,
 it waits for input, a dispatch result or the next committed timer deadline. The production
-guard checks commands and `ShadowOrders` has no transport. Notices remain pending in the
-journal. A watch channel carries the latest committed position so a slow reader cannot
-block the writer.
+guard checks commands and `ShadowOrders` has no transport. A watch channel carries the
+latest committed position so a slow reader cannot block the writer.
 
 To test restore, writer ownership, gap handling and timer wake-ups, set
 `JOURNAL_TEST_DATABASE_URL` to a disposable PostgreSQL database with a superuser connection
 and run `cargo test --locked -p node-app --lib runner:: -- --include-ignored` from the Rust
 workspace.
+
+## Notice delivery
+
+The internal notice loop checks the journal at startup, between turns and on an idle
+poll. It hands the oldest pending notice to a separate task so the writer can keep
+committing turns. Only the writer acknowledges delivered notices and those filtered
+by the severity threshold. A failed post stays pending, with retry delays doubling
+from one second up to 30 seconds.
+
+The default `NoticePoster` delegates to [notify-http](../notify-http/README.md).
+Custom posters must bound each attempt, report failures as `PostError` and preserve
+`notice_id(at.stream, at.seq)`. A restart after delivery but before acknowledgement
+can repeat a post. Receivers must deduplicate by that key.
+
+With `JOURNAL_TEST_DATABASE_URL` set as above, run
+`cargo test --locked -p node-app --lib notices:: -- --include-ignored` to exercise
+both posters against PostgreSQL.
 
 ## Projections and audit checks
 

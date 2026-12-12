@@ -22,6 +22,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   **Migration** Existing manifests, recordings and journals need no changes. In Rust literals
   for `StreamSettings`, `Stream` and `SourceDeclaration`, add `bar_price_step: None` to keep the
   instrument grid. Handle `Unfit::BarPriceStep` if a recording declares a different step.
+- `node-app` adds an internal notice delivery loop for HTTP and custom posters.
+  Retries and restarts preserve the notice key. No configuration or schema changes are required.
 - `node-app` adds internal current and audit projection tasks and checks the entire audit
   chain at startup and periodically. Existing configurations and schemas need no changes.
 - `node-app` can internally restore a data-only stream, merge local inputs and drive
