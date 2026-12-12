@@ -210,5 +210,4 @@ retention. The rule, and what a late report, fill or fee for a reclaimed order d
 
 ## Not here yet
 
-Modifications, the port that asks a `Query`, staging a resend, periodic reconciliation and its
-timeout.
+Modifications, staging a resend, periodic reconciliation and its timeout.

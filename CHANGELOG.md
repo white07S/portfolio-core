@@ -20,7 +20,8 @@ The third release. It adds to the node of v0.2.0:
 - `accounting-file`: cash movements, conversions, adoptions and classifications from CSV files;
 - an orders port that sends nothing, for shadow running;
 - the history and repair of a daily bar stream;
-- several instruments in one simulated venue and one backtest.
+- several instruments in one simulated venue and one backtest;
+- cash movements and adoptions in a backtest's recording.
 
 All crates are in `rust/crates`; the [list of crates](docs/guides/crates.md) says what each does.
 These are libraries: no shipped program trades against a venue.
@@ -50,7 +51,8 @@ of `main` between the two releases.
 - `contracts`, `connector-client`: the `order.fee` event; `order_event_input` takes the cash
   currencies.
 - `node-runtime`, `node`: `ShadowOrders`; new variants of `Transport` and `Code`.
-- `sim-venue`, `backtest`: several instruments; the run setting `instrument` is now `instruments`.
+- `sim-venue`, `backtest`: several instruments; the run setting `instrument` is now `instruments`,
+  `InvalidConfig` and `SimError` gain variants and `ReportError::Positions` is removed.
 - `risk-engine`, `node`: an owned adoption is the strategy's position; `AdoptionChange` has a new
   field.
 - `contracts`, `orders`, `connector-client`: the order events move to version 2.
@@ -65,8 +67,8 @@ of `main` between the two releases.
 ### Changes
 
 - **Breaking:** `portfolio`, `portfolio-engine`, `node`, `strategy-engine`, `accounting-file`,
-  `backtest`: a conversion of cash from one currency to another is one accounting input, applied to both
-  currencies or neither, and it is neither a withdrawal and a deposit nor profit. New:
+  `backtest`: a conversion of cash from one currency to another is one accounting input, applied to
+  both currencies or neither, and it is neither a withdrawal and a deposit nor profit. New:
   `portfolio::CashConversion`, `Book::admit_conversion`, `ConversionChange`, `ConversionLeg`,
   `MovementTotals::conversions` (a term of `net()` and of the cash identity), the accounting kind
   `conversion`, which a source must be bound for, `AccountingInput::Conversion`,
@@ -105,9 +107,9 @@ of `main` between the two releases.
   `Reconciliation::Compared` and `venue_contract::Answer::Unattributed`. The policy of
   `Comparison::advance` and `Book::reconcile_with` now takes the `ExecutionId`, not the
   `Execution`. **Migration:** change a policy to `Fn(&ExecutionId) -> ForeignPolicy`; add arms for
-  the new variants to exhaustive matches on `ReconciliationRow`, `ReportRow`, `Finding` and
-  `Answer`; name or skip `unattributed` where you destructure `Reconciliation::Compared`; and
-  do not restore a snapshot of the books saved by an earlier build.
+  the new variants to exhaustive matches on `ReconciliationRow`, `ReportRow` and `Finding`; name or
+  skip `unattributed` where you destructure `Reconciliation::Compared`; and do not restore a
+  snapshot of the books saved by an earlier build.
 - **Breaking:** `backtest`, `accounting-file`: a recording may hold `movements.csv` and
   `adoptions.csv`. A run delivers the adoptions just before it reconciles and each cash movement
   when simulated time reaches its effective time, under the source the new setting
@@ -160,19 +162,18 @@ of `main` between the two releases.
   `CommandContent`, `CommandAdmission`, `ReasonNumber` and `TakenCommand` are new, and
   `ControlsSnapshot` has a `commands` field. **Migration:** add arms for
   `InvalidSettings::ZeroCommands` and `ZeroCommandLifetime` to exhaustive matches; give each
-  `OperatorInput` and
-  `OperatorCommanded` an expiry, match `refusal` where you matched `missing`, give each reconcile
-  or release of a run its own command id and an expiry within the lifetime, start new journals for
-  the nodes you upgrade, and set `controls.capacity.commands` and `controls.command_lifetime_ms`
-  if their defaults are not what you want.
+  `OperatorInput` and `OperatorCommanded` an expiry, match `refusal` where you matched `missing`,
+  give each reconcile or release of a run its own command id and an expiry within the lifetime,
+  start new journals for the nodes you upgrade, and set `controls.capacity.commands` and
+  `controls.command_lifetime_ms` if their defaults are not what you want.
 - **Breaking:** `connector-client`, `example-strategies`: a bar stream can fetch the daily bars it
-  lacks. The setting `data_client.streams[].history` (0 by default, at most 100; the new `MAX_HISTORY`) is how
-  many expected bars before its next one the client asks for in one range request, when it starts
-  and again before the next expected bar after a bar could not be delivered. All but the newest
-  enter as observations, the newest as a recovery of the next generation, which clears the
-  stream's lasting defects; a missing date or a bar a live bar would not pass sends nothing. The
-  moving-average crossover takes every admitted bar into its window and decides only on a current
-  one; a repaired bar and the live bar after it are both admitted current. The crossover's
+  lacks. The setting `data_client.streams[].history` (0 by default, at most 100; the new
+  `MAX_HISTORY`) is how many expected bars before its next one the client asks for in one range
+  request, when it starts and again before the next expected bar after a bar could not be delivered.
+  All but the newest enter as observations, the newest as a recovery of the next generation, which
+  clears the stream's lasting defects; a missing date or a bar a live bar would not pass sends
+  nothing. The moving-average crossover takes every admitted bar into its window and decides only on
+  a current one; a repaired bar and the live bar after it are both admitted current. The crossover's
   `VERSION` is now 2, as it decides differently: a registration names `"version": 2`. A date the
   connector never answers holds back the stream's bars for up to `history` expected bars; the
   README says what an operator does. `DataStreamSettings` has a new field `history`
@@ -193,8 +194,8 @@ of `main` between the two releases.
   in `portfolio-engine` is new: a book as the engine starts it. `ClassificationsSource` reads
   decisions about foreign executions (`execution`, `class`, `evidence`) at every poll as
   `MovementsSource` reads its file, and refuses a book that does not bind the tag for
-  `foreign_evidence`. Adds the `adoptions` and `classifications` settings: the crate's schema is now at
-  `rust/crates/accounting-file/config-schema.json` (it was `movements-file`'s) and its root has
+  `foreign_evidence`. Adds the `adoptions` and `classifications` settings: the crate's schema is now
+  at `rust/crates/accounting-file/config-schema.json` (it was `movements-file`'s) and its root has
   three sections, `movements`, `adoptions` and `classifications`. `MovementsFault` is
   now `Fault<MovementsFaultKind>`, an alias, so code that names it is unchanged.
   **Migration:** depend on `accounting-file` and import `accounting_file::` in place of
@@ -216,8 +217,8 @@ of `main` between the two releases.
   instruments settle in). Add an arm for `Event::OrderFee` to every exhaustive `match` on
   `contracts::Event`. Bind the connector's source to the book for fees, as for other accounting,
   and have the connector publish `order.fee` for every commission report.
-- **Breaking:** `node-runtime`, `node`: `ShadowOrders`, an orders port that sends nothing, for running a node on
-  live data with no order able to leave it. It answers each placement with the new
+- **Breaking:** `node-runtime`, `node`: `ShadowOrders`, an orders port that sends nothing, for
+  running a node on live data with no order able to leave it. It answers each placement with the new
   `Transport::Withheld`, which only it can make; the runner returns that as a `DeliveryCheck` with
   the new code `shadow_withheld`, so the order is closed as never sent, its reservation is released
   and no hold is raised. The journal records each command and that it was withheld. The proof,
@@ -236,13 +237,16 @@ of `main` between the two releases.
   new, optional `positions`), where the report refused several (`ReportError::Positions` is
   removed). `filled_quantity` adds units of different instruments. A run of one instrument
   writes the same journal, files and summary as before. **Migration:** write
-  `instruments = ["ACME"]` where the settings had `instrument = "ACME"`.
-- **Breaking:** `risk-engine`, `node`: an accepted adoption that names an owner counts as that strategy's own
-  position of the instrument (`RiskState::adopt`, which adds the quantity the adoption added), so the strategy can reduce it under its rules
-  and under reduce-only, and its caps and breach evaluation see it. An adoption without an owner
-  stays unattributed. `portfolio_engine::AdoptionChange` has a new field `added`, the signed
-  quantity the adoption added. **Migration:** construct `AdoptionChange` with `added`; saved risk
-  state is unchanged in form.
+  `instruments = ["ACME"]` where the settings had `instrument = "ACME"`; add arms for
+  `InvalidConfig::NoInstruments` and `DuplicateInstrument` and for `SimError::UnknownInstrument` to
+  exhaustive matches, and remove an arm for `ReportError::Positions`.
+- **Breaking:** `risk-engine`, `node`: an accepted adoption that names an owner counts as that
+  strategy's own position of the instrument (`RiskState::adopt`, which adds the quantity the
+  adoption added), so the strategy can reduce it under its rules and under reduce-only, and its caps
+  and breach evaluation see it. An adoption without an owner stays unattributed.
+  `portfolio_engine::AdoptionChange` has a new field `added`, the signed quantity the adoption
+  added. **Migration:** construct `AdoptionChange` with `added`; saved risk state is unchanged in
+  form.
 - **Breaking:** `contracts`, `orders`, `connector-client`: a connector's order events say what
   they are about. `order.acknowledged`, `order.rejected`, `order.cancelled`, `order.modified` and
   `order.filled` move to version 2: each carries `venue` and `account`, and `order.filled` also
@@ -255,7 +259,9 @@ of `main` between the two releases.
   modification's amounts are read as the venue states them, checked only to be representable.
   **Migration:** upgrade the connectors that publish these events and the programs that read them
   together, with no version 1 event still waiting; replace a hand-written translation of them
-  with `order_event_input`.
+  with `order_event_input`. In calls of `orders`, make an `Execution` and call its `to_event` where
+  you called `Fill::to_event`, pass `OrderEvent::to_event` the `Scope`, and drop the
+  `InstrumentSpec` argument of `Fill::from_event` and `OrderEvent::from_event`.
 - `benches`: the instruction ceilings are re-measured on the hosted runner (Valgrind 3.22.0,
   image 20261129.29.1) and set at the count plus 5%. The applied turn counts 27,293 (ceiling
   28,658), against 27,223 on main before the recent changes and 27,257 with adoption; the 36
@@ -271,21 +277,22 @@ of `main` between the two releases.
   `operator.*` settings (README configuration reference). **Migration:** none; give the endpoint
   its own broker account, as the right to publish on its subject is the right to halt, cancel and
   release holds.
-- **Breaking:** `signed-http`, `approval-http`: new crate `signed-http`, what `approval-http` and `operator-http` share: the signature, age and
-  nonce rules, the loopback-only server, and the publish to the broker. `approval-http` keeps its
-  behaviour, settings and tests; `BrokerSettings`, `ScopeName`, `ScopeSettings`, `Publish`,
-  `PublishError` and `Refused` are now defined there and re-exported by it. Two changes for
-  `approval-http`: the 4096 remembered nonces are a bound for each credential, not for all of them
-  (one credential at its limit is answered `busy` and no longer holds another back), and start-up
-  refuses a public key of small order (the all-zero key among them) and one key under two
-  credentials (`BadKey`, `BadPrincipals`). **Migration:** give each credential its own real key.
+- **Breaking:** `signed-http`, `approval-http`: new crate `signed-http`, what `approval-http` and
+  `operator-http` share: the signature, age and nonce rules, the loopback-only server, and the
+  publish to the broker. `approval-http` keeps its behaviour, settings and tests; `BrokerSettings`,
+  `ScopeName`, `ScopeSettings`, `Publish`, `PublishError` and `Refused` are now defined there and
+  re-exported by it. Two changes for `approval-http`: the 4096 remembered nonces are a bound for
+  each credential, not for all of them (one credential at its limit is answered `busy` and no longer
+  holds another back), and start-up refuses a public key of small order (the all-zero key among
+  them) and one key under two credentials (`BadKey`, `BadPrincipals`). **Migration:** give each
+  credential its own real key.
 - **Breaking:** `contracts`: new event `operator.command` (`OperatorCommanded`, `OperatorCommand`,
   `OperatorScope`, `AccountScope`, `HoldSource`, `HoldReason`). **Migration:** a reader that
   matches `Event` exhaustively adds the variant. The event is read strictly: an unknown field,
   at any depth, refuses it, so a field added to it is a new version. A reconcile names its account
   in a `scope`, as the node's journal writes it. A command signed again is another delivery; the
   node carries a reconcile or a release out at most once while it is valid (see the entry on
-  operator commands below, and the README of `operator-http`).
+  operator commands above, and the README of `operator-http`).
 - **Breaking:** `connector-wire`, `connector-client`, `ibkr-mapping`: the connector's account answer
   carries the cash of each currency. `/v1/account` gains `ledger` (each account's base
   currency and, for each currency, the cash balance and the exchange rate to the base currency)
@@ -328,8 +335,8 @@ of `main` between the two releases.
   The saved form of the portfolio partition has a required `adoptions` list per book, and the
   controls partition's is version 2 with a required `startup_released` (a state with neither that
   nor the start-up hold is refused), so earlier saved forms are refused.
-  `controls_engine::ControlsState::startup_released` and `strategy_engine::StrategyState::registered`
-  are new.
+  `controls_engine::ControlsState::startup_released` and
+  `strategy_engine::StrategyState::registered` are new.
 - **Breaking:** `portfolio`: `Position::filled` says a fill has been booked on a position, and
   `Book::adopt` refuses `PositionHeld` by it. **Migration:** `RestoredPosition` has a `filled`
   field; the node's saved form of a book carries it, so older saved books are refused.

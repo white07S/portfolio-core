@@ -3724,6 +3724,9 @@ What this page names and main does not have:
 - **A bound on an execution's time.** Nothing checks an `order.filled` time against the node's
   clock: a fill dated ahead is booked as stated, while a fee dated after the time of its turn is
   refused as not effective.
+- **Holding an accounting input dated ahead.** A fee, a cash movement or a conversion dated after
+  the time of its turn is refused as not effective and is not kept for later. The file source holds
+  such a row back itself; a connector must not publish a fee ahead of the node's clock.
 - **A Unix socket or client certificate for the connector's HTTP links**, and a liveness link
   across hosts.
 - **TLS built into the Postgres adapters**, and a migration command.
@@ -3732,7 +3735,8 @@ What this page names and main does not have:
 - **State migration** between manifests, for a change of configuration, calendar, instruments,
   strategy or build.
 - **Retrying an input recorded as not applied**, or any other input that corrects the books apart
-  from the venue's own executions, fees, cash movements and conversions.
+  from the venue's own executions, fees, cash movements and conversions, and adoptions in the
+  opening.
 - **Order modification.** A strategy's modify is refused.
 - **Loading instrument definitions while the node runs.**
 - **Appending several turns at once** (pipelining), and **copying only what a turn wrote** instead
@@ -3754,7 +3758,8 @@ What this page names and main does not have:
 - **Periodic or start-up reconciliation, and a timeout for a report.** An operator asks for each
   report.
 - **Knowing that a command was not sent.** A port's `NotSent` and a read-only connector client end
-  as an unknown outcome; only what the shadow orders port withheld is closed as never sent.
+  as an unknown outcome. Of a port's answers, only the shadow orders port's withheld one closes a
+  command as never sent.
 - **A second risk check before a command leaves**, and replacing the proofs it was cleared with.
 - **A fill fact for a strategy.**
 - **Capacity or accounting migration**, for a full identity table or a difference the book cannot

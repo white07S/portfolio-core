@@ -549,7 +549,8 @@ impl Settings {
     ///
     /// # Errors
     /// Any problem in the register or the principals, a risk rule with no register entry, a
-    /// malformed scope or period, a hold capacity, command capacity or command lifetime of zero, or a detector that cannot be activated.
+    /// malformed scope or period, a hold capacity, command capacity or command lifetime of zero, or
+    /// a detector that cannot be activated.
     pub fn config(
         &self,
         policies: &Policies,
