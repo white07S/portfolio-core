@@ -234,6 +234,6 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | Migrations and runtime grants | `cargo test --locked -p node-app --test migrate -- --include-ignored` |
 | Restore, writer ownership, gaps and timers | `cargo test --locked -p node-app --lib runner:: -- --include-ignored` |
 | Restart and price comparison | `cargo test --locked -p node-app --lib data:: -- --include-ignored` |
-| Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --ignored` |
+| Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |
 | Startup, readiness and shutdown | `cargo test --locked -p node-app --test lifecycle -- --include-ignored` |

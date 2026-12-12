@@ -1,6 +1,6 @@
 [package]
 name = "node-app"
-# The runner tests use private assembly until the public startup API is available.
+# The runner tests use private assembly, so they are compiled into the library.
 autotests = false
 description = "Configuration and adapter bindings for a node."
 version.workspace = true

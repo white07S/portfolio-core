@@ -266,7 +266,7 @@ never clears one.
 
 ## Node
 
-This section is the kernel contract: what main does, and where its limits are. It builds on the
+This section is the kernel contract: what v0.4.0 does, and where its limits are. It builds on the
 [Base types](#base-types). The node favours
 one owner and explicit commit boundaries; a faster queue or store must preserve the same
 observable behaviour.
@@ -391,7 +391,7 @@ an arbitrary payload escape hatch. `node::Input` and `node::Output` hold:
 Reconciliation is a sequence of bounded rows plus an end marker, not a vector in one message.
 Definitions and their revisions are loaded at start-up, and
 [none can be added while the node runs](#not-built-yet); an unknown revision is refused with a hold
-request. Large tick tables never enter the bus. This is main's answer to the instrument-update
+request. Large tick tables never enter the bus. This is v0.4.0's answer to the instrument-update
 question listed under Base types.
 
 **Budget:** each complete in-memory input, output or internal bus envelope, including its tag
@@ -899,19 +899,19 @@ depends on `node` or `inbox`. They do not cover everything:
   nothing stops a kernel crate from depending on them. None does: they keep their transport,
   liveness and access roles.
 
-What changed for users who build from main is in the [changelog](../CHANGELOG.md). A later break
+What changed for users who build from v0.4.0 is in the [changelog](../CHANGELOG.md). A later break
 in a public interface requires its own migration note.
 
 ### Open kernel questions
 
-The choices above are what main does. These stay open:
+The choices above are what this release does. These stay open:
 
 - Which measured state sizes justify copying only partitions whose write handles were taken,
   or replacing the two banks with an undo log or page overlay? The instruction-count gate
   measures one state copy by itself (`STATE_COPY` in `rust/benches/baseline.rs`), for the test
   engines; engines remain unaware of the rollback mechanism.
 - Could a fast profile record the input durably first and then run the turn against one state?
-  This alternative needs a separate recovery and output-commit contract before adoption; main
+  This alternative needs a separate recovery and output-commit contract before adoption; v0.4.0
   retains atomic complete-turn append and private state banks.
 - What binary encoding and local-disk store, if any, improve the measured bottleneck? The port
   contract is fixed; a custom file format needs a separate crash-recovery design.
