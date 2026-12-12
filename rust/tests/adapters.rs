@@ -96,7 +96,12 @@ fn translate(from: SourceTag, envelope: &Envelope) -> Result<Input, PoisonReason
     if from != CONNECTOR {
         return approval_input(APPROVALS, from, envelope);
     }
-    order_event_input(CONNECTOR, from, envelope, &instruments())
+    order_event_input(CONNECTOR, &[order_scope()], from, envelope, &instruments())
+}
+
+/// The venue and account the connector speaks for.
+fn order_scope() -> orders::Scope {
+    orders::Scope::from_ids(common::account().venue(), common::account().account())
 }
 
 /// The instruments of the run.
@@ -426,11 +431,9 @@ async fn an_approved_order_with_a_lost_answer_is_found_filled_noticed_and_audite
         })
         .await;
 
-    // The same execution published again is admitted once: the book holds the sale once.
-    publisher
-        .publish(CONNECTOR_SUBJECT.to_owned(), "fill-1-again", payload)
-        .await
-        .unwrap();
+    // The same envelope published again never reaches the node: the bridge drops it, so the
+    // journal does not move. The same execution under another envelope id does reach it and the
+    // ledger answers a duplicate: the journal moves, the book still holds the sale once.
     let mut consumer = jetstream
         .get_consumer_from_stream::<async_nats::jetstream::consumer::pull::Config, _, _>(
             &facts.consumer,
@@ -438,21 +441,31 @@ async fn an_approved_order_with_a_lost_answer_is_found_filled_noticed_and_audite
         )
         .await
         .unwrap();
-    let last = jetstream
-        .get_stream(&facts.stream)
+    let journal_end = |program: &Program| {
+        program
+            .runner
+            .node()
+            .read(|state| state.get().views().kernel.get().position.get())
+    };
+    let settled = journal_end(&program);
+    publisher
+        .publish(CONNECTOR_SUBJECT.to_owned(), "fill-1-again", payload)
         .await
-        .unwrap()
-        .info()
+        .unwrap();
+    delivered_and_stepped(&jetstream, &facts, &mut consumer, &mut program).await;
+    assert_eq!(journal_end(&program), settled, "the same envelope id is dropped");
+    let mut again = fill(now);
+    again.id = EventId::new("fill-1-other-envelope").unwrap();
+    publisher
+        .publish(
+            CONNECTOR_SUBJECT.to_owned(),
+            "fill-1-other-envelope",
+            again.encode().unwrap().into_bytes(),
+        )
         .await
-        .unwrap()
-        .state
-        .last_sequence;
-    loop {
-        program.until("a step", |_| true).await;
-        if consumer.info().await.unwrap().ack_floor.stream_sequence >= last {
-            break;
-        }
-    }
+        .unwrap();
+    delivered_and_stepped(&jetstream, &facts, &mut consumer, &mut program).await;
+    assert!(journal_end(&program) > settled, "the duplicate reached the node");
     program.runner.node().read(|state| {
         let views = state.get().views();
         let book = views.portfolio.get().book(&common::account()).unwrap();
@@ -471,6 +484,35 @@ async fn an_approved_order_with_a_lost_answer_is_found_filled_noticed_and_audite
     assert_eq!((delivered.num_pending, delivered.num_ack_pending), (0, 0));
 
     check_audit(&database, &mut program).await;
+}
+
+/// Steps the program until the consumer has acknowledged everything the stream holds.
+async fn delivered_and_stepped(
+    jetstream: &async_nats::jetstream::Context,
+    facts: &facts_nats::Settings,
+    consumer: &mut async_nats::jetstream::consumer::PullConsumer,
+    program: &mut Program,
+) {
+    let last = jetstream
+        .get_stream(&facts.stream)
+        .await
+        .unwrap()
+        .info()
+        .await
+        .unwrap()
+        .state
+        .last_sequence;
+    let wait = async {
+        loop {
+            program.until("a step", |_| true).await;
+            if consumer.info().await.unwrap().ack_floor.stream_sequence >= last {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .expect("the consumer acknowledges what was published");
 }
 
 /// Waits for the audit log to reach the journal's end, checks its chain and what it holds.

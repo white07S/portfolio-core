@@ -42,8 +42,8 @@ fn decimal(field: &'static str, text: &str) -> Result<Decimal, WireError> {
     })
 }
 
-/// An amount is checked against the instrument's grid when the instrument is known; without
-/// one it is only checked to be representable (and a quantity positive).
+/// An amount is checked against the instrument's grid when the instrument is given; without
+/// one it is only checked to be representable (a quantity above zero, a valid price).
 fn quantity(field: &'static str, text: &str, spec: Option<&InstrumentSpec>) -> Result<Quantity, WireError> {
     let raw = decimal(field, text)?;
     match spec {
@@ -159,15 +159,18 @@ impl Fill {
         clippy::wildcard_enum_match_arm,
         reason = "every other kind of event, now or later, is simply not this kind"
     )]
-    /// Reads an `order.filled` event and says which order it is about.
-    pub fn from_event(event: &Event, spec: &InstrumentSpec) -> Result<(ClientOrderId, Self), WireError> {
+    /// Reads an `order.filled` event and says which order it is about. A fill records what a
+    /// venue did, and venues fill between ticks and in odd quantities, so the amounts are only
+    /// checked to be representable (a quantity above zero, a valid price), never against the
+    /// instrument's lot and tick grid, which is a rule for the orders the node sends.
+    pub fn from_event(event: &Event) -> Result<(ClientOrderId, Self), WireError> {
         match event {
             Event::OrderFilled(e) => Ok((
                 e.client_order_id,
                 Self {
                     execution_id: e.execution_id,
-                    quantity: quantity("quantity", &e.quantity, Some(spec))?,
-                    price: price("price", &e.price, Some(spec))?,
+                    quantity: quantity("quantity", &e.quantity, None)?,
+                    price: price("price", &e.price, None)?,
                     executed_at: Timestamp::from_unix_nanos(e.executed_at_ns),
                 },
             )),
@@ -205,12 +208,9 @@ impl OrderEvent {
     /// `CommandConfirmed` and `CommandRefused` come from the caller's own knowledge of what it
     /// sent and have no wire record.
     ///
-    /// A modification names no instrument. Give the `spec` when the caller knows it; without one
-    /// the amounts are only checked to be representable, and the order's own rules judge them.
-    pub fn from_event(
-        event: &Event,
-        spec: Option<&InstrumentSpec>,
-    ) -> Result<(ClientOrderId, Self), WireError> {
+    /// A modification names no instrument, and nothing judges its amounts: they are read as the
+    /// venue states them, only checked to be representable, and no grid or order rule is applied.
+    pub fn from_event(event: &Event) -> Result<(ClientOrderId, Self), WireError> {
         match event {
             Event::OrderAcknowledged(e) => Ok((e.client_order_id, Self::Acknowledged)),
             Event::OrderRejected(e) => Ok((e.client_order_id, Self::Rejected { code: e.code })),
@@ -218,8 +218,8 @@ impl OrderEvent {
             Event::OrderModified(e) => Ok((
                 e.client_order_id,
                 Self::Modified {
-                    quantity: quantity("quantity", &e.quantity, spec)?,
-                    limit_price: opt_price("limit_price", e.limit_price.as_ref(), spec)?,
+                    quantity: quantity("quantity", &e.quantity, None)?,
+                    limit_price: opt_price("limit_price", e.limit_price.as_ref(), None)?,
                 },
             )),
             other => Err(WireError::WrongKind(other.type_name())),

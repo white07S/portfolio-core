@@ -66,9 +66,9 @@ pub struct Fact<H> {
 
 /// [`Inbound`] over a [`Broker`].
 ///
-/// `translate` turns a publisher's envelope into a node input. It is yours: a fill or an order
-/// change names only its client order id, and the account, instrument and amounts' rules that a
-/// [`node::VenueFact`] needs are your program's. It is asked only for an envelope whose
+/// `translate` turns a publisher's envelope into a node input. It is yours: for a connector's
+/// order events, `connector_client::order_event_input` is it; for any other publisher it is a
+/// function of your program. It is asked only for an envelope whose
 /// `source` is its publisher's name, and what it refuses is parked.
 pub struct FactsInbound<B, T> {
     broker: B,

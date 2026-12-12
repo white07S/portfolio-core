@@ -12,8 +12,10 @@ no stable API: a minor version may change any public item, and the entry says ho
   `instrument`, `side` and `currency` (the code of the currency the execution settled in).
   Version 1 is refused with `UnsupportedVersion`. `connector-client` ships the translation,
   `order_event_input`, from such an event to the node's fact or the reason the delivery is
-  parked. In `orders`, `Fill::to_event` becomes `Execution::to_event`, `OrderEvent::to_event`
-  takes the `Scope`, and `OrderEvent::from_event` takes an `Option<&InstrumentSpec>`.
+  parked; it takes the scopes its connector may name and refuses an event of another scope. In
+  `orders`, `Fill::to_event` becomes `Execution::to_event`, `OrderEvent::to_event` takes the
+  `Scope`, and `Fill::from_event` and `OrderEvent::from_event` take no instrument: a fill's and a
+  modification's amounts are read as the venue states them, checked only to be representable.
   **Migration:** upgrade the connectors that publish these events and the programs that read them
   together, with no version 1 event still waiting; replace a hand-written translation of them
   with `order_event_input`.

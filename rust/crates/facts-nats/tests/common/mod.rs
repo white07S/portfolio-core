@@ -146,7 +146,7 @@ pub(crate) fn translate(_: SourceTag, envelope: &Envelope) -> Result<Input, Pois
         })),
         event @ Event::OrderFilled(_) => {
             let (client_order_id, fill) =
-                orders::Fill::from_event(event, &spec()).map_err(|_| PoisonReason::Undecodable)?;
+                orders::Fill::from_event(event).map_err(|_| PoisonReason::Undecodable)?;
             Ok(Input::Venue(VenueFact::Execution(orders::Execution {
                 scope: scope(),
                 instrument: InstrumentId::new("EXAMPLE").unwrap(),

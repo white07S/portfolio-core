@@ -589,18 +589,11 @@ fn events_round_trip_through_their_wire_records() {
     ];
     for event in events {
         let wire = event.to_event(&scope(), &oid()).unwrap();
-        assert_eq!(
-            OrderEvent::from_event(&wire, None).unwrap(),
-            (oid(), event.clone())
-        );
-        assert_eq!(
-            OrderEvent::from_event(&wire, Some(&spec())).unwrap(),
-            (oid(), event)
-        );
+        assert_eq!(OrderEvent::from_event(&wire).unwrap(), (oid(), event));
     }
     let filled = the_fill("e1", qty(4));
     let wire = execution(filled.clone()).to_event();
-    assert_eq!(Fill::from_event(&wire, &spec()).unwrap(), (oid(), filled));
+    assert_eq!(Fill::from_event(&wire).unwrap(), (oid(), filled));
     let unknown = OrderEvent::CommandUnknown {
         command_id: cid("cmd-c"),
     };
@@ -676,9 +669,9 @@ fn invalid_quantities_and_prices_are_rejected_at_the_boundary() {
         price: "25.01".into(),
         executed_at_ns: 0,
     });
-    assert!(Fill::from_event(&fill_wire, &spec()).is_err());
+    assert!(Fill::from_event(&fill_wire).is_err());
     assert!(matches!(
-        OrderEvent::from_event(&Command::Place(place()).to_event(), Some(&spec())),
+        OrderEvent::from_event(&Command::Place(place()).to_event()),
         Err(WireError::WrongKind("order.place"))
     ));
 }

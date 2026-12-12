@@ -10,9 +10,12 @@
 use clock::Timestamp;
 use connector_client::order_event_input;
 use contracts::{
-    AccountId, ClientOrderId, Envelope, Event, EventId, ExecutionId, GatewayLoginChanged, InstrumentId,
-    LoginState, OrderAcknowledged, OrderCancelled, OrderFilled, OrderModified, OrderRejected, OrderSide,
-    RejectCode, Source, Subject, VenueId,
+    AccountId, ApprovalDecided, ApprovalScope, ClientOrderId, CommandId, DecodeError, Envelope, Event,
+    EventId, ExecutionId, ExecutionPhase, GatewayLoginChanged, HoldReason, HoldSource, InstrumentId,
+    LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope, OrderAcknowledged,
+    OrderCancel, OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected,
+    OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
+    SessionPeerStatusChanged, Source, Subject, VenueId,
 };
 use inbox::PoisonReason;
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
@@ -86,7 +89,7 @@ fn filled() -> OrderFilled {
 }
 
 fn translate(event: Event) -> Result<Input, PoisonReason> {
-    order_event_input(CONNECTOR, CONNECTOR, &envelope(event), &instruments())
+    order_event_input(CONNECTOR, &[scope()], CONNECTOR, &envelope(event), &instruments())
 }
 
 fn order_fact(event: OrderEvent) -> Input {
@@ -163,7 +166,7 @@ fn a_fill_is_an_execution_with_the_instruments_currency() {
 }
 
 #[test]
-fn what_cannot_be_read_is_refused() {
+fn what_cannot_be_represented_is_refused() {
     let wrong = |change: fn(&mut OrderFilled)| {
         let mut fill = filled();
         change(&mut fill);
@@ -178,9 +181,8 @@ fn what_cannot_be_read_is_refused() {
     assert_eq!(wrong(|f| f.currency = String::new()), refused);
     assert_eq!(wrong(|f| f.quantity = "four".into()), refused);
     assert_eq!(wrong(|f| f.quantity = "0".into()), refused);
-    assert_eq!(wrong(|f| f.quantity = "1.5".into()), refused);
-    assert_eq!(wrong(|f| f.price = "25.005".into()), refused);
-    assert_eq!(wrong(|f| f.price = "-1".into()), refused);
+    assert_eq!(wrong(|f| f.price = "cheap".into()), refused);
+    assert_eq!(wrong(|f| f.price = "99999999999".into()), refused);
     let modified = Event::OrderModified(OrderModified {
         venue: venue(),
         account: account(),
@@ -192,31 +194,193 @@ fn what_cannot_be_read_is_refused() {
 }
 
 #[test]
-fn another_publisher_and_other_events_are_refused() {
-    let fill = envelope(Event::OrderFilled(filled()));
+fn a_fill_off_the_instruments_grid_is_still_a_fill() {
+    // A venue fills between ticks and in odd quantities; the grid is for the node's own orders.
+    let mut fill = filled();
+    fill.quantity = "1.5".into();
+    fill.price = "25.005".into();
+    let Ok(Input::Venue(VenueFact::Execution(execution))) = translate(Event::OrderFilled(fill)) else {
+        panic!("an off-grid fill is refused");
+    };
     assert_eq!(
-        order_event_input(CONNECTOR, SourceTag::new(9), &fill, &instruments()),
-        Err(PoisonReason::UnknownType)
+        execution.fill.quantity,
+        Quantity::from_decimal(Decimal::new(15, 1)).unwrap()
     );
-    let login = Event::GatewayLoginChanged(GatewayLoginChanged {
-        state: LoginState::LoggedOut,
-    });
-    assert_eq!(translate(login), Err(PoisonReason::UnknownType));
+    assert_eq!(
+        execution.fill.price,
+        Price::from_decimal(Decimal::new(25005, 3)).unwrap()
+    );
 }
 
 #[test]
-fn a_refusal_names_no_venue_account_or_amount() {
+fn a_modification_is_read_as_the_venue_states_it() {
+    let modified = Event::OrderModified(OrderModified {
+        venue: venue(),
+        account: account(),
+        client_order_id: order(),
+        quantity: "1.5".into(),
+        limit_price: Some("25.005".into()),
+    });
+    assert_eq!(
+        translate(modified),
+        Ok(order_fact(OrderEvent::Modified {
+            quantity: Quantity::from_decimal(Decimal::new(15, 1)).unwrap(),
+            limit_price: Some(Price::from_decimal(Decimal::new(25005, 3)).unwrap()),
+        }))
+    );
+}
+
+#[test]
+fn another_publisher_is_refused() {
+    let fill = envelope(Event::OrderFilled(filled()));
+    assert_eq!(
+        order_event_input(CONNECTOR, &[scope()], SourceTag::new(9), &fill, &instruments()),
+        Err(PoisonReason::UnknownType)
+    );
+}
+
+#[test]
+fn a_connector_speaks_only_for_its_own_scopes() {
+    let other_venue = VenueId::new("other-venue").unwrap();
+    let other_account = AccountId::new("ACC-0002").unwrap();
+    for (venue, account) in [
+        (other_venue, account()),
+        (venue(), other_account),
+        (other_venue, other_account),
+    ] {
+        let mut fill = filled();
+        (fill.venue, fill.account) = (venue, account);
+        let events = [
+            Event::OrderAcknowledged(OrderAcknowledged {
+                venue,
+                account,
+                client_order_id: order(),
+            }),
+            Event::OrderRejected(OrderRejected {
+                venue,
+                account,
+                client_order_id: order(),
+                code: RejectCode::Other,
+            }),
+            Event::OrderCancelled(OrderCancelled {
+                venue,
+                account,
+                client_order_id: order(),
+            }),
+            Event::OrderModified(OrderModified {
+                venue,
+                account,
+                client_order_id: order(),
+                quantity: "8".into(),
+                limit_price: None,
+            }),
+            Event::OrderFilled(fill),
+        ];
+        for event in events {
+            let name = event.type_name();
+            assert_eq!(translate(event), Err(PoisonReason::UnknownType), "{name}");
+        }
+    }
+    // Two scopes may be named: each is accepted, nothing else is.
+    let both = [scope(), Scope::from_ids(other_venue, other_account)];
     let mut fill = filled();
-    fill.currency = "EUR".into();
-    let reason = translate(Event::OrderFilled(fill)).unwrap_err();
-    let text = format!("{reason:?}");
-    for secret in ["example-venue", "ACC-0001", "25.01", "EUR"] {
-        assert!(!text.contains(secret), "{text}");
+    (fill.venue, fill.account) = (other_venue, other_account);
+    let delivered = envelope(Event::OrderFilled(fill));
+    assert!(order_event_input(CONNECTOR, &both, CONNECTOR, &delivered, &instruments()).is_ok());
+    assert_eq!(
+        order_event_input(CONNECTOR, &[], CONNECTOR, &delivered, &instruments()),
+        Err(PoisonReason::UnknownType)
+    );
+}
+
+#[test]
+fn every_other_kind_of_event_is_refused() {
+    let command = CommandId::new("cmd-1").unwrap();
+    let sequence = || SequenceNumbers {
+        last_sent: 1,
+        last_received: 1,
+    };
+    let other = [
+        Event::GatewayLoginChanged(GatewayLoginChanged {
+            state: LoginState::LoggedOut,
+        }),
+        Event::SessionLogon(SessionLogon {
+            peer: "peer".into(),
+            sequence: sequence(),
+        }),
+        Event::SessionLogout(SessionLogout {
+            peer: None,
+            reason: LogoutReason::Shutdown,
+            sequence: sequence(),
+        }),
+        Event::SessionPeerDead(SessionPeerDead {
+            peer: "peer".into(),
+            sequence: sequence(),
+        }),
+        Event::SessionPeerStatusChanged(SessionPeerStatusChanged {
+            peer: "peer".into(),
+            status: "up".into(),
+            sequence: sequence(),
+        }),
+        Event::OrderPlace(OrderPlace {
+            command_id: command,
+            client_order_id: order(),
+            venue: venue(),
+            account: account(),
+            instrument: InstrumentId::new("EXAMPLE").unwrap(),
+            side: OrderSide::Buy,
+            quantity: "1".into(),
+            limit_price: None,
+            phase: ExecutionPhase::Continuous,
+            session: 1,
+            occurrence: 1,
+            deadline_ms: 1,
+        }),
+        Event::OrderModify(OrderModify {
+            command_id: command,
+            client_order_id: order(),
+            quantity: Some("1".into()),
+            limit_price: None,
+            phase: ExecutionPhase::Continuous,
+            session: 1,
+            occurrence: 1,
+            deadline_ms: 1,
+        }),
+        Event::OrderCancel(OrderCancel {
+            command_id: command,
+            client_order_id: order(),
+            deadline_ms: 1,
+        }),
+        Event::ApprovalDecided(ApprovalDecided {
+            request_id: command,
+            approved: true,
+            scope: ApprovalScope::Node {},
+            principal: 1,
+            expires_at_ns: 1,
+        }),
+        Event::OperatorCommand(OperatorCommanded {
+            command_id: command,
+            principal: 1,
+            command: OperatorCommand::ReleaseHold {
+                source: HoldSource::Kernel,
+                scope: OperatorScope::Node,
+                reason: HoldReason::Operator,
+            },
+        }),
+    ];
+    assert_eq!(
+        other.len(),
+        10,
+        "every event type that is not an order event of a connector"
+    );
+    for event in other {
+        let name = event.type_name();
+        assert_eq!(translate(event), Err(PoisonReason::UnknownType), "{name}");
     }
 }
 
 #[test]
-fn an_event_naming_an_invalid_venue_or_account_never_decodes() {
+fn a_venue_or_account_that_is_not_an_id_never_decodes() {
     let json = envelope(Event::OrderAcknowledged(OrderAcknowledged {
         venue: venue(),
         account: account(),
@@ -224,8 +388,34 @@ fn an_event_naming_an_invalid_venue_or_account_never_decodes() {
     }))
     .encode()
     .unwrap();
-    for (from, to) in [("example-venue", ""), ("ACC-0001", "has space")] {
+    for (from, to) in [
+        ("\"venue\":\"example-venue\"", "\"venue\":\"\""),
+        ("\"account\":\"ACC-0001\"", "\"account\":\"has space\""),
+    ] {
+        assert!(json.contains(from), "{json}");
         let bad = json.replace(from, to);
-        assert!(Envelope::decode(bad.as_bytes()).is_err(), "{bad}");
+        assert!(
+            matches!(
+                Envelope::decode(bad.as_bytes()),
+                Err(DecodeError::InvalidData { .. })
+            ),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_fill_whose_time_is_not_a_number_never_decodes() {
+    let json = envelope(Event::OrderFilled(filled())).encode().unwrap();
+    assert!(json.contains("\"executed_at_ns\":50"), "{json}");
+    for time in ["\"soon\"", "null", "1.5"] {
+        let bad = json.replace("\"executed_at_ns\":50", &format!("\"executed_at_ns\":{time}"));
+        assert!(
+            matches!(
+                Envelope::decode(bad.as_bytes()),
+                Err(DecodeError::InvalidData { .. })
+            ),
+            "{bad}"
+        );
     }
 }
