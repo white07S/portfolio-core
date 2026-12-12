@@ -1,7 +1,7 @@
 //! The report of a run, read from its journal alone: the manifest, and each turn's input, facts
 //! and commands. Nothing is run again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use clock::Timestamp;
@@ -184,13 +184,16 @@ struct CurrencySummary {
     realized_profit: String,
     unrealized_profit: Option<String>,
     ending_equity: Option<String>,
-    /// The time of the reference price that values the open position; null when flat.
+    /// The time of the reference price that values the open position; null when flat. With
+    /// several open positions, the oldest of their valuations, null if one has none; see
+    /// `positions`.
     valued_at: Option<i64>,
     valuation_basis: Option<String>,
     max_drawdown: String,
-    /// Each open position with its own valuation; left out unless the currency holds more than
-    /// one, so a run of one instrument writes what it always wrote.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// Each open position with its own valuation; left out when one instrument was booked in
+    /// the currency and at most one position is open, so a run of one instrument writes what it
+    /// always wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     positions: Vec<PositionSummary>,
 }
 
@@ -261,6 +264,9 @@ struct Traded {
     notional: [Decimal; 2],
 }
 
+/// The instruments that had a fill booked in each currency.
+type Booked = BTreeMap<String, BTreeSet<InstrumentId>>;
+
 impl Traded {
     fn add(&mut self, side: OrderSide, quantity: Decimal, notional: Decimal) -> Result<(), MoneyError> {
         let side = usize::from(side == OrderSide::Sell);
@@ -297,6 +303,7 @@ struct Collected {
     order_rows: BTreeMap<ClientOrderId, usize>,
     fills: Vec<FillRow>,
     traded: BTreeMap<String, Traded>,
+    booked: Booked,
     fill_rows: BTreeMap<ExecutionId, usize>,
     fees: BTreeMap<ExecutionId, Decimal>,
     refusals: BTreeMap<String, u64>,
@@ -360,6 +367,7 @@ impl Collected {
             order_rows: BTreeMap::new(),
             fills: Vec::new(),
             traded: BTreeMap::new(),
+            booked: BTreeMap::new(),
             fill_rows: BTreeMap::new(),
             fees: BTreeMap::new(),
             refusals: BTreeMap::new(),
@@ -461,6 +469,10 @@ impl Collected {
                     self.holdings.filled(fill)?;
                     let notional = exact_mul(fill.filled.to_decimal(), fill.price.to_decimal())?;
                     let currency = fill.cash.currency().code().to_string();
+                    self.booked
+                        .entry(currency.clone())
+                        .or_default()
+                        .insert(fill.instrument);
                     self.traded.entry(currency.clone()).or_default().add(
                         fill.side,
                         fill.filled.to_decimal(),
@@ -707,7 +719,9 @@ impl Collected {
             .flatten()
             .filter(|first| bases.all(|basis| basis == Some(*first)))
             .cloned();
-        let positions = if positions.len() > 1 {
+        // A figure that names no instrument is only honest when one instrument was traded.
+        let several = self.booked.get(&currency).is_some_and(|booked| booked.len() > 1);
+        let positions = if several || positions.len() > 1 {
             positions
         } else {
             Vec::new()
@@ -817,5 +831,24 @@ mod tests {
             std::fs::write(path, &generated).unwrap();
         }
         assert_eq!(std::fs::read_to_string(path).unwrap(), generated);
+    }
+
+    /// The summaries committed as expected output are valid under the committed schema.
+    #[test]
+    fn the_committed_summaries_are_valid_under_the_committed_schema() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let read = |path: String| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let validator = jsonschema::validator_for(&read(format!("{root}/summary.schema.json"))).unwrap();
+        for summary in [
+            "tests/golden/report/summary.json",
+            "../example-strategies/examples/ticks/expected/summary.json",
+            "../example-strategies/examples/bars/expected/summary.json",
+        ] {
+            let document = read(format!("{root}/{summary}"));
+            let errors: Vec<_> = validator.iter_errors(&document).map(|e| e.to_string()).collect();
+            assert!(errors.is_empty(), "{summary}: {errors:?}");
+        }
     }
 }

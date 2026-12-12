@@ -15,7 +15,7 @@ use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
 use market_data::{Bar, Header, Quote, SourceTag};
 use money::{Currency, Price, Quantity, Size};
-use orders::{Command, CommandOutcome, PlaceOrder, Scope};
+use orders::{CancelOrder, Command, CommandOutcome, ModifyOrder, PlaceOrder, Scope};
 use rust_decimal::Decimal;
 use sim_venue::{Config, FeeSchedule, FeeTiming, InvalidConfig, Market, Report, SimVenue, Timed};
 
@@ -107,6 +107,20 @@ fn place(n: u32, instrument: InstrumentId, side: OrderSide, q: &str, limit: &str
     ))
 }
 
+fn modify(n: u32, order: &str, quantity: Option<&str>, limit: Option<&str>) -> Command {
+    Command::Modify(
+        ModifyOrder::new(
+            CommandId::new(format!("cmd-m{n}")).unwrap(),
+            ClientOrderId::new(order).unwrap(),
+            quantity.map(qty),
+            limit.map(px),
+            phase(),
+            t(3600).unix_millis(),
+        )
+        .unwrap(),
+    )
+}
+
 /// The executions among `reports` as (order, instrument, quantity, price, currency).
 fn fills(reports: &[Timed]) -> Vec<[String; 5]> {
     reports
@@ -136,15 +150,91 @@ fn a_quote_fills_only_the_orders_of_its_instrument() {
     v.on_command(t(1), place(2, beta(), OrderSide::Buy, "20", "20.00"))
         .unwrap();
 
+    // BETA's ask of 9.95 is marketable for ALPHA's resting order too, and must not touch it.
     let reports = v
-        .on_quote(t(2), &quote(beta(), ("19.90", "50"), ("20.00", "100")))
+        .on_quote(t(2), &quote(beta(), ("9.90", "50"), ("9.95", "100")))
         .unwrap();
-    assert_eq!(fills(&reports), vec![row("ord-2", "BETA", "20", "20", "EUR")]);
+    assert_eq!(fills(&reports), vec![row("ord-2", "BETA", "20", "9.95", "EUR")]);
 
     let reports = v
         .on_quote(t(3), &quote(alpha(), ("9.90", "50"), ("9.95", "100")))
         .unwrap();
     assert_eq!(fills(&reports), vec![row("ord-1", "ALPHA", "5", "9.95", "USD")]);
+}
+
+#[test]
+fn an_order_rests_across_the_marketable_quote_of_the_other_instrument() {
+    let mut v = venue();
+    v.on_quote(t(1), &quote(alpha(), ("19.90", "50"), ("20.00", "50")))
+        .unwrap();
+    // Placed below ALPHA's ask, it rests; with no quote of its own, BETA has nothing to fill from.
+    let placed = v
+        .on_command(t(2), place(1, beta(), OrderSide::Buy, "10", "20.00"))
+        .unwrap();
+    assert!(fills(&placed.reports).is_empty());
+    // ALPHA's quote crosses BETA's limit and is no market for it.
+    let reports = v
+        .on_quote(t(3), &quote(alpha(), ("9.90", "50"), ("9.95", "50")))
+        .unwrap();
+    assert!(fills(&reports).is_empty());
+    // A BETA quote at its own prices fills it.
+    let reports = v
+        .on_quote(t(4), &quote(beta(), ("19.90", "50"), ("19.95", "50")))
+        .unwrap();
+    assert_eq!(fills(&reports), vec![row("ord-1", "BETA", "10", "19.95", "EUR")]);
+}
+
+#[test]
+fn a_modify_and_a_cancel_use_the_orders_own_instrument() {
+    let mut v = venue();
+    v.on_quote(t(1), &quote(alpha(), ("9.90", "50"), ("10.00", "50")))
+        .unwrap();
+    v.on_quote(t(1), &quote(beta(), ("49.90", "50"), ("50.00", "50")))
+        .unwrap();
+    v.on_command(t(2), place(1, beta(), OrderSide::Buy, "10", "20.00"))
+        .unwrap();
+    v.on_command(t(2), place(2, beta(), OrderSide::Buy, "10", "20.00"))
+        .unwrap();
+
+    // 10.01 and 5 are on ALPHA's grids and off BETA's: the order's instrument decides.
+    for modify in [
+        modify(1, "ord-1", None, Some("10.01")),
+        modify(2, "ord-1", Some("5"), None),
+    ] {
+        let reply = v.on_command(t(3), modify).unwrap();
+        assert!(
+            matches!(reply.outcome, CommandOutcome::Refused { .. }),
+            "{reply:?}"
+        );
+    }
+
+    // A price on BETA's grid that BETA's own quote makes marketable fills at once, at BETA's
+    // ask; ALPHA's quote of 10.00 does not take part.
+    let reply = v
+        .on_command(t(4), modify(3, "ord-1", None, Some("50.00")))
+        .unwrap();
+    assert_eq!(reply.outcome, CommandOutcome::Success);
+    assert_eq!(
+        fills(&reply.reports),
+        vec![row("ord-1", "BETA", "10", "50", "EUR")]
+    );
+
+    // A cancel finds the order among those of both instruments.
+    let reply = v
+        .on_command(
+            t(5),
+            Command::Cancel(CancelOrder::new(
+                CommandId::new("cmd-c").unwrap(),
+                ClientOrderId::new("ord-2").unwrap(),
+                t(3600).unix_millis(),
+            )),
+        )
+        .unwrap();
+    assert_eq!(reply.outcome, CommandOutcome::Success);
+    let reports = v
+        .on_quote(t(6), &quote(beta(), ("9.90", "50"), ("9.95", "50")))
+        .unwrap();
+    assert!(fills(&reports).is_empty());
 }
 
 #[test]
@@ -260,14 +350,23 @@ fn executions_and_fees_are_numbered_across_instruments() {
         })
         .collect();
     assert_eq!(ids, ["sim-1", "sim-2"]);
-    let fee_currencies: Vec<_> = all
+    let fees: Vec<_> = all
         .iter()
         .filter_map(|r| match &r.report {
-            Report::Fee(fee) => Some(fee.amount().currency().code().to_owned()),
+            Report::Fee(fee) => Some((
+                fee.id().as_str().to_owned(),
+                fee.amount().currency().code().to_owned(),
+            )),
             _ => None,
         })
         .collect();
-    assert_eq!(fee_currencies, ["USD", "EUR"]);
+    assert_eq!(
+        fees,
+        [
+            ("sim-fee-1".to_owned(), "USD".to_owned()),
+            ("sim-fee-2".to_owned(), "EUR".to_owned())
+        ]
+    );
 }
 
 #[test]

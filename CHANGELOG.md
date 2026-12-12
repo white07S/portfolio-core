@@ -6,15 +6,38 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- `sim-venue`, `backtest`: one simulated venue trades several instruments, each with its own
-  resting orders, last quote, grids and participation; `Config::with_markets` and `Market` are
-  new, `Config::new` is unchanged. In `backtest`, the run setting `instrument` is now
-  `instruments`, a list; `book.csv` has a row for each open position of a currency, and
-  `summary.json` lists each position of a currency that holds several (`positions`, left out
-  for one), where the report refused them (`ReportError::Positions` is removed). A run of one
-  instrument writes the same journal, files and summary as before. **Migration:** write
+- **Breaking:** `sim-venue`, `backtest`: one simulated venue trades several instruments, each with
+  its own resting orders, last quote, grids and participation. `Config::with_markets` and `Market`
+  are new and `Config::new` is unchanged; `InvalidConfig` gains `NoInstruments` and
+  `DuplicateInstrument`, and `SimError` gains `UnknownInstrument`. In `backtest`, the run
+  setting `instrument` is now `instruments`, a list of distinct instruments; `book.csv` has a row
+  for each open position of a currency, and `summary.json` lists each open position of a
+  currency in which more than one instrument was booked or more than one position is open (the
+  new, optional `positions`), where the report refused several (`ReportError::Positions` is
+  removed). `filled_quantity` adds units of different instruments. A run of one instrument
+  writes the same journal, files and summary as before. **Migration:** write
   `instruments = ["ACME"]` where the settings had `instrument = "ACME"`.
-
+- **Breaking:** `contracts`, `orders`, `connector-client`: a connector's order events say what
+  they are about. `order.acknowledged`, `order.rejected`, `order.cancelled`, `order.modified` and
+  `order.filled` move to version 2: each carries `venue` and `account`, and `order.filled` also
+  `instrument`, `side` and `currency` (the code of the currency the execution settled in).
+  Version 1 is refused with `UnsupportedVersion`. `connector-client` ships the translation,
+  `order_event_input`, from such an event to the node's fact or the reason the delivery is
+  parked; it takes the scopes its connector may name and refuses an event of another scope. In
+  `orders`, `Fill::to_event` becomes `Execution::to_event`, `OrderEvent::to_event` takes the
+  `Scope`, and `Fill::from_event` and `OrderEvent::from_event` take no instrument: a fill's and a
+  modification's amounts are read as the venue states them, checked only to be representable.
+  **Migration:** upgrade the connectors that publish these events and the programs that read them
+  together, with no version 1 event still waiting; replace a hand-written translation of them
+  with `order_event_input`.
+- `benches`: the instruction ceilings are re-measured on the hosted runner (Valgrind 3.22.0,
+  image 20261129.29.1) and set at the count plus 5%. The applied turn counts 27,293 (ceiling
+  28,658), against 27,223 on main before the recent changes and 27,257 with adoption; the 36
+  instructions this change adds come from the larger `order.*` event types the turn code is built
+  with, which carry `venue`, `account` and, for a fill, `instrument`, `side` and `currency`: they
+  are the content of the version 2 events and cannot be dropped. The failed turn (43,071), the state
+  copy (16,526) and the colliding ledger (127,261) are re-measured the same way; the other three
+  workloads are unchanged.
 - `operator-http`: new crate, the operator port over HTTP. `Endpoint` takes `POST /commands`: a
   signed request carrying a halt, kill, cancel, reconcile or release-hold command becomes an
   `operator.command` envelope on the facts broker, and `operator_input` turns it into the node's

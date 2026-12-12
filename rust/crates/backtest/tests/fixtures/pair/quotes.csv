@@ -5,3 +5,4 @@ source,instrument,event_time,sequence,bid_price,bid_size,ask_price,ask_size
 1,ZETA,4000000000,,20.00,10,20.04,10
 1,ACME,5000000000,,10.50,10,10.52,10
 1,ZETA,5000000000,,21.00,10,21.04,10
+1,ZETA,6000000000,,19.96,10,20.00,10

@@ -53,7 +53,7 @@ use approval_http::{Endpoint, approval_input};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use connector_client::fake::{FakeConnector, Script};
-use connector_client::{ListedVenue, OrdersClient, OrdersClientSettings, QueryClient};
+use connector_client::{ListedVenue, OrdersClient, OrdersClientSettings, QueryClient, order_event_input};
 use connector_wire::execution::{Order, OrderPhase, Side};
 use contracts::{
     ClientOrderId, CommandId, Envelope, Event, EventId, ExecutionId, OrderFilled, OrderSide, Source, Subject,
@@ -65,7 +65,7 @@ use instruments::{Instrument, InstrumentSet, TickTable};
 use journal_postgres::PostgresJournal;
 use node::{
     ApprovalFact, ApprovalStatus, Engine, Fact, Input, OperatorCommand, OperatorInput, OutputData, Reason,
-    Scope, SourceTag, VenueFact,
+    Scope, SourceTag,
 };
 use node_runtime::{Bridge, Config, Dispatcher, External, Runner};
 use notify_http::Notifier;
@@ -80,7 +80,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use venue_access::Access;
 
-use composition::{AUDIT, Composed, ORDER, spec, usd};
+use composition::{AUDIT, Composed, ORDER, spec};
 use program::{COMMANDS, Committed, Guard, Manual, OPERATOR_SOURCE, Program, Sources, Translate};
 use services::{APPROVALS_SUBJECT, CONNECTOR_SUBJECT, Database, MANIFEST, STREAM};
 
@@ -96,16 +96,22 @@ fn translate(from: SourceTag, envelope: &Envelope) -> Result<Input, PoisonReason
     if from != CONNECTOR {
         return approval_input(APPROVALS, from, envelope);
     }
-    let (client_order_id, fill) =
-        orders::Fill::from_event(&envelope.event, &spec()).map_err(|_| PoisonReason::UnknownType)?;
-    Ok(Input::Venue(VenueFact::Execution(orders::Execution {
-        scope: common::account(),
-        instrument: common::instrument("ACME"),
-        client_order_id,
-        side: OrderSide::Sell,
-        fill,
-        currency: usd(),
-    })))
+    order_event_input(CONNECTOR, &[order_scope()], from, envelope, &instruments())
+}
+
+/// The venue and account the connector speaks for.
+fn order_scope() -> orders::Scope {
+    orders::Scope::from_ids(common::account().venue(), common::account().account())
+}
+
+/// The instruments of the run.
+fn instruments() -> InstrumentSet {
+    let acme = Instrument {
+        id: InstrumentId::new("ACME").unwrap(),
+        spec: spec(),
+        tick_table: TickTable::flat(Decimal::new(1, 2)).unwrap(),
+    };
+    InstrumentSet::new(vec![acme]).unwrap()
 }
 
 fn operator(id: &str, command: OperatorCommand) -> External {
@@ -270,12 +276,7 @@ async fn connector_clients(
     .unwrap();
     let venues: Vec<ListedVenue> = serde_json::from_value(composition::venues()).unwrap();
     let orders = OrdersClient::connect(&settings, "V1", &venues).await.unwrap();
-    let acme = Instrument {
-        id: InstrumentId::new("ACME").unwrap(),
-        spec: spec(),
-        tick_table: TickTable::flat(Decimal::new(1, 2)).unwrap(),
-    };
-    let instruments = Arc::new(InstrumentSet::new(vec![acme]).unwrap());
+    let instruments = Arc::new(instruments());
     let (queries, faults) = QueryClient::start(&settings, instruments, &[], Arc::new(clock)).unwrap();
     (orders, queries, faults)
 }
@@ -303,6 +304,11 @@ fn fill(now_ms: i64) -> Envelope {
         source: Source::new("connector").unwrap(),
         subject: Subject::new("orders.A1").unwrap(),
         event: Event::OrderFilled(OrderFilled {
+            venue: common::account().venue(),
+            account: common::account().account(),
+            instrument: common::instrument("ACME"),
+            side: OrderSide::Sell,
+            currency: "USD".to_owned(),
             client_order_id: ClientOrderId::new(ORDER).unwrap(),
             execution_id: ExecutionId::new("exec-1").unwrap(),
             quantity: "10".to_owned(),
@@ -416,7 +422,7 @@ async fn an_approved_order_with_a_lost_answer_is_found_filled_noticed_and_audite
     let publisher = NatsPublisher::connect(&facts.urls, None, None).await.unwrap();
     let payload = fill(now).encode().unwrap().into_bytes();
     publisher
-        .publish(CONNECTOR_SUBJECT.to_owned(), "fill-1", payload)
+        .publish(CONNECTOR_SUBJECT.to_owned(), "fill-1", payload.clone())
         .await
         .unwrap();
     program
@@ -425,11 +431,9 @@ async fn an_approved_order_with_a_lost_answer_is_found_filled_noticed_and_audite
         })
         .await;
 
-    let notices = receiver.bodies.lock().await.clone();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0]["code"], json!("delivery_unknown"));
-
-    // Every delivery was acknowledged to the broker.
+    // The same envelope published again never reaches the node: the bridge drops it, so the
+    // journal does not move. The same execution under another envelope id does reach it and the
+    // ledger answers a duplicate: the journal moves, the book still holds the sale once.
     let mut consumer = jetstream
         .get_consumer_from_stream::<async_nats::jetstream::consumer::pull::Config, _, _>(
             &facts.consumer,
@@ -437,10 +441,78 @@ async fn an_approved_order_with_a_lost_answer_is_found_filled_noticed_and_audite
         )
         .await
         .unwrap();
+    let journal_end = |program: &Program| {
+        program
+            .runner
+            .node()
+            .read(|state| state.get().views().kernel.get().position.get())
+    };
+    let settled = journal_end(&program);
+    publisher
+        .publish(CONNECTOR_SUBJECT.to_owned(), "fill-1-again", payload)
+        .await
+        .unwrap();
+    delivered_and_stepped(&jetstream, &facts, &mut consumer, &mut program).await;
+    assert_eq!(journal_end(&program), settled, "the same envelope id is dropped");
+    let mut again = fill(now);
+    again.id = EventId::new("fill-1-other-envelope").unwrap();
+    publisher
+        .publish(
+            CONNECTOR_SUBJECT.to_owned(),
+            "fill-1-other-envelope",
+            again.encode().unwrap().into_bytes(),
+        )
+        .await
+        .unwrap();
+    delivered_and_stepped(&jetstream, &facts, &mut consumer, &mut program).await;
+    assert!(journal_end(&program) > settled, "the duplicate reached the node");
+    program.runner.node().read(|state| {
+        let views = state.get().views();
+        let book = views.portfolio.get().book(&common::account()).unwrap();
+        let held = book.position(&common::instrument("ACME")).unwrap();
+        assert_eq!(held.quantity(), Decimal::from(-10));
+        let cash: Vec<_> = book.cash().iter().map(|balance| balance.amount()).collect();
+        assert_eq!(cash, [Decimal::new(101_000, 0)]);
+    });
+
+    let notices = receiver.bodies.lock().await.clone();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["code"], json!("delivery_unknown"));
+
+    // Every delivery was acknowledged to the broker.
     let delivered = consumer.info().await.unwrap();
     assert_eq!((delivered.num_pending, delivered.num_ack_pending), (0, 0));
 
     check_audit(&database, &mut program).await;
+}
+
+/// Steps the program until the consumer has acknowledged everything the stream holds.
+async fn delivered_and_stepped(
+    jetstream: &async_nats::jetstream::Context,
+    facts: &facts_nats::Settings,
+    consumer: &mut async_nats::jetstream::consumer::PullConsumer,
+    program: &mut Program,
+) {
+    let last = jetstream
+        .get_stream(&facts.stream)
+        .await
+        .unwrap()
+        .info()
+        .await
+        .unwrap()
+        .state
+        .last_sequence;
+    let wait = async {
+        loop {
+            program.until("a step", |_| true).await;
+            if consumer.info().await.unwrap().ack_floor.stream_sequence >= last {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .expect("the consumer acknowledges what was published");
 }
 
 /// Waits for the audit log to reach the journal's end, checks its chain and what it holds.

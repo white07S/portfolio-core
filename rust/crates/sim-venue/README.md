@@ -88,9 +88,9 @@ There are no defaults; every setting is given.
 One venue trades all of them; it is not a composite of one venue for each. Each instrument has
 its own resting orders, last quote (and the size left on it), bar budget, grids and
 participation, and a quote or bar fills only the orders for its instrument. Everything else
-belongs to the venue: client order ids are unique across instruments, executions and fees are
-numbered `sim-1`, `sim-2`, ... in the order they are made, a script's command counters count
-every command, and the link, session and queries are the venue's. An execution carries its
+belongs to the venue: client order ids are unique across instruments, executions are
+numbered `sim-1`, `sim-2`, ... and fees `sim-fee-1`, `sim-fee-2`, ... in the order they are
+made, a script's command counters count every command, and the link, session and queries are the venue's. An execution carries its
 instrument and that instrument's settlement currency. The fee schedule is one for the venue; its
 `per_unit` and `minimum` are amounts in each instrument's own currency. A venue of one
 instrument behaves as before.

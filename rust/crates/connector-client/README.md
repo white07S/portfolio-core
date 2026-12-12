@@ -37,6 +37,43 @@ has no setting for any of them. A modify or cancel names only the client order i
 
 A client configured `read_only` sends nothing: a command given to it is `NotSent(invalid_input)`.
 
+## Order events as facts
+
+A connector publishes what the venue says as `contracts` events, and `order_event_input` turns one
+into the node's input: `order_event_input(connector, scopes, delivery, &envelope, &instruments)`, where
+`connector` is the publisher tag of the connector's subject, `scopes` the venues and accounts that
+connector may name and `delivery` the tag of the delivery. Give it to `facts_nats::FactsInbound`
+as its translation:
+`|tag, envelope| order_event_input(CONNECTOR, &SCOPES, tag, envelope, &instruments)`.
+
+| Event (version 2) | Fact |
+|---|---|
+| `order.acknowledged`, `order.rejected`, `order.cancelled`, `order.modified` | `VenueFact::Order` of the event's venue and account |
+| `order.filled` | `VenueFact::Execution`, with the event's instrument and side and the currency its instrument settles in |
+
+It keeps no state and decides nothing about the order: the node judges a fact against its own
+order. A delivery is parked (`PoisonReason`), never dropped, when it comes from another
+publisher, names a scope that is not one of `scopes`, is any other kind of event (the session and
+login events are not inputs of the node in this version), or is a fill whose instrument is not in
+the set, whose `currency` is not the code the instrument settles in, or whose quantity (not above
+zero) or price (not a valid price) cannot be represented. The amounts of a fill and of an
+`order.modified` are read as the venue states them: nothing checks them against a lot and tick
+grid, which is a rule for the orders the node sends. A fill's time is a number and any value
+passes; nothing bounds it against the node's clock, and a time that is not a number fails the
+envelope's decode. A venue or account that is not a valid id fails the envelope's decode too.
+Version 1 of these events is refused. A reason names no venue text, account or amount.
+
+A connector owes the node three things:
+
+- It brings the liveness session down once the venue has been out of reach for longer than a
+  grace of its own, a gateway that stays logged out included. A short interruption, such as a
+  gateway's restart, does not halt the node.
+- Once it reaches the venue again it publishes the executions it missed. Fees are left to the
+  change that adds their event.
+- It publishes these events only for orders the node placed. An execution of the account that is
+  not the node's (a trade made by hand) belongs in a report: published as an event it is refused
+  by the node, and one in an instrument the node does not have is parked and halts it.
+
 ## Queries
 
 `QueryClient::start` takes the `orders_client` settings, the preloaded instrument set, the

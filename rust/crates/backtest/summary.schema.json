@@ -88,7 +88,7 @@
           "type": "string"
         },
         "positions": {
-          "description": "Each open position with its own valuation; left out unless the currency holds more than\none, so a run of one instrument writes what it always wrote.",
+          "description": "Each open position with its own valuation; left out when one instrument was booked in\nthe currency and at most one position is open, so a run of one instrument writes what it\nalways wrote.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/PositionSummary"
@@ -114,7 +114,7 @@
           ]
         },
         "valued_at": {
-          "description": "The time of the reference price that values the open position; null when flat.",
+          "description": "The time of the reference price that values the open position; null when flat. With\nseveral open positions, the oldest of their valuations, null if one has none; see\n`positions`.",
           "type": [
             "integer",
             "null"
@@ -131,8 +131,7 @@
         "turnover",
         "fees",
         "realized_profit",
-        "max_drawdown",
-        "positions"
+        "max_drawdown"
       ]
     },
     "PositionSummary": {
