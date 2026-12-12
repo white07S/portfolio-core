@@ -179,6 +179,7 @@ impl<C: ConnectorUnderTest> VenueHarness for ConnectorVenue<C> {
         match result.transport {
             Transport::Called(outcome) => outcome,
             Transport::NotSent(code) => panic!("not sent: {code:?}"),
+            Transport::Withheld(_) => panic!("a connector's port withholds nothing"),
         }
     }
 

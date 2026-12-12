@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `node-runtime`, `node`: `ShadowOrders`, an orders port that sends nothing, for running a node on
+  live data with no order able to leave it. It answers each placement with the new
+  `Transport::Withheld`, which only it can make; the runner returns that as a `DeliveryCheck` with
+  the new code `shadow_withheld`, so the order is closed as never sent, its reservation is released
+  and no hold is raised. The journal records each command and that it was withheld. A `match` on
+  `Transport` or on `Code` needs an arm for the new variant.
 - `risk-engine`, `node`: an accepted adoption that names an owner counts as that strategy's own
   position of the instrument (`RiskState::adopt`, which adds the quantity the adoption added), so the strategy can reduce it under its rules
   and under reduce-only, and its caps and breach evaluation see it. An adoption without an owner

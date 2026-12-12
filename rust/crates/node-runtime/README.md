@@ -120,6 +120,7 @@ stopping or stopped: `shutdown` leaves what is owed in the journal.
 |---|---|---|
 | the guard answers `NeedsDisposition` | `LifecycleInput::DeliveryCheck` | suppressed |
 | the port reports `Transport::NotSent` | `LifecycleInput::DeliveryFailed` with the command's ids and its code | suppressed |
+| the port reports `Transport::Withheld` | `LifecycleInput::DeliveryCheck` with `Code::ShadowWithheld` | suppressed |
 | the port reports `Transport::Called`, an unknown outcome included | `VenueFact::CommandDelivery` | acknowledged |
 | a command is owed but not held: left by an earlier process, or beyond `capacity` | `LifecycleInput::DeliveryFailed` with the command's ids and `Code::DeliveryUnknown` | suppressed |
 
@@ -133,6 +134,22 @@ settled, the command stays owed and a restored runner returns it as unknown.
 `capacity` bounds the commands waiting to be sent and, separately, those waiting for a result.
 Allow for a turn's commands at least. The port must not block in `send` and must report every
 send, with `CommandOutcome::Unknown` after a time limit of its own.
+
+### Shadow running
+
+`ShadowOrders::try_new(capacity)` is an orders port that sends nothing, for running the whole node
+on live data and a real account's reports while no order can leave it. It holds no transport, and
+only it can make `Transport::Withheld`. It answers every placement with that result; the runner
+returns it as a `DeliveryCheck` with the code `shadow_withheld`, so the production chain closes the
+order as never sent, releases its reservation and raises no hold: the account is not halted.
+Everything before the port runs as with a real port, and a refusal or a hold by risk, controls or
+the guard is unchanged. Give `ShadowOrders` the dispatcher's `capacity`.
+
+The port keeps no record. The journal holds each command the node committed and, as the input of
+a later turn, that it was withheld: that is what would have been sent. No order is working in a
+shadow run, so a modify or a cancel does not reach the port; one that does is answered
+`Transport::NotSent` and ends as for any port. The program chooses the port when it builds the
+runner; nothing switches a running node between shadow and live.
 
 The ids of a command the dispatcher does not hold are read back from the journal, by reading
 turns forward to its record: after a restart that search starts at the first turn.

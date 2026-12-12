@@ -64,7 +64,19 @@ pub enum Transport {
     /// [`LifecycleInput::DeliveryFailed`], which the production chain records as an unknown
     /// outcome: a question to the venue settles it.
     NotSent(Code),
+    /// A port that holds no transport withheld the command, as it does every placement: the
+    /// order is closed as never sent, no hold is raised and the account is not halted. Only
+    /// [`ShadowOrders`] can make it.
+    ///
+    /// ```compile_fail,E0423
+    /// let forged = node_runtime::Transport::Withheld(node_runtime::Withheld(()));
+    /// ```
+    Withheld(Withheld),
 }
+
+/// The proof that a port withheld a command. It cannot be made outside this crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Withheld(pub(crate) ());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendResult {
@@ -290,6 +302,17 @@ where
                         suppresses: false,
                         taken: false,
                     });
+                }
+                Transport::Withheld(Withheld(())) => {
+                    // The guard's hold-back, with a code of its own: the order closes as never
+                    // sent and nothing is asked of the venue.
+                    let withheld = LifecycleInput::DeliveryCheck {
+                        record,
+                        command_id: identity.command_id,
+                        client_order_id: identity.client_order_id,
+                        code: Code::ShadowWithheld,
+                    };
+                    self.give_back(record, withheld);
                 }
                 Transport::NotSent(code) => {
                     let failed = LifecycleInput::DeliveryFailed {

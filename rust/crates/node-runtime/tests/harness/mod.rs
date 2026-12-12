@@ -453,7 +453,18 @@ impl Process {
     }
 
     /// A new process over the journal of this one, which is gone.
-    pub(crate) fn restart(mut self, from: RestoreFrom) -> Self {
+    pub(crate) fn restart(self, from: RestoreFrom) -> Self {
+        self.restart_with(from, Port::default())
+    }
+}
+
+impl<P: OrdersPort<CommandData>> Process<P> {
+    /// As [`Process::restart`], sending through `port`.
+    pub(crate) fn restart_with<Q: OrdersPort<CommandData>>(
+        mut self,
+        from: RestoreFrom,
+        port: Q,
+    ) -> Process<Q> {
         let mut journal = std::mem::replace(self.runner.journal_mut(), store());
         let (node, chain) = compose(self.setup, None, Quoted);
         let chain = Faulty {
@@ -462,7 +473,7 @@ impl Process {
         };
         let (node, chain) = run(restore(node, chain, &mut journal, &manifest(), &config(), from)).unwrap();
         let at = self.clock.0.get() + 10;
-        let mut next = Self::failing(node, chain.chain, journal, at, self.faults);
+        let mut next = Process::wired(node, chain.chain, journal, at, self.faults, port);
         next.failed = self.failed;
         next.turns = self.turns;
         next.quotes = self.quotes;

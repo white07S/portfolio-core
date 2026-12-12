@@ -122,8 +122,11 @@ A **port** is an interface the node owns. An **adapter** implements it against s
 The **environments** are replay, paper, shadow and live. They name ways of running one node, not
 settings: nothing in the code names an environment, and they differ only in adapters and
 configuration. Replay is `node_runtime::Replay`; a backtest runs the node against `sim-venue`;
-paper and live are whatever venue your connector reaches; shadow needs an orders port that sends
-nothing, which [is not built](#not-built-yet). There is no separate backtest engine whose
+paper and live are whatever venue your connector reaches; shadow runs on live data with
+`node_runtime::ShadowOrders`, an orders port that holds no transport: it answers every placement
+as withheld, the production chain closes the order as never sent with the code `shadow_withheld`,
+and no hold is raised. The journal then records each command the node committed and that it was
+withheld. There is no separate backtest engine whose
 behaviour could drift from the live one.
 
 The **profiles** say how the node is deployed. What main supports is the **slow** profile: the
@@ -608,6 +611,9 @@ state and deadline, with no intervening turn before initiating the call. This gu
 restrict an already committed command; it cannot authorise a new command or mutate decision state.
 A command that is not sent as committed returns to the node by one of two paths:
 
+- **Withheld by a shadow port:** `ShadowOrders` sends nothing. The command returns as a
+  `DeliveryCheck` with `shadow_withheld`, and the production chain closes it as never sent, as for
+  a command the guard held.
 - **Held by the guard:** the process still holds the command and has not sent it, and its
   clearance is stale. It returns as a `DeliveryCheck` input, and the production chain closes it as
   never sent.
@@ -3513,7 +3519,6 @@ What this page names and main does not have:
 - **TLS built into the Postgres adapters**, and a migration command.
 - **A lag metric for projections or notices.**
 - **Bringing in the broker's end-of-day statement.**
-- **An orders port for shadow running**, one that sends nothing.
 - **State migration** between manifests, for a change of configuration, calendar, instruments,
   strategy or build.
 - **Retrying an input recorded as not applied**, or any other input that corrects the books apart
