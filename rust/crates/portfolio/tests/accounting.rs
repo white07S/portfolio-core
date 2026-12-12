@@ -20,8 +20,8 @@ use orders::{
 };
 use portfolio::{
     AdoptionRecord, ApplyError, Balance, Book, Capacity, CashConversion, CashMovement, Difference,
-    ExecutionFee, ForeignPolicy, Limits, MovementKind, MovementTotals, Reconciliation, Report,
-    ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition, Snapshot, SnapshotError,
+    ExecutionConfirmation, ExecutionFee, ForeignPolicy, Limits, MovementKind, MovementTotals, Reconciliation,
+    Report, ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition, Snapshot, SnapshotError,
     Unattributed,
 };
 use proptest::prelude::*;
@@ -1114,4 +1114,63 @@ fn a_saved_book_restores_its_conversions_and_their_totals_must_add_up() {
     refused(conversions[..3].to_vec(), totals.clone());
     refused(conversions.iter().rev().copied().collect(), totals.clone());
     refused(conversions, totals[..1].to_vec());
+}
+
+#[test]
+fn cash_in_each_currency_follows_the_identity_after_a_fill_a_fee_and_a_conversion() {
+    let eur = Currency::new("EUR", 2).unwrap();
+    let now = Timestamp::from_unix_nanos(0);
+    let opening = vec![cash("1000"), Balance::new(dec("500"), eur)];
+    let mut live = tracked(scope(), opening.clone());
+    live.apply(&execution("exec-1", OrderSide::Buy, "2", "100"))
+        .unwrap();
+    let fee = ExecutionFee::new(
+        scope(),
+        FeeId::new("fee-1").unwrap(),
+        ExecutionId::new("exec-1").unwrap(),
+        cash("1.5"),
+        now,
+        EvidenceId::new("statement-1").unwrap(),
+    )
+    .unwrap();
+    let booked = ExecutionConfirmation::from_ledger(&live.ledger, &scope(), &fee.execution());
+    live.book
+        .admit_fee(fee, now, Duration::from_secs(1), booked.as_ref())
+        .unwrap();
+    let conversion = CashConversion::new(
+        scope(),
+        MovementId::new("conversion-1").unwrap(),
+        cash("-110"),
+        Balance::new(dec("100"), eur),
+        now,
+        EvidenceId::new("statement-2").unwrap(),
+    )
+    .unwrap();
+    live.book.admit_conversion(conversion, now).unwrap();
+
+    let position = live.position(&instrument()).unwrap();
+    for (held, opened) in live.cash().iter().zip(&opening) {
+        let currency = opened.currency();
+        let trading = if currency == usd() {
+            position.realized_profit().amount() - position.cost_basis().amount()
+        } else {
+            Decimal::ZERO
+        };
+        let fees: Decimal = live
+            .applied_fees()
+            .iter()
+            .filter(|total| total.currency() == currency)
+            .map(|total| total.amount())
+            .sum();
+        let moved = live
+            .movement_totals()
+            .iter()
+            .find(|totals| totals.currency() == currency)
+            .unwrap()
+            .net()
+            .unwrap();
+        assert_eq!(held.amount() - opened.amount(), trading - fees + moved);
+    }
+    assert_eq!(live.cash()[0].amount(), dec("688.5"));
+    assert_eq!(live.cash()[1].amount(), dec("600"));
 }
