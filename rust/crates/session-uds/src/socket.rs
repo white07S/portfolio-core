@@ -1,4 +1,4 @@
-//! Owning a socket path safely, and trusting only peers of our own user.
+//! Owning a socket path safely, and trusting only peers of the one expected user.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -12,40 +12,59 @@ use tokio::time::timeout;
 use crate::report::{IoFailure, PeerProblem};
 use crate::transport::TransportError;
 
-fn euid() -> u32 {
+pub(crate) fn euid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
-/// Checks the socket's immediate directory: a real directory, owned by the effective uid, mode
-/// exactly 0700. Its ancestors must be trusted by the caller; this is no sandbox against
-/// processes of the same uid.
+/// Checks the socket's immediate directory for the same-user default: a real directory, owned
+/// by the effective uid, mode exactly 0700. Its ancestors must be trusted by the caller; this is
+/// no sandbox against processes of the same uid. An acceptor with a socket group instead
+/// requires that group and mode 02710.
 pub fn check_socket_path(socket: &Path) -> Result<(), TransportError> {
+    check_directory(socket, None)
+}
+
+/// With a `group`, the directory also has that gid and lets the group traverse it, nothing
+/// more; setgid gives what is created inside it the same group.
+fn check_directory(socket: &Path, group: Option<u32>) -> Result<(), TransportError> {
     let dir = socket
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let meta = std::fs::symlink_metadata(dir).map_err(|_| TransportError::UnsafeDirectory(dir.to_owned()))?;
-    if !meta.is_dir() || meta.permissions().mode() & 0o777 != 0o700 || meta.uid() != euid() {
+    let mode = meta.permissions().mode();
+    let private_enough = match group {
+        None => mode & 0o777 == 0o700,
+        Some(gid) => mode & 0o7777 == 0o2710 && meta.gid() == gid,
+    };
+    if !meta.is_dir() || meta.uid() != euid() || !private_enough {
         return Err(TransportError::UnsafeDirectory(dir.to_owned()));
     }
     Ok(())
 }
 
-/// The peer runs as our effective uid.
-pub(crate) fn check_peer(stream: &UnixStream) -> Result<(), PeerProblem> {
-    let cred = stream
-        .peer_cred()
-        .map_err(|e| PeerProblem::CredentialsUnavailable(IoFailure::from(&e)))?;
-    if cred.uid() == euid() {
+/// The peer runs as `expected`, by the kernel's account of it.
+pub(crate) fn check_peer(stream: &UnixStream, expected: u32) -> Result<(), PeerProblem> {
+    admit(stream.peer_cred().map(|cred| cred.uid()), expected)
+}
+
+/// Refuses a peer whose uid could not be read, or is not the expected one.
+fn admit(peer_uid: io::Result<u32>, expected: u32) -> Result<(), PeerProblem> {
+    let uid = peer_uid.map_err(|e| PeerProblem::CredentialsUnavailable(IoFailure::from(&e)))?;
+    if uid == expected {
         Ok(())
     } else {
-        Err(PeerProblem::WrongUid { uid: cred.uid() })
+        Err(PeerProblem::WrongUid { uid })
     }
+}
+
+fn denied(what: &'static str) -> TransportError {
+    TransportError::Io(io::Error::new(io::ErrorKind::PermissionDenied, what))
 }
 
 /// A bound socket and its lock. Dropping it removes the socket, if it is still ours.
 // The lock inode is deliberately retained across restarts. Unlinking it would let two owners
-// lock different inodes. The private directory protects both files from other uids.
+// lock different inodes. Only the directory's owner can replace either file.
 pub(crate) struct BoundSocket {
     path: PathBuf,
     identity: (u64, u64),
@@ -54,10 +73,14 @@ pub(crate) struct BoundSocket {
 
 impl BoundSocket {
     /// Takes the lock beside `path`, replaces a stale socket (one that refuses connections),
-    /// and binds with mode 0600. `probe` bounds the connection attempt that tells a stale socket
-    /// from a live one.
-    pub(crate) async fn bind(path: PathBuf, probe: Duration) -> Result<(Self, UnixListener), TransportError> {
-        check_socket_path(&path)?;
+    /// and binds with mode 0600, or with a `group` that group and mode 0660. `probe` bounds the
+    /// connection attempt that tells a stale socket from a live one.
+    pub(crate) async fn bind(
+        path: PathBuf,
+        probe: Duration,
+        group: Option<u32>,
+    ) -> Result<(Self, UnixListener), TransportError> {
+        check_directory(&path, group)?;
         let mut lock_path = path.as_os_str().to_owned();
         lock_path.push(".lock");
         let lock = OpenOptions::new()
@@ -70,11 +93,10 @@ impl BoundSocket {
             .open(lock_path)
             .map_err(TransportError::Io)?;
         let meta = lock.metadata().map_err(TransportError::Io)?;
-        if !meta.is_file() || meta.uid() != euid() {
-            return Err(TransportError::Io(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unsafe socket lock",
-            )));
+        // With a group the directory can be traversed, so the lock must itself be exactly 0600.
+        let exposed = group.is_some() && meta.permissions().mode() & 0o7777 != 0o600;
+        if !meta.is_file() || meta.uid() != euid() || exposed {
+            return Err(denied("unsafe socket lock"));
         }
         lock.try_lock().map_err(|e| match e {
             std::fs::TryLockError::WouldBlock => TransportError::AlreadyRunning(path.clone()),
@@ -103,9 +125,29 @@ impl BoundSocket {
             identity: (meta.dev(), meta.ino()),
             _lock: lock,
         };
-        std::fs::set_permissions(&bound.path, std::fs::Permissions::from_mode(0o600))
-            .map_err(TransportError::Io)?;
+        bound.restrict(group)?;
         Ok((bound, listener))
+    }
+
+    /// Gives the socket its group and mode, and with a group verifies both before anyone is
+    /// served.
+    fn restrict(&self, group: Option<u32>) -> Result<(), TransportError> {
+        let mode = if group.is_some() { 0o660 } else { 0o600 };
+        if group.is_some() {
+            std::os::unix::fs::lchown(&self.path, None, group).map_err(TransportError::Io)?;
+        }
+        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(mode))
+            .map_err(TransportError::Io)?;
+        if let Some(gid) = group {
+            let meta = std::fs::symlink_metadata(&self.path).map_err(TransportError::Io)?;
+            if (meta.dev(), meta.ino()) != self.identity
+                || meta.permissions().mode() & 0o777 != mode
+                || meta.gid() != gid
+            {
+                return Err(denied("unsafe socket permissions"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -130,22 +172,22 @@ mod tests {
     async fn socket_lock_blocks_competitors_and_reclaims_stale_socket() {
         let dir = directory();
         let path = socket_path(dir.path(), "session.sock");
-        let (bound, listener) = BoundSocket::bind(path.clone(), PROBE).await.unwrap();
+        let (bound, listener) = BoundSocket::bind(path.clone(), PROBE, None).await.unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
         assert!(matches!(
-            BoundSocket::bind(path.clone(), PROBE).await,
+            BoundSocket::bind(path.clone(), PROBE, None).await,
             Err(TransportError::AlreadyRunning(_))
         ));
         let client = UnixStream::connect(&path).await.unwrap();
-        assert_eq!(check_peer(&client), Ok(()));
+        assert_eq!(check_peer(&client, euid()), Ok(()));
         drop((client, listener, bound));
         assert!(!path.exists());
         let stale = std::os::unix::net::UnixListener::bind(&path).unwrap();
         drop(stale);
-        let (bound, listener) = BoundSocket::bind(path.clone(), PROBE).await.unwrap();
+        let (bound, listener) = BoundSocket::bind(path.clone(), PROBE, None).await.unwrap();
         drop((listener, bound));
         assert!(!path.exists());
     }
@@ -162,16 +204,30 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(&path, "keep me").unwrap();
         assert!(matches!(
-            BoundSocket::bind(path.clone(), PROBE).await,
+            BoundSocket::bind(path.clone(), PROBE, None).await,
             Err(TransportError::NotASocket(_))
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
         std::fs::remove_file(&path).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         assert!(matches!(
-            BoundSocket::bind(path.clone(), PROBE).await,
+            BoundSocket::bind(path.clone(), PROBE, None).await,
             Err(TransportError::AlreadyRunning(_))
         ));
         drop(listener);
+    }
+
+    #[test]
+    fn a_peer_without_credentials_or_of_another_user_is_refused() {
+        let unavailable = io::Error::from(io::ErrorKind::NotConnected);
+        assert_eq!(
+            admit(Err(unavailable), 7),
+            Err(PeerProblem::CredentialsUnavailable(IoFailure {
+                kind: io::ErrorKind::NotConnected,
+                os_code: None,
+            }))
+        );
+        assert_eq!(admit(Ok(8), 7), Err(PeerProblem::WrongUid { uid: 8 }));
+        assert_eq!(admit(Ok(7), 7), Ok(()));
     }
 }

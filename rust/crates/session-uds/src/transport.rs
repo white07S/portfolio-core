@@ -19,7 +19,7 @@ use crate::codec::AppCodec;
 use crate::config::TransportConfig;
 use crate::connection::{Shared, drain_budget, run_connection};
 use crate::report::{ConnectFailure, ConnectionId, IoFailure, RefuseReason, Report, Reports};
-use crate::socket::{BoundSocket, check_peer};
+use crate::socket::{BoundSocket, check_peer, euid};
 use crate::timer::deadline_after;
 
 /// Everything one end needs: where, who, how, and the application's codec.
@@ -34,6 +34,10 @@ pub struct Endpoint<C: AppCodec> {
 pub enum TransportError {
     /// `accept` was given an initiator's configuration, or `initiate` an acceptor's.
     WrongRole,
+    /// `accept` was told to accept another user without a socket group to reach it through.
+    SocketGroupRequired,
+    /// A socket group was given to `initiate`, or to `accept` with a peer of its own user.
+    SocketGroupNotUsed,
     UnsafeDirectory(PathBuf),
     NotASocket(PathBuf),
     AlreadyRunning(PathBuf),
@@ -50,9 +54,14 @@ impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::WrongRole => f.write_str("the session configuration is for the other end"),
-            Self::UnsafeDirectory(p) => {
-                write!(f, "{} must be owned by this uid and mode 0700", p.display())
-            }
+            Self::SocketGroupRequired => f.write_str("accepting another user requires a socket group"),
+            Self::SocketGroupNotUsed => f.write_str("a socket group is only for accepting another user"),
+            Self::UnsafeDirectory(p) => write!(
+                f,
+                "{} must be owned by this uid with mode 0700, or for a socket group have that group \
+                 and mode 02710",
+                p.display()
+            ),
             Self::NotASocket(p) => write!(f, "{} is not an owned socket", p.display()),
             Self::AlreadyRunning(p) => write!(f, "{} is already in use", p.display()),
             Self::Io(e) => write!(f, "{e}"),
@@ -93,9 +102,16 @@ fn is_fatal(e: &io::Error) -> bool {
         .is_some_and(|code| fatal.iter().any(|f| f.raw_os_error() == code))
 }
 
-/// Binds `endpoint.socket` and serves at most `max_connections` same-uid peers at once, each a
-/// session as the acceptor. `outgoing` holds the latest application message for every
-/// connection.
+/// The one uid this end trusts: the configured peer, or else its own as it is now. Asked for
+/// each connection, since a process may change its effective uid.
+fn expected_peer(transport: &TransportConfig) -> u32 {
+    transport.peer_uid().unwrap_or_else(euid)
+}
+
+/// Binds `endpoint.socket` and serves at most `max_connections` peers at once, each a session
+/// as the acceptor. Every peer must run as [`TransportConfig::peer_uid`], by default this
+/// process's user; another user needs [`TransportConfig::socket_group`]. `outgoing` holds the
+/// latest application message for every connection.
 ///
 /// Stop by setting `stop` to true (or dropping its sender), then await the future: intake
 /// stops, every connection exchanges Logout or reaches its deadline, each end is reported, and
@@ -136,7 +152,14 @@ pub async fn accept_with_clock<C: AppCodec>(
     if !matches!(endpoint.session.role(), Role::Acceptor { .. }) {
         return Err(TransportError::WrongRole);
     }
-    let (_bound, listener) = BoundSocket::bind(endpoint.socket, endpoint.transport.io_timeout()).await?;
+    let group = endpoint.transport.socket_group();
+    match (expected_peer(&endpoint.transport) != euid(), group) {
+        (true, None) => return Err(TransportError::SocketGroupRequired),
+        (false, Some(_)) => return Err(TransportError::SocketGroupNotUsed),
+        (true, Some(_)) | (false, None) => {}
+    }
+    let (_bound, listener) =
+        BoundSocket::bind(endpoint.socket, endpoint.transport.io_timeout(), group).await?;
     let shared = Arc::new(Shared {
         codec: endpoint.codec,
         clock,
@@ -205,7 +228,7 @@ pub(crate) async fn serve<C: AppCodec, I: Incoming>(
             }
         };
         delay = retry.min();
-        if let Err(problem) = check_peer(&stream) {
+        if let Err(problem) = check_peer(&stream, expected_peer(&shared.transport)) {
             report(Report::Refused {
                 reason: RefuseReason::Peer(problem),
             });
@@ -295,7 +318,8 @@ async fn wait(backoff: &mut Option<Pin<Box<Sleep>>>) {
 }
 
 /// Connects to `endpoint.socket` and runs a session as the initiator, reconnecting with a
-/// bounded backoff (reset after a session that became active) until stopped. Every failed
+/// bounded backoff (reset after a session that became active) until stopped. Whatever answers
+/// must run as [`TransportConfig::peer_uid`], by default this process's user. Every failed
 /// attempt, refused peer and reconnect is reported. Only the latest application message is
 /// sent after each Logon; nothing is replayed.
 ///
@@ -332,6 +356,9 @@ pub async fn initiate_with_clock<C: AppCodec>(
     if !matches!(endpoint.session.role(), Role::Initiator { .. }) {
         return Err(TransportError::WrongRole);
     }
+    if endpoint.transport.socket_group().is_some() {
+        return Err(TransportError::SocketGroupNotUsed);
+    }
     let socket = endpoint.socket;
     let shared = Shared {
         codec: endpoint.codec,
@@ -353,7 +380,7 @@ pub async fn initiate_with_clock<C: AppCodec>(
             connected = timeout(shared.transport.io_timeout(), UnixStream::connect(&socket)) => connected,
         };
         let failure = match connected {
-            Ok(Ok(stream)) => match check_peer(&stream) {
+            Ok(Ok(stream)) => match check_peer(&stream, expected_peer(&shared.transport)) {
                 Ok(()) => {
                     let id =
                         ConnectionId::following(last_id).ok_or(TransportError::ConnectionIdsExhausted)?;

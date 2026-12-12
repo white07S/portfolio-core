@@ -1,8 +1,8 @@
 # session-uds
 
 A Unix-domain-socket transport for the `session` state machine, with a strict
-newline-delimited JSON codec. Two processes of the same user exchange your application's
-messages over a FIX-style session: Logon, heartbeats, sequence and identity checks, Logout.
+newline-delimited JSON codec. Two processes, of one user or of two users you name, exchange
+your application's messages over a FIX-style session: Logon, heartbeats, sequence and identity checks, Logout.
 
 - `accept` owns a socket path and serves several connections, each a session as the acceptor.
 - `initiate` keeps one connection to that path up, as the initiator, reconnecting with a
@@ -74,6 +74,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The initiator is the same with `Role::Initiator { target, heartbeat }` and `initiate`.
 
+To run the two ends as two users, name at each end the one user it may talk to, and give the
+acceptor a group that both belong to:
+
+```rust,no_run
+use session_uds::TransportConfig;
+
+// The acceptor runs as uid 1001 and accepts uid 1002, which reaches it through gid 2000.
+let acceptor = TransportConfig::default()
+    .with_peer_uid(1002)?
+    .with_socket_group(2000)?;
+// The initiator runs as uid 1002 and trusts only uid 1001.
+let initiator = TransportConfig::default().with_peer_uid(1001)?;
+# Ok::<(), session::ConfigError>(())
+```
+
+Make the socket's directory before starting the acceptor:
+
+```sh
+install -d -o 1001 -g 2000 -m 2710 /srv/example/run
+```
+
 ## How it works
 
 Each connection runs one task: it reads frames, turns each into an event for `session::step`,
@@ -127,14 +148,39 @@ two ticks of the stop, unless a report callback blocks.
 Callers choose the socket path; its full length, including a trailing NUL, must fit the
 platform's Unix socket address (108 bytes on Linux, 104 on macOS).
 
-The socket's directory must be a real directory owned by the effective uid with mode 0700; the
-socket is created 0600. Both ends check that the peer process runs as the same uid. Only the
-acceptor checks the directory: the initiator trusts whatever answers at the path, as long as its
-uid matches. You must trust the directory's ancestors and every process of that uid. A lock file beside the socket
-(`<socket>.lock`) serialises acceptors and is kept across restarts; do not delete it while a
-process may own the socket. Startup refuses regular files, symlinks, live listeners and lock
-competitors, and replaces a stale socket (one that refuses connections) only while holding the
-lock. Cleanup removes only the socket inode it created.
+Each end trusts exactly one uid: `peer_uid`, or without it the process's own effective uid. On
+every accept and every reconnect the kernel's peer credentials must give that uid before any
+Logon is read or sent. A peer whose credentials cannot be read, or who runs as any other user,
+is refused, including this process's own user when another one was selected. The session's
+identity and heartbeat checks apply on top, and no setting turns a check off.
+
+The acceptor also checks the socket's immediate directory and sets the socket's mode, in one of
+two ways. The initiator checks no file: it trusts whatever answers at the path, as long as its
+uid matches.
+
+| | Same user (default) | Two users |
+|---|---|---|
+| `peer_uid` | unset, or this process's uid | the other user's uid |
+| `socket_group` | must be unset | required on the acceptor; refused by `initiate` |
+| directory | real, owned by the acceptor, mode 0700 | real, owned by the acceptor, that group, mode exactly 02710 |
+| socket | mode 0600 | that group, mode 0660, both verified before serving |
+| lock file | created 0600 | created 0600; refused at any other mode |
+
+`accept` and `initiate` refuse to start on a group that is missing or unused
+(`SocketGroupRequired`, `SocketGroupNotUsed`), and `accept` on an unsafe directory
+(`UnsafeDirectory`). In the two-user mode the group may only traverse the directory, so only
+the acceptor's user can create, replace or remove entries there; setgid gives them the
+directory's group. The acceptor's user must be a member of that group. Membership lets a user
+attempt a connection and nothing more: a third member is refused by uid at either end. Use a
+group dedicated to the two users, and keep each user's credentials and other files outside the
+directory.
+
+You must trust the directory's ancestors and every process of each selected uid, in that user's
+role. A lock file beside the socket (`<socket>.lock`) serialises acceptors and is kept across
+restarts; do not delete it while a process may own the socket. Startup refuses regular files,
+symlinks, live listeners and lock competitors, and replaces a stale socket (one that refuses
+connections) only while holding the lock. Cleanup removes only the socket inode it created.
+`check_socket_path` checks the directory of the same-user mode.
 
 ### Wire format
 
@@ -169,6 +215,8 @@ with a `session::ConfigError` naming the option. Session options are in the `ses
 | `tick` | 250 ms | 10 ms to 1 s | how often deadlines are checked |
 | `reconnect` | 1 s to 30 s | each 10 ms to 1 h, min <= max | initiator's backoff between attempts |
 | `accept_retry` | 100 ms to 5 s | each 10 ms to 1 h, min <= max | acceptor's backoff after a temporary `accept` error |
+| `peer_uid` | the process's effective uid | 0 to 2^32 - 2 | the one user the peer may run as, at either end |
+| `socket_group` | none | 0 to 2^32 - 2 | group of the socket, on an acceptor of another user; see the security boundary |
 
 No transport setting is fixed inside the crate. The heartbeat interval is a session option: the
 initiator sets it in `Role::Initiator { heartbeat }`, and the acceptor accepts the interval in
@@ -178,8 +226,7 @@ any other. A peer silent for 2.4 intervals is declared dead.
 ## Limits
 
 - Linux and other Unix systems with `SO_PEERCRED`-style credentials; tested on Linux only.
-- Both ends must run as the same user. Cross-user access is refused, and this suite does not
-  exercise it (it would need a second account).
+- One peer user per end. An acceptor cannot serve two different users.
 - Application messages are latest-value, at most once per connection; see above.
 - A SendingTime is the wall clock read once per transport run plus monotonic time since, rounded down
   to milliseconds on the wire. A large wall-clock correction can make a peer refuse messages
@@ -212,12 +259,24 @@ abort) unwinds out of `accept` or `initiate`.
 - a never-panics property on the decoder;
 - cancelled partial reads, bounded writes, peer reset and outgoing fairness;
 - socket ownership and staleness, and admission limits;
+- every refusal of the security boundary: the wrong user at either end, unreadable
+  credentials, a missing or unused group, a wrong group, a group-writable or otherwise unsafe
+  directory and a lock of another mode than 0600;
 - the shutdown deadline against a peer that never reads;
 - panics during an accept backoff, every failed task reported, temporary and fatal `accept`
   errors;
 - reconnect backoff and Logout on both ends.
 
 Timing tests run on Tokio's paused clock.
+
+One test connects and reconnects two real users and turns away a third member of their group at
+either end. It is ignored by default because it needs root to start processes as other users
+(no accounts have to exist). CI runs it; on Linux:
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=sudo \
+  cargo test -p session-uds --lib -- --ignored two_users_in_a_shared_group
+```
 
 `../../fuzz` holds a `cargo fuzz` target for the decoder (`cargo +nightly fuzz run decode`). It
 also builds on stable (`cargo build --locked` in `../../fuzz`), where it can only run without
