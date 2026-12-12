@@ -12,6 +12,7 @@ scripted faults.
 
 ```rust,ignore
 let config = sim_venue::Config::new(scope, instrument, spec, participation, fees)?;
+// or, for several instruments: Config::with_markets(scope, vec![Market::new(instrument, spec, participation)?, ..], fees)?
 let mut venue = sim_venue::SimVenue::new(config);
 
 let reply = venue.on_command(now, command)?;      // outcome and reports
@@ -77,10 +78,22 @@ There are no defaults; every setting is given.
 | Setting | Meaning |
 |---|---|
 | `scope` | The venue and account named on every execution. |
-| `instrument` | The one instrument the venue trades; events for others are ignored. |
-| `spec` | The instrument's `InstrumentSpec`: tick, lot and minimum notional. Orders off its grids are refused. |
+| `markets` | The instruments the venue trades, each a `Market` (`Config::new` makes one): none twice, at least one. Quotes and bars of other instruments are ignored; a place for another is refused with `UnknownInstrument`. |
+| `spec` | Of a market, its instrument's `InstrumentSpec`: tick, lot and minimum notional. Orders off its grids are refused. |
 | `fees` | The `FeeSchedule`, below. |
-| `participation` | Share of a bar's volume, in `(0, 1]`, that orders filling on an ordinary bar may take in total (rounded down to the lot). Closing-auction fills do not use it. |
+| `participation` | Of a market, the share of a bar's volume, in `(0, 1]`, that its orders filling on an ordinary bar may take in total (rounded down to its lot). Closing-auction fills do not use it. |
+
+## Several instruments
+
+One venue trades all of them; it is not a composite of one venue for each. Each instrument has
+its own resting orders, last quote (and the size left on it), bar budget, grids and
+participation, and a quote or bar fills only the orders for its instrument. Everything else
+belongs to the venue: client order ids are unique across instruments, executions and fees are
+numbered `sim-1`, `sim-2`, ... in the order they are made, a script's command counters count
+every command, and the link, session and queries are the venue's. An execution carries its
+instrument and that instrument's settlement currency. The fee schedule is one for the venue; its
+`per_unit` and `minimum` are amounts in each instrument's own currency. A venue of one
+instrument behaves as before.
 
 ## Fees
 

@@ -476,34 +476,35 @@ fn venue(
             Ok(Balance::new(amount, currency))
         })
         .collect::<Result<_, SetupError>>()?;
-    let instrument = InstrumentId::new(&settings.instrument).setting("backtest.instrument")?;
-    let revision = node
-        .data()?
-        .streams
+    let data = node.data()?;
+    let markets = settings
+        .instruments
         .iter()
-        .find(|stream| stream.instrument == instrument)
-        .map(|stream| stream.revision);
-    let definition = node
-        .definitions
-        .iter()
-        .filter(|definitions| Some(definitions.revision) == revision)
-        .map(crate::RevisionSettings::revision)
-        .next()
-        .transpose()?;
-    let spec = definition
-        .as_ref()
-        .and_then(|definition| definition.instruments.get(&instrument))
-        .map(|instrument| instrument.spec)
-        .ok_or("no stream and definition of this instrument")
-        .setting("backtest.instrument")?;
-    let config = sim_venue::Config::new(
-        scope,
-        instrument,
-        spec,
-        settings.participation,
-        settings.fee_schedule()?,
-    )
-    .setting("backtest.participation")?;
+        .map(|name| {
+            let instrument = InstrumentId::new(name).setting("backtest.instruments")?;
+            let revision = data
+                .streams
+                .iter()
+                .find(|stream| stream.instrument == instrument)
+                .map(|stream| stream.revision);
+            let definition = node
+                .definitions
+                .iter()
+                .filter(|definitions| Some(definitions.revision) == revision)
+                .map(crate::RevisionSettings::revision)
+                .next()
+                .transpose()?;
+            let spec = definition
+                .as_ref()
+                .and_then(|definition| definition.instruments.get(&instrument))
+                .map(|instrument| instrument.spec)
+                .ok_or("no stream and definition of this instrument")
+                .setting("backtest.instruments")?;
+            sim_venue::Market::new(instrument, spec, settings.participation).setting("backtest.participation")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let config = sim_venue::Config::with_markets(scope, markets, settings.fee_schedule()?)
+        .setting("backtest.instruments")?;
     Ok((SimVenue::new(config), scope, cash))
 }
 

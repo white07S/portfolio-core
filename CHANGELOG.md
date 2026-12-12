@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `sim-venue`, `backtest`: one simulated venue trades several instruments, each with its own
+  resting orders, last quote, grids and participation; `Config::with_markets` and `Market` are
+  new, `Config::new` is unchanged. In `backtest`, the run setting `instrument` is now
+  `instruments`, a list; `book.csv` has a row for each open position of a currency, and
+  `summary.json` lists each position of a currency that holds several (`positions`, left out
+  for one), where the report refused them (`ReportError::Positions` is removed). A run of one
+  instrument writes the same journal, files and summary as before. **Migration:** write
+  `instruments = ["ACME"]` where the settings had `instrument = "ACME"`.
+
 - `operator-http`: new crate, the operator port over HTTP. `Endpoint` takes `POST /commands`: a
   signed request carrying a halt, kill, cancel, reconcile or release-hold command becomes an
   `operator.command` envelope on the facts broker, and `operator_input` turns it into the node's

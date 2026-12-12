@@ -10,7 +10,7 @@ timer_late_after = 100000000000
 
 [backtest]
 start = 1
-instrument = "ACME"
+instruments = ["ACME"]
 participation = "1"
 fees = { per_unit = "0.01", rate = "0", minimum = "0", timing = "with_fill" }
 latency = 1000000
