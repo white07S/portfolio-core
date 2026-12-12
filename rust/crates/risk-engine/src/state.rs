@@ -12,7 +12,8 @@ use crate::refusal::Refusal;
 use crate::reservation::{NewReservation, Released, Reservation, RiskScope, size_of};
 use crate::usage::{self, Usage, Window};
 
-/// What one strategy's accepted fills added up to for one instrument.
+/// What one strategy's accepted fills and adoptions named it owner of added up to for one
+/// instrument, over all its accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttributedPosition {
     pub strategy: StrategyTag,
@@ -191,45 +192,24 @@ impl RiskState {
         Ok(())
     }
 
-    /// Attribute an accepted adoption to its owner: the strategy's position of the instrument is
-    /// the adopted signed `quantity`, as accepted fills of that strategy would have built it.
-    /// The books accept an adoption only while no fill was booked on the instrument, so this
-    /// replaces nothing a fill built. It gives the strategy no headroom: the quantity counts
-    /// against its caps like any holding.
+    /// Attribute an accepted adoption to its owner: the signed `added` quantity this adoption
+    /// put into the account's book is added to the strategy's position of the instrument, as
+    /// accepted fills of that strategy would have added it. A strategy's attribution is over all
+    /// its accounts, so each account's adoption adds. The books accept adoptions only in the
+    /// opening, while the node is halted, so no fill-built attribution is replaced. It gives the
+    /// strategy no headroom: the quantity counts against its caps like any holding.
     pub fn adopt(
         &mut self,
         strategy: StrategyTag,
         instrument: InstrumentId,
-        quantity: Decimal,
+        added: Decimal,
     ) -> Result<(), Refusal> {
-        let slot = self
-            .positions
-            .iter()
-            .position(|p| p.strategy == strategy && p.instrument == instrument);
-        if slot.is_none() && self.positions.len() >= self.position_limit {
-            return Err(Refusal::PositionsFull);
-        }
-        let held = Size::from_decimal(quantity.abs())?;
-        let attributed = if quantity.is_sign_negative() {
-            AttributedPosition {
-                strategy,
-                instrument,
-                bought: Size::ZERO,
-                sold: held,
-            }
+        let side = if added.is_sign_negative() {
+            OrderSide::Sell
         } else {
-            AttributedPosition {
-                strategy,
-                instrument,
-                bought: held,
-                sold: Size::ZERO,
-            }
+            OrderSide::Buy
         };
-        match slot.and_then(|slot| self.positions.get_mut(slot)) {
-            Some(existing) => *existing = attributed,
-            None => self.positions.push(attributed),
-        }
-        Ok(())
+        self.book(strategy, instrument, side, Quantity::from_decimal(added.abs())?)
     }
 
     /// Hold the worse of the order's current and proposed exposure until the venue answers.

@@ -183,6 +183,8 @@ pub struct AdoptionChange {
     pub instrument: InstrumentId,
     pub evidence: EvidenceId,
     pub owner: Option<StrategyTag>,
+    /// The signed quantity this adoption added to the position.
+    pub added: Decimal,
     /// The signed position after the adoption.
     pub quantity: Decimal,
     /// Its open lots.
@@ -393,6 +395,10 @@ fn adopt<O: Output>(
         .revision
         .checked_add(1)
         .ok_or(AccountingError::RevisionExhausted)?;
+    let before = held
+        .book
+        .position(&adoption.instrument())
+        .map_or(Decimal::ZERO, portfolio::Position::quantity);
     match held.book.adopt(adoption, spec) {
         Ok(AdoptionDisposition::Applied) => {}
         Ok(AdoptionDisposition::Duplicate) => return refuse(AccountingRefusal::Duplicate, out),
@@ -413,11 +419,16 @@ fn adopt<O: Output>(
         .book
         .position(&adoption.instrument())
         .ok_or(ApplyError::BrokenState)?;
+    let added = position
+        .quantity()
+        .checked_sub(before)
+        .ok_or(ApplyError::BrokenState)?;
     out.adopted(AdoptionChange {
         scope: *adoption.scope(),
         instrument: adoption.instrument(),
         evidence: adoption.evidence(),
         owner: adoption.owner(),
+        added,
         quantity: position.quantity(),
         lots: position.open_lots(),
         cost_basis: position.cost_basis(),

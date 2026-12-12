@@ -82,7 +82,7 @@ impl<'a> Holdings<'a> {
     }
 
     /// The booked position of `instrument` as `scope` sees it. A strategy sees only what its own
-    /// accepted fills added up to; holdings nobody claimed are not its headroom.
+    /// accepted fills and the adoptions that name it owner added up to; holdings nobody claimed are not its headroom.
     pub(crate) fn position(&self, scope: RiskScope, instrument: &InstrumentId) -> Result<Decimal, Refusal> {
         match scope {
             RiskScope::Account(account) => Ok(self

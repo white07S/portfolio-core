@@ -124,7 +124,7 @@ impl<S> Production<S> {
             Fact::Adoption(change) => {
                 if let Some(owner) = change.owner {
                     state
-                        .adopt(owner, change.instrument, change.quantity)
+                        .adopt(owner, change.instrument, change.added)
                         .map_err(refused)?;
                 }
             }

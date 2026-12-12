@@ -257,6 +257,7 @@ mod tests {
             instrument: InstrumentId::new("ACME").unwrap(),
             evidence: EvidenceId::new("holding-1").unwrap(),
             owner: None,
+            added: Decimal::from(-4),
             quantity: Decimal::from(-4),
             lots: 2,
             cost_basis: Balance::new(Decimal::from(-40), Currency::new("USD", 2).unwrap()),

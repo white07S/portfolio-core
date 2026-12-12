@@ -1213,14 +1213,16 @@ do not incorrectly create spending capacity. All operations use checked `money` 
 
 Strategy-scoped usage is attributed from the immutable owner of an order, accepted fills and
 accepted adoptions that name an owner; it is a risk projection, not a second accounting book.
-An accepted adoption with an owner makes the adopted signed quantity that strategy's own
-position of the instrument, as its fills would have built it, and it counts against the
-strategy's caps like any holding. Unattributed holdings (an adoption without an owner, a
+An accepted adoption with an owner adds the signed quantity it added to the book to that
+strategy's own position of the instrument, as its fills would have built it, and it counts
+against the strategy's caps like any holding. A strategy's attributed position has no account:
+it is kept for the strategy and the instrument over all its accounts, so adoptions of several
+accounts, or of several steps of one, add up. Unattributed holdings (an adoption without an owner, a
 reconciled holding) count at account/node/instrument scopes and cannot be claimed by a
 strategy to gain headroom. Nothing else attributes: not a reconciliation, a command or a
 later input.
 Book positions remain authoritative for account-wide rules. Restoring attribution requires
-the same accepted fill history and owner records.
+the same accepted fill and adoption history and owner records.
 
 `reduces_exposure` is a computed result, never an intent flag. It is true only if the order
 moves an existing position toward zero, cannot cross zero after **any subset** of other
@@ -1230,7 +1232,9 @@ other sells; for a buy, it must not exceed the absolute highest negative positio
 other buys. The rule must hold for both the account's position and the strategy's own, whether or not a
 strategy rule exists. A strategy can therefore reduce only what its own fills built up or an adoption
 named it owner of: under reduce-only, reconciled or unattributed holdings cannot be reduced by
-a strategy, and an order of another strategy never reduces an adopted position.
+a strategy. Attribution has no account, so an order of another strategy that has an attributed
+position of the same instrument from another account (built by fills or by an adoption) proves a
+reduction on this account too; attribution for each account is [not built](#not-built-yet).
 Flat, unknown or ambiguous cases are false. This conservatism prevents two individually
 reducing orders from jointly opening the opposite position. Reduction does not waive size,
 price, cash or rate checks. When already above an exposure/position cap, only a proven reduction
@@ -1728,8 +1732,8 @@ when the books agree with the venue's report, so an adoption that does not match
 holds is a position mismatch and the node stays halted. Unit costs are the record's own and are
 checked against nothing: they set the cost basis and the profit a later fill realizes against
 them. An execution the venue lists from before the adoption is `Foreign` unless a classification
-recorded it as `PreAdopted`. How a strategy's risk counts an adopted position as its own is not
-decided here.
+recorded it as `PreAdopted`. An adoption that names an owner is that strategy's own position in risk, as
+[Risk: check and reserve atomically](#risk-check-and-reserve-atomically) says; one without an owner is attributed to none.
 
 #### Reclaiming closed orders
 
@@ -1968,7 +1972,9 @@ the turn of a fee, movement, confirmation, classification or fee timer, a full t
 reported as `invariant_violation`, not as a capacity or arithmetic code. A fill's booking does
 report `capacity_reached` or `arithmetic_overflow`. An adoption is the one accounting input that
 does too: one whose book is full fails its turn with `capacity_reached`, and one whose arithmetic
-fails with `invariant_violation`, like the others.
+fails with `invariant_violation`, like the others. An adoption with an owner can also fail its
+turn in risk, when risk's table of attributed positions is full or the strategy's total does not
+fit: `capacity_reached` or `arithmetic_overflow`, as for a fill.
 
 ### Exact turn order and failure propagation
 
@@ -3462,6 +3468,9 @@ was in no release before v0.2.0.
 
 What this page names and main does not have:
 
+- **Attribution for each account.** A strategy's attributed position is kept for the strategy and
+  the instrument, over all its accounts, so a strategy's order can be a proven reduction on an
+  account whose holding the strategy never built or adopted.
 - **A broker connector and gateway.** `connector-client`, `connector-wire` and `ibkr-mapping` (the
   first broker is IBKR) are here; the process that holds a venue session is not. Without one,
   live trading needs your own, behind the same interfaces.

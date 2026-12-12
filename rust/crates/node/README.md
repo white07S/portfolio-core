@@ -510,8 +510,10 @@ partition (its saved form is version 2) and which a restart does not clear; the 
 come from the revision data has selected; an owner is accepted if `StrategyState::registered`
 says the strategy may trade the instrument on the account. An accepted adoption is published as
 `Fact::Adoption`, with `BreachCause::Adoption` for risk's judgment of limits. Risk subscribes to
-it (`Tag::AdoptionFact`): an adoption that names an owner is that strategy's attributed position
-of the instrument, so the strategy can reduce it; one without an owner stays unattributed. A refusal has the codes
+it (`Tag::AdoptionFact`): the quantity an adoption that names an owner added is added to that
+strategy's attributed position of the instrument, so the strategy can reduce it; one without an
+owner stays unattributed. Such an adoption can also fail its turn when risk's table is full or
+the total does not fit. A refusal has the codes
 `adoption_outside_opening`, `adoption_position_held`, `unknown_instrument`, `strategy_scope` or
 `invalid_input`; too many lots fail the turn with `capacity_reached`, a code only an adoption has
 for a full book. Its rules are in

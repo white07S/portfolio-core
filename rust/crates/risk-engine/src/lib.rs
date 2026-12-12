@@ -22,10 +22,10 @@
 //!
 //! An order reduces exposure only if, for both its account and its strategy, it moves a position
 //! toward zero and cannot cross zero however the other outstanding orders fill, and it increases
-//! no applicable worst-case measure. A strategy sees only positions its own fills built, or an
-//! adoption that names it as owner ([`RiskState::adopt`]), so a strategy with no attributed
-//! position never reduces; an adoption without an owner is attributed to none. Everything else is false. A measure that
-//! is already above its cap admits only a proven reduction that does not make it worse.
+//! no applicable worst-case measure. A strategy sees only positions its own fills built, or
+//! adoptions that name it as owner ([`RiskState::adopt`]), over all its accounts, so a strategy
+//! with no attributed position never reduces; an adoption without an owner is attributed to none.
+//! Everything else is false. A measure that is already above its cap admits only a proven reduction that does not make it worse.
 //!
 //! [`RiskState::recheck`] decides an order that is already reserved, such as one that waited for
 //! approval, on the current state: without its own reservation and without charging or judging

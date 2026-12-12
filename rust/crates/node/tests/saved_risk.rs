@@ -48,6 +48,10 @@ fn owner(instrument: &str) -> Owner {
     }
 }
 
+fn instrument(name: &str) -> InstrumentId {
+    InstrumentId::new(name).unwrap()
+}
+
 fn price(units: i64) -> Price {
     Price::from_decimal(Decimal::new(units, 9)).unwrap()
 }
@@ -64,6 +68,21 @@ fn round_trip(state: &RiskState) {
     let mut restored = fresh();
     Persist::restore(&mut restored, &serde_json::from_str(&text).unwrap()).unwrap();
     assert_eq!(format!("{restored:?}"), format!("{state:?}"));
+}
+
+#[test]
+fn an_adopted_position_is_saved_and_restored_equal() {
+    let mut state = fresh();
+    state
+        .adopt(StrategyTag(1), instrument("ACME"), Decimal::new(LARGEST, 9))
+        .unwrap();
+    state
+        .adopt(StrategyTag(1), instrument("ACME"), Decimal::new(-3, 9))
+        .unwrap();
+    state
+        .adopt(StrategyTag(2), instrument("OTHER"), Decimal::new(-LARGEST, 9))
+        .unwrap();
+    round_trip(&state);
 }
 
 #[test]
@@ -103,6 +122,7 @@ enum Step {
     Confirm(u8),
     Refuse(u8),
     Release(u8),
+    Adopt(bool, i64),
 }
 
 fn amount() -> impl Strategy<Value = i64> {
@@ -121,6 +141,11 @@ fn step() -> impl Strategy<Value = Step> {
         order().prop_map(Step::Confirm),
         order().prop_map(Step::Refuse),
         order().prop_map(Step::Release),
+        (
+            any::<bool>(),
+            prop_oneof![amount(), amount().prop_map(|units| -units)]
+        )
+            .prop_map(|(i, q)| Step::Adopt(i, q)),
     ]
 }
 
@@ -154,6 +179,7 @@ fn apply(state: &mut RiskState, at: i64, step: Step) {
         Step::Confirm(order) => state.confirm_modify(id(order)),
         Step::Refuse(order) => state.refuse_modify(id(order)),
         Step::Release(order) => state.release(id(order)).map(drop),
+        Step::Adopt(acme, size) => state.adopt(StrategyTag(1), instrument(name(acme)), Decimal::new(size, 9)),
     };
 }
 
