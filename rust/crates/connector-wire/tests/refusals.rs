@@ -10,7 +10,7 @@
 //! it does not know.
 
 use connector_wire::data::{ApiError, BarsOf, ContractQuery, DailyBar, DailyBarsRequest, Session};
-use connector_wire::execution::{ExecutionError, ExecutionsQuery, LookupStage, Position};
+use connector_wire::execution::{AccountSummary, ExecutionError, ExecutionsQuery, LookupStage, Position};
 
 const POSITION: &str = r#"{"account":"ACC-0001","conid":1,"symbol":"ACME","sec_type":"STK","currency":"USD","quantity":"1","average_cost":"2"}"#;
 
@@ -152,5 +152,23 @@ fn a_place_without_its_venue_account_or_instrument_is_refused() {
                 "{field}: {value:?}"
             );
         }
+    }
+}
+
+#[test]
+fn the_ledger_refuses_unknown_fields_and_floats() {
+    let ledger = r#"{"values":[],"ledger":[{"account":"A","base_currency":"USD","currencies":[{"currency":"USD","cash":"1.00","exchange_rate":"1"}]}]}"#;
+    assert!(serde_json::from_str::<AccountSummary>(ledger).is_ok());
+    for (from, to) in [
+        (r#""values":[]"#, r#""values":[],"extra":1"#),
+        (r#""base_currency":"USD""#, r#""base_currency":"USD","extra":1"#),
+        (r#""cash":"1.00""#, r#""cash":"1.00","extra":1"#),
+        (r#""cash":"1.00""#, r#""cash":1.0"#),
+        (r#""exchange_rate":"1""#, r#""exchange_rate":1"#),
+    ] {
+        assert!(
+            serde_json::from_str::<AccountSummary>(&ledger.replace(from, to)).is_err(),
+            "{to}"
+        );
     }
 }

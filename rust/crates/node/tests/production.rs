@@ -1391,6 +1391,37 @@ fn a_funded_book_agrees_with_the_query_clients_report() {
 }
 
 #[test]
+fn cash_in_two_currencies_agrees_and_a_changed_balance_is_a_difference_with_both_figures() {
+    let setup = Setup {
+        euro_cash: true,
+        ..Setup::default()
+    };
+    let both = [("USD", "1000"), ("EUR", "500")];
+
+    let connector = Connector::start();
+    let mut run = Run::new(setup);
+    run.start(100);
+    connector.ledger("A1", &both);
+    let outputs = format!("{:?}", run.report_from(&connector, account(), 410));
+    assert!(!outputs.contains("Differs"), "{outputs}");
+    assert!(outputs.contains("Agreed"), "{outputs}");
+
+    // One balance changed, and finer than the currency's unit: exact, not refused or rounded.
+    let connector = Connector::start();
+    let mut run = Run::new(setup);
+    run.start(100);
+    connector.ledger("A1", &[("USD", "1000"), ("EUR", "499.995")]);
+    let outputs = format!("{:?}", run.report_from(&connector, account(), 410));
+    assert!(outputs.contains("Differs"), "{outputs}");
+    assert!(outputs.contains("Cash"), "{outputs}");
+    assert!(
+        outputs.contains("499.995") && outputs.contains("500"),
+        "{outputs}"
+    );
+    assert!(!outputs.contains("ReportIncomplete"), "{outputs}");
+}
+
+#[test]
 fn a_report_from_before_a_restart_releases_no_start_up_hold() {
     let mut run = Run::active().restart();
     assert_eq!(run.trading(), TradingState::Active);

@@ -15,7 +15,9 @@ use connector_client::{
     AccessSetting, Auth, BehaviourSetting, ContractSetting, DuplicateSendSetting, OrdersClientSettings,
     QueryClient, QueryConnectError, QueryFault, QueryFaultKind, QueryLoad, RetrySettings,
 };
-use connector_wire::execution::{AccountValue, Execution, Order, OrderPhase, Position, Side};
+use connector_wire::execution::{
+    AccountLedger, AccountValue, CurrencyLedger, Execution, Order, OrderPhase, Position, Side,
+};
 use contracts::{ClientOrderId, CommandId, ExecutionPhase, InstrumentId};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
 use money::Currency;
@@ -85,11 +87,24 @@ fn instruments() -> Arc<InstrumentSet> {
 }
 
 async fn setup(change: impl FnOnce(&mut OrdersClientSettings)) -> Setup {
+    setup_with_cash(change, &[]).await
+}
+
+async fn setup_with_cash(
+    change: impl FnOnce(&mut OrdersClientSettings),
+    cash_currencies: &[Currency],
+) -> Setup {
     let connector = FakeConnector::start(Access::ReadOnly, TOKEN).await.unwrap();
     let dir = TempDir::new().unwrap();
     let mut settings = settings(connector.endpoint(), &dir);
     change(&mut settings);
-    let (client, faults) = QueryClient::start(&settings, instruments(), Arc::new(RealClock::new())).unwrap();
+    let (client, faults) = QueryClient::start(
+        &settings,
+        instruments(),
+        cash_currencies,
+        Arc::new(RealClock::new()),
+    )
+    .unwrap();
     Setup {
         connector,
         client,
@@ -205,6 +220,22 @@ fn value(tag: &str, amount: i64, currency: &str) -> AccountValue {
         tag: tag.to_owned(),
         amount: Decimal::from(amount),
         currency: currency.to_owned(),
+    }
+}
+
+/// The ledger of `ACC-1` in USD: each entry is a currency, its cash and its rate to USD.
+fn ledger(currencies: &[(&str, &str, &str)]) -> AccountLedger {
+    AccountLedger {
+        account: "ACC-1".to_owned(),
+        base_currency: "USD".to_owned(),
+        currencies: currencies
+            .iter()
+            .map(|(currency, cash, rate)| CurrencyLedger {
+                currency: (*currency).to_owned(),
+                cash: cash.parse().unwrap(),
+                exchange_rate: rate.parse().unwrap(),
+            })
+            .collect(),
     }
 }
 
@@ -324,15 +355,11 @@ async fn a_report_lists_the_accounts_rows_and_ends_complete() {
     setup.connector.position(elsewhere).await;
     setup
         .connector
-        .account_value(value("TotalCashValue", 950, "USD"))
+        .account_ledger(ledger(&[("USD", "950", "1"), ("CHF", "0", "1.1")]))
         .await;
     setup
         .connector
         .account_value(value("BuyingPower", 3800, "USD"))
-        .await;
-    setup
-        .connector
-        .account_value(value("TotalCashValue", 0, "CHF"))
         .await;
     // The total over the currencies, which is no balance of its own.
     setup
@@ -442,7 +469,7 @@ async fn a_failed_route_leaves_only_its_own_kind_incomplete() {
     let mut setup = setup(|_| {}).await;
     setup
         .connector
-        .account_value(value("TotalCashValue", 950, "USD"))
+        .account_ledger(ledger(&[("USD", "950", "1")]))
         .await;
     assert_eq!(setup.report_end().await, (1, Completeness::ALL));
     for (path, rows, expected) in [
@@ -491,7 +518,7 @@ async fn a_failed_route_leaves_only_its_own_kind_incomplete() {
 
 #[tokio::test]
 async fn a_holding_or_cash_that_cannot_be_told_leaves_its_kind_incomplete() {
-    // A contract that is not configured, and an account with no cash value.
+    // A contract that is not configured, and an account with no ledger.
     let mut unknown = setup(|_| {}).await;
     unknown.connector.position(position(2002, 1)).await;
     let expected = Completeness {
@@ -508,11 +535,19 @@ async fn a_holding_or_cash_that_cannot_be_told_leaves_its_kind_incomplete() {
     foreign.connector.position(held).await;
     foreign
         .connector
-        .account_value(value("TotalCashValue", 5, "CHF"))
+        .account_ledger(ledger(&[("CHF", "5", "1.1")]))
         .await;
     assert_eq!(foreign.report_end().await, (0, expected));
+    // The holding's fault comes first.
+    assert_eq!(foreign.faults.recv().await.unwrap().kind, QueryFaultKind::LeftOut);
+    let fault = foreign.faults.recv().await.unwrap().kind;
+    assert_eq!(
+        fault.to_string(),
+        "a cash balance is in currency CHF, whose scale is not known"
+    );
 
-    // A total in the base currency says nothing of any currency's cash.
+    // A total in the base currency says nothing of any currency's cash: without a ledger the
+    // kind is not complete.
     let mut total = setup(|_| {}).await;
     total
         .connector
@@ -563,7 +598,8 @@ async fn start_is_refused_for_each_bad_setting() {
         (no_time, QueryConnectError::ZeroTimeout),
         (no_attempt, QueryConnectError::BadRetry),
     ] {
-        let error = QueryClient::start(&settings, instruments(), Arc::new(RealClock::new())).unwrap_err();
+        let error =
+            QueryClient::start(&settings, instruments(), &[], Arc::new(RealClock::new())).unwrap_err();
         assert_eq!(error, expected);
     }
 }
@@ -670,7 +706,7 @@ async fn a_task_that_panics_gives_a_fault_naming_its_question() {
     let mut settings = settings("http://127.0.0.1:1", &dir);
     settings.query_limit = NonZeroUsize::new(1).unwrap();
     let (mut client, mut faults) =
-        QueryClient::start(&settings, instruments(), Arc::new(BrokenClock)).unwrap();
+        QueryClient::start(&settings, instruments(), &[], Arc::new(BrokenClock)).unwrap();
     client.ask(numbered_query(1));
     client.ask(numbered_query(2));
     for n in 1..=2 {
@@ -689,4 +725,130 @@ async fn a_task_that_panics_gives_a_fault_naming_its_question() {
         };
         assert_eq!(fault, expected);
     }
+}
+
+async fn cash_rows(setup: &mut Setup) -> (Vec<(String, Decimal)>, Completeness) {
+    setup.client.ask(report_query());
+    let mut balances = Vec::new();
+    loop {
+        let fact = setup.answer().await.fact;
+        if let VenueFact::ReconciliationEnd { complete, .. } = fact {
+            return (balances, complete);
+        }
+        if let VenueFact::ReconciliationRow {
+            row: ReconciliationRow::Cash(balance),
+            ..
+        } = fact
+        {
+            balances.push((balance.currency().code().to_owned(), balance.amount()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_currency_of_the_ledger_is_a_cash_row_and_the_total_is_not_read() {
+    // EUR settles no instrument: the program lists it among its cash currencies.
+    let eur = Currency::new("EUR", 2).unwrap();
+    let mut setup = setup_with_cash(|_| {}, &[eur]).await;
+    setup
+        .connector
+        .account_ledger(ledger(&[("USD", "950", "1"), ("EUR", "100.5", "1.1")]))
+        .await;
+    setup
+        .connector
+        .account_value(value("TotalCashValue", 1060, "USD"))
+        .await;
+    let (balances, complete) = cash_rows(&mut setup).await;
+    assert_eq!(complete, Completeness::ALL);
+    assert_eq!(
+        balances,
+        [
+            ("USD".to_owned(), "950.00".parse().unwrap()),
+            ("EUR".to_owned(), "100.50".parse().unwrap())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_balance_in_a_currency_of_no_known_scale_is_named_and_leaves_cash_incomplete() {
+    let mut setup = setup(|_| {}).await;
+    setup
+        .connector
+        .account_ledger(ledger(&[
+            ("USD", "950", "1"),
+            ("EUR", "100", "1.1"),
+            ("GBP", "0", "1.3"),
+        ]))
+        .await;
+    let (balances, complete) = cash_rows(&mut setup).await;
+    assert_eq!(balances.len(), 1);
+    assert!(!complete.cash);
+    let fault = setup.faults.recv().await.unwrap().kind;
+    assert_eq!(
+        fault.to_string(),
+        "a cash balance is in currency EUR, whose scale is not known"
+    );
+}
+
+#[tokio::test]
+async fn a_text_that_is_not_a_code_is_not_named_in_the_fault() {
+    for text in ["eur", "EU1", "", "NINECHARS"] {
+        let mut setup = setup(|_| {}).await;
+        setup
+            .connector
+            .account_ledger(ledger(&[("USD", "950", "1"), (text, "5", "1")]))
+            .await;
+        let (_, complete) = cash_rows(&mut setup).await;
+        assert!(!complete.cash, "{text}");
+        assert_eq!(
+            setup.faults.recv().await.unwrap().kind,
+            QueryFaultKind::LeftOut,
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_balance_finer_than_its_scale_is_a_row_with_its_exact_amount() {
+    let mut setup = setup(|_| {}).await;
+    setup
+        .connector
+        .account_ledger(ledger(&[("USD", "950.005", "1")]))
+        .await;
+    let (balances, complete) = cash_rows(&mut setup).await;
+    assert_eq!(balances, [("USD".to_owned(), "950.005".parse().unwrap())]);
+    assert_eq!(complete, Completeness::ALL);
+}
+
+#[tokio::test]
+async fn two_ledgers_of_one_account_leave_cash_incomplete() {
+    let mut setup = setup(|_| {}).await;
+    setup
+        .connector
+        .account_ledger(ledger(&[("USD", "950", "1")]))
+        .await;
+    setup
+        .connector
+        .account_ledger(ledger(&[("USD", "10", "1")]))
+        .await;
+    let (_, complete) = cash_rows(&mut setup).await;
+    assert!(!complete.cash);
+    assert_eq!(setup.faults.recv().await.unwrap().kind, QueryFaultKind::LeftOut);
+}
+
+#[tokio::test]
+async fn a_ledger_with_its_reason_leaves_cash_incomplete() {
+    let mut setup = setup(|_| {}).await;
+    setup
+        .connector
+        .account_ledger(ledger(&[("USD", "950", "1")]))
+        .await;
+    setup
+        .connector
+        .ledger_unavailable("ExchangeRate is missing for currency CHF")
+        .await;
+    let (balances, complete) = cash_rows(&mut setup).await;
+    assert_eq!(balances.len(), 1, "what the ledger holds is still reported");
+    assert!(!complete.cash);
+    assert_eq!(setup.faults.recv().await.unwrap().kind, QueryFaultKind::LeftOut);
 }

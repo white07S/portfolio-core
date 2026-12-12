@@ -6,6 +6,14 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Connector account answer (breaking):** `/v1/account` gains `ledger` (each account's base
+  currency and, for each currency, the cash balance and the exchange rate to the base currency)
+  and `ledger_unavailable`; both may be absent on reading. A report's cash rows now come from the
+  ledger, one for each currency, and no longer from `TotalCashValue`, which is the total in the
+  base currency. `QueryClient::start` takes the cash currencies of the program's book, and
+  `QueryFaultKind` gains `UnknownCashCurrency`, which carries a `CashCode`. A ledger balance is
+  passed on exactly as the broker states it, even finer than its currency's unit. `AccountLedger`
+  and `CurrencyLedger` are new in `connector-wire`; `ibkr-mapping` gains `ledger::ledgers`.
 - `movements-file`: new crate. `MovementsSource` is an `Arrivals` source of cash movements
   (deposits, withdrawals, interest, dividends and charges) read from a CSV file for one book, each
   row with the id of the record that shows it. Rows are sent once per run in the file's order, a
