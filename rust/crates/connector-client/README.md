@@ -161,7 +161,8 @@ venue from its command: pass the one whose orders you route to this client.
 `DataClient::start` takes the `data_client` settings, the preloaded instrument revisions, the
 calendar, a clock and, for each stream, where the node stands: its generation, its last
 sequence number and the close of its last bar. The endpoint and token rules are those of the
-orders client. Nothing is called until a bar is due.
+orders client. Nothing is called until a bar is due, except by a stream with a `history`, which
+asks for the bars it lacks when it starts.
 
 For each stream, the client waits until the next expected bar of the calendar's schedule has
 closed (plus `delay`), compares the connector's contract details with the instrument and its
@@ -181,15 +182,61 @@ observations itself.
   `deadline` bounds all of it.
 - A refusal, an answer that does not read or is about something else, and a mismatch of
   contract or hours are not retried.
-- A bar that cannot be delivered gives one `DataFault` on the receiver `start` returns, takes
-  no sequence number and is not asked again. The node's expected-bar schedule reports it
-  missing. Take the faults: a stream waits while the channel is full.
+- A bar that cannot be delivered gives one `DataFault` on the receiver `start` returns and takes
+  no sequence number. Without a `history` it is not asked again; with one, see below. The node's
+  expected-bar schedule reports it missing. Take the faults: a stream waits while the channel is
+  full.
 - A stream whose task ends gives one `DataFault` of the kind `TaskEnded`, with no `close`: when
   it has asked for every expected bar of its schedule, by a panic, or with its runtime. It is not
   started again. Dropping the client is not reported.
 - A bar whose time to be asked, its close plus `delay`, passed before the client started is
-  not asked for, nor is any bar at or before `last_close`. A bar that closed before the start
-  and is still within its delay is asked for.
+  not asked for on its own, nor is any bar at or before `last_close`. A bar that closed before
+  the start and is still within its delay is asked for.
+
+### History
+
+A stream's `history` (0 by default, at most `MAX_HISTORY`, 100) is how many expected bars before
+its next one the client fetches when the node's stream stands before them. A catch-up runs when
+the client starts and again before the next expected bar after a bar could not be delivered, by a
+live read or by an earlier catch-up. It checks the contract and the hours as for one bar, then
+asks `/v1/daily-bars` once for the range of the dates of the expected bars the stream lacks, as
+the calendar's schedule says: those after `last_close`, the newest `history` of them.
+
+- Every expected date must be in the answer, and every bar must be one a live bar would be:
+  otherwise the catch-up is one `DataFault`, with the close of the newest bar owed, and nothing is
+  sent. The answer is refused too if its bars are out of order, hold a date twice or lie outside
+  the range; a bar inside the range for a date the calendar does not expect is left out. The next
+  expected bar is then not asked for on its own: the catch-up is tried again before it, and
+  covers the bars before it. When that succeeds, the next bar is asked for on its own.
+- A repair runs at the next bar's time to be asked, so it can delay that bar by up to one
+  `deadline`.
+- The bars enter oldest first. All but the newest are observations with their expected open and
+  close, numbered after the stream's last sequence number in its generation. The newest is a
+  recovery (`MarketData::Recovery`) of the next generation, numbered after them, because only a
+  recovery clears a stream's lasting defects and it must be the last and newest record. The hold
+  a missed bar placed stays for an operator to release.
+- A restart in the middle of a catch-up sends nothing twice: the client starts from the position
+  the node gives it, and asks only for the bars after `last_close`.
+- A bar is current until a later one reaches its close plus the node's grace. A repaired bar
+  arrives at the next bar's time to be asked, which is before that, so it is admitted current, and
+  the live bar after it is current too; at a start inside that span the two newest bars both are.
+  The bars before them are admitted as records that are not current. A strategy takes each
+  admitted bar into its window and may decide on every current bar, so one that must act once for
+  each bar compares the bar's close with the one it expects; see `example-strategies`.
+- A stream that starts after expected bars have closed is held for them by the node's own
+  schedule, with or without a `history`. The catch-up clears the defect those bars left; the hold
+  is the operator's to release.
+- **A date the connector never answers silences the stream.** A catch-up that fails holds the
+  due bar back, and the date that failed stays among the dates owed until more than `history`
+  newer expected bars exist. A bar that will never come (a day the calendar expects and the venue
+  was closed, a suspended instrument, hours that disagree) therefore stops every bar of the
+  stream for up to `history` expected bars, where the same miss with `history` 0 costs one bar.
+  Nothing is sent around a hole: a window with a silent gap is worse than no bars. Each try
+  reports one fault, with the close of the newest bar owed and none for the bar held back. An
+  operator corrects the calendar, or starts the client with a `history` small enough to leave the
+  date out, which repairs the stream past it.
+- If the node refuses the recovery, the client is one generation ahead of the node and every
+  later bar is out of order until the client starts again.
 
 Pass a clock that agrees with the runner's: it stamps each bar's receive time, and the data
 engine refuses a bar received after the turn's time. Only daily bars exist on the data

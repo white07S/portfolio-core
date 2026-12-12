@@ -1,5 +1,5 @@
-//! The reads of one bar: the checks of the contract and its hours and the bar itself, with the
-//! retry rules.
+//! The reads of daily bars: the checks of the contract and its hours and the bars of one or more
+//! dates, with the retry rules.
 
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use crate::http::{LinkError, bounded_body, route};
 use crate::retry::{Failure, retrying};
 use crate::settings::{DataStreamSettings, RetrySettings};
 
-/// The longest answer that is read: one contract's details or hours, or one day's bar.
+/// The longest answer that is read: one contract's details or hours, or the bars of a bounded range.
 const MAX_ANSWER: usize = 64 * 1024;
 
 /// What the connector is asked about a stream, and what it must answer.
@@ -98,9 +98,21 @@ impl Link {
         })
     }
 
-    /// The bar of `date`, from a contract that still matches the instrument and whose hours do not
-    /// say it was closed. The caller bounds the whole of it with its deadline.
-    pub(super) async fn daily_bar(&self, stream: &Expected, date: Date) -> Result<DailyBar, DataFaultKind> {
+    /// The bars of `dates`, oldest first and in that order, from a contract that still matches
+    /// the instrument and whose hours do not say any of them was closed, in one request for the
+    /// range of the dates. A date the answer lacks is a fault, and so is a bar the answer holds
+    /// out of the range, twice or out of order; a bar of a date in the range that is not asked
+    /// for is left out. The caller bounds the whole of it with its deadline.
+    ///
+    /// `dates` must be ascending; none is a [`DataFaultKind::BadRecord`].
+    pub(super) async fn daily_bars(
+        &self,
+        stream: &Expected,
+        dates: &[Date],
+    ) -> Result<Vec<DailyBar>, DataFaultKind> {
+        let (Some(&from), Some(&to)) = (dates.first(), dates.last()) else {
+            return Err(DataFaultKind::BadRecord);
+        };
         let query = ContractQuery::Conid {
             conid: stream.conid,
             exchange: stream.exchange.clone(),
@@ -123,7 +135,7 @@ impl Link {
         self.read(&self.trading_hours, &request, |hours: TradingHours| {
             if hours.conid != stream.conid {
                 Err(Failure::Final(DataFaultKind::BadAnswer))
-            } else if closed_on(&hours.sessions, date) {
+            } else if dates.iter().any(|date| closed_on(&hours.sessions, *date)) {
                 Err(Failure::Final(DataFaultKind::HoursMismatch))
             } else {
                 Ok(())
@@ -134,20 +146,31 @@ impl Link {
             conid: stream.conid,
             exchange: stream.exchange.clone(),
             of: stream.of,
-            from: date,
-            to: date,
+            from,
+            to,
         };
         self.read(&self.daily_bars, &request, |answer: DailyBars| {
             let wrong = Failure::Final(DataFaultKind::BadAnswer);
             if answer.conid != stream.conid {
                 return Err(wrong);
             }
-            match <[DailyBar; 1]>::try_from(answer.bars) {
-                Ok([bar]) if bar.date == date => Ok(bar),
-                // The day's bar may not be there yet.
-                Err(bars) if bars.is_empty() => Err(Failure::Again(DataFaultKind::NoBar)),
-                Ok(_) | Err(_) => Err(wrong),
+            let ordered = answer.bars.windows(2).all(|pair| match pair {
+                [earlier, later] => earlier.date < later.date,
+                _ => true,
+            });
+            if !ordered || answer.bars.iter().any(|bar| bar.date < from || bar.date > to) {
+                return Err(wrong);
             }
+            let mut held = answer.bars;
+            let mut found = Vec::with_capacity(dates.len());
+            for date in dates {
+                match held.iter().position(|bar| bar.date == *date) {
+                    Some(at) => found.push(held.swap_remove(at)),
+                    // The day's bar may not be there yet.
+                    None => return Err(Failure::Again(DataFaultKind::NoBar)),
+                }
+            }
+            Ok(found)
         })
         .await
     }
