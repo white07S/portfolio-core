@@ -953,7 +953,11 @@ async fn a_history_above_the_bound_is_refused() {
 #[tokio::test]
 async fn a_date_the_connector_never_answers_holds_back_every_bar_until_it_leaves_the_range() {
     // Every day but 26 February is answered.
-    let dates: Vec<&str> = DAYS.iter().copied().filter(|date| *date != "2026-02-26").collect();
+    let dates: Vec<&str> = DAYS
+        .iter()
+        .copied()
+        .filter(|date| *date != "2026-02-26")
+        .collect();
     let connector = daily_connector(&dates).await;
     let dir = TempDir::new().unwrap();
     let mut settings = settings(&connector, &dir);
@@ -967,8 +971,14 @@ async fn a_date_the_connector_never_answers_holds_back_every_bar_until_it_leaves
     // missed; 27 February is held back because the repair of 26 February fails, and so is
     // 1 March, whose repair asks for both and still lacks 26 February.
     let received = at(later);
-    assert_eq!(next(&mut client).await, record("2026-02-24", received, 3, 42, false));
-    assert_eq!(next(&mut client).await, record("2026-02-25", received, 4, 43, true));
+    assert_eq!(
+        next(&mut client).await,
+        record("2026-02-24", received, 3, 42, false)
+    );
+    assert_eq!(
+        next(&mut client).await,
+        record("2026-02-25", received, 4, 43, true)
+    );
     for close in ["2026-02-26", "2026-02-26", "2026-02-27"] {
         let missed = fault(&mut faults).await;
         assert_eq!(
@@ -978,10 +988,22 @@ async fn a_date_the_connector_never_answers_holds_back_every_bar_until_it_leaves
     }
     // 26 February has left the two newest expected bars before 2 March: the catch-up repairs the
     // stream past it, and the bars after it follow in the new generation.
-    assert_eq!(next(&mut client).await, record("2026-02-27", received, 4, 44, false));
-    assert_eq!(next(&mut client).await, record("2026-03-01", received, 5, 45, true));
-    assert_eq!(next(&mut client).await, record("2026-03-02", received, 5, 46, false));
-    assert_eq!(next(&mut client).await, record("2026-03-03", received, 5, 47, false));
+    assert_eq!(
+        next(&mut client).await,
+        record("2026-02-27", received, 4, 44, false)
+    );
+    assert_eq!(
+        next(&mut client).await,
+        record("2026-03-01", received, 5, 45, true)
+    );
+    assert_eq!(
+        next(&mut client).await,
+        record("2026-03-02", received, 5, 46, false)
+    );
+    assert_eq!(
+        next(&mut client).await,
+        record("2026-03-03", received, 5, 47, false)
+    );
     assert_eq!(fault(&mut faults).await, ended());
 }
 
@@ -1007,9 +1029,18 @@ async fn a_catch_up_that_fails_at_the_start_is_tried_again_before_the_next_bar()
     // Before 25 February the owed bars come as observations and a recovery, and 25 February is
     // then asked for on its own, in the new generation.
     let received = at("2026-02-25T22:00:00Z");
-    assert_eq!(next(&mut client).await, record("2026-02-23", received, 3, 42, false));
-    assert_eq!(next(&mut client).await, record("2026-02-24", received, 4, 43, true));
-    assert_eq!(next(&mut client).await, record("2026-02-25", received, 4, 44, false));
+    assert_eq!(
+        next(&mut client).await,
+        record("2026-02-23", received, 3, 42, false)
+    );
+    assert_eq!(
+        next(&mut client).await,
+        record("2026-02-24", received, 4, 43, true)
+    );
+    assert_eq!(
+        next(&mut client).await,
+        record("2026-02-25", received, 4, 44, false)
+    );
 }
 
 #[tokio::test]
@@ -1044,14 +1075,19 @@ async fn answer_bars(connector: &FakeDataConnector, bars: Vec<DailyBar>) {
         .script(raw(serde_json::to_string(&hours(&[])).unwrap()))
         .await;
     let answer = connector_wire::data::DailyBars { conid: CONID, bars };
-    connector.script(raw(serde_json::to_string(&answer).unwrap())).await;
+    connector
+        .script(raw(serde_json::to_string(&answer).unwrap()))
+        .await;
 }
 
 #[tokio::test]
 async fn a_catch_up_answer_out_of_order_twice_or_out_of_range_sends_nothing() {
     let now = "2026-03-02T22:00:00Z";
     // The five owed days, 25 February to 2 March, as the connector would send them.
-    let owed: Vec<DailyBar> = DAYS[2..7].iter().map(|date| daily(date, &close_of(date))).collect();
+    let owed: Vec<DailyBar> = DAYS[2..7]
+        .iter()
+        .map(|date| daily(date, &close_of(date)))
+        .collect();
     let mut swapped = owed.clone();
     swapped.swap(1, 2);
     let mut twice = owed.clone();

@@ -514,7 +514,10 @@ fn catch_up_inputs(
     // The read answers the dates it was asked, one for one; a shorter or different answer must
     // not send a batch that lacks its recovery and still advance the generation.
     let same = bars.len() == owed.len()
-        && owed.iter().zip(bars).all(|((_, date), daily)| daily.date == *date);
+        && owed
+            .iter()
+            .zip(bars)
+            .all(|((_, date), daily)| daily.date == *date);
     if !same {
         return Err(DataFaultKind::BadAnswer);
     }
