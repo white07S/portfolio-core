@@ -2676,7 +2676,8 @@ projector and the audit monitor; serves the approval and operator endpoints; and
 migrations. `rust/tests/adapters.rs` composes several of these with a stand-in chain that marks the
 start-up prerequisites by hand, and without the data, liveness and closing-price sources and the
 current-state projector. `rust/tests/production.rs` runs the production chain with the orders client
-against a fake connector.
+against a fake connector. See the [proposed node library](design/node-library.md) for a design
+that brings this wiring together.
 
 **Why a connector at all.** A broker's gateway is a long-lived, stateful, often interactive
 program with its own login, pacing and session rules. Keeping its connection in a separate
@@ -3713,7 +3714,7 @@ What this page names and main does not have:
 - **A broker connector and gateway.** `connector-client`, `connector-wire` and `ibkr-mapping` (the
   first broker is IBKR) are here; the process that holds a venue session is not. Without one,
   live trading needs your own, behind the same interfaces.
-- **A program that composes the adapters into a node**, and with it the notice delivery loop and
+- **[A program that composes the adapters into a node](design/node-library.md)**, and with it the notice delivery loop and
   a scheduled full check of the audit chain. The translation of a connector's order events is
   shipped (`connector_client::order_event_input`); that of its session and login events is not,
   because those events are not inputs of the node in this version.

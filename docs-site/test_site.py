@@ -1,6 +1,8 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import check_site
 import generate
@@ -53,6 +55,20 @@ class Pages(unittest.TestCase):
         _, listed, _, kept = (site.render(page) for page in site.pages)
         self.assertIn("[back](/run/)", listed)
         self.assertIn("[run](/run/)", kept)
+
+    def test_design_pages_are_listed_and_linked_from_concepts(self):
+        root = generate.ROOT
+        (root / "README.md").write_text("# Project\n")
+        (root / "CHANGELOG.md").write_text("# Changes\n")
+        (root / "docs/architecture.md").write_text("# Architecture\n\n[plan](design/node.md#steps)\n")
+        (root / "docs/design").mkdir()
+        (root / "docs/design/node.md").write_text("# Node\n\n## Steps\n")
+        with patch.object(generate, "CONTENT", root / "content"):
+            generate.main()
+        docs = root / "content/(documentation)"
+        self.assertIn("...design", json.loads((docs / "meta.json").read_text())["pages"])
+        self.assertEqual(json.loads((docs / "design/meta.json").read_text())["pages"], ["node"])
+        self.assertIn("[plan](/design/node/#steps)", (docs / "concepts/index.md").read_text())
 
     def test_a_dead_link_in_a_section_without_a_page_is_refused(self):
         root = generate.ROOT

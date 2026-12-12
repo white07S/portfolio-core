@@ -1,6 +1,6 @@
 """Write the site's pages into `content/` from the repository's own documentation.
 
-Sources: README.md, the guides it links to under docs/guides/, docs/architecture.md,
+Sources: README.md, the guides it links to under docs/guides/, docs/architecture.md, docs/design/,
 CHANGELOG.md, each crate's README.md and each config-schema.json. A README section that has a
 guide of the same name is a summary: the guide is the section's page. Pages are plain Markdown (`.md`), not MDX, so text such as `<=` or `{` stays
 text. A relative link or anchor becomes a site route, or a link to the file in the repository
@@ -307,6 +307,10 @@ def main():
     concepts = f"{documentation}/concepts"
     architecture = site.split("docs/architecture.md", f"{concepts}/index",
                               lambda slug: f"{concepts}/{slug}")
+    design = f"{documentation}/design"
+    proposals = sorted(ROOT.glob("docs/design/*.md"))
+    for path in proposals:
+        site.whole(f"{design}/{path.stem}", path.relative_to(ROOT).as_posix())
     site.whole("changelog/index", "CHANGELOG.md")
     crates = sorted(path.parent.name for path in ROOT.glob("rust/crates/*/README.md"))
     for crate in crates:
@@ -336,8 +340,9 @@ def main():
     meta("", pages=[documentation, "guides", "reference", "changelog"])
     meta(documentation, title="Documentation", root=True, pages=[
         "index", *(name(file) for file in readme if file.startswith(documentation)),
-        "---Concepts---", "...concepts"])
+        "---Concepts---", "...concepts", "---Design---", "...design"])
     meta(concepts, pages=["index", *map(name, architecture)])
+    meta(design, pages=[path.stem for path in proposals])
     grouped = []
     for group, slugs in GUIDES.items():
         grouped += [f"---{group}---", *(slug for slug in slugs if f"guides/{slug}" in readme)]

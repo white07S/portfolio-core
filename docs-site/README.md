@@ -51,6 +51,7 @@ source document.
 | `README.md` | the landing page (the text before the first section); a page for each section that has no guide of its own: Quick start and Configuration under Guides, Versioning and Licence under Documentation |
 | `docs/guides/*.md` that `README.md` links to | one page per guide, under Guides (Deployment, Extending, Contributing) or Documentation (the rest). A guide named like a README section is that section's page |
 | `docs/architecture.md` | Concepts: an overview and one page per top-level section |
+| `docs/design/*.md` | One page per proposal under Design in Documentation |
 | `rust/crates/*/README.md` | Reference: one page per crate |
 | `rust/crates/*/config-schema.json` | Reference: one settings page per schema: key, type, required, bounds and meaning |
 | `CHANGELOG.md` | Changelog |

@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Proposed [a library to run a node with the shipped adapters](docs/design/node-library.md),
+  starting with a data-only example.
+
 ## [0.3.0]
 
 The third release. It adds to the node of v0.2.0:
