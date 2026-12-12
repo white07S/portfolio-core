@@ -11,9 +11,11 @@ use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
 use money::{Price, Quantity, Size};
 use rust_decimal::Decimal;
 
-use crate::{Event, Recorded, Recording, RecordingHeader};
+use crate::{AccountingFiles, Event, Recorded, Recording, RecordingHeader};
 
 const HEADER_FILE: &str = "recording.json";
+const MOVEMENTS_FILE: &str = "movements.csv";
+const ADOPTIONS_FILE: &str = "adoptions.csv";
 
 /// Why a recording was refused, where, and in which file. `row` is the line of the file, so the
 /// column names are row 1 and the first event is row 2; it is absent when the file as a whole
@@ -63,7 +65,8 @@ pub enum RefusalReason {
     BarTimes { open: i64, close: i64 },
 }
 
-/// Reads `recording.json` and the optional `quotes.csv`, `trades.csv` and `bars.csv` of `dir`.
+/// Reads `recording.json` and the optional `quotes.csv`, `trades.csv` and `bars.csv` of `dir`,
+/// and notes whether `movements.csv` and `adoptions.csv` are there.
 ///
 /// Stops at the first refusal. Nothing is sorted, repaired or rounded: a recording that is not
 /// already in order within each stream is refused. The streams are one per source, instrument
@@ -82,7 +85,26 @@ pub fn read_recording(dir: &Path) -> Result<Recording, Refusal> {
     }
     // Stable: equal times keep their file order.
     events.sort_by_key(|recorded| recorded.event.event_time());
-    Ok(Recording { header, events })
+    let accounting = AccountingFiles {
+        movements: present(dir, MOVEMENTS_FILE)?,
+        adoptions: present(dir, ADOPTIONS_FILE)?,
+    };
+    Ok(Recording {
+        header,
+        events,
+        accounting,
+    })
+}
+
+/// The path of `name` in `dir`, if the recording has that file. Its rows are read, and refused,
+/// by the accounting-file readers when a run starts.
+fn present(dir: &Path, name: &str) -> Result<Option<PathBuf>, Refusal> {
+    let path = dir.join(name);
+    match path.try_exists() {
+        Ok(true) => Ok(Some(path)),
+        Ok(false) => Ok(None),
+        Err(e) => Err(refuse(&path, None, RefusalReason::Unreadable(e.to_string()))),
+    }
 }
 
 fn refuse(file: &Path, row: Option<u64>, reason: RefusalReason) -> Refusal {

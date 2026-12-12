@@ -169,7 +169,11 @@ mod tests {
                 sequence: None,
             })
             .collect();
-        Recording { header, events }
+        Recording {
+            header,
+            events,
+            accounting: crate::AccountingFiles::default(),
+        }
     }
 
     fn streams() -> Vec<StreamSettings> {

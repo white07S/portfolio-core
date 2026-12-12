@@ -23,6 +23,7 @@ use journal::MemoryStore;
 use money::Quantity;
 use node::{Code, LifecycleInput};
 use orders::{OrderEvent, Status};
+use rust_decimal::Decimal;
 use strategy_engine::{Context as Called, Emitter, Event, Proposal, StrategyFault};
 
 use super::*;

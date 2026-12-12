@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `backtest`, `accounting-file`: a recording may hold `movements.csv` and `adoptions.csv`. A run
+  delivers the adoptions just before it reconciles and each cash movement when simulated time
+  reaches its effective time, under the source `RunSettings::accounting` names, and completes its
+  start-up report from the book, so that adopted positions and moved cash agree. A movement dated
+  before the start refuses the run. `Recording` gains `accounting` and `RunSettings` gains an
+  optional `accounting`; `DriverError::Cash` is replaced by `DriverError::Accounting`. A recording
+  without the files writes the journal it wrote before. `accounting-file` gains `read_movements` and
+  `read_adoptions`, which read a file whole for a caller that delivers it itself.
+
 - **Breaking:** `contracts`, `operator-http`, `node`, `controls-engine`, `journal`: a reconcile or a
   release is carried out only while fresh and at most once while it is valid. `operator.command`
   gains a required `expires_at_ms`, the expiry its request was signed with, which `operator-http`

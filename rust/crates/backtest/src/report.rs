@@ -264,7 +264,7 @@ struct Traded {
     notional: [Decimal; 2],
 }
 
-/// The instruments that had a fill booked in each currency.
+/// The instruments that had a fill booked, or were adopted, in each currency.
 type Booked = BTreeMap<String, BTreeSet<InstrumentId>>;
 
 impl Traded {
@@ -501,6 +501,15 @@ impl Collected {
                     }
                 }
                 Fact::Movement(movement) => self.holdings.moved(movement),
+                Fact::Adoption(adoption) => {
+                    self.holdings.adopted(adoption);
+                    // An adopted instrument is booked as a traded one is, so that a summary
+                    // that spans it names its positions.
+                    self.booked
+                        .entry(adoption.cost_basis.currency().code().to_string())
+                        .or_default()
+                        .insert(adoption.instrument);
+                }
                 _ => {}
             }
         }

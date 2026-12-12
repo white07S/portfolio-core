@@ -2,8 +2,10 @@
 //! simulated venue.
 //!
 //! The merge rule: simulated time advances to the earliest of the next recorded event, the next
-//! due timer and the next thing the venue does. At one time, timers run first, then the venue's
-//! reports, then recorded events in the recording's order.
+//! due timer, the next thing the venue does and the next cash movement of the recording. At one
+//! time, timers run first, then the venue's reports, then cash movements in the recording's
+//! order, then recorded events in the recording's order: a movement is in the book before the
+//! strategy sees the data of its instant.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -24,7 +26,6 @@ use journal::{
     StoreError, StreamId,
 };
 use market_data::SourceTag;
-use money::{Currency, MoneyError};
 use node::{
     CommandData, DurableTurn, Engine, Fact, Input, MarketData, OperatorCommand, OperatorInput, OutputData,
     Production, ProductionChain, ProductionGuard, Reason, ReconciliationRow, Scope, VenueFact,
@@ -33,12 +34,12 @@ use node_runtime::{
     Arrivals, Dispatched, Dispatcher, External, Query, Release, RunError, Runner, SetupError as RunnerError,
     Turned,
 };
-use portfolio::Balance;
-use rust_decimal::Decimal;
+use portfolio::{Adoption, Balance, CashMovement, ReportedPosition};
 use sim_venue::{Script, SimError, SimOrders, SimVenue};
 use strategy_engine::Strategy;
 use timers::Calendar;
 
+use crate::accounting::{self, AccountingRefused};
 use crate::events::{Unfit, closing_session, observations, received};
 use crate::setup::{NodeSetup, RunManifest, Setting, SetupError};
 use crate::verify::{RunState, SnapshotError, state_of};
@@ -101,8 +102,8 @@ pub enum DriverError {
     Run(#[from] RunError),
     #[error("the simulated venue failed")]
     Venue(#[from] SimError),
-    #[error("the opening cash cannot be reported")]
-    Cash(#[from] MoneyError),
+    #[error(transparent)]
+    Accounting(#[from] AccountingRefused),
     /// A broken invariant of the driver: the node did not take an input it was offered.
     #[error("the node did not take an input")]
     Stalled,
@@ -187,7 +188,10 @@ struct Driver<'a, S: Strategy, J> {
     next: Next,
     settings: &'a RunSettings,
     book: orders::Scope,
-    opening_cash: Vec<Balance>,
+    /// The adoptions the node takes just before the operator reconciles.
+    adoptions: Vec<Adoption>,
+    /// The cash movements not delivered yet, by effective time.
+    movements: VecDeque<CashMovement>,
     calendar: Calendar,
     /// Inputs that go to the node before anything else of the venue.
     ready: VecDeque<(SourceTag, Input)>,
@@ -250,6 +254,13 @@ where
         Ok(())
     }
 
+    /// An accounting input of the recording, under the source of `backtest.accounting`.
+    async fn deliver_accounting(&mut self, input: Input) -> Result<(), DriverError> {
+        // Only a run with accounting settings has anything of the recording to deliver.
+        let source = self.settings.accounting.map_or(0, |accounting| accounting.source);
+        self.deliver(SourceTag::new(source), input).await
+    }
+
     async fn command(&mut self, command_id: CommandId, command: OperatorCommand) -> Result<(), DriverError> {
         let input = Input::Operator(OperatorInput {
             command_id,
@@ -291,6 +302,13 @@ where
     /// the report has ended.
     async fn operate(&mut self) -> Result<(), DriverError> {
         if self.reconciling.is_none() && self.may_release() {
+            // The book takes adoptions only while its stream is opening, so now, before the
+            // report and the release. Every reference is usable by now, which an adopted
+            // position needs to be valued at once and not held as a breach of risk.
+            for adoption in std::mem::take(&mut self.adoptions) {
+                let input = Input::Accounting(node::AccountingInput::Adoption(adoption));
+                self.deliver_accounting(input).await?;
+            }
             let request = self.command_id()?;
             self.reconciling = Some(Reconciling {
                 request,
@@ -374,9 +392,32 @@ where
         Ok(self.ready.pop_front())
     }
 
-    /// Queues one part of an answer. The venue holds no cash, so the report the driver asked
-    /// for before any order is completed with the cash the book opened with.
+    /// The cash and positions the book holds, which the venue does not know.
+    fn held(&self) -> (Vec<Balance>, Vec<ReportedPosition>) {
+        self.runner.node().read(|state| {
+            let views = state.get().views();
+            let portfolio = views.portfolio.get();
+            portfolio.book(&self.book).map_or_else(Default::default, |book| {
+                let positions = book
+                    .positions()
+                    .filter(|(_, position)| !position.quantity().is_zero())
+                    .map(|(instrument, position)| ReportedPosition {
+                        instrument,
+                        quantity: position.quantity(),
+                        currency: position.cost_basis().currency(),
+                    })
+                    .collect();
+                (book.cash().to_vec(), positions)
+            })
+        })
+    }
+
+    /// Queues one part of an answer. The venue holds no cash and no position of the account
+    /// before any order, so the report the driver asked for is completed from the book: the cash
+    /// it opened with, as moved since, and the positions adopted.
     fn answered(&mut self, source: SourceTag, mut fact: VenueFact) -> Result<(), DriverError> {
+        // Read first: the end of the report borrows the driver's waiting reconciliation.
+        let end = matches!(fact, VenueFact::ReconciliationEnd { .. }).then(|| self.held());
         if let VenueFact::ReconciliationEnd {
             request_id,
             scope,
@@ -386,17 +427,21 @@ where
         } = &mut fact
             && let Some(waiting) = &mut self.reconciling
             && waiting.request == *request_id
+            && let Some((cash, positions)) = end
         {
-            for balance in &self.opening_cash {
+            let held = cash
+                .into_iter()
+                .map(ReconciliationRow::Cash)
+                .chain(positions.into_iter().map(ReconciliationRow::Position));
+            for row in held {
                 let row = VenueFact::ReconciliationRow {
                     request_id: *request_id,
                     scope: *scope,
-                    row: ReconciliationRow::Cash(*balance),
+                    row,
                 };
                 self.ready.push_back((source, Input::Venue(row)));
                 *rows = rows.saturating_add(1);
             }
-            // Before any order the account holds no position and the cash the book opened with.
             complete.positions = true;
             complete.cash = true;
             waiting.ended = true;
@@ -439,9 +484,10 @@ where
     /// Moves to the next thing that happens and takes it; `false` when nothing is left.
     async fn step(&mut self, events: &mut Events) -> Result<bool, DriverError> {
         let data_at = events.peek().map(|next| next.value.header().event_time);
+        let movement_at = self.movements.front().map(CashMovement::effective_at);
         let venue_at = self.venue_next();
         // Timers alone do not keep a run going: some are periodic.
-        let Some(next) = [data_at, venue_at].into_iter().flatten().min() else {
+        let Some(next) = [data_at, movement_at, venue_at].into_iter().flatten().min() else {
             return Ok(false);
         };
         let now = self.clock.now();
@@ -457,6 +503,12 @@ where
         if let Some((source, input)) = self.venue_input()? {
             self.deliver(source, input).await?;
             self.operate().await?;
+        } else if movement_at.is_some_and(|at| at <= self.clock.now())
+            && let Some(movement) = self.movements.pop_front()
+        {
+            self.deliver_accounting(Input::Accounting(node::AccountingInput::Movement(movement)))
+                .await?;
+            self.operate().await?;
         } else if data_at.is_some_and(|at| at <= self.clock.now())
             && let Some(observation) = events.next()
         {
@@ -466,20 +518,8 @@ where
     }
 }
 
-fn venue(
-    node: &NodeSetup,
-    settings: &RunSettings,
-) -> Result<(SimVenue, orders::Scope, Vec<Balance>), SetupError> {
-    let (scope, book) = node.book()?;
-    let cash = book
-        .opening_cash
-        .iter()
-        .map(|cash| {
-            let currency = Currency::new(&cash.currency, cash.scale).setting("portfolio.books")?;
-            let amount = Decimal::from_str_exact(&cash.amount).setting("portfolio.books")?;
-            Ok(Balance::new(amount, currency))
-        })
-        .collect::<Result<_, SetupError>>()?;
+fn venue(node: &NodeSetup, settings: &RunSettings) -> Result<(SimVenue, orders::Scope), SetupError> {
+    let (scope, _) = node.book()?;
     let data = node.data()?;
     let markets = settings
         .instruments
@@ -509,7 +549,7 @@ fn venue(
         .collect::<Result<Vec<_>, _>>()?;
     let config = sim_venue::Config::with_markets(scope, markets, settings.fee_schedule()?)
         .setting("backtest.instruments")?;
-    Ok((SimVenue::new(config), scope, cash))
+    Ok((SimVenue::new(config), scope))
 }
 
 /// The manifest a journal was created with.
@@ -615,7 +655,8 @@ where
     } = backtest;
     let start = Timestamp::from_unix_nanos(settings.start);
     let events = observations(recording, &node.data()?.streams, start)?;
-    let (venue, book, opening_cash) = venue(node, settings)?;
+    let (venue, book) = venue(node, settings)?;
+    let accounting::Inputs { adoptions, movements } = accounting::read(recording, node, settings, start)?;
     let calendar = node.calendar.calendar()?;
     let (composed, chain) = node.compose(strategies, detectors)?;
     let manifest = node.manifest(runtime.stream, runtime.manifest, strategy_id, build_id);
@@ -638,7 +679,8 @@ where
         next: Next(None),
         settings,
         book,
-        opening_cash,
+        adoptions,
+        movements,
         calendar,
         ready: VecDeque::new(),
         reconciling: None,

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use data_engine::ContinuitySetting;
 use ids::InstrumentId;
@@ -34,6 +35,16 @@ impl SourceDeclaration {
     }
 }
 
+/// The accounting files a recording holds, in the formats of the `accounting-file` crate. They
+/// are read when a run starts, against the book of the node it runs on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountingFiles {
+    /// `movements.csv`: the cash movements, each taken at its effective time.
+    pub movements: Option<PathBuf>,
+    /// `adoptions.csv`: the positions the account held at the start.
+    pub adoptions: Option<PathBuf>,
+}
+
 /// A whole recording: its header and every event, in the order the run feeds them.
 ///
 /// Events are ordered by event time; events with the same time stay in file order, files in the
@@ -42,6 +53,7 @@ impl SourceDeclaration {
 pub struct Recording {
     pub header: RecordingHeader,
     pub events: Vec<Recorded>,
+    pub accounting: AccountingFiles,
 }
 
 impl RecordingHeader {

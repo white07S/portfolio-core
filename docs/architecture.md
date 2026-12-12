@@ -866,7 +866,7 @@ crates are free of I/O and async runtimes.
   venue-contract       -> clock, contracts, ids, money, orders
   sim-venue            -> clock, contracts, ids, instruments, journal, market-data, money,
                           node, node-runtime, orders, portfolio
-  backtest             -> clock, contracts, controls-engine, data-engine, ids, instruments,
+  backtest             -> accounting-file, clock, contracts, controls-engine, data-engine, ids, instruments,
                           journal, market-data, money, node, node-runtime, orders,
                           portfolio, portfolio-engine, risk-engine, sim-venue,
                           strategy-engine, timers
@@ -2388,7 +2388,9 @@ flowchart TB
 1. **Recorded data:** `read_recording` reads a directory with a header (`recording.json`) naming
    the instruments, the sources and a declared continuity mode per source (sequenced or not), as
    [Data](#data-one-admission-path) requires, and up to one CSV file each for quotes, trades and
-   bars with fixed, documented columns, read with the maintained `csv` crate. Everything the
+   bars with fixed, documented columns, read with the maintained `csv` crate. It may also hold
+   `movements.csv` and `adoptions.csv`, in the formats of `accounting-file` and read by its
+   readers, not by a second parser, against the node's book when the run starts. Everything the
    reader cannot place unambiguously (a missing column, an unparseable price, a time going
    backwards within a stream) is a refusal before the run starts, with the row number.
 2. **Configuration:** the node's setup as a live node would have it (`NodeSetup`: engine
@@ -2403,9 +2405,11 @@ flowchart TB
 same journal, byte for byte. There is nothing else in the run: time comes from `SimulatedClock`,
 the order of inputs from one merge rule, the venue is a pure state machine, and the node forbids
 wall time, ambient randomness and floating point in a turn. The merge rule: the driver advances
-simulated time to the earliest of the next recorded event, the next due timer and the next thing
-the venue does; at one time, timers go first (as [Timers](#timers-calendars-and-replay) fixes),
-then the venue's reports, then recorded events in the recording's order. That order is by event
+simulated time to the earliest of the next recorded event, the next due timer, the next thing
+the venue does and the next cash movement of the recording; at one time, timers go first (as
+[Timers](#timers-calendars-and-replay) fixes), then the venue's reports, then cash movements,
+then recorded events in the recording's order. The movement goes before the data of its instant
+so that an order sent in answer to that data is judged against the cash the account has. That order is by event
 time; **events of equal time go by file (quotes, then trades, then bars) and then by row. The
 source tag plays no part.** The run is not parallel. Every sampled time is the turn's `now`.
 
@@ -2417,9 +2421,16 @@ latency.
 **What the driver does as operator, and the run's limits.**
 
 - It starts the node and reports the venue session connected. After the first event with which
-  every instrument's reference is usable (or closed), it sends `Reconcile` for the account,
-  completes the report with the book's opening cash and releases the start-up hold, as the
-  configured `operator`.
+  every instrument's reference is usable (or closed), it delivers the recording's adoptions,
+  sends `Reconcile` for the account, completes the report from the book (its cash and positions,
+  which the venue does not hold) and releases the start-up hold, as the configured `operator`.
+  The adoptions go at that moment because the book takes them only while the hold is unreleased,
+  and a position adopted before a reference is usable would be a risk breach for want of a value.
+- The accounting files are accounting inputs of a source bound to the book, delivered under the
+  run's `accounting.source`: each cash movement when simulated time reaches its effective time;
+  a movement dated before `start` refuses the run before its first turn. The summary counts an
+  adopted instrument as booked, so a figure that spans an adopted and a traded instrument names
+  its positions.
 - One book and one account; the instruments traded at the venue are those the run's settings name.
 - A strategy that asks for an approval is never answered. With the audit log enabled the
   start-up hold stays, as a run has neither an approver nor a monitor.

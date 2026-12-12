@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+accounting-file = { path = "../accounting-file" }
 clock.workspace = true
 contracts.workspace = true
 controls-engine = { path = "../controls-engine" }

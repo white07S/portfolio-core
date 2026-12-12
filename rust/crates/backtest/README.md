@@ -50,6 +50,24 @@ A quote side with neither price nor size is empty. `aggressor` is `buy`, `sell` 
 For a bar, `event_time` is its close and `open_time` must be earlier. A recording carries no
 receive time: the reader sets it equal to the event time.
 
+## Accounting files
+
+A recording may also hold the accounting inputs of the book, in the formats the
+[`accounting-file`](../accounting-file/README.md) crate reads, and no other:
+
+| File | Holds |
+|---|---|
+| `movements.csv` | cash movements (`id,kind,currency,amount,effective_at,evidence`), each taken when simulated time reaches its `effective_at` |
+| `adoptions.csv` | the positions the account held at the start (`evidence,instrument,quantity,cost,owner`) |
+
+They are not read with the market data. A run reads them with `accounting_file::read_movements` and
+`read_adoptions` against the node's book, so that the book's own rules (its currencies, lot grids,
+limits and bound sources) refuse what it would refuse, and the whole file is refused if one row is.
+A recording without them runs as it always did and writes the same journal. With either, the
+run's settings must have `accounting` (see [the run's settings](#a-run)): the source tag the run
+delivers them under, which the book must bind for `adoption` and the cash kinds the file holds.
+A movement dated before `start` refuses the run before its first turn.
+
 ## Refusals
 
 The first problem stops the read and names the file and row (the line of the file; the column
@@ -90,14 +108,18 @@ let finished = backtest::run(Backtest {
 `tests/run.rs` is a complete example with made-up settings.
 
 - **Order of events.** Simulated time advances to the earliest of the next recorded event, the
-  next due timer and the next thing the venue does. At one time, timers run first, then the
-  venue's reports, then recorded events in the recording's order. Nothing reads a real clock
-  or a random source.
+  next due timer, the next thing the venue does and the next cash movement. At one time, timers
+  run first, then the venue's reports, then cash movements in the file's order (by effective
+  time), then recorded events in the recording's order: a movement is in the book before the
+  strategy sees the data of its instant. Nothing reads a real clock or a random source.
 - **Start.** The run starts the node at `start` and reports the venue session connected. After
   the first event with which every instrument's reference is usable (or closed), it sends
-  `Reconcile` for the account and then releases the start-up hold, as `operator`. The venue
-  holds no cash, so that one report is completed with the book's opening cash, and says that
-  its positions (none, before any order) and cash are complete.
+  `Reconcile` for the account and then releases the start-up hold, as `operator`. A recording's
+  adoptions are delivered just before that `Reconcile`: the book takes them only while the hold
+  has not been released, and every reference is usable by then, so an adopted position is valued
+  at once. The venue holds no cash and no position of the account, so that one report is
+  completed from the book (its cash as the movements so far left it, and its adopted positions)
+  and says that its positions and cash are complete.
 - **End.** After the last event the run goes on until the venue has nothing left to report and
   no order of it is working, which is at the latest the last order deadline. Timers alone do
   not keep it going.
@@ -248,5 +270,6 @@ There are no defaults. `NodeSetup` holds `settings` (`NodeSettings`), `definitio
 | `latency` | Nanoseconds from when the venue reports something to when the node receives it; may be 0. The outcome of a send is immediate. |
 | `operator` | The principal tag the run reconciles and releases with; it needs the `release_hold` role at node scope. |
 | `operator_source`, `venue_source`, `fee_source` | The source tags of the operator's commands, the venue's reports and its fees. The book must bind `fee_source` for `fee`. |
+| `accounting` | Optional, needed only when the recording has `movements.csv` or `adoptions.csv`: `source` (the tag they are delivered under) and `max_rows` (the most rows either file may hold). |
 
 The fixtures in `tests/fixtures` are made up.
