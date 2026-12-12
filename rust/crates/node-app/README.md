@@ -1,6 +1,7 @@
 # node-app
 
-Validate a node configuration, prepare the PostgreSQL schema and run a data-only node on Tokio.
+Validate a node configuration, prepare the PostgreSQL schema, run a data-only node on Tokio
+and read a stopped node's journal offline.
 Startup refuses publication and the full profile. There is no order transport.
 
 ## Configuration
@@ -209,9 +210,11 @@ as for replay, in order from the first turn through the committed end. The
 keeps the writer lock even after `next_page` returns `None`. Close or drop it before
 restarting the node.
 
-Match `ReaderError::NoSuchStream` for an absent stream, `WriterBusy` for another
-reader or writer, `ManifestMismatch` for a different configuration and `Decode`
-for a turn that fails decoding. A failed page leaves the cursor unchanged.
+Match `ReaderError::NoSuchStream` for an absent stream and `WriterBusy` when another
+reader or writer holds the lock. `ManifestMismatch` means the stream's stored manifest
+differs from the configuration's manifest. `Decode` reports a turn that fails decoding
+and `ReaderError::Store` covers any other journal or connection failure.
+A failed page leaves the cursor unchanged.
 
 ## Market data and session inputs
 

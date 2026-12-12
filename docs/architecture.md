@@ -916,7 +916,8 @@ depends on `node` or `inbox`. They do not cover everything:
   nothing stops a kernel crate from depending on them. None does: they keep their transport,
   liveness and access roles.
 
-What changed since v0.5.0 is in the [changelog](../CHANGELOG.md#051).
+For changes since v0.4.0, see the changelog entries for [v0.5.0](../CHANGELOG.md#050)
+and [v0.5.1](../CHANGELOG.md#051).
 A later break in a public interface requires its own migration note.
 
 ### Open kernel questions
@@ -3437,7 +3438,7 @@ decision-turn checks.
 | `journal` | durable records, codec and storage ports | `journal/tests/schema.rs` |
 | `node` | the turn and the production chain of the six engines | `node/tests/production.rs` |
 | `node-runtime` | commit runner, restore, replay, dispatch | `node-runtime/tests/runner.rs` |
-| `node-app` | PostgreSQL migrations and supervised data-only runs | `node-app/tests/migrate.rs`, `node-app/tests/lifecycle.rs` |
+| `node-app` | PostgreSQL migrations, supervised data-only runs and offline journal reading | `node-app/tests/migrate.rs`, `node-app/tests/lifecycle.rs` |
 
 **Engines**
 

@@ -1,5 +1,7 @@
 //! Offline access to the stream identified by a validated configuration.
 
+use std::fmt;
+
 use journal::{Codec, Frame, RecordSeq, StoreError};
 use journal_postgres::{Error, OpenReaderError, PostgresReader};
 use node::{CommandData, DurableTurn, RestoreError, decode_turn};
@@ -13,14 +15,19 @@ const PAGE_TURNS: usize = 8;
 /// Why an offline journal operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum ReaderError {
+    /// The configured stream does not exist.
     #[error("no such stream")]
     NoSuchStream,
+    /// Another reader or writer holds the stream's lock.
     #[error("another reader or writer owns the stream")]
     WriterBusy,
+    /// The stream's stored manifest differs from the configuration's manifest.
     #[error("the stored manifest differs from the configuration")]
     ManifestMismatch,
+    /// A committed turn could not be decoded.
     #[error("cannot decode a committed turn")]
     Decode(#[from] RestoreError),
+    /// Any other journal or connection failure.
     #[error("cannot access the journal")]
     Store(#[source] StoreError),
 }
@@ -43,6 +50,14 @@ pub struct JournalReader {
     after: Option<RecordSeq>,
     bytes: Vec<u8>,
     scratch: Vec<u8>,
+}
+
+impl fmt::Debug for JournalReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JournalReader")
+            .field("after", &self.after)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Config {
