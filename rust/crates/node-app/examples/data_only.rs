@@ -1,0 +1,351 @@
+//! Run the data-only guide twice on one stream. PostgreSQL is the only service.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use clock::{Clock, RealClock};
+use connector_client::{DataFaultKind, fake::FakeDataConnector};
+use connector_wire::data::DailyBar;
+use node::{CommandData, DataFact, Fact, Notice, OutputData};
+use node_app::{Config, Error, InputFault, NoticePoster, Status, start_with_poster};
+use notify_http::{NoticeAt, PostError, Posted, notice_id};
+use serde_json::{Value, json};
+use session::{CompId, HeartbeatRange, PeerSet, Role, Timeouts};
+use session_uds::{AppCodec, AppDecodeError, AppMsgType, Endpoint, TransportConfig};
+use sqlx::{Connection, Executor, PgConnection};
+use tokio::sync::{Mutex, watch};
+use tokio::time::timeout;
+
+// The session carries liveness only. Flag any attempt at an application message.
+struct Liveness(watch::Sender<bool>);
+
+impl AppCodec for Liveness {
+    type Msg = Infallible;
+
+    fn msg_type(&self, message: &Infallible) -> AppMsgType {
+        match *message {}
+    }
+
+    fn encode(&self, message: &Infallible) -> String {
+        match *message {}
+    }
+
+    fn decode(&self, _: &AppMsgType, _: &str) -> std::result::Result<Infallible, AppDecodeError> {
+        self.0.send_replace(true);
+        Err(AppDecodeError::InvalidPayload)
+    }
+}
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const TOKEN: &str = "example";
+const LIMIT: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub(crate) struct Received {
+    pub(crate) attempts: Vec<String>,
+    pub(crate) notices: BTreeMap<String, Notice>,
+}
+
+struct Recorder {
+    received: Arc<Mutex<Received>>,
+    lose_reply: bool,
+}
+
+impl NoticePoster for Recorder {
+    async fn post(&self, at: NoticeAt, notice: &Notice) -> std::result::Result<Posted, PostError> {
+        let id = notice_id(at.stream, at.seq);
+        let mut received = self.received.lock().await;
+        received.attempts.push(id.clone());
+        received.notices.entry(id).or_insert(*notice);
+        if self.lose_reply {
+            Err(PostError::Transport)
+        } else {
+            Ok(Posted::Delivered)
+        }
+    }
+}
+
+async fn add_bar(connector: &FakeDataConnector, date: &str) -> Result<()> {
+    let bar: DailyBar = serde_json::from_value(json!({
+        "date": date, "open": "10", "high": "11", "low": "9", "close": "10", "volume": "5"
+    }))?;
+    connector.bar(1001, bar).await;
+    Ok(())
+}
+
+async fn history() -> Result<FakeDataConnector> {
+    let connector = FakeDataConnector::start(TOKEN).await?;
+    connector
+        .contract(serde_json::from_value(json!({
+            "conid": 1001, "symbol": "ACME", "sec_type": "STK", "long_name": "Acme",
+            "primary_exchange": "XNAS", "currency": "USD", "local_symbol": "ACME",
+            "trading_class": "ACME", "min_tick": "0.01", "valid_exchanges": ["SMART"],
+            "time_zone": "UTC", "trading_hours": "", "liquid_hours": ""
+        }))?)
+        .await;
+    connector
+        .hours(serde_json::from_value(json!({
+            "conid": 1001, "time_zone": "UTC", "sessions": []
+        }))?)
+        .await;
+    add_bar(&connector, "1970-01-01").await?;
+    add_bar(&connector, "1970-01-02").await?;
+    Ok(connector)
+}
+
+fn secret(path: &Path, contents: &str) -> std::io::Result<()> {
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(contents.as_bytes())
+}
+
+// Keep the first two dates from minimal.json. The third bar closes during
+// the run. A fourth, tomorrow, keeps the reader alive after recovery.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "only indexes the checked-in JSON examples"
+)]
+fn document(dir: &Path, endpoint: &str, urls: [&str; 3]) -> Result<(Vec<u8>, String)> {
+    let mut doc: Value = serde_json::from_str(include_str!("minimal.json"))?;
+    doc.as_object_mut().ok_or("expected an object")?.remove("notify");
+    for (role, url) in ["writer", "current", "audit"].into_iter().zip(urls) {
+        let path = dir.join(role);
+        secret(&path, url)?;
+        doc["node"][role] = json!({"file": path});
+    }
+    let token = dir.join("token");
+    secret(&token, TOKEN)?;
+    doc["session"]["endpoint"] = json!(dir.join("session.sock"));
+    doc["data_client"]["auth"]["token_file"] = json!(token);
+    doc["data_client"]["endpoint"] = json!(endpoint);
+    doc["data_client"]["retry"]["max_attempts"] = json!(1);
+    doc["data_client"]["streams"][0]["delay"] = json!(0);
+    doc["data_client"]["streams"][0]["date_offset_minutes"] = json!(0);
+    // Make even the small scheduling delay of a real timer produce a notice.
+    doc["node"]["timer_late_after"] = json!(1);
+    doc["node"]["shutdown_secs"] = json!(2);
+
+    let now = RealClock::new().now();
+    let close = now.plus(Duration::from_secs(5));
+    let tomorrow = close.plus(Duration::from_secs(86400));
+    let date = jiff::Timestamp::from_nanosecond(i128::from(close.unix_nanos()))?
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date()
+        .to_string();
+    let calendar = &mut doc["node"]["calendars"][0];
+    calendar["coverage"]["end"] = json!(tomorrow.unix_nanos());
+    let bars = calendar["schedules"][0]["bars"]
+        .as_array_mut()
+        .ok_or("missing schedule")?;
+    bars.truncate(2);
+    bars.push(json!({"start": now.unix_nanos(), "end": close.unix_nanos()}));
+    bars.push(
+        json!({"start": close.plus(Duration::from_secs(1)).unix_nanos(), "end": tomorrow.unix_nanos()}),
+    );
+    doc["data"]["streams"][0]["bar_grace"] = json!(100_000_000);
+
+    let file = dir.join("closes.csv");
+    fs::write(&file, format!("instrument,date,close\nACME,{date},10\n"))?;
+    doc["closes"] = json!({"path": file, "source_tag": 2, "field": "close", "poll_interval": 100,
+        "max_rows": 10, "instruments": {"ACME": "ACME"}});
+    let mut second = doc["data"]["streams"][0].clone();
+    second["source"] = json!(2);
+    doc["data"]["streams"]
+        .as_array_mut()
+        .ok_or("missing streams")?
+        .push(second);
+    // Use the built-in comparison and its control registration from the reference.
+    let reference: Value =
+        serde_json::from_str(include_str!("../../../../docs/guides/example-manifest.json"))?;
+    let comparison = |field: &str| {
+        reference["controls"][field]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|entry| entry["id"] == 21))
+            .ok_or("missing comparison control")
+    };
+    doc["controls"]["register"]
+        .as_array_mut()
+        .ok_or("missing register")?
+        .push(comparison("register")?.clone());
+    doc["controls"]["detectors"] = json!([comparison("detectors")?]);
+    Ok((serde_json::to_vec(&doc)?, date))
+}
+
+pub(crate) async fn journal(db: &mut PgConnection) -> Result<Vec<node::DurableTurn<CommandData>>> {
+    let mut tx = db.begin().await?;
+    tx.execute("SET LOCAL journal.writer = 'on'").await?;
+    let documents: Vec<Vec<u8>> = sqlx::query_scalar("SELECT document FROM journal_turn ORDER BY first_seq")
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let codec = journal::Codec::new(journal::Limits::new(256, 1, 1)?);
+    documents
+        .into_iter()
+        .map(|bytes| Ok(node::decode_turn(codec, &bytes, &mut vec![0; bytes.len()])?))
+        .collect()
+}
+
+pub(crate) struct Report {
+    pub(crate) received: Received,
+    pub(crate) requests: Vec<(String, String)>,
+    pub(crate) reads_before_restart: usize,
+    pub(crate) attempts_before_restart: usize,
+}
+
+pub(crate) async fn run(urls: [&str; 3]) -> Result<Report> {
+    let [_, current, audit] = urls;
+    let mut reader = PgConnection::connect(current)
+        .await
+        .map_err(|_| "cannot connect as current")?;
+    let mut verifier = PgConnection::connect(audit)
+        .await
+        .map_err(|_| "cannot connect as audit")?;
+    let dir = tempfile::tempdir_in("/tmp")?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    let role = Role::Acceptor {
+        peers: PeerSet::new([CompId::new("node")?])?,
+        heartbeats: HeartbeatRange::default(),
+    };
+    let (unexpected, mut messages) = watch::channel(false);
+    let endpoint = Endpoint {
+        socket: dir.path().join("session.sock"),
+        session: session::Config::new(CompId::new("connector")?, role, Timeouts::default())?,
+        transport: TransportConfig::default(),
+        codec: Liveness(unexpected),
+    };
+    let (_, outgoing) = watch::channel(None);
+    let (_stop, stopped) = watch::channel(false);
+    let acceptor = session_uds::accept(endpoint, outgoing, Arc::new(|_| {}), stopped);
+    tokio::select! {
+        result = acceptor => {
+            result?;
+            Err("session acceptor stopped".into())
+        },
+        _ = messages.changed() => Err("unexpected session message".into()),
+        result = scenario(dir.path(), urls, &mut reader, &mut verifier) => result,
+    }
+}
+
+async fn scenario(
+    dir: &Path,
+    urls: [&str; 3],
+    reader: &mut PgConnection,
+    verifier: &mut PgConnection,
+) -> Result<Report> {
+    let connector = history().await?;
+    let (bytes, date) = document(dir, connector.endpoint(), urls)?;
+    let received = Arc::new(Mutex::new(Received::default()));
+    let poster = |lose_reply| Recorder {
+        received: received.clone(),
+        lose_reply,
+    };
+
+    let running = start_with_poster(Config::from_document(&bytes)?, vec![], poster(true)).await?;
+    let mut status = running.status();
+    let shutdown = async {
+        if status.wait_for(Status::ready).await.is_err() {
+            return;
+        }
+        println!("Ready for data. Trading remains halted.");
+        let missing = |s: &Status| {
+            matches!(s.last_input_fault, Some(InputFault::Bars(f)) if f.kind == DataFaultKind::NoBar)
+                && s.last_post_error.is_some()
+        };
+        if status.wait_for(missing).await.is_err() {
+            return;
+        }
+        // Lose the acknowledgement of both the first attempt and its retry.
+        while received.lock().await.attempts.len() < 2 {
+            if status.changed().await.is_err() {
+                return;
+            }
+        }
+    };
+    let result = timeout(LIMIT, running.run_until(shutdown)).await?;
+    match result {
+        Err(Error::DrainDeadline) => println!("Missing bar for {date}. Notice still pending at shutdown."),
+        Err(error) => return Err(error.into()),
+        Ok(()) => return Err("expected an unacknowledged notice".into()),
+    }
+    let reads_before_restart = connector.requests().await.len();
+    let attempts_before_restart = received.lock().await.attempts.len();
+    add_bar(&connector, &date).await?;
+    let running = start_with_poster(Config::from_document(&bytes)?, vec![], poster(false)).await?;
+    let mut status = running.status();
+    let mut observation = Ok(());
+    let shutdown = async {
+        observation = wait_for_recovery(&mut status, reader, verifier, &date).await;
+    };
+    timeout(LIMIT, running.run_until(shutdown)).await??;
+    observation?;
+    let received = std::mem::take(&mut *received.lock().await);
+    Ok(Report {
+        received,
+        requests: connector.requests().await,
+        reads_before_restart,
+        attempts_before_restart,
+    })
+}
+
+// Stop only after both projectors have applied the recovered bar. Stop itself
+// adds another turn, which a projector may pick up on the next run.
+async fn wait_for_recovery(
+    status: &mut watch::Receiver<Status>,
+    reader: &mut PgConnection,
+    verifier: &mut PgConnection,
+    date: &str,
+) -> Result<()> {
+    status.wait_for(Status::ready).await?;
+    println!("Ready again. Checking the journal and projections.");
+    loop {
+        let turns = journal(reader).await?;
+        let recovered = turns.iter().flat_map(|t| t.outputs()).any(|r| {
+            matches!(r.payload(), OutputData::Fact(Fact::Data(DataFact::Recovered(f)))
+                    if f.stream.source.get() == 1 && f.sequence == 3)
+        });
+        if recovered {
+            let end = turns.last().ok_or("missing turns")?.footer().end.get();
+            let cursor: Option<i64> = sqlx::query_scalar("SELECT applied_end FROM projection_cursor")
+                .fetch_optional(&mut *reader)
+                .await?;
+            let head: Option<i64> = sqlx::query_scalar("SELECT applied_end FROM projection_audit_head")
+                .fetch_optional(&mut *verifier)
+                .await?;
+            if cursor == Some(i64::try_from(end)?) && head == cursor {
+                println!("Recovered {date}. Both projections reached position {end}.");
+                return Ok(());
+            }
+        }
+        status.changed().await?;
+    }
+}
+
+#[cfg(not(test))]
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let connection = |name| std::env::var(name).map_err(|_| format!("set {name}"));
+    let report = run([
+        &connection("JOURNAL_URL")?,
+        &connection("CURRENT_URL")?,
+        &connection("AUDIT_URL")?,
+    ])
+    .await?;
+    println!(
+        "Stopped. {} reads ({} before restart), {} notice attempts ({} before restart), {} distinct notice IDs.",
+        report.requests.len(),
+        report.reads_before_restart,
+        report.received.attempts.len(),
+        report.attempts_before_restart,
+        report.received.notices.len()
+    );
+    Ok(())
+}

@@ -51,6 +51,9 @@ url = "2"
 zeroize = "1"
 
 [dev-dependencies]
+connector-client = { path = "../connector-client", features = ["test-support"] }
+connector-wire.workspace = true
+session-uds = { path = "../session-uds" }
 schemars = "1"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

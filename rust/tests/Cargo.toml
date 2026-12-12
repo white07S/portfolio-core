@@ -18,6 +18,10 @@ path = "adapters.rs"
 name = "production"
 path = "production.rs"
 
+[[test]]
+name = "data_only"
+path = "data_only.rs"
+
 [dev-dependencies]
 allocation-counter.workspace = true
 approval-http = { path = "../crates/approval-http" }
@@ -38,11 +42,13 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 ids.workspace = true
 inbox = { path = "../crates/inbox" }
 instruments.workspace = true
+jiff.workspace = true
 journal.workspace = true
 journal-postgres = { path = "../crates/journal-postgres" }
 market-data = { path = "../crates/market-data" }
 money.workspace = true
 node = { path = "../crates/node" }
+node-app = { path = "../crates/node-app" }
 node-runtime = { path = "../crates/node-runtime" }
 notify-http = { path = "../crates/notify-http" }
 operator-http = { path = "../crates/operator-http" }
@@ -56,11 +62,14 @@ ring = "0.17"
 risk-engine.workspace = true
 rust_decimal.workspace = true
 serde_json.workspace = true
+session.workspace = true
+session-uds = { path = "../crates/session-uds" }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
 strategy-engine = { path = "../crates/strategy-engine" }
 tempfile.workspace = true
 timers.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "time", "sync"] }
+url = "2"
 venue-access = { path = "../crates/venue-access" }
 
 [lints]

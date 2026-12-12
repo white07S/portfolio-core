@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Added a [data-only example and guide](docs/guides/data-only.md) for running `node-app`
+  with PostgreSQL, recovering a missed bar and retrying a notice across restart.
+
 - `node-app` adds `start`, `start_with_poster`, a status receiver and supervised shutdown
   for data-only nodes. **Migration** Existing configurations and schemas need no changes.
   Keep `notify` for HTTP or omit it when supplying a custom `NoticePoster`.

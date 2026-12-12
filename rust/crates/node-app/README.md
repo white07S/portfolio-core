@@ -31,6 +31,10 @@ and reports missed deadlines while the startup and audit holds remain in force.
 
 ## Run a data-only node
 
+The [data-only guide](../../../docs/guides/data-only.md) runs
+`cargo run -p node-app --example data_only` with PostgreSQL and local fakes. It shows
+how a missing bar and an unacknowledged notice survive a restart on the same stream.
+
 Run [migrations](#migrations) first. Use an empty list of `Implementation<NoStrategy>`.
 Supply exactly one notice destination. Use `start` with the document's `notify` section,
 or omit that section and call `start_with_poster(config, vec![], poster)` with a

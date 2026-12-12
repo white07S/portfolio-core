@@ -1,0 +1,172 @@
+//! Exercise the Cargo example against a disposable PostgreSQL schema.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "integration fixtures fail by panicking"
+)]
+
+#[path = "../crates/node-app/examples/data_only.rs"]
+mod example;
+#[path = "../crates/node-app/tests/support/mod.rs"]
+mod support;
+
+use std::num::NonZeroU32;
+
+use connector_wire::data::DailyBarsRequest;
+use data_engine::Defects;
+use journal::{Disposition, StreamId};
+use node::{DataFact, Fact, OutputData};
+use node_app::{Roles, migrate};
+use projections_postgres::{Verification, verify_audit_log};
+
+#[tokio::test]
+#[ignore = "needs JOURNAL_TEST_DATABASE_URL with schema and role creation"]
+async fn history_gap_and_recovery_with_only_postgres() {
+    let mut db = support::Database::new().await;
+    let report = example::run([
+        db.url("writer").as_str(),
+        db.url("current").as_str(),
+        db.url("audit").as_str(),
+    ])
+    .await
+    .unwrap();
+    check_reads(&report);
+    let turns = example::journal(&mut db.owner).await.unwrap();
+    let recovered = check_journal(&turns, report);
+    check_projections(&mut db.owner, recovered).await;
+    db.close().await;
+}
+
+fn check_reads(report: &example::Report) {
+    let (first, second) = report.requests.split_at(report.reads_before_restart);
+    let ranges = |requests: &[(String, String)]| {
+        let mut bars = Vec::new();
+        for (path, body) in requests {
+            match path.as_str() {
+                "/v1/contract-details" | "/v1/trading-hours" => {}
+                "/v1/daily-bars" => {
+                    let request: DailyBarsRequest = serde_json::from_str(body).unwrap();
+                    bars.push((request.from, request.to));
+                }
+                _ => panic!("unexpected connector request {path}"),
+            }
+        }
+        bars
+    };
+    let before = ranges(first);
+    assert_eq!(before.len(), 2);
+    assert_eq!(
+        before[0],
+        ("1970-01-01".parse().unwrap(), "1970-01-02".parse().unwrap())
+    );
+    assert_eq!(before[1].0, before[1].1);
+    assert!(before[1].0 > before[0].1);
+    assert_eq!(ranges(second), [before[1]]);
+}
+
+const STREAM: StreamId = StreamId::new([1; 16]);
+
+fn check_journal(turns: &[node::DurableTurn<node::CommandData>], report: example::Report) -> i64 {
+    let mut bars = Vec::new();
+    let mut closes = Vec::new();
+    let mut missed = false;
+    let mut recovered = None;
+    let mut notices = std::collections::BTreeMap::new();
+    let mut starts = 0_u8;
+    for turn in turns {
+        assert_eq!(turn.footer().disposition, Disposition::Applied);
+        if matches!(
+            turn.input().payload().0,
+            node::Input::Lifecycle(node::LifecycleInput::Start)
+        ) {
+            starts = starts.checked_add(1).unwrap();
+        }
+        for output in turn.outputs() {
+            match output.payload() {
+                OutputData::Command(_) => panic!("unexpected order command"),
+                OutputData::Notice(n) => {
+                    notices.insert(notify_http::notice_id(STREAM, output.seq()), *n);
+                }
+                OutputData::Fact(Fact::Data(DataFact::Admitted(a))) => {
+                    let obs = a.observation;
+                    let header = obs.value.header();
+                    if header.source.get() == 1 {
+                        bars.push((starts, obs.generation, obs.sequence, header.event_time));
+                    } else {
+                        assert_eq!(header.source.get(), 2);
+                        closes.push(header.event_time);
+                    }
+                }
+                OutputData::Fact(Fact::Data(DataFact::Quality(q)))
+                    if q.stream.source.get() == 1
+                        && q.defects.contains(Defects::MISSING_BAR)
+                        && bars.len() == 2
+                        && starts == 1 =>
+                {
+                    missed = true;
+                }
+                OutputData::Fact(Fact::Data(DataFact::Recovered(r)))
+                    if r.stream.source.get() == 1 && starts == 2 =>
+                {
+                    assert!(missed && r.cleared.contains(Defects::MISSING_BAR));
+                    assert_eq!((r.generation, r.sequence), (3, 3));
+                    recovered = Some(turn.footer().end.get());
+                }
+                OutputData::Fact(_) | OutputData::HoldRequest(_) => {}
+            }
+        }
+    }
+    assert_eq!(starts, 2);
+    assert_eq!(bars.len(), 3);
+    assert_eq!(
+        bars[0],
+        (1, 1, 1, clock::Timestamp::from_unix_nanos(57_600_000_000_000))
+    );
+    assert_eq!(
+        bars[1],
+        (1, 2, 2, clock::Timestamp::from_unix_nanos(144_000_000_000_000))
+    );
+    assert_eq!(closes.len(), 1);
+    assert!(closes[0] > bars[1].3);
+    assert_eq!(bars[2], (2, 3, 3, closes[0]));
+
+    let received = report.received;
+    assert!(notices.values().any(|n| n.code == node::Code::TimerLate));
+    assert_eq!(received.notices, notices);
+    let (lost, resumed) = received.attempts.split_at(report.attempts_before_restart);
+    assert!(lost.len() >= 2, "expected a retry before restart");
+    assert_eq!(resumed.len(), notices.len());
+    assert!(lost.iter().all(|id| id == &resumed[0]));
+
+    i64::try_from(recovered.expect("committed recovery")).unwrap()
+}
+
+async fn check_projections(db: &mut sqlx::PgConnection, recovered: i64) {
+    let (cursor, head, held, pending, published): (i64, i64, bool, i64, i64) = sqlx::query_as(
+        "SELECT c.applied_end, a.applied_end,
+           EXISTS(SELECT FROM projection_hold WHERE reason='startup' AND placed AND state='halted'),
+           (SELECT count(*) FROM journal_obligation WHERE NOT acknowledged),
+           (SELECT count(*) FROM outbox)
+         FROM projection_cursor c JOIN projection_audit_head a USING (stream_id)",
+    )
+    .fetch_one(&mut *db)
+    .await
+    .unwrap();
+    assert!(cursor >= recovered && head >= recovered);
+    assert!(held);
+    assert_eq!((pending, published), (0, 0));
+    let snapshot: bool = sqlx::query_scalar(
+        "SELECT at_seq = committed_end FROM journal_snapshot JOIN journal_stream USING (stream_id)",
+    )
+    .fetch_one(&mut *db)
+    .await
+    .unwrap();
+    assert!(snapshot, "clean stop saved a snapshot");
+    let chain = verify_audit_log(db, STREAM, NonZeroU32::new(10000).unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(chain, Verification::Intact { entries, .. } if entries > 0));
+}

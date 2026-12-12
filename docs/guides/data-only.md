@@ -1,0 +1,127 @@
+# Run a data-only node
+
+The [Cargo example](../../rust/crates/node-app/examples/data_only.rs) collects made-up ACME
+bars, misses a close, then restarts on the same journal to recover it. The connector,
+Unix socket peer and notice receiver run in the example process. PostgreSQL is the only
+service. There is no broker account, market session, NATS server or publication step.
+
+## Prepare a disposable database
+
+Use a Unix system with Git, rustup and PostgreSQL 17 tools (`initdb`, `pg_ctl` and
+`psql`) on your path. Run as an ordinary user in one shell. The checkout pins the
+[Rust toolchain](../../rust/rust-toolchain.toml).
+
+```sh
+git clone https://github.com/white07S/portfolio-core
+cd portfolio-core/rust
+rustup toolchain install
+```
+
+Create a temporary cluster that accepts connections only on a Unix socket in a private
+directory. Local trust lets anyone with access to that directory act as any database role.
+Use it only for this isolated example.
+
+```sh
+work=$(mktemp -d /tmp/data-only.XXXXXXXX)
+initdb -D "$work/db" -U postgres --auth-local=trust --auth-host=reject
+pg_ctl -D "$work/db" -l "$work/log" -o "-c listen_addresses='' -k $work -p 5432" -w start
+psql -X -h "$work" -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE node_owner LOGIN;
+CREATE ROLE node_writer LOGIN;
+CREATE ROLE node_current LOGIN;
+CREATE ROLE node_audit LOGIN;
+CREATE SCHEMA node_data AUTHORIZATION node_owner;
+SQL
+```
+
+Install the journal and projections before starting the node. The migration command takes
+the **name** of the variable holding the owner's connection URL. The three runtime roles
+get separate grants and row security policies.
+
+```sh
+db="localhost:5432/postgres?host=$work&options[search_path]=node_data"
+OWNER_URL="postgres://node_owner@$db" cargo run --locked -p node-app --bin node-migrate -- \
+    OWNER_URL node_writer node_current node_audit
+```
+
+## Run through a restart
+
+```sh
+export JOURNAL_URL="postgres://node_writer@$db"
+export CURRENT_URL="postgres://node_current@$db"
+export AUDIT_URL="postgres://node_audit@$db"
+cargo run -p node-app --example data_only
+```
+
+The example starts with [minimal.json](../../rust/crates/node-app/examples/minimal.json).
+It writes the three runtime URLs and fake connector token to temporary files with mode
+`0600`, sets the file references and socket path, and adds a second source from a CSV
+file with the [price comparison control](example-manifest.json). It omits `notify` to
+supply its own recording `NoticePoster` and passes the assembled document through
+`Config::from_document`.
+
+1. **Ready for data.** The node has committed Start, a connected session and a healthy
+   audit reading. The startup hold stays in force. There are no strategies and the
+   guarded shadow dispatcher has no order transport.
+2. **Missing bar.** The connector supplies January 1 and 2, 1970 as history. The next
+   scheduled bar closes five seconds into the demonstration. Only the CSV has that
+   price. The node records a missing bar. A one-nanosecond lateness threshold makes the
+   timer produce a warning. The receiver records the notice but loses the reply, even
+   on retry. The example requests shutdown and deliberately reaches the notice drain
+   deadline with delivery still pending.
+3. **Ready again.** The example adds the missing bar and calls `start_with_poster` again
+   with the same document. The connector fetches only the missing date. The new baseline
+   clears the missing-bar defect. The receiver acknowledges the pending notice using
+   the same stream and position key, so retries have one effect.
+4. **Stopped.** Once both projectors reach recovery, the example resolves the shutdown
+   future, drains notices and saves a snapshot. Expect nine connector reads, six before
+   restart, and at least three attempts for one distinct notice ID.
+
+## Inspect the results
+
+Read committed bars from `journal_turn`. The current projection tracks holds, while the
+audit projection records control decisions and notices. This query uses the disposable
+cluster's administrator to inspect all three.
+
+```sh
+psql -X -h "$work" -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+SET search_path = node_data;
+SELECT first_seq, output->'payload'->'fact'->'data' AS data_fact
+FROM journal_turn
+CROSS JOIN LATERAL jsonb_array_elements(convert_from(document, 'UTF8')::jsonb->'outputs') AS output
+WHERE output->'payload'->'fact' ? 'data'
+ORDER BY first_seq, (output->>'seq')::bigint;
+SELECT reason, placed, state FROM projection_hold WHERE reason = 'startup';
+SELECT c.applied_end, a.applied_end AS audit_end, a.broken_at
+FROM projection_cursor c JOIN projection_audit_head a USING (stream_id);
+SELECT seq, acknowledged FROM journal_obligation;
+SELECT count(*) FROM outbox;
+SQL
+```
+
+Look for three admitted bars from source 1 and one close from source 2. Source 1's
+last recovery has generation 3 and sequence 3. The startup hold is placed and halted,
+`broken_at` is null, notices are acknowledged and the outbox is empty. The final Stop
+turn can leave a cursor just behind the journal end.
+
+The [acceptance test](../../rust/tests/data_only.rs) also checks the audit chain and
+rejects any command request. It runs in the database job. To run it separately on
+another fresh schema in this cluster, use the same shell.
+
+```sh
+JOURNAL_TEST_DATABASE_URL="postgres://postgres@localhost:5432/postgres?host=$work" \
+    cargo test --locked -p adapter-acceptance --test data_only -- --ignored
+```
+
+## Clean up
+
+Both stops and the restart happen automatically within one invocation. A new invocation
+chooses new temporary paths, a new connector port and a new calendar. These belong to
+the manifest, so start with a fresh cluster for another demonstration. For a program
+with persistent bindings, see [restore and shutdown](../../rust/crates/node-app/README.md#run-a-data-only-node).
+
+```sh
+unset JOURNAL_URL CURRENT_URL AUDIT_URL db
+pg_ctl -D "$work/db" -m fast -w stop && rm -rf -- "${work:?}"
+unset work
+```

@@ -43,6 +43,12 @@ replays it to check that it comes out the same. `report` reads that journal alon
 for `bars`. [What the strategies do, the settings and the expected results](rust/crates/example-strategies/README.md);
 [how a run works](rust/crates/backtest/README.md#a-run).
 
+### Collect bars with PostgreSQL
+
+[Run the data-only example](docs/guides/data-only.md) to collect bars from a fake connector,
+inspect the startup hold and recover a missing close and a pending notice after restart.
+The example needs no broker or NATS server.
+
 ### Use the crates
 
 The crates are not on crates.io. Depend on them by release tag, and use the same tag for all:
