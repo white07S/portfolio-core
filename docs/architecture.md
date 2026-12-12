@@ -1211,9 +1211,14 @@ quote as a current reference. Cash debit is
 `max(0, signed price × quantity)`, positive for buys and negative for sells, so negative prices
 do not incorrectly create spending capacity. All operations use checked `money` arithmetic.
 
-Strategy-scoped usage is attributed from the immutable owner of an order and accepted fills;
-it is a risk projection, not a second accounting book. Unattributed reconciled holdings count
-at account/node/instrument scopes and cannot be claimed by a strategy to gain headroom.
+Strategy-scoped usage is attributed from the immutable owner of an order, accepted fills and
+accepted adoptions that name an owner; it is a risk projection, not a second accounting book.
+An accepted adoption with an owner makes the adopted signed quantity that strategy's own
+position of the instrument, as its fills would have built it, and it counts against the
+strategy's caps like any holding. Unattributed holdings (an adoption without an owner, a
+reconciled holding) count at account/node/instrument scopes and cannot be claimed by a
+strategy to gain headroom. Nothing else attributes: not a reconciliation, a command or a
+later input.
 Book positions remain authoritative for account-wide rules. Restoring attribution requires
 the same accepted fill history and owner records.
 
@@ -1223,8 +1228,9 @@ outstanding orders fills, and increases none of the applicable worst-case exposu
 For a sell, its quantity must not exceed the lowest positive position remaining after all
 other sells; for a buy, it must not exceed the absolute highest negative position after all
 other buys. The rule must hold for both the account's position and the strategy's own, whether or not a
-strategy rule exists. A strategy can therefore reduce only what its own fills built up: under
-reduce-only, reconciled or unattributed holdings cannot be reduced by a strategy.
+strategy rule exists. A strategy can therefore reduce only what its own fills built up or an adoption
+named it owner of: under reduce-only, reconciled or unattributed holdings cannot be reduced by
+a strategy, and an order of another strategy never reduces an adopted position.
 Flat, unknown or ambiguous cases are false. This conservatism prevents two individually
 reducing orders from jointly opening the opposite position. Reduction does not waive size,
 price, cash or rate checks. When already above an exposure/position cap, only a proven reduction

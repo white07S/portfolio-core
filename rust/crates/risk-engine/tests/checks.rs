@@ -183,6 +183,20 @@ impl Fixture {
 
     /// Book a fill the strategy owns, as the ledger and the risk state both see it.
     fn hold(&mut self, name: &str, side: OrderSide, quantity: &str, limit: &str) {
+        self.book_fill(name, side, quantity, limit);
+        let owner = Owner {
+            account: account(),
+            strategy: ME,
+            instrument: instrument(name),
+        };
+        self.state
+            .book_unreserved_fill(&owner, side, qty(quantity))
+            .unwrap();
+    }
+
+    /// A position the account's book holds that no strategy's fills built: risk is told of it
+    /// only by an adoption.
+    fn book_fill(&mut self, name: &str, side: OrderSide, quantity: &str, limit: &str) {
         self.next += 1;
         let order = ClientOrderId::new(format!("held-{}", self.next)).unwrap();
         let fill = Fill {
@@ -214,14 +228,6 @@ impl Fixture {
             panic!("expected a new execution")
         };
         new.apply(&mut Order::new(&place), &mut self.book).unwrap();
-        let owner = Owner {
-            account: account(),
-            strategy: ME,
-            instrument: instrument(name),
-        };
-        self.state
-            .book_unreserved_fill(&owner, side, qty(quantity))
-            .unwrap();
     }
 
     /// Admit an order that must pass and drop its proof; the reservation stays.
@@ -1196,4 +1202,115 @@ fn a_narrower_rule_alone_admits_no_order() {
         let order = proposal("a", "ACME", OrderSide::Buy, "1", "100");
         assert_eq!(check_of(fixture.admit(1, &order)), Check::InstrumentNotAllowed);
     }
+}
+
+const OTHER_STRATEGY: StrategyTag = StrategyTag(2);
+
+#[test]
+fn an_adoption_with_an_owner_is_that_strategys_position_and_nobody_elses() {
+    let mut p = policy();
+    p.position_rule = PositionRule::LongOnly;
+    // Owned by the strategy: its sell is a reduction.
+    let mut owned = fixture_with(p.clone());
+    owned.book_fill("ACME", OrderSide::Buy, "100", "100");
+    owned.state.adopt(ME, instrument("ACME"), dec("100")).unwrap();
+    assert!(
+        owned
+            .admit(1, &proposal("s", "ACME", OrderSide::Sell, "100", "100"))
+            .unwrap()
+            .reduces_exposure()
+    );
+    // Selling more than was adopted crosses zero: no reduction.
+    assert!(
+        !owned
+            .admit(1, &proposal("t", "ACME", OrderSide::Sell, "101", "100"))
+            .map(|passed| passed.reduces_exposure())
+            .unwrap_or(false)
+    );
+    // Owned by another strategy: this strategy's sell is not a reduction.
+    let mut other = fixture_with(p.clone());
+    other.book_fill("ACME", OrderSide::Buy, "100", "100");
+    other
+        .state
+        .adopt(OTHER_STRATEGY, instrument("ACME"), dec("100"))
+        .unwrap();
+    assert!(
+        !other
+            .admit(1, &proposal("s", "ACME", OrderSide::Sell, "10", "100"))
+            .map(|passed| passed.reduces_exposure())
+            .unwrap_or(false)
+    );
+    // No owner: nothing is attributed, so no strategy reduces it.
+    let mut none = fixture_with(p);
+    none.book_fill("ACME", OrderSide::Buy, "100", "100");
+    assert!(
+        !none
+            .admit(1, &proposal("s", "ACME", OrderSide::Sell, "10", "100"))
+            .map(|passed| passed.reduces_exposure())
+            .unwrap_or(false)
+    );
+}
+
+#[test]
+fn an_adopted_short_is_reduced_by_a_buy() {
+    let mut f = fixture();
+    f.book_fill("ACME", OrderSide::Sell, "20", "100");
+    f.state.adopt(ME, instrument("ACME"), dec("-20")).unwrap();
+    assert!(
+        f.admit(1, &proposal("b", "ACME", OrderSide::Buy, "20", "100"))
+            .unwrap()
+            .reduces_exposure()
+    );
+    let position = f.state.position(ME, &instrument("ACME")).unwrap();
+    assert_eq!((position.bought, position.sold), (size("0"), size("20")));
+}
+
+#[test]
+fn a_cap_the_adoption_alone_meets_refuses_an_increase_and_passes_a_reduction() {
+    let mut f = fixture_with(capped());
+    f.book_fill("ACME", OrderSide::Buy, "10", "100");
+    f.state.adopt(ME, instrument("ACME"), dec("10")).unwrap();
+    assert_eq!(f.broken(), []);
+    assert_eq!(
+        check_of(f.admit(1, &proposal("b", "ACME", OrderSide::Buy, "1", "100"))),
+        Check::PositionRule
+    );
+    assert!(
+        f.admit(1, &proposal("s", "ACME", OrderSide::Sell, "5", "100"))
+            .unwrap()
+            .reduces_exposure()
+    );
+}
+
+#[test]
+fn an_adopted_position_above_a_strategy_cap_is_a_breach() {
+    let mut p = capped();
+    p.scope = RiskScope::Strategy(ME);
+    let mut with_strategy = config();
+    with_strategy.windows[0].scope = RiskScope::Strategy(ME);
+    let mut f = fixture();
+    f.state = RiskState::try_new(&with_strategy).unwrap();
+    f.policies = Policies::new(1, vec![p], &with_strategy).unwrap();
+    f.book_fill("ACME", OrderSide::Buy, "12", "100");
+    assert_eq!(f.broken(), []);
+    f.state.adopt(ME, instrument("ACME"), dec("12")).unwrap();
+    assert!(
+        f.broken()
+            .iter()
+            .any(|(_, measure, measured, _)| *measure == Measure::Position && *measured == dec("12"))
+    );
+}
+
+#[test]
+fn an_adoption_is_saved_and_restored_with_the_state() {
+    let mut f = fixture();
+    f.book_fill("ACME", OrderSide::Buy, "10", "100");
+    f.state.adopt(ME, instrument("ACME"), dec("10")).unwrap();
+    let mut copy = RiskState::try_new(&config()).unwrap();
+    copy.copy_from(&f.state);
+    assert_eq!(
+        copy.position(ME, &instrument("ACME")),
+        f.state.position(ME, &instrument("ACME"))
+    );
+    assert_eq!(copy.positions().len(), 1);
 }

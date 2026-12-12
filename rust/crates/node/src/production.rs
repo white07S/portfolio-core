@@ -321,6 +321,7 @@ impl<S: Strategy> Production<S> {
                     Tag::ApprovalFact,
                     Tag::OrderFact,
                     Tag::PortfolioFact,
+                    Tag::AdoptionFact,
                     Tag::UnplacedFact,
                 ],
             ),

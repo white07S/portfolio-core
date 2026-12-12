@@ -5,6 +5,7 @@ use clock::Timestamp;
 use contracts::{ClientOrderId, OrderSide};
 use ids::{InstrumentId, StrategyTag};
 use money::{Currency, Notional, Price, Quantity, Size};
+use rust_decimal::Decimal;
 
 use crate::config::{Config, InvalidConfig};
 use crate::refusal::Refusal;
@@ -186,6 +187,47 @@ impl RiskState {
         match slot.and_then(|slot| self.positions.get_mut(slot)) {
             Some(held) => *held = updated,
             None => self.positions.push(updated),
+        }
+        Ok(())
+    }
+
+    /// Attribute an accepted adoption to its owner: the strategy's position of the instrument is
+    /// the adopted signed `quantity`, as accepted fills of that strategy would have built it.
+    /// The books accept an adoption only while no fill was booked on the instrument, so this
+    /// replaces nothing a fill built. It gives the strategy no headroom: the quantity counts
+    /// against its caps like any holding.
+    pub fn adopt(
+        &mut self,
+        strategy: StrategyTag,
+        instrument: InstrumentId,
+        quantity: Decimal,
+    ) -> Result<(), Refusal> {
+        let slot = self
+            .positions
+            .iter()
+            .position(|p| p.strategy == strategy && p.instrument == instrument);
+        if slot.is_none() && self.positions.len() >= self.position_limit {
+            return Err(Refusal::PositionsFull);
+        }
+        let held = Size::from_decimal(quantity.abs())?;
+        let attributed = if quantity.is_sign_negative() {
+            AttributedPosition {
+                strategy,
+                instrument,
+                bought: Size::ZERO,
+                sold: held,
+            }
+        } else {
+            AttributedPosition {
+                strategy,
+                instrument,
+                bought: held,
+                sold: Size::ZERO,
+            }
+        };
+        match slot.and_then(|slot| self.positions.get_mut(slot)) {
+            Some(existing) => *existing = attributed,
+            None => self.positions.push(attributed),
         }
         Ok(())
     }

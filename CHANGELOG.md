@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `risk-engine`, `node`: an accepted adoption that names an owner counts as that strategy's own
+  position of the instrument (`RiskState::adopt`), so the strategy can reduce it under its rules
+  and under reduce-only, and its caps and breach evaluation see it. An adoption without an owner
+  stays unattributed. **Migration:** none; saved risk state is unchanged in form.
 - `operator-http`: new crate, the operator port over HTTP. `Endpoint` takes `POST /commands`: a
   signed request carrying a halt, kill, cancel, reconcile or release-hold command becomes an
   `operator.command` envelope on the facts broker, and `operator_input` turns it into the node's

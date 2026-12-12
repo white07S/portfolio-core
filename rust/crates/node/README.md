@@ -509,8 +509,9 @@ opening while `ControlsState::startup_released` is false, which is saved with th
 partition (its saved form is version 2) and which a restart does not clear; the instrument's rules
 come from the revision data has selected; an owner is accepted if `StrategyState::registered`
 says the strategy may trade the instrument on the account. An accepted adoption is published as
-`Fact::Adoption`, with `BreachCause::Adoption` for risk's judgment of limits, and nobody
-subscribes to it by default (`Tag::AdoptionFact`). A refusal has the codes
+`Fact::Adoption`, with `BreachCause::Adoption` for risk's judgment of limits. Risk subscribes to
+it (`Tag::AdoptionFact`): an adoption that names an owner is that strategy's attributed position
+of the instrument, so the strategy can reduce it; one without an owner stays unattributed. A refusal has the codes
 `adoption_outside_opening`, `adoption_position_held`, `unknown_instrument`, `strategy_scope` or
 `invalid_input`; too many lots fail the turn with `capacity_reached`, a code only an adoption has
 for a full book. Its rules are in

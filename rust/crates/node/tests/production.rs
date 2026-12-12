@@ -475,6 +475,24 @@ impl Run {
         self.step(now, Input::Venue(VenueFact::Execution(execution)))
     }
 
+    /// Fill the whole of a sell `order` at 10.
+    fn fill_sell(&mut self, order: &str, execution: &str, quantity: i64, now: i64) -> Outputs {
+        let execution = filled_of(order, execution, quantity, now);
+        self.step(now, Input::Venue(VenueFact::Execution(execution)))
+    }
+
+    /// The signed position risk attributes to the strategy in ACME.
+    fn attributed_in_risk(&self) -> Decimal {
+        self.node.read(|state| {
+            let risk = state.get().views().risk;
+            risk.get()
+                .position(common::ME, &instrument("ACME"))
+                .map_or(Decimal::ZERO, |held| {
+                    held.bought.to_decimal() - held.sold.to_decimal()
+                })
+        })
+    }
+
     /// A report of `account`'s cash and position, asked for, observed and ended at `now`.
     fn report(&mut self, scope: orders::Scope, position: i64, cash: i64, now: i64) -> Outputs {
         self.report_of(scope, position, cash, &[], now, Completeness::ALL, now)
@@ -702,10 +720,17 @@ impl Run {
 
 fn filled(order: &str, execution: &str, quantity: i64, at: i64) -> Execution {
     Execution {
+        side: OrderSide::Buy,
+        ..filled_of(order, execution, quantity, at)
+    }
+}
+
+fn filled_of(order: &str, execution: &str, quantity: i64, at: i64) -> Execution {
+    Execution {
         scope: account(),
         instrument: instrument("ACME"),
         client_order_id: ClientOrderId::new(order).unwrap(),
-        side: OrderSide::Buy,
+        side: OrderSide::Sell,
         fill: Fill {
             execution_id: ExecutionId::new(execution).unwrap(),
             quantity: Quantity::from_decimal(Decimal::from(quantity)).unwrap(),
@@ -2882,6 +2907,22 @@ fn an_account_adopts_its_positions_and_the_start_up_hold_follows_the_venue() {
     // The venue agrees later, and the hold is released.
     release_with(&mut run, 10, 140);
     assert_eq!(run.trading(), TradingState::Active);
+    run.assert_restarts_alike();
+}
+
+#[test]
+fn an_adopted_position_with_an_owner_is_sold_by_that_owner() {
+    let mut run = adopting();
+    assert_eq!(run.attributed_in_risk(), Decimal::from(10));
+    release_with(&mut run, 10, 120);
+    assert_eq!(run.trading(), TradingState::Active);
+    run.quote(150);
+    let outputs = run.propose("sell-1", -4, 200);
+    assert_eq!(commands(&outputs).len(), 1, "{outputs:?}");
+    run.fill_sell("sell-1", "exec-1", 4, 202);
+    assert_eq!(run.status("sell-1"), Some(Status::Filled));
+    assert_eq!(position_of(&run), Decimal::from(6));
+    assert_eq!(run.attributed_in_risk(), Decimal::from(6));
     run.assert_restarts_alike();
 }
 
