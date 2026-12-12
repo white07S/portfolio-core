@@ -32,7 +32,8 @@ publish commands are given apart.
 - `nonce` is 16 to 64 characters, new for every request.
 - The request is accepted while `expires_at_ms` is ahead and `signed_at_ms` is at most
   `operator.max_age` old (and at most 5 seconds ahead of the endpoint's clock).
-- `command` is one of the five, written as the node's journal writes them. A scope is `"node"`,
+- `command` is one of the five, written as the node's journal writes them (a reconcile names its
+  account as `scope`, as the journal does). A scope is `"node"`,
   `{"account": {"venue": "V1", "account": "A1"}}`, `{"strategy": 1}` or `{"instrument": "ACME"}`.
 
 | Command | Fields |
@@ -40,7 +41,7 @@ publish commands are given apart.
 | `halt` | `scope` |
 | `kill` | `scope`: halt it and cancel its open orders |
 | `cancel` | `client_order_id` |
-| `reconcile` | `venue` and `account` |
+| `reconcile` | `scope`: an account, `{"venue": "V1", "account": "A1"}` |
 | `release_hold` | `source` (`validators`, `data`, `strategy`, `risk`, `controls`, `execution`, `portfolio` or `kernel`), `scope` and `reason` of the hold |
 
 A hold's `reason` is `startup`, `strategy`, `operator`, `shutdown`, `kill`, `audit_log`,
@@ -72,11 +73,29 @@ curl http://127.0.0.1:8472/commands --data-binary @request.json \
 | 503 | `{"error": "not published"}` | not confirmed: sign a new request |
 | 503 | `{"error": "busy"}` | too many recent requests to remember another |
 
-A request is good for one attempt. The envelope's id is made from its content, so the same command
-signed again is the same envelope, which the inbox admits once.
+A request is good for one attempt. The envelope's id is made from its content, signing time and
+nonce included. So **the same request sent again is the same delivery** (the same envelope and id,
+which the inbox admits once), but **a command signed again is another delivery**: after
+`not published`, a new request has a new nonce and signing time, hence another id, and if the first
+envelope did reach the broker after all, the node receives the command twice.
 
-Nonces are kept in memory. After a restart a request still young enough is accepted again; it
-makes the same envelope with the same id, which the inbox admits once.
+Nonces are kept in memory, for each credential up to 4096 at a time, so that one credential cannot
+keep another out; a credential at its limit is answered `busy`, the others are not. After a restart
+a request still young enough is accepted again; it makes the same envelope with the same id, which
+the inbox admits once.
+
+### What the node does with a command it receives twice
+
+Two limits hold today, and a follow-up change in the node closes both:
+
+- The node does not look a command up by its `command_id`: a command received twice is carried
+  out twice. A halt or a kill again changes nothing more, but a reconcile asks for another
+  reconciliation and a release is judged again against the node's state.
+- A command's expiry (`expires_at_ms`) is checked by the endpoint only. A command that the broker
+  delivers late, after it expired, is carried out when it arrives.
+
+Until then, give a command the shortest `expires_at_ms` that suits it, and do not sign a command
+again before the first attempt's outcome is known to be lost.
 
 ## Use
 
@@ -127,6 +146,9 @@ does not know is refused.
 - **The broker must enforce the subject.** Whoever can publish on the endpoint's subject can halt,
   cancel and release holds: give the endpoint its own broker account, and no other account that
   right. It is not the account of `approval-http`.
+- **Give each endpoint and each node its own keys.** A signed body names no endpoint and no node,
+  so a request signed for one is valid at every endpoint that holds the key. A public key of small
+  order (the all-zero key among them) is refused at start, as is one key under two credentials.
 - The endpoint serves plain HTTP and listens on loopback only: `serve` refuses any other
   listener. To reach it from elsewhere, put a TLS proxy in front.
 - It stores only public keys. A key file that others can write is refused.

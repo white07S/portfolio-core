@@ -1,7 +1,7 @@
 # The crates
 
 A **crate** is one Rust library or program of this project. All of those below are part of
-v0.2.0. [How it works](how-it-works.md) shows how they fit together.
+v0.2.0 except `operator-http` and `signed-http`, which are on main only. [How it works](how-it-works.md) shows how they fit together.
 
 ## Trading words used here
 

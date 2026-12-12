@@ -16,10 +16,18 @@ no stable API: a minor version may change any public item, and the entry says ho
 - `signed-http`: new crate, what `approval-http` and `operator-http` share: the signature, age and
   nonce rules, the loopback-only server, and the publish to the broker. `approval-http` keeps its
   behaviour, settings and tests; `BrokerSettings`, `ScopeName`, `ScopeSettings`, `Publish`,
-  `PublishError` and `Refused` are now defined there and re-exported by it.
+  `PublishError` and `Refused` are now defined there and re-exported by it. Two changes for
+  `approval-http`: the 4096 remembered nonces are a bound for each credential, not for all of them
+  (one credential at its limit is answered `busy` and no longer holds another back), and start-up
+  refuses a public key of small order (the all-zero key among them) and one key under two
+  credentials (`BadKey`, `BadPrincipals`). **Migration:** give each credential its own real key.
 - `contracts`: new event `operator.command` (`OperatorCommanded`, `OperatorCommand`,
   `OperatorScope`, `AccountScope`, `HoldSource`, `HoldReason`). **Migration:** a reader that
-  matches `Event` exhaustively adds the variant.
+  matches `Event` exhaustively adds the variant. The event is read strictly: an unknown field,
+  at any depth, refuses it, so a field added to it is a new version. A reconcile names its account
+  in a `scope`, as the node's journal writes it. A command signed again is another delivery; the
+  node does not yet carry a command out once only or only while fresh (see the README of
+  `operator-http`).
 - **Connector account answer (breaking):** `/v1/account` gains `ledger` (each account's base
   currency and, for each currency, the cash balance and the exchange rate to the base currency)
   and `ledger_unavailable`; both may be absent on reading. A report's cash rows now come from the
@@ -28,6 +36,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   `QueryFaultKind` gains `UnknownCashCurrency`, which carries a `CashCode`. A ledger balance is
   passed on exactly as the broker states it, even finer than its currency's unit. `AccountLedger`
   and `CurrencyLedger` are new in `connector-wire`; `ibkr-mapping` gains `ledger::ledgers`.
+
 - Docs: the Architecture page opens with an overview diagram and a map of its sections. Six more
   diagrams show the turn and its commit, the trading state and its holds, the order lifecycle, an
   order's path through risk, controls' clearance and final barrier, and the dispatch guard, the

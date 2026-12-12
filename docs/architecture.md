@@ -842,10 +842,10 @@ crates are free of I/O and async runtimes.
                           timers
   notify-http          -> ids, journal, node
   signed-http          -> clock, contracts, facts-nats, risk-engine
-  approval-http        -> clock, contracts, facts-nats, ids, inbox, node, orders,
-                          risk-engine, signed-http
-  operator-http        -> clock, contracts, facts-nats, ids, inbox, node, orders,
-                          risk-engine, signed-http
+  approval-http        -> clock, contracts, ids, inbox, node, orders, risk-engine,
+                          signed-http
+  operator-http        -> clock, contracts, ids, inbox, node, orders, risk-engine,
+                          signed-http
   # proof
   venue-contract       -> clock, contracts, ids, money, orders
   sim-venue            -> clock, contracts, ids, instruments, journal, market-data, money,
@@ -2745,7 +2745,8 @@ so give that right to its broker account alone.
 **Operator commands (in).** `operator-http` is built the same way, on the rules the two endpoints
 share in `signed-http`: the signature check, the age rule, the nonce memory, the loopback-only
 listener and the limits on body, connections and nonces. One request carries one of the five
-operator commands, written as the node's journal writes them, and becomes an `operator.command`
+operator commands, written as the node's journal writes them (a reconcile names its account in a
+`scope`, as the journal does), and becomes an `operator.command`
 envelope (command id, principal tag, command) on its own subject under its own publisher name. The
 principal's tag comes from the credential's settings, never from the request. The endpoint holds no
 state of the node and decides nothing: the node's `controls.principals` gives or refuses the role,
@@ -2755,17 +2756,28 @@ is refused at the endpoint. It is a second endpoint, not a second route of the f
 right to publish approvals and the right to publish commands are given apart. **Whoever can
 publish on its subject can halt, cancel and release holds,** so give that right to its broker
 account alone. `operator_http::operator_input` reads the envelope back into the node's operator
-input in your translation; a command from another publisher is refused.
+input in your translation; a command from another publisher is refused. A public key of small
+order and one key under two credentials are refused at start, and each endpoint and each node needs
+keys of its own, since a signed body names no endpoint.
 
 **Replay of a request.** A request is accepted while it has not expired and its signing time is at
-most `approval.max_age` old and 5 seconds ahead. Nonces are kept in memory, so after a restart a
-young enough request is accepted again; it makes the same envelope, which the inbox admits once. A
-decision that states no validity is valid for `approval.validity` (300 s) after it was signed. The
-endpoint takes bodies up to 4096 bytes, 32 connections and 4096 remembered nonces.
+most `approval.max_age` (`operator.max_age` for commands) old and 5 seconds ahead. Nonces are kept
+in memory, so after a restart a young enough request is accepted again; it makes the same
+envelope, which the inbox admits once. A decision that states no validity is valid for
+`approval.validity` (300 s) after it was signed. Each endpoint takes bodies up to 4096 bytes, 32
+connections and 4096 remembered nonces for each credential, so one credential cannot keep another
+out. The envelope's id is made from its content, signing time and nonce included: for a command,
+the same request sent again is the same delivery, but a command signed again (after a `not
+published`, say) is another delivery, and a command whose first envelope did arrive reaches the
+node twice. The node does not look a command up by its id, so it carries it out twice, and a
+command's expiry is checked by the endpoint only: one that the broker delivers late is carried out
+when it arrives. A follow-up change in the node closes both (a command carried out only while
+fresh, and a reconciliation or a release only once).
 
 **Failure.** An unreachable endpoint means approvals do not arrive and waiting orders expire
-by their own deadline; nothing is released by default. A request that cannot be published is
-answered with an error, never success.
+by their own deadline; nothing is released by default. With the operator endpoint or the broker
+down, no halt or kill can be given through it: an operator who needs one must have another way to
+the node. A request that cannot be published is answered with an error, never success.
 
 **Configuration.** The `notify` settings are in the
 [`notify-http`](../rust/crates/notify-http/config-schema.json) schema and the `approval`
@@ -2874,7 +2886,7 @@ instrument), `closes.field` (the column), `closes.poll_interval` (positive), `cl
 Rules of the HTTP and message-broker links: `http` and `nats` are accepted only to loopback, any
 other address needs TLS, and a plaintext address elsewhere is refused at start-up. The connector's
 HTTP links take no Unix socket and no client certificate. The approval and operator endpoints serve plain HTTP
-on loopback only; reach it from elsewhere through a TLS proxy. The liveness link's accepting side
+on loopback only; reach them from elsewhere through a TLS proxy. The liveness link's accepting side
 checks that the socket's directory has mode 0700; the node's side does not.
 
 Two limits to know:
@@ -3000,7 +3012,8 @@ The base types came first, then the node, the engines, the proof and the adapter
 
 ### What exists today
 
-Every crate below is part of v0.2.0; `money`, `session` and `session-uds` were also in v0.1.0.
+Every crate below is part of v0.2.0 except `operator-http` and `signed-http`, which are on main only;
+`money`, `session` and `session-uds` were also in v0.1.0.
 Each is in `rust/crates/<name>`, and the test paths are relative to
 `rust/crates`. `rust/tests` runs the adapters together, and `rust/benches` holds the
 decision-turn checks.
