@@ -43,9 +43,9 @@ journal-postgres = { path = "../crates/journal-postgres" }
 market-data = { path = "../crates/market-data" }
 money.workspace = true
 node = { path = "../crates/node" }
-operator-http = { path = "../crates/operator-http" }
 node-runtime = { path = "../crates/node-runtime" }
 notify-http = { path = "../crates/notify-http" }
+operator-http = { path = "../crates/operator-http" }
 orders.workspace = true
 outbox = { path = "../crates/outbox" }
 portfolio = { path = "../crates/portfolio" }

@@ -48,7 +48,8 @@ pub struct Accepted {
 }
 
 /// The id of `envelope`: `prefix` and a digest of its content (the id it holds now included, so
-/// give it a fixed placeholder), so the same request signed again is the same delivery.
+/// give it a fixed placeholder). The same request sent again is the same delivery; one signed
+/// again has another nonce and signing time, so another id.
 #[must_use]
 pub fn content_id(prefix: &str, envelope: &Envelope) -> Option<EventId> {
     let mut id = format!("{prefix}-");

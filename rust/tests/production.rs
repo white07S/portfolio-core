@@ -28,7 +28,10 @@ use connector_wire::orders::CommandRequest;
 use contracts::{ClientOrderId, EventId, Subject};
 use controls_engine::{Reason as HoldReason, TradingState};
 use harness::{BUY_NOW, Process, commands, filled};
-use node::{Code, CommandData, Input, OperatorCommand, OutputData, Scope, SourceTag, VenueFact};
+use node::{
+    Code, CommandData, Fact, Input, OperatorCommand, OutputData, PrincipalTag, RequiredRole, Scope,
+    SourceTag, VenueFact,
+};
 use node_runtime::Dispatched;
 use operator_http::{Endpoint, Publish, PublishError, operator_input};
 use orders::{OrderEvent, Status};
@@ -213,6 +216,22 @@ fn operator_keys(
     (pair, path.to_str().unwrap().to_owned())
 }
 
+/// The commands a turn recorded as refused, with the role each lacked.
+fn refusals(outputs: &[OutputData<CommandData>]) -> Vec<(PrincipalTag, RequiredRole)> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            OutputData::Fact(Fact::OperatorRefused {
+                principal, missing, ..
+            }) => Some((*principal, *missing)),
+            OutputData::Command(_)
+            | OutputData::Fact(_)
+            | OutputData::Notice(_)
+            | OutputData::HoldRequest(_) => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn a_start_up_hold_is_released_through_the_endpoint_only_by_a_principal_with_the_role() {
     const OPERATORS: SourceTag = SourceTag::new(8);
@@ -254,7 +273,7 @@ async fn a_start_up_hold_is_released_through_the_endpoint_only_by_a_principal_wi
             let payload = recorded.try_recv().unwrap();
             let envelope = contracts::Envelope::decode(&payload).unwrap();
             let input = operator_input(OPERATORS, OPERATORS, &envelope).unwrap();
-            process.step(at, input);
+            process.step(at, input)
         };
 
     let mut process = <Process>::new(Setup::default());
@@ -267,17 +286,21 @@ async fn a_start_up_hold_is_released_through_the_endpoint_only_by_a_principal_wi
     process.quote(100, "10");
 
     // Nothing has been reconciled: even the role does not lift the hold.
-    release(&mut process, "releaser", &releaser, 105).await;
+    let outputs = release(&mut process, "releaser", &releaser, 105).await;
     assert!(process.holds().contains(&HoldReason::Startup));
+    assert_eq!(refusals(&outputs), []);
 
     process.report(account(), "report-1", 110);
     process.report(orders::Scope::new("V1", "A2").unwrap(), "report-2", 111);
     // Reconciled, but a principal without the role changes nothing.
-    release(&mut process, "approver", &approver, 112).await;
+    let outputs = release(&mut process, "approver", &approver, 112).await;
     assert!(process.holds().contains(&HoldReason::Startup));
     assert_ne!(process.trading(), TradingState::Active);
+    // It is recorded as refused, for the missing role, under the principal the credential stands for.
+    assert_eq!(refusals(&outputs), [(PrincipalTag(3), RequiredRole::ReleaseHold)]);
 
-    release(&mut process, "releaser", &releaser, 113).await;
+    let outputs = release(&mut process, "releaser", &releaser, 113).await;
+    assert_eq!(refusals(&outputs), []);
     assert!(!process.holds().contains(&HoldReason::Startup));
     assert_eq!(process.trading(), TradingState::Active);
 }

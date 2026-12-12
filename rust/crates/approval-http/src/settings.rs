@@ -1,11 +1,11 @@
 //! The `approval` section of a node's manifest.
 
 use contracts::{Source, Subject};
-use risk_engine::RiskScope;
 use serde::Deserialize;
 pub use signed_http::{BrokerSettings, ScopeName, ScopeSettings};
 use signed_http::{
-    SettingError, check_broker, check_listen, check_publisher, credential_name_ok, period, read_key,
+    Principal, SettingError, check_broker, check_listen, check_principals, check_publisher,
+    credential_name_ok, period, read_key,
 };
 use std::net::SocketAddr;
 
@@ -16,7 +16,9 @@ pub enum ConfigError {
     BadListen,
     #[error("approval.listen must be a loopback address: the endpoint serves plain HTTP")]
     PlaintextNotLoopback,
-    #[error("approval.principals needs at least one credential, each with a distinct name and a scope")]
+    #[error(
+        "approval.principals needs at least one credential, each with a distinct name, a distinct key and a scope"
+    )]
     BadPrincipals,
     #[error("approval.principals: a scope is not valid for its kind")]
     BadScope,
@@ -96,15 +98,6 @@ fn default_publish_timeout() -> u64 {
     5_000
 }
 
-/// A credential after its checks.
-#[derive(Debug)]
-pub(crate) struct Principal {
-    pub(crate) name: String,
-    pub(crate) key: Vec<u8>,
-    pub(crate) tag: u16,
-    pub(crate) scopes: Vec<RiskScope>,
-}
-
 /// The settings after their checks.
 #[derive(Debug)]
 pub(crate) struct Checked {
@@ -134,10 +127,7 @@ impl Settings {
         )?;
         let mut principals: Vec<Principal> = Vec::with_capacity(self.principals.len());
         for credential in &self.principals {
-            if !credential_name_ok(&credential.name)
-                || credential.scopes.is_empty()
-                || principals.iter().any(|other| other.name == credential.name)
-            {
+            if !credential_name_ok(&credential.name) || credential.scopes.is_empty() {
                 return Err(ConfigError::BadPrincipals);
             }
             principals.push(Principal {
@@ -151,9 +141,7 @@ impl Settings {
                     .collect::<Result<_, _>>()?,
             });
         }
-        if principals.is_empty() {
-            return Err(ConfigError::BadPrincipals);
-        }
+        check_principals(&principals)?;
         Ok(Checked {
             listen,
             max_age_ms,
@@ -171,6 +159,7 @@ impl From<SettingError> for ConfigError {
             SettingError::BadListen => Self::BadListen,
             SettingError::PlaintextNotLoopback => Self::PlaintextNotLoopback,
             SettingError::BadKey => Self::BadKey,
+            SettingError::BadPrincipals => Self::BadPrincipals,
             SettingError::BadDuration => Self::BadDuration,
             SettingError::BadPublisher => Self::BadPublisher,
             SettingError::BadBroker => Self::BadBroker,
@@ -209,8 +198,8 @@ mod tests {
     fn defaults_and_each_bad_setting() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("key");
-        // 32 zero bytes.
-        std::fs::write(&path, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n").unwrap();
+        // The first public key of RFC 8032, section 7.1.
+        std::fs::write(&path, "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n").unwrap();
         std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
         let key_file = path.to_str().unwrap();
         let good = settings(key_file);
@@ -281,6 +270,23 @@ mod tests {
         std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
         std::fs::write(&path, "AAAA").unwrap();
         assert_eq!(good.check().map(|_| ()), Err(ConfigError::BadKey));
+        // A key of small order verifies for some bodies without any secret: 32 zero bytes, the
+        // identity point.
+        for low_order in [
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        ] {
+            std::fs::write(&path, low_order).unwrap();
+            assert_eq!(good.check().map(|_| ()), Err(ConfigError::BadKey));
+        }
+        // One key under two names.
+        std::fs::write(&path, "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n").unwrap();
+        let mut twice = settings(key_file);
+        twice.principals.push(Credential {
+            name: "another".to_owned(),
+            ..twice.principals[0].clone()
+        });
+        assert_eq!(twice.check().map(|_| ()), Err(ConfigError::BadPrincipals));
     }
 
     // The committed schema is what the README's configuration reference is checked against.

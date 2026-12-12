@@ -21,6 +21,7 @@ url = "2"
 
 [dev-dependencies]
 approval-http = { path = "../approval-http" }
+operator-http = { path = "../operator-http" }
 orders.workspace = true
 async-nats = "0.53"
 cache.workspace = true

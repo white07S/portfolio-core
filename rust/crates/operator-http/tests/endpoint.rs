@@ -191,7 +191,7 @@ async fn each_command_reaches_the_node_as_the_input_it_names() {
             },
         ),
         (
-            json!({"reconcile": {"venue": "V1", "account": "ACC-0001"}}),
+            json!({"reconcile": {"scope": {"venue": "V1", "account": "ACC-0001"}}}),
             OperatorCommand::Reconcile { scope: account() },
         ),
         (
@@ -293,7 +293,10 @@ async fn every_refusal_of_a_request_reads_the_same() {
         refused(
             "desk",
             1,
-            request_of(9, json!({"reconcile": {"venue": "V1", "account": "ACC-0002"}})),
+            request_of(
+                9,
+                json!({"reconcile": {"scope": {"venue": "V1", "account": "ACC-0002"}}}),
+            ),
         ),
         refused("desk", 1, request_of(10, release(json!("node")))),
         refused("desk", 1, request_of(11, release(json!({"strategy": 1})))),
@@ -358,6 +361,24 @@ async fn every_refusal_of_a_request_reads_the_same() {
     test.submit("desk", 1, &request_of(22, release(account_scope())))
         .await
         .unwrap();
+    // Inside its account, a credential scoped to one account may kill and reconcile too.
+    test.submit(
+        "desk",
+        1,
+        &request_of(24, json!({"kill": {"scope": account_scope()}})),
+    )
+    .await
+    .unwrap();
+    test.submit(
+        "desk",
+        1,
+        &request_of(
+            25,
+            json!({"reconcile": {"scope": {"venue": "V1", "account": "ACC-0001"}}}),
+        ),
+    )
+    .await
+    .unwrap();
     test.submit("lead", 2, &request_of(23, release(json!("node"))))
         .await
         .unwrap();
@@ -381,6 +402,42 @@ async fn a_replay_is_refused_and_after_a_restart_is_the_same_delivery() {
         restarted.published.try_recv().unwrap(),
         test.published.try_recv().unwrap()
     );
+}
+
+#[tokio::test]
+async fn a_command_signed_again_is_another_delivery() {
+    let mut test = start();
+    let first = test.submit("desk", 1, &request(1)).await.unwrap();
+    // The same command with a new nonce and a new signing time.
+    let again = with(request(2), "signed_at_ms", json!(NOW_MS - 500));
+    let second = test.submit("desk", 1, &again).await.unwrap();
+    assert_ne!(first, second);
+    let (first, second) = (test.envelope(), test.envelope());
+    assert_ne!(first.id, second.id);
+    assert_eq!(first.event, second.event);
+}
+
+#[tokio::test]
+async fn one_credential_filling_its_nonces_does_not_hold_another_back() {
+    let test = start();
+    let mut sent = 0;
+    // Every nonce stays remembered for the age limit; the clock does not move.
+    let refused = loop {
+        sent += 1;
+        match test.submit("desk", 1, &request(sent)).await {
+            Ok(_) => continue,
+            Err(refused) => break refused,
+        }
+    };
+    assert_eq!((refused, sent), (Refused::Busy, 4097));
+    assert_eq!(
+        test.submit("desk", 1, &request(1)).await,
+        Err(Refused::Unauthorised)
+    );
+    // The other credential still gives a halt or a kill.
+    test.submit("lead", 2, &request_of(1, json!({"kill": {"scope": "node"}})))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

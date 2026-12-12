@@ -2,10 +2,10 @@
 
 use contracts::{CommandId, Envelope, Event, EventId, OperatorCommand, OperatorCommanded};
 use serde::Deserialize;
-use signed_http::{Accepted, acceptable_until, content_id, covers, verify};
+use signed_http::{Accepted, Principal, acceptable_until, authenticate, content_id, covers};
 
-use crate::command::{named_scope, node_input};
-use crate::settings::{Checked, Principal};
+use crate::command::{Naming, naming, node_input};
+use crate::settings::Checked;
 
 /// What an operator signs: the exact bytes of this JSON object.
 #[derive(Deserialize)]
@@ -25,7 +25,8 @@ struct Request {
 /// command and the command's scope is one of the credential's. Why it is not is never said.
 ///
 /// The envelope depends on the request and the settings alone, not on `now_ms`, and its id is a
-/// digest of its content: the same command published again is the same delivery.
+/// digest of its content, signing time and nonce included: the same request sent again is the same
+/// delivery, a command signed again is another.
 pub(crate) fn accept(
     checked: &Checked,
     credential: &str,
@@ -33,13 +34,7 @@ pub(crate) fn accept(
     body: &[u8],
     now_ms: i64,
 ) -> Option<Accepted> {
-    let principal = checked
-        .principals
-        .iter()
-        .find(|principal| principal.name == credential)?;
-    if !verify(&principal.key, body, signature) {
-        return None;
-    }
+    let principal = authenticate(&checked.principals, credential, signature, body)?;
     let request: Request = serde_json::from_slice(body).ok()?;
     let acceptable_until_ms = acceptable_until(
         checked.max_age_ms,
@@ -77,8 +72,9 @@ pub(crate) fn accept(
 /// principal holds the role in the order's scope.
 fn may_name(principal: &Principal, commanded: &OperatorCommanded) -> Option<bool> {
     node_input(commanded)?;
-    Some(match named_scope(&commanded.command) {
-        Some(scope) => covers(&principal.scopes, &node::risk_scope(scope)),
-        None => true,
-    })
+    match naming(&commanded.command) {
+        Naming::Scope(scope) => Some(covers(&principal.scopes, &node::risk_scope(scope))),
+        Naming::NoScope => Some(true),
+        Naming::Unreadable => None,
+    }
 }

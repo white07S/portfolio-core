@@ -10,7 +10,6 @@ license.workspace = true
 [dependencies]
 clock.workspace = true
 contracts.workspace = true
-facts-nats = { path = "../facts-nats" }
 ids.workspace = true
 inbox = { path = "../inbox" }
 node = { path = "../node" }
@@ -23,6 +22,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "sync", "time", "macros"] }
 
 [dev-dependencies]
+facts-nats = { path = "../facts-nats" }
 signed-http = { path = "../signed-http", features = ["schema"] }
 base64 = "0.22"
 ring = "0.17"

@@ -11,8 +11,9 @@ use tokio::sync::Mutex;
 
 use crate::rules::Accepted;
 
-/// Most nonces remembered at once. Only authenticated requests take a place.
-const NONCES: usize = 4096;
+/// Most nonces remembered at once for one credential. Only authenticated requests take a place,
+/// and a credential that fills its own places holds no other credential back.
+const NONCES_PER_CREDENTIAL: usize = 4096;
 
 /// The broker did not confirm that it stored the envelope. It may still have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -45,22 +46,23 @@ pub enum Refused {
     /// Every refusal of the request itself, whatever its cause.
     #[error("unauthorised")]
     Unauthorised,
-    /// Too many requests are within their age limit to remember another.
+    /// The credential has too many requests within their age limit to remember another.
     #[error("busy")]
     Busy,
     #[error("not published")]
     NotPublished,
 }
 
-/// The nonces spent so far and the way to the broker. It holds no state of what the requests
+/// The nonces spent so far (a bounded number for each credential) and the way to the broker. It holds no state of what the requests
 /// are about and decides nothing: it remembers only the nonces of requests still young enough to
 /// be replayed.
 pub struct Gate<P, C> {
     publisher: P,
     clock: C,
     publish_timeout: Duration,
-    /// (credential, nonce) to the last time its request is acceptable, in milliseconds.
-    spent: Mutex<HashMap<(String, String), i64>>,
+    /// For each credential, its nonces to the last time their request is acceptable, in
+    /// milliseconds.
+    spent: Mutex<HashMap<String, HashMap<String, i64>>>,
 }
 
 impl<P: Publish, C: Clock + Send + Sync + 'static> Gate<P, C> {
@@ -87,7 +89,9 @@ impl<P: Publish, C: Clock + Send + Sync + 'static> Gate<P, C> {
 
     /// Spends the nonce of `accepted` and publishes its envelope. `Ok` is the envelope's id.
     ///
-    /// A request is good for one attempt: after [`Refused::NotPublished`] sign a new one.
+    /// A request is good for one attempt: after [`Refused::NotPublished`] sign a new one. The
+    /// envelope carries the signing time, so a request signed again is another delivery, not a
+    /// repeat of the first: only the same bytes sent again are the same delivery.
     pub async fn deliver(&self, accepted: Accepted) -> Result<EventId, Refused> {
         {
             let mut spent = self.spent.lock().await;
@@ -96,15 +100,18 @@ impl<P: Publish, C: Clock + Send + Sync + 'static> Gate<P, C> {
             if accepted.acceptable_until_ms < now {
                 return Err(Refused::Unauthorised);
             }
-            spent.retain(|_, until| *until >= now);
-            let key = (accepted.credential, accepted.nonce);
-            if spent.contains_key(&key) {
+            spent.retain(|_, nonces| {
+                nonces.retain(|_, until| *until >= now);
+                !nonces.is_empty()
+            });
+            let nonces = spent.entry(accepted.credential).or_default();
+            if nonces.contains_key(&accepted.nonce) {
                 return Err(Refused::Unauthorised);
             }
-            if spent.len() >= NONCES {
+            if nonces.len() >= NONCES_PER_CREDENTIAL {
                 return Err(Refused::Busy);
             }
-            spent.insert(key, accepted.acceptable_until_ms);
+            nonces.insert(accepted.nonce, accepted.acceptable_until_ms);
         }
         let envelope = accepted.envelope;
         let payload = envelope.encode().map_err(|_| Refused::NotPublished)?.into_bytes();

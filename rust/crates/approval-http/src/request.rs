@@ -4,9 +4,9 @@ use contracts::{ApprovalDecided, ApprovalScope, CommandId, Envelope, Event, Even
 use risk_engine::RiskScope;
 use serde::Deserialize;
 
-use signed_http::{Accepted, acceptable_until, content_id, covers, verify};
+use signed_http::{Accepted, Principal, acceptable_until, authenticate, content_id, covers};
 
-use crate::settings::{Checked, Principal};
+use crate::settings::Checked;
 
 /// What an operator signs: the exact bytes of this JSON object.
 #[derive(Deserialize)]
@@ -29,7 +29,7 @@ struct Request {
 /// credential's. Why it is not is never said.
 ///
 /// The envelope depends on the request and the settings alone, not on `now_ms`, and its id is a
-/// digest of its content: the same decision published again is the same delivery.
+/// digest of its content: the same request sent again is the same delivery.
 pub(crate) fn accept(
     checked: &Checked,
     credential: &str,
@@ -37,13 +37,7 @@ pub(crate) fn accept(
     body: &[u8],
     now_ms: i64,
 ) -> Option<Accepted> {
-    let principal = checked
-        .principals
-        .iter()
-        .find(|principal| principal.name == credential)?;
-    if !verify(&principal.key, body, signature) {
-        return None;
-    }
+    let principal = authenticate(&checked.principals, credential, signature, body)?;
     let request: Request = serde_json::from_slice(body).ok()?;
     let acceptable_until_ms = acceptable_until(
         checked.max_age_ms,

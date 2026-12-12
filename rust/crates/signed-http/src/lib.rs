@@ -6,11 +6,13 @@
 //! This crate is the engine of those two endpoints; a program uses them, not this.
 
 mod gate;
+mod principal;
 mod rules;
 mod server;
 mod settings;
 
 pub use gate::{Gate, Publish, PublishError, Refused};
+pub use principal::{Principal, authenticate, check_principals};
 pub use rules::{Accepted, acceptable_until, content_id, verify};
 pub use server::{Submit, Wire, serve};
 pub use settings::{

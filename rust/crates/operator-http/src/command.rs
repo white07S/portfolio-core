@@ -1,6 +1,6 @@
 //! A command of the `operator.command` event, read as the node's operator input.
 
-use contracts::{HoldReason, HoldSource, OperatorCommand, OperatorCommanded, OperatorScope};
+use contracts::{AccountScope, HoldReason, HoldSource, OperatorCommand, OperatorCommanded, OperatorScope};
 use node::{Code, Engine, OperatorInput, PrincipalTag, Reason, Scope};
 
 /// The node's input for `commanded`, or `None` when a name or id in it is not the node's.
@@ -23,8 +23,8 @@ fn node_command(command: &OperatorCommand) -> Option<node::OperatorCommand> {
         OperatorCommand::Cancel { client_order_id } => node::OperatorCommand::Cancel {
             client_order_id: *client_order_id,
         },
-        OperatorCommand::Reconcile { venue, account } => node::OperatorCommand::Reconcile {
-            scope: orders::Scope::new(venue.as_str(), account.as_str()).ok()?,
+        OperatorCommand::Reconcile { scope } => node::OperatorCommand::Reconcile {
+            scope: account_scope(scope)?,
         },
         OperatorCommand::ReleaseHold {
             source,
@@ -38,25 +38,34 @@ fn node_command(command: &OperatorCommand) -> Option<node::OperatorCommand> {
     })
 }
 
-/// The scope a command names, if it names one: a cancel names an order, which the node places.
-pub(crate) fn named_scope(command: &OperatorCommand) -> Option<Scope> {
-    match command {
+/// What a command says of the scope it acts on.
+pub(crate) enum Naming {
+    /// A cancel names an order, which the node places in a scope.
+    NoScope,
+    Scope(Scope),
+    /// The command names a scope that is not the node's.
+    Unreadable,
+}
+
+pub(crate) fn naming(command: &OperatorCommand) -> Naming {
+    let scope = match command {
         OperatorCommand::Halt { scope }
         | OperatorCommand::Kill { scope }
         | OperatorCommand::ReleaseHold { scope, .. } => node_scope(scope),
-        OperatorCommand::Reconcile { venue, account } => orders::Scope::new(venue.as_str(), account.as_str())
-            .ok()
-            .map(Scope::Account),
-        OperatorCommand::Cancel { .. } => None,
-    }
+        OperatorCommand::Reconcile { scope } => account_scope(scope).map(Scope::Account),
+        OperatorCommand::Cancel { .. } => return Naming::NoScope,
+    };
+    scope.map_or(Naming::Unreadable, Naming::Scope)
+}
+
+fn account_scope(account: &AccountScope) -> Option<orders::Scope> {
+    orders::Scope::new(account.venue.as_str(), account.account.as_str()).ok()
 }
 
 fn node_scope(scope: &OperatorScope) -> Option<Scope> {
     Some(match scope {
         OperatorScope::Node => Scope::Node,
-        OperatorScope::Account(account) => {
-            Scope::Account(orders::Scope::new(account.venue.as_str(), account.account.as_str()).ok()?)
-        }
+        OperatorScope::Account(account) => Scope::Account(account_scope(account)?),
         OperatorScope::Strategy(strategy) => Scope::Strategy(ids::StrategyTag(*strategy)),
         OperatorScope::Instrument(instrument) => Scope::Instrument(*instrument),
     })

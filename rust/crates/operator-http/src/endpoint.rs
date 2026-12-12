@@ -33,8 +33,10 @@ impl<P: Publish, C: Clock + Send + Sync + 'static> Endpoint<P, C> {
 
     /// One request: `body` signed by `credential`. `Ok` is the id of the published envelope.
     ///
-    /// A request is good for one attempt: after [`Refused::NotPublished`] sign a new one. If the
-    /// first envelope did arrive after all, it has the same id, which the inbox admits once.
+    /// A request is good for one attempt: after [`Refused::NotPublished`] sign a new one. The
+    /// same request sent again is the same delivery (the same envelope, which the inbox admits
+    /// once), but a command signed again has another nonce and signing time, so another
+    /// envelope: if the first did arrive after all, the node receives the command twice.
     pub async fn submit(&self, credential: &str, signature: &[u8], body: &[u8]) -> Result<EventId, Refused> {
         let accepted = accept(&self.checked, credential, signature, body, self.gate.now_ms())
             .ok_or(Refused::Unauthorised)?;

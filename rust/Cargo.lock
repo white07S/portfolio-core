@@ -975,6 +975,7 @@ dependencies = [
  "money",
  "node",
  "node-runtime",
+ "operator-http",
  "orders",
  "rust_decimal",
  "schemars",

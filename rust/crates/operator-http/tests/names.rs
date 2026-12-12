@@ -1,8 +1,10 @@
 //! The names of sources, reasons and scopes in `operator.command` are the node's, as the node's
-//! journal writes them.
+//! journal writes them. The lists of names are read from the node's and the contract's own
+//! readers, so a name added to one and not the other fails here.
 
 #![allow(
     clippy::unwrap_used,
+    clippy::panic,
     clippy::wildcard_enum_match_arm,
     reason = "a test fails by panicking"
 )]
@@ -60,55 +62,88 @@ fn written(source: Engine, scope: Scope, reason: Reason) -> serde_json::Value {
     serde_json::to_value(Request(request)).unwrap()
 }
 
+/// The names serde lists when `json` is refused for an unknown name: the reader's own list.
+fn names_in<T: serde::de::DeserializeOwned>(json: serde_json::Value) -> Vec<String> {
+    let Err(error) = serde_json::from_value::<T>(json) else {
+        panic!("the placeholder name is read");
+    };
+    let message = error.to_string();
+    let (_, listed) = message
+        .split_once("expected one of")
+        .unwrap_or_else(|| panic!("{message}"));
+    let mut names: Vec<String> = listed.split('`').skip(1).step_by(2).map(str::to_owned).collect();
+    names.sort();
+    names
+}
+
+#[derive(serde::Deserialize)]
+struct NodeRequest(#[serde(with = "node::wire::HoldRequestDef")] HoldRequest);
+
+/// One value of a reason of this name, or each of the node's codes for a fault.
+fn reasons_named(name: &str) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    match name {
+        "fault" => Code::ALL
+            .iter()
+            .map(|code| json!({"fault": code.wire_name()}))
+            .collect(),
+        "finding" => vec![
+            json!({"finding": {"control": 7, "number": 2}}),
+            json!({"finding": {"control": 7, "number": null}}),
+        ],
+        "breach" => vec![json!({"breach": {"rule": 4}}), json!({"breach": {"rule": null}})],
+        unit => vec![json!(unit)],
+    }
+}
+
+/// A scope of this name.
+fn scope_named(name: &str) -> serde_json::Value {
+    use serde_json::json;
+    match name {
+        "node" => json!("node"),
+        "account" => json!({"account": {"venue": "V1", "account": "ACC-0001"}}),
+        "strategy" => json!({"strategy": 3}),
+        "instrument" => json!({"instrument": "ACME"}),
+        other => panic!("a scope of the node with no sample: {other}"),
+    }
+}
+
 #[test]
 fn the_names_of_sources_reasons_and_scopes_are_the_nodes() {
-    let engines = [
-        Engine::Validators,
-        Engine::Data,
-        Engine::Strategy,
-        Engine::Risk,
-        Engine::Controls,
-        Engine::Execution,
-        Engine::Portfolio,
-        Engine::Kernel,
-    ];
-    let mut reasons = vec![
-        Reason::Strategy,
-        Reason::Startup,
-        Reason::Operator,
-        Reason::Shutdown,
-        Reason::Kill,
-        Reason::Finding {
-            control: 7,
-            number: Some(2),
-        },
-        Reason::Finding {
-            control: 7,
-            number: None,
-        },
-        Reason::Breach { rule: Some(4) },
-        Reason::Breach { rule: None },
-        Reason::AuditLog,
-        Reason::SessionLost,
-        Reason::IngressGap,
-    ];
-    reasons.extend(Code::ALL.map(Reason::Fault));
-    let scopes = [
-        Scope::Node,
-        Scope::Account(orders::Scope::new("V1", "ACC-0001").unwrap()),
-        Scope::Strategy(ids::StrategyTag(3)),
-        Scope::Instrument(ids::InstrumentId::new("ACME").unwrap()),
-    ];
+    use serde_json::json;
+    // The node's lists and the contract's, each from its own reader.
+    let node_names = |field: &str| {
+        let mut request =
+            json!({"source": "kernel", "scope": "node", "reason": "startup", "restriction": "halt"});
+        request[field] = json!("?");
+        names_in::<NodeRequest>(request)
+    };
+    let contract_names = |field: &str| {
+        let mut release = json!({"source": "kernel", "scope": "node", "reason": "startup"});
+        release[field] = json!("?");
+        names_in::<contracts::OperatorCommand>(json!({"release_hold": release}))
+    };
+    let (sources, reasons, scopes) = (node_names("source"), node_names("reason"), node_names("scope"));
+    assert_eq!(sources, contract_names("source"));
+    assert_eq!(reasons, contract_names("reason"));
+    assert_eq!(scopes, contract_names("scope"));
+
     let operators = SourceTag::new(8);
-    for engine in engines {
-        for reason in &reasons {
-            for scope in scopes {
+    for source in &sources {
+        for reason in reasons.iter().flat_map(|name| reasons_named(name)) {
+            for scope in scopes.iter().map(|name| scope_named(name)) {
+                // The node's own value, from the node's own reader.
+                let NodeRequest(request) = serde_json::from_value(json!({
+                    "source": source, "scope": scope, "reason": reason, "restriction": "halt",
+                }))
+                .unwrap();
+                let (engine, node_scope, node_reason) = (request.source, request.scope, request.reason);
                 // What the node's journal writes reads as the contract's, and as the node's input.
-                let journal = written(engine, scope, *reason);
-                let command = serde_json::json!({"release_hold": {
+                let journal = written(engine, node_scope, node_reason);
+                let command = json!({"release_hold": {
                     "source": journal["source"], "scope": journal["scope"], "reason": journal["reason"],
                 }});
-                let commanded: OperatorCommanded = serde_json::from_value(serde_json::json!({
+                let commanded: OperatorCommanded = serde_json::from_value(json!({
                     "command_id": "op-1", "principal": 4, "command": command,
                 }))
                 .unwrap();
@@ -117,7 +152,7 @@ fn the_names_of_sources_reasons_and_scopes_are_the_nodes() {
                     contracts::OperatorCommand::ReleaseHold {
                         source: source_of(engine),
                         scope: serde_json::from_value::<OperatorScope>(journal["scope"].clone()).unwrap(),
-                        reason: reason_of(*reason),
+                        reason: reason_of(node_reason),
                     }
                 );
                 let envelope = contracts::Envelope {
@@ -134,12 +169,15 @@ fn the_names_of_sources_reasons_and_scopes_are_the_nodes() {
                     input.command,
                     OperatorCommand::ReleaseHold {
                         source: engine,
-                        scope,
-                        reason: *reason
+                        scope: node_scope,
+                        reason: node_reason
                     }
                 );
                 // And the other way: the scope as the node writes it is the contract's.
-                assert_eq!(serde_json::to_value(Written(scope)).unwrap(), journal["scope"]);
+                assert_eq!(
+                    serde_json::to_value(Written(node_scope)).unwrap(),
+                    journal["scope"]
+                );
             }
         }
     }
