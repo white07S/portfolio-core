@@ -260,8 +260,9 @@ never clears one.
 
 In the production chain, controls emits one `hold_placed` notice when it adds a hold and
 one `hold_released` notice when it removes one. Each names the scope and the full reason
-from the hold fact, including a finding's control and number or a breach's rule. A halt
-is critical and a reduce-only restriction is a warning, on both placement and release.
+from the hold fact, including a finding's control and number or a breach's rule.
+Placing a halt is critical and placing a reduce-only restriction is a warning.
+Every release has severity `info`.
 The trading state can stay unchanged throughout. For example, a missed bar can halt an
 instrument while the start-up hold already halts the node.
 

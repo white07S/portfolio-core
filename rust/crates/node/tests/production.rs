@@ -1575,6 +1575,33 @@ fn a_report_from_before_a_restart_releases_no_start_up_hold() {
 }
 
 #[test]
+fn an_exhausted_hold_id_still_publishes_the_original_fault_as_halted() {
+    let mut run = Run::active();
+    let mut saved: serde_json::Value = serde_json::from_slice(&document(&run.node)).unwrap();
+    saved["state"]["controls"]["state"]["holds"]["next_id"] = u64::MAX.into();
+    let snapshot = serde_json::from_str(&saved.to_string()).unwrap();
+    run.node.restore(SAVED_STREAM, SAVED_MANIFEST, &snapshot).unwrap();
+
+    let code = Code::InvalidInput;
+    let input = Input::Lifecycle(LifecycleInput::InputFault {
+        source: SourceTag::new(1),
+        code,
+    });
+    let outputs = run.step(200, input);
+    let expected = Fact::Hold(node::HoldChange {
+        hold: HoldRequest::fault(code),
+        placed: false,
+        state: node::TradingState::Halted,
+    });
+    assert!(facts(&outputs).any(|fact| *fact == expected));
+    assert!(
+        notices(&outputs)
+            .iter()
+            .any(|notice| notice.code == Code::HoldPlaced && notice.hold_reason == Some(Reason::Fault(code)))
+    );
+}
+
+#[test]
 fn a_fault_hold_needs_a_new_report_and_no_order_of_unknown_outcome() {
     let mut run = Run::active();
     run.propose("a", 5, 200);
@@ -3008,6 +3035,7 @@ fn a_missed_bar_during_startup_gives_one_notice_until_the_hold_is_released() {
         notices(&released),
         [node::Notice {
             code: Code::HoldReleased,
+            severity: node::Severity::Info,
             ..placed
         }]
     );
@@ -3379,8 +3407,9 @@ fn an_adoption_that_alone_breaks_a_limit_is_published_with_its_cause_and_asks_fo
             .map(|hold| (hold.key.scope(), hold.restriction))
     });
     assert_eq!(breach_hold, Some((RiskScope::Node, Restriction::ReduceOnly)));
+    let placed = notices(&outputs);
     assert!(matches!(
-        notices(&outputs).as_slice(),
+        placed.as_slice(),
         [node::Notice {
             code: Code::HoldPlaced,
             severity: node::Severity::Warning,
@@ -3389,6 +3418,19 @@ fn an_adoption_that_alone_breaks_a_limit_is_published_with_its_cause_and_asks_fo
             ..
         }]
     ));
+
+    // At 5 the exposure is below the cap again.
+    run.quote_at("5", 106);
+    let reason = placed[0].hold_reason.unwrap();
+    let released = run.release(Engine::Risk, Scope::Node, reason, 107);
+    assert_eq!(
+        notices(&released),
+        [node::Notice {
+            code: Code::HoldReleased,
+            severity: node::Severity::Info,
+            ..placed[0]
+        }]
+    );
 }
 
 #[test]

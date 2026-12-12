@@ -436,7 +436,7 @@ fn a_condition_release_is_published_with_its_evidence() {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].code, Code::HoldReleased);
     assert_eq!(notices[0].hold_reason, Some(reason));
-    assert_eq!(notices[0].severity, node::Severity::Critical);
+    assert_eq!(notices[0].severity, node::Severity::Info);
     assert!(matches!(released[0], Fact::Hold(change) if !change.placed && change.hold.reason == reason));
     assert!(
         matches!(released[1], Fact::Evidence(record) if record.control == 21

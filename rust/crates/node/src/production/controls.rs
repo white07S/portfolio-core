@@ -728,13 +728,13 @@ impl<S: Strategy> Production<S> {
                 Reason::Fault(code) => {
                     // Faults share a reserved slot. Replacing its reason updates the
                     // slot but places a different hold as the operator names it.
-                    let number = fault_number(code);
-                    let previous = state.fault_hold();
-                    let mut fault = state.apply_fault_hold(number, now).map_err(exhausted)?;
-                    if previous != Some(number) {
-                        fault.kind = controls_engine::ChangeKind::Placed;
-                    }
-                    fault
+                    let kind = if crate::ControlsState::fault_hold(state) == Some(code) {
+                        controls_engine::ChangeKind::Updated
+                    } else {
+                        controls_engine::ChangeKind::Placed
+                    };
+                    let fault = crate::ControlsState::apply_fault_hold(state, code, now);
+                    return out.publish_change(fault, kind).map(drop).map_err(full);
                 }
                 Reason::Startup | Reason::Shutdown => state.apply_startup_hold(now).map_err(exhausted)?,
                 Reason::IngressGap => state.apply_gap_hold(now).map_err(exhausted)?,

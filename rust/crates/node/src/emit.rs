@@ -394,17 +394,21 @@ impl<C: Chain> ControlsEmitter<'_, C> {
         &mut self,
         transition: controls_engine::HoldChange,
     ) -> Result<Reason, QueueFull> {
-        let change = crate::controls::change(transition);
+        self.publish_change(crate::controls::change(transition), transition.kind)
+    }
+
+    pub(crate) fn publish_change(
+        &mut self,
+        change: HoldChange,
+        kind: ChangeKind,
+    ) -> Result<Reason, QueueFull> {
         self.hold_changed(change)?;
         let hold = change.hold;
-        let code = match transition.kind {
-            ChangeKind::Placed => Code::HoldPlaced,
-            ChangeKind::Released => Code::HoldReleased,
-            ChangeKind::Updated => return Ok(hold.reason),
-        };
-        let severity = match hold.restriction {
-            Restriction::Halt => Severity::Critical,
-            Restriction::ReduceOnly => Severity::Warning,
+        let (code, severity) = match (kind, hold.restriction) {
+            (ChangeKind::Placed, Restriction::Halt) => (Code::HoldPlaced, Severity::Critical),
+            (ChangeKind::Placed, Restriction::ReduceOnly) => (Code::HoldPlaced, Severity::Warning),
+            (ChangeKind::Released, _) => (Code::HoldReleased, Severity::Info),
+            (ChangeKind::Updated, _) => return Ok(hold.reason),
         };
         self.queue.push(Message::Notice(Notice {
             source: Engine::Controls,
