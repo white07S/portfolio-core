@@ -6,6 +6,20 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Breaking:** `movements-file` is now `accounting-file`, the source of accounting inputs read
+  from files, and gains two sources beside `MovementsSource`, which is unchanged in behaviour.
+  `AdoptionsSource` reads the lots an account already holds from a CSV file (`evidence`,
+  `instrument`, `quantity`, `cost`, `owner`; one row for each lot) once, when it starts, whole or
+  not at all, and sends them as adoptions of at most seven lots named `<evidence>#<part>`; its
+  `start` takes the settings, the `portfolio` settings and the node's `InstrumentSet`, and refuses
+  the file with its line, a holding of more lots than the book's `lots_per_position`, an unknown
+  instrument or a book that does not bind the tag for `adoption`. `ClassificationsSource` reads
+  decisions about foreign executions (`execution`, `class`, `evidence`) at every poll as
+  `MovementsSource` reads its file, and refuses a book that does not bind the tag for
+  `foreign_evidence`. Adds the `adoptions` and `classifications` settings. `MovementsFault` is
+  now `Fault<MovementsFaultKind>`, an alias, so code that names it is unchanged.
+  **Migration:** depend on `accounting-file` and import `accounting_file::` in place of
+  `movements_file::`; the `movements` settings and the type names are unchanged.
 - **Breaking:** `sim-venue`, `backtest`: one simulated venue trades several instruments, each with
   its own resting orders, last quote, grids and participation. `Config::with_markets` and `Market`
   are new and `Config::new` is unchanged; `InvalidConfig` gains `NoInstruments` and

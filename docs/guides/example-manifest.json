@@ -267,6 +267,21 @@
     "poll_interval": 60000,
     "max_rows": 10000
   },
+  "adoptions": {
+    "path": "/srv/example/adoptions.csv",
+    "source_tag": 5,
+    "venue": "V1",
+    "account": "A1",
+    "max_rows": 1000
+  },
+  "classifications": {
+    "path": "/srv/example/classifications.csv",
+    "source_tag": 6,
+    "venue": "V1",
+    "account": "A1",
+    "poll_interval": 60000,
+    "max_rows": 10000
+  },
   "example-strategies": {
     "journal": {"turns": 512, "bytes": 4194304, "obligations": 64},
     "parameters": {"venue": "V1", "account": "A1", "instrument": "ACME", "fast": "2",

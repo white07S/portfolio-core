@@ -25,7 +25,7 @@ from markdown_it import MarkdownIt
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "docs/guides/example-manifest.json"
 # Crates whose schema names the manifest sections itself.
-SECTIONS = {"connector-client"}
+SECTIONS = {"accounting-file", "connector-client"}
 DOCUMENTS = ("README.md", "CHANGELOG.md", "docs/**/*.md", "rust/crates/*/README.md")
 # {document: a key only its blocks of another format have}
 NOT_SETTINGS = {
@@ -186,11 +186,27 @@ def differences(manifest, schemas):
     return problems
 
 
+def load(paths):
+    """{prefix: schema}. The schemas of the `SECTIONS` crates are one: their sections are all keys
+    of the manifest, so what they define must not differ."""
+    schemas = {}
+    for path in paths:
+        schema = json.loads(path.read_text())
+        key = prefix(path.parent.name)
+        if key not in schemas:
+            schemas[key] = schema
+            continue
+        held = schemas[key]
+        for part in ("properties", "$defs"):
+            for name, value in schema.get(part, {}).items():
+                if held.setdefault(part, {}).setdefault(name, value) != value:
+                    raise ValueError(f"{path}: {name} is defined differently by another crate")
+        held["required"] = sorted({*held.get("required", []), *schema.get("required", [])})
+    return schemas
+
+
 def main():
-    schemas = {
-        prefix(path.parent.name): json.loads(path.read_text())
-        for path in sorted(ROOT.glob("rust/crates/*/config-schema.json"))
-    }
+    schemas = load(sorted(ROOT.glob("rust/crates/*/config-schema.json")))
     if not schemas:
         raise ValueError("no configuration schema found")
     manifest = json.loads((ROOT / MANIFEST).read_text())
