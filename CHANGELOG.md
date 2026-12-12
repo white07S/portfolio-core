@@ -6,6 +6,64 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+## [0.3.0]
+
+The third release. It adds to the node of v0.2.0:
+
+- the cash of each currency in the connector's account answer, a fee a connector publishes, and
+  conversions of cash between currencies;
+- adoption of the positions an account already holds, and their attribution to a strategy;
+- an operator's endpoint over HTTP (`operator-http`, with `signed-http`), and reconcile and release
+  commands carried out only while fresh;
+- version 2 of a connector's order events and their translation, and executions that are not the
+  node's as rows of a report;
+- `accounting-file`: cash movements, conversions, adoptions and classifications from CSV files;
+- an orders port that sends nothing, for shadow running;
+- the history and repair of a daily bar stream;
+- several instruments in one simulated venue and one backtest.
+
+All crates are in `rust/crates`; the [list of crates](docs/guides/crates.md) says what each does.
+These are libraries: no shipped program trades against a venue.
+[Not built yet](docs/architecture.md#not-built-yet) lists what is missing.
+
+**Reading the migration notes.** Every entry that needs a change on your side begins with
+**Breaking:** and says what to do under **Migration**. The list below has one line for each, which
+begins with the same crates as its entry; `movements-file`, which was in no release, is now
+`accounting-file`. Entries run newest first, so apply them from the bottom up. **A journal or
+saved state written by v0.2.0 is not read by this version: start a new journal.** What a note says
+of a crate, type or saved form that v0.2.0 did not have concerns only programs built from a commit
+of `main` between the two releases.
+
+### Breaking changes
+
+- `portfolio`, `portfolio-engine`, `node`, `strategy-engine`, `accounting-file`, `backtest`: cash
+  conversions; the saved books, a movement's journal form and `Output` change.
+- `connector-client`, `node`, `portfolio`, `portfolio-engine`, `venue-contract`: an execution that
+  is not the node's is a report row; new enum variants, and the foreign-row policy takes an id.
+- `backtest`, `accounting-file`: recordings may hold cash movements and adoptions; `RunSettings`
+  and `Recording` gain a field.
+- `contracts`, `operator-http`, `node`, `controls-engine`, `journal`: operator commands expire;
+  the journal's message version is 3.
+- `connector-client`, `example-strategies`: bar history; `DataStreamSettings` and `StartError`
+  change, and the crossover is version 2.
+- `movements-file` is now `accounting-file`: change the dependency and the imports.
+- `contracts`, `connector-client`: the `order.fee` event; `order_event_input` takes the cash
+  currencies.
+- `node-runtime`, `node`: `ShadowOrders`; new variants of `Transport` and `Code`.
+- `sim-venue`, `backtest`: several instruments; the run setting `instrument` is now `instruments`.
+- `risk-engine`, `node`: an owned adoption is the strategy's position; `AdoptionChange` has a new
+  field.
+- `contracts`, `orders`, `connector-client`: the order events move to version 2.
+- `signed-http`, `approval-http`: start-up refuses weak or shared approval keys.
+- `contracts`: the `operator.command` event is a new variant of `Event`.
+- `connector-wire`, `connector-client`, `ibkr-mapping`: the account answer carries a ledger of
+  each currency; `QueryClient::start` takes the cash currencies.
+- `portfolio`, `portfolio-engine`, `node`, `controls-engine`, `strategy-engine`: adoption; new
+  types and variants, and earlier saved state is refused.
+- `portfolio`: `RestoredPosition` has a `filled` field.
+
+### Changes
+
 - **Breaking:** `portfolio`, `portfolio-engine`, `node`, `strategy-engine`, `accounting-file`,
   `backtest`: a conversion of cash from one currency to another is one accounting input, applied to both
   currencies or neither, and it is neither a withdrawal and a deposit nor profit. New:
@@ -92,20 +150,23 @@ no stable API: a minor version may change any public item, and the entry says ho
   `controls.capacity.commands` (default 64, at least 1: zero is refused at configuration) is how
   many ids it holds, and `controls.command_lifetime_ms` (default one hour) is the longest a
   reconcile or a release may be valid; one whose expiry lies further ahead of the turn's time is
-  refused as `lifetime_too_long`, rejected with `InvalidInput` and not remembered. When the memory
+  refused as `lifetime_too_long`, rejected with `InvalidInput` and not remembered; a lifetime of
+  zero is refused at configuration (`InvalidSettings::ZeroCommandLifetime`). When the memory
   is full a reconcile or a release is refused as `capacity_reached` and no other command is.
   `controls_engine::Config::with_command_capacity` (taking a `NonZeroUsize`),
   `Config::with_command_lifetime`, `DEFAULT_COMMAND_CAPACITY`, `DEFAULT_COMMAND_LIFETIME`,
   `ControlsState::admit_command`, `ControlsState::set_command_verdict`,
   `ControlsState::command_carried` (which the node's execution reads, for the turn that set it),
   `CommandContent`, `CommandAdmission`, `ReasonNumber` and `TakenCommand` are new, and
-  `ControlsSnapshot` has a `commands` field. **Migration:** give each `OperatorInput` and
+  `ControlsSnapshot` has a `commands` field. **Migration:** add arms for
+  `InvalidSettings::ZeroCommands` and `ZeroCommandLifetime` to exhaustive matches; give each
+  `OperatorInput` and
   `OperatorCommanded` an expiry, match `refusal` where you matched `missing`, give each reconcile
   or release of a run its own command id and an expiry within the lifetime, start new journals for
   the nodes you upgrade, and set `controls.capacity.commands` and `controls.command_lifetime_ms`
   if their defaults are not what you want.
-- `connector-client`, `example-strategies`: a bar stream can fetch the daily bars it lacks. The
-  setting `data_client.streams[].history` (0 by default, at most 100; the new `MAX_HISTORY`) is how
+- **Breaking:** `connector-client`, `example-strategies`: a bar stream can fetch the daily bars it
+  lacks. The setting `data_client.streams[].history` (0 by default, at most 100; the new `MAX_HISTORY`) is how
   many expected bars before its next one the client asks for in one range request, when it starts
   and again before the next expected bar after a bar could not be delivered. All but the newest
   enter as observations, the newest as a recovery of the next generation, which clears the
@@ -114,7 +175,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   one; a repaired bar and the live bar after it are both admitted current. The crossover's
   `VERSION` is now 2, as it decides differently: a registration names `"version": 2`. A date the
   connector never answers holds back the stream's bars for up to `history` expected bars; the
-  README says what an operator does. **Breaking:** `DataStreamSettings` has a new field `history`
+  README says what an operator does. `DataStreamSettings` has a new field `history`
   and `StartError` a new variant `HistoryTooLong`, and `StartError` is not `non_exhaustive`.
   **Migration:** set `history: 0` where `DataStreamSettings` is built, add an arm for
   `HistoryTooLong` to an exhaustive `match` on `StartError`, and change a crossover registration's
@@ -155,7 +216,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   instruments settle in). Add an arm for `Event::OrderFee` to every exhaustive `match` on
   `contracts::Event`. Bind the connector's source to the book for fees, as for other accounting,
   and have the connector publish `order.fee` for every commission report.
-- `node-runtime`, `node`: `ShadowOrders`, an orders port that sends nothing, for running a node on
+- **Breaking:** `node-runtime`, `node`: `ShadowOrders`, an orders port that sends nothing, for running a node on
   live data with no order able to leave it. It answers each placement with the new
   `Transport::Withheld`, which only it can make; the runner returns that as a `DeliveryCheck` with
   the new code `shadow_withheld`, so the order is closed as never sent, its reservation is released
@@ -176,7 +237,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   removed). `filled_quantity` adds units of different instruments. A run of one instrument
   writes the same journal, files and summary as before. **Migration:** write
   `instruments = ["ACME"]` where the settings had `instrument = "ACME"`.
-- `risk-engine`, `node`: an accepted adoption that names an owner counts as that strategy's own
+- **Breaking:** `risk-engine`, `node`: an accepted adoption that names an owner counts as that strategy's own
   position of the instrument (`RiskState::adopt`, which adds the quantity the adoption added), so the strategy can reduce it under its rules
   and under reduce-only, and its caps and breach evaluation see it. An adoption without an owner
   stays unattributed. `portfolio_engine::AdoptionChange` has a new field `added`, the signed
@@ -210,7 +271,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   `operator.*` settings (README configuration reference). **Migration:** none; give the endpoint
   its own broker account, as the right to publish on its subject is the right to halt, cancel and
   release holds.
-- `signed-http`: new crate, what `approval-http` and `operator-http` share: the signature, age and
+- **Breaking:** `signed-http`, `approval-http`: new crate `signed-http`, what `approval-http` and `operator-http` share: the signature, age and
   nonce rules, the loopback-only server, and the publish to the broker. `approval-http` keeps its
   behaviour, settings and tests; `BrokerSettings`, `ScopeName`, `ScopeSettings`, `Publish`,
   `PublishError` and `Refused` are now defined there and re-exported by it. Two changes for
@@ -218,14 +279,15 @@ no stable API: a minor version may change any public item, and the entry says ho
   (one credential at its limit is answered `busy` and no longer holds another back), and start-up
   refuses a public key of small order (the all-zero key among them) and one key under two
   credentials (`BadKey`, `BadPrincipals`). **Migration:** give each credential its own real key.
-- `contracts`: new event `operator.command` (`OperatorCommanded`, `OperatorCommand`,
+- **Breaking:** `contracts`: new event `operator.command` (`OperatorCommanded`, `OperatorCommand`,
   `OperatorScope`, `AccountScope`, `HoldSource`, `HoldReason`). **Migration:** a reader that
   matches `Event` exhaustively adds the variant. The event is read strictly: an unknown field,
   at any depth, refuses it, so a field added to it is a new version. A reconcile names its account
   in a `scope`, as the node's journal writes it. A command signed again is another delivery; the
   node carries a reconcile or a release out at most once while it is valid (see the entry on
   operator commands below, and the README of `operator-http`).
-- **Connector account answer (breaking):** `/v1/account` gains `ledger` (each account's base
+- **Breaking:** `connector-wire`, `connector-client`, `ibkr-mapping`: the connector's account answer
+  carries the cash of each currency. `/v1/account` gains `ledger` (each account's base
   currency and, for each currency, the cash balance and the exchange rate to the base currency)
   and `ledger_unavailable`; both may be absent on reading. A report's cash rows now come from the
   ledger, one for each currency, and no longer from `TotalCashValue`, which is the total in the
@@ -233,8 +295,14 @@ no stable API: a minor version may change any public item, and the entry says ho
   `QueryFaultKind` gains `UnknownCashCurrency`, which carries a `CashCode`. A ledger balance is
   passed on exactly as the broker states it, even finer than its currency's unit. `AccountLedger`
   and `CurrencyLedger` are new in `connector-wire`; `ibkr-mapping` gains `ledger::ledgers`.
+  **Migration:** serve the account's `ledger` from your connector's `/v1/account`, or cash is not
+  complete in a report; upgrade the programs that read the answer before the connector sends the
+  new fields, as an earlier version refuses them. Pass `QueryClient::start` the currencies of your
+  book's cash, add an arm for `UnknownCashCurrency` to exhaustive matches on `QueryFaultKind`, and
+  add `ledger` and `ledger_unavailable` where you build an `AccountSummary`.
 
-- **Adoption of existing positions.** A new stream can start with the positions an account already
+- **Breaking:** `portfolio`, `portfolio-engine`, `node`, `controls-engine`, `strategy-engine`:
+  adoption of existing positions. A new stream can start with the positions an account already
   holds, without the account being flat first. An adoption is an accounting input, recorded in the
   journal like a fee: one instrument, up to seven lots (signed quantity and unit cost, oldest
   first), an evidence id and optionally the owning strategy. It changes the position and its lots
@@ -262,7 +330,9 @@ no stable API: a minor version may change any public item, and the entry says ho
   nor the start-up hold is refused), so earlier saved forms are refused.
   `controls_engine::ControlsState::startup_released` and `strategy_engine::StrategyState::registered`
   are new.
-- `portfolio`: `Position::filled` says a fill has been booked on a position, and `Book::adopt` refuses `PositionHeld` by it. **Migration:** `RestoredPosition` has a `filled` field; the node's saved form of a book carries it, so older saved books are refused.
+- **Breaking:** `portfolio`: `Position::filled` says a fill has been booked on a position, and
+  `Book::adopt` refuses `PositionHeld` by it. **Migration:** `RestoredPosition` has a `filled`
+  field; the node's saved form of a book carries it, so older saved books are refused.
 - `movements-file`: new crate. `MovementsSource` is an `Arrivals` source of cash movements
   (deposits, withdrawals, interest, dividends and charges) read from a CSV file for one book, each
   row with the id of the record that shows it. `start` takes the settings, the `portfolio`
@@ -1383,6 +1453,7 @@ First release of the Rust workspace in `rust/`.
 
 Depend on the crates from this repository at this tag (see the README's quick start). Minimum Rust version 1.97.
 
-[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.2.0
 [0.1.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.1.0

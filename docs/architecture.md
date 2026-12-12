@@ -51,7 +51,7 @@ Adapters and Base types are the contracts in full, and the other four are short.
 | [Base types](#base-types) | ids, prices and quantities, time, instruments, market-data events and orders |
 | [Not built yet](#not-built-yet) | what these sections name and main does not have |
 
-This page describes what is on main. v0.2.0 is the latest release, and the changelog's
+This page describes what is on main. v0.3.0 is the latest release, and the changelog's
 [Unreleased](../CHANGELOG.md#unreleased) section lists what main has gained since. What this page
 names and main does not have is listed in [Not built yet](#not-built-yet). The design was agreed
 in [#6](https://github.com/white07S/portfolio-core/issues/6).
@@ -1754,8 +1754,8 @@ An adoption is accepted only:
   them, and a valid price for each cost. A book refuses (`adoption_position_held`) an adoption of
   an instrument whose position was not made by adoptions alone: one a fill opened, and one that
   was opened and closed again, though it is flat. A position carries a mark that a fill has been
-  booked on it, and an adoption is refused by that mark, not by a profit realized; Too many lots fail the turn with the capacity
-  code, and nothing changes. An adoption is all or nothing;
+  booked on it, and an adoption is refused by that mark, not by a profit realized. Too many lots
+  fail the turn with the capacity code, and nothing changes. An adoption is all or nothing;
 - with an owner, if one is named, that is a strategy registered for the account and the
   instrument. Otherwise it is refused before anything changes.
 
@@ -1765,16 +1765,17 @@ after a later adoption of the same instrument, and other contents under the same
 a conflict that asks for a halt, as for a fee. A wrong adoption is not corrected in its stream:
 it takes a new stream.
 An accepted adoption publishes one bounded fact with the position's signed quantity, the number
-of its open lots and its cost basis, so the reports, the projections and risk's account-wide view, which read the
-book, follow it.
+of its open lots and its cost basis, so the reports, the projections and risk's account-wide view,
+which read the book, follow it.
 
 Quantities are not taken on the record's word: the start-up hold is released, as always, only
 when the books agree with the venue's report, so an adoption that does not match what the venue
 holds is a position mismatch and the node stays halted. Unit costs are the record's own and are
 checked against nothing: they set the cost basis and the profit a later fill realizes against
 them. An execution the venue lists from before the adoption is `Foreign` unless a classification
-recorded it as `PreAdopted`. An adoption that names an owner is that strategy's own position in risk, as
-[Risk: check and reserve atomically](#risk-check-and-reserve-atomically) says; one without an owner is attributed to none.
+recorded it as `PreAdopted`. An adoption that names an owner is that strategy's own position in
+risk, as [Risk: check and reserve atomically](#risk-check-and-reserve-atomically) says; one without
+an owner is attributed to none.
 
 #### Reclaiming closed orders
 
@@ -2636,9 +2637,9 @@ in this repository composes them into a node, so [your program does](#the-adapte
 
 Two rules shape everything below.
 
-1. **An adapter implements a port that already exists, or one the [Proof](#interfaces-the-proof-needs)
-   names.** No adapter adds a message type or a bus. An adapter that needs one is a design error
-   to be raised, not worked around.
+1. **An adapter implements a port that already exists, or one the
+   [Proof](#interfaces-the-proof-needs) names.** No adapter adds a message type or a bus. An adapter
+   that needs one is a design error to be raised, not worked around.
 2. **An adapter holds no decision.** Whether an order may go out, whether a fill is real, whether
    a hold may be released are decided by the engines from journalled facts. An adapter
    translates, authenticates, bounds and reports failure; it never retries a mutating call
@@ -2671,12 +2672,11 @@ dependency-policy file classifies them as adapters.
 **What your program wires.** It merges the `Arrivals` sources into one; passes each venue
 question the node commits to `QueryClient` and its answers back as inputs; translates the
 broker's envelopes into node facts; reads pending notices, posts and settles them; runs the
-projector and the audit monitor; serves the approval and operator endpoints; and runs the database migrations.
-`rust/tests/adapters.rs` composes several of these with a stand-in chain that marks the start-up
-prerequisites by hand, and without the data, liveness and closing-price sources and the
-current-state projector.
-`rust/tests/production.rs` runs the production chain with the orders client against a fake
-connector.
+projector and the audit monitor; serves the approval and operator endpoints; and runs the database
+migrations. `rust/tests/adapters.rs` composes several of these with a stand-in chain that marks the
+start-up prerequisites by hand, and without the data, liveness and closing-price sources and the
+current-state projector. `rust/tests/production.rs` runs the production chain with the orders client
+against a fake connector.
 
 **Why a connector at all.** A broker's gateway is a long-lived, stateful, often interactive
 program with its own login, pacing and session rules. Keeping its connection in a separate
@@ -2717,9 +2717,10 @@ missing. The adapter never fabricates, repeats or interpolates a bar.
 `data_client.deadline`; the answer `busy` (the connector's pacing wait) carries the time to wait,
 which is waited out. A bar that cannot be delivered gives one `DataFault` (a bad record or
 answer, a contract or trading-hours mismatch, no bar, or an ended task) on the channel
-`DataClient::start` returns, and is not asked for again unless the stream has a `history`. **A data fault is not journalled:** it is
-not an input. Take the faults and report them yourself; a stream waits while the channel is full.
-An observation that the data engine's validators refuse is recorded in the journal.
+`DataClient::start` returns, and is not asked for again unless the stream has a `history`. **A data
+fault is not journalled:** it is not an input. Take the faults and report them yourself; a stream
+waits while the channel is full. An observation that the data engine's validators refuse is recorded
+in the journal.
 
 **Configuration.** The `data_client` settings are in the
 [`connector-client`](../rust/crates/connector-client/config-schema.json) schema; how the client
@@ -2873,24 +2874,25 @@ venues fill between ticks and in odd quantities, so nothing checks them against 
 lot and tick grid, which is a rule for the orders the node sends. The same holds for an
 `order.modified`: nothing judges its amounts, neither the order nor a grid. A fill's time is a
 number and any value passes; a time that is not a number fails the envelope's decode. A reader
-refuses version 1 of the other order events (`order.fee` has only version 1). `approval_http::approval_input` and
-`operator_http::operator_input` do it for approvals and operator commands. **A fee comes through
-`order_event_input` as `order.fee`** (version 1: venue, account, the execution it belongs to, the charge's own
-id, the exact amount as decimal text of zero or more, the currency's code, when it was charged and
-the id of the broker's record that shows it). `order_event_input` turns it into
-`Input::Accounting` with the fee: the currency is looked up among the currencies the instruments
-settle in and then among the program's cash currencies (the parameter `cash_currencies`), the
-amount is passed on exactly, and a negative amount, an amount that is not decimal text or has more
-digits than a decimal holds, or a currency in neither is parked as `Undecodable`. An id that is not
-valid fails the envelope's decode. The book decides the rest: the source must be bound to it for
-fees; the same fee again, every field equal, is a duplicate; the same fee id under another time or
-another evidence id is a conflict, which halts the account; a fee before its execution waits; and a
-fee dated after the time of its turn is refused as not effective, a refusal that is committed and
-never retried, so the commission is missing from the book until a report shows the difference. The
-query client drops commissions, so a connector must publish the event for every commission report,
-also for executions it reads again after a reconnect. Two duties follow: a fee it reads again is
-published field for field as before, its time and evidence id from the broker's record and not from
-the moment of reading; and its time is not ahead of the node's clock when it is delivered.
+refuses version 1 of the other order events (`order.fee` has only version 1).
+`approval_http::approval_input` and `operator_http::operator_input` do it for approvals and operator
+commands. **A fee comes through `order_event_input` as `order.fee`** (version 1: venue, account, the
+execution it belongs to, the charge's own id, the exact amount as decimal text of zero or more, the
+currency's code, when it was charged and the id of the broker's record that shows it).
+`order_event_input` turns it into `Input::Accounting` with the fee: the currency is looked up among
+the currencies the instruments settle in and then among the program's cash currencies (the parameter
+`cash_currencies`), the amount is passed on exactly, and a negative amount, an amount that is not
+decimal text or has more digits than a decimal holds, or a currency in neither is parked as
+`Undecodable`. An id that is not valid fails the envelope's decode. The book decides the rest: the
+source must be bound to it for fees; the same fee again, every field equal, is a duplicate; the same
+fee id under another time or another evidence id is a conflict, which halts the account; a fee
+before its execution waits; and a fee dated after the time of its turn is refused as not effective,
+a refusal that is committed and never retried, so the commission is missing from the book until a
+report shows the difference. The query client drops commissions, so a connector must publish the
+event for every commission report, also for executions it reads again after a reconnect. Two duties
+follow: a fee it reads again is published field for field as before, its time and evidence id from
+the broker's record and not from the moment of reading; and its time is not ahead of the node's
+clock when it is delivered.
 
 **What a connector owes about its link to the venue.** It brings the liveness session with the
 node down once the venue has been out of reach for longer than a grace of its own, a gateway that
@@ -2902,8 +2904,8 @@ event and the session events are not inputs of the node in this version.
 
 **Which order events a connector publishes.** Only for orders the node placed. An execution of the
 account that is not the node's (a trade made by hand) belongs in a report, where, tied to no
-place command, it is a row with its id and time alone: published as an event it is refused by the node, and one in an instrument
-the node does not have is parked and halts it.
+place command, it is a row with its id and time alone: published as an event it is refused by the
+node, and one in an instrument the node does not have is parked and halts it.
 
 **Why separate facts from the command response.** The HTTP answer says only whether *delivery*
 succeeded; the broker's view of the order arrives asynchronously, may arrive before the HTTP
@@ -3021,10 +3023,10 @@ envelope, which the inbox admits once. A decision that states no validity is val
 connections and 4096 remembered nonces for each credential, so one credential cannot keep another
 out. The envelope's id is a digest of the envelope, which holds the signing time but no nonce:
 for a command, the same request sent again is the same delivery, but a command signed again at
-another time (after a `not published`, say) is another delivery, and a command whose first envelope did arrive reaches the
-node twice. The node judges that itself: a reconcile or a release is carried out at most once
-while it is valid, and not after its expiry, however many envelopes arrive (see the operator roles
-above); a halt, a kill and a cancel are carried out whenever they arrive.
+another time (after a `not published`, say) is another delivery, and a command whose first envelope
+did arrive reaches the node twice. The node judges that itself: a reconcile or a release is carried
+out at most once while it is valid, and not after its expiry, however many envelopes arrive (see the
+operator roles above); a halt, a kill and a cancel are carried out whenever they arrive.
 
 **Failure.** An unreachable endpoint means approvals do not arrive and waiting orders expire
 by their own deadline; nothing is released by default. With the operator endpoint or the broker
@@ -3049,10 +3051,10 @@ and scope.
 **Why a projection, not a second writer.** The journal already records every input and output
 in order. A second log written beside it could disagree with it and could succeed when the
 journal failed. The audit log is therefore derived from the journal by a projector of its own,
-`AuditProjector`, restricted to a fixed list of record kinds, and stored in its own table with a hash
-chain: each row stores the hash of the previous row and of its own content. **What this gives:**
-a reader can detect an edited, removed or reordered row. **What it does not give:** protection
-against someone who can rewrite the whole table; for that the chain head can be exported
+`AuditProjector`, restricted to a fixed list of record kinds, and stored in its own table with a
+hash chain: each row stores the hash of the previous row and of its own content. **What this
+gives:** a reader can detect an edited, removed or reordered row. **What it does not give:**
+protection against someone who can rewrite the whole table; for that the chain head can be exported
 (see decision 8) to a place the node cannot write.
 
 **Failure.** Trading stops when the audit record cannot be written. How: nothing is released
@@ -3111,11 +3113,11 @@ it needs no provider-specific code, no credentials in the core and no network fr
 it is replayable. A provider-specific adapter is yours, behind the same port.
 
 **Failure.** A missing file, an unreadable one or one that is not that CSV is a coded fault, not
-an empty answer; a bad row is left out with its line number. A missing close at its grace deadline is
-`SourceMissing` from the data engine and a hold from controls, as for any other source. The
+an empty answer; a bad row is left out with its line number. A missing close at its grace deadline
+is `SourceMissing` from the data engine and a hold from controls, as for any other source. The
 adapter never copies a close from another source. One price becomes the bar's open, high, low and
-close. A later change to a close already sent is a conflict and the first is kept. At start
-nothing older than the latest bar closed by then is sent.
+close. A later change to a close already sent is a conflict and the first is kept. At start nothing
+older than the latest bar closed by then is sent.
 
 **Configuration.** `closes.path`, `closes.source_tag`, `closes.instruments` (symbol →
 instrument), `closes.field` (the column), `closes.poll_interval` (positive), `closes.max_rows`
@@ -3182,8 +3184,9 @@ does not have, and a book that does not bind the tag for `adoption`. It also ref
 the book would not take whole, using the book's own rules: the adoptions are applied in order to a
 scratch book of the same limits and opening cash, so a lot the book refuses, an instrument over
 `lots_per_position` in all its holdings, holdings of one instrument that differ in sign or owner
-and more instruments than `limits.positions` are refused with the line of the holding. A second start sends the adoptions again: in the opening the book
-answers duplicates, after it refuses them as outside the opening, which changes nothing.
+and more instruments than `limits.positions` are refused with the line of the holding. A second
+start sends the adoptions again: in the opening the book answers duplicates, after it refuses them
+as outside the opening, which changes nothing.
 
 **Configuration.** `adoptions.path`, `adoptions.source_tag`, `adoptions.venue`,
 `adoptions.account` and `adoptions.max_rows`, all required.
@@ -3222,9 +3225,9 @@ default 60 s) and `classifications.max_rows` (positive). All required except the
 
 Rules of the HTTP and message-broker links: `http` and `nats` are accepted only to loopback, any
 other address needs TLS, and a plaintext address elsewhere is refused at start-up. The connector's
-HTTP links take no Unix socket and no client certificate. The approval and operator endpoints serve plain HTTP
-on loopback only; reach them from elsewhere through a TLS proxy. The liveness link's accepting side
-checks that the socket's directory has mode 0700; the node's side does not.
+HTTP links take no Unix socket and no client certificate. The approval and operator endpoints serve
+plain HTTP on loopback only; reach them from elsewhere through a TLS proxy. The liveness link's
+accepting side checks that the socket's directory has mode 0700; the node's side does not.
 
 Two limits to know:
 
@@ -3252,12 +3255,12 @@ out on reading.
 
 **`ibkr-mapping`** holds the pure mapping of broker records to those wire types (decimals read
 from the broker's float fields, account amounts through `money`), the pacing state machine, the
-conversion of trading-hours text to typed sessions, and the history-request window computation. Its `ledger` module builds each account's ledger from the
-summary's `CashBalance` and `ExchangeRate` rows, with or without the prefix `$LEDGER-`, and
-returns a reason, not an error, for a ledger it cannot build.
-It performs no I/O and takes time as an input. Its tests use made-up records. Its pacing values
-for historical bars are 6 requests per 2 s, 60 per 10 min and 15 s between identical requests; for
-contract details, 20 per 10 s.
+conversion of trading-hours text to typed sessions, and the history-request window computation. Its
+`ledger` module builds each account's ledger from the summary's `CashBalance` and `ExchangeRate`
+rows, with or without the prefix `$LEDGER-`, and returns a reason, not an error, for a ledger it
+cannot build. It performs no I/O and takes time as an input. Its tests use made-up records. Its
+pacing values for historical bars are 6 requests per 2 s, 60 per 10 min and 15 s between identical
+requests; for contract details, 20 per 10 s.
 
 Code that exists outside this repository is published only on the maintainer's explicit go
 (decision 1), file by file, after each file is checked for anything that names a deployment
@@ -3351,8 +3354,9 @@ The base types came first, then the node, the engines, the proof and the adapter
 
 ### What exists today
 
-Every crate below is part of v0.2.0 except `operator-http`, `signed-http` and `accounting-file`, which are on main only;
-`money`, `session` and `session-uds` were also in v0.1.0.
+Every crate below is part of v0.3.0. `operator-http`, `signed-http` and `accounting-file` were
+first released in it; `money`, `session` and `session-uds` were also in v0.1.0, and the others in
+v0.2.0.
 Each is in `rust/crates/<name>`, and the test paths are relative to
 `rust/crates`. `rust/tests` runs the adapters together, and `rust/benches` holds the
 decision-turn checks.
@@ -3694,7 +3698,7 @@ since moved to version 2 (see [the translation](#the-venue-link-in-the-slow-prof
 - **Compact ids on the order path.** Whether instrument, account and client order ids become
   small integer handles (assigned at start-up, with the text kept in a table and in the journal)
   is decided when the first benchmark shows what the inline text form costs.
-- **Release numbers** after v0.2.0 are not assigned.
+- **Release numbers** after v0.3.0 are not assigned.
 
 ## Not built yet
 
@@ -3723,12 +3727,12 @@ What this page names and main does not have:
 - **A Unix socket or client certificate for the connector's HTTP links**, and a liveness link
   across hosts.
 - **TLS built into the Postgres adapters**, and a migration command.
-- **A lag metric for projections or notices.**
+- **An exported lag metric for projections or notices.**
 - **Bringing in the broker's end-of-day statement.**
 - **State migration** between manifests, for a change of configuration, calendar, instruments,
   strategy or build.
 - **Retrying an input recorded as not applied**, or any other input that corrects the books apart
-  from the venue's own executions, fees and cash movements.
+  from the venue's own executions, fees, cash movements and conversions.
 - **Order modification.** A strategy's modify is refused.
 - **Loading instrument definitions while the node runs.**
 - **Appending several turns at once** (pipelining), and **copying only what a turn wrote** instead
@@ -3750,12 +3754,13 @@ What this page names and main does not have:
 - **Periodic or start-up reconciliation, and a timeout for a report.** An operator asks for each
   report.
 - **Knowing that a command was not sent.** A port's `NotSent` and a read-only connector client end
-  as an unknown outcome.
+  as an unknown outcome; only what the shadow orders port withheld is closed as never sent.
 - **A second risk check before a command leaves**, and replacing the proofs it was cleared with.
 - **A fill fact for a strategy.**
 - **Capacity or accounting migration**, for a full identity table or a difference the book cannot
   represent.
-- **Capacity and arithmetic codes for a failed accounting turn.**
+- **Capacity and arithmetic codes for a failed accounting turn**, apart from an adoption whose
+  book is full.
 - **A check of a venue's client order id limit**, and a setting that states one.
 - **Recording the venue's rejection text.**
 - **Latency on order entry in a backtest.**

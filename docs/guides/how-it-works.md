@@ -10,7 +10,7 @@ flowchart LR
   data --> strategy --> risk --> controls --> execution --> portfolio
 ```
 
-The chain is part of v0.2.0. There is no ready-made
+The chain is part of v0.3.0. There is no ready-made
 program that runs it against a venue: you write that program, and the **connector** (a separate
 process that holds a broker's session) is not part of this repository. To see the chain run today,
 backtest an [example strategy](../../rust/crates/example-strategies/README.md): run it over

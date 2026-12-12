@@ -10,7 +10,7 @@ and configuration.
 It is a set of libraries, not a ready-made trading program. The strategies it ships are examples,
 and the crates are not on crates.io.
 
-Status: v0.2.0 holds the node, its six engines, a simulated venue with backtests, and adapters.
+Status: v0.3.0 holds the node, its six engines, a simulated venue with backtests, and adapters.
 There is no stable API before 1.0. [The crates](docs/guides/crates.md) lists what you can use, and
 [Not built yet](docs/architecture.md#not-built-yet) what is missing.
 
@@ -49,14 +49,15 @@ The crates are not on crates.io. Depend on them by release tag, and use the same
 
 ```toml
 [dependencies]
-money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.2.0" }
-instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.2.0" }
-session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.2.0" }
+money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.3.0" }
+instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.3.0" }
+session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.3.0" }
 rust_decimal = "1.43"
 ```
 
-Coming from v0.1.0, the [migration table](CHANGELOG.md#price-and-quantity-migration-from-v010)
-lists the API changes to prices and quantities.
+Coming from v0.2.0, the [changelog](CHANGELOG.md#030) lists what to change. Coming from v0.1.0,
+the [migration table](CHANGELOG.md#price-and-quantity-migration-from-v010) lists the API changes
+to prices and quantities.
 
 Price an order and start a session:
 
