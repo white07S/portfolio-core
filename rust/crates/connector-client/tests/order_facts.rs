@@ -375,6 +375,7 @@ fn every_other_kind_of_event_is_refused() {
         Event::OperatorCommand(OperatorCommanded {
             command_id: command,
             principal: 1,
+            expires_at_ms: 1,
             command: OperatorCommand::ReleaseHold {
                 source: HoldSource::Kernel,
                 scope: OperatorScope::Node,

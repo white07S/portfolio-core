@@ -53,9 +53,9 @@ pub use market_data::SourceTag;
 pub use message::{
     Approval, ApprovalFact, BreachCause, Chain, CommandResult, Completeness, DataFact, Delivery, Engine,
     Evidence, Fact, Finding, HoldChange, HoldRequest, Input, LifecycleInput, MAX_ENVELOPE_ALIGN,
-    MAX_ENVELOPE_BYTES, MarketData, Message, Notice, OperatorCommand, OperatorInput, OrderChange, Output,
-    OutputEnvelope, PrincipalTag, Reason, ReceivedInput, ReconciliationResult, ReconciliationRow,
-    Restriction, Severity, TimerRequest, TradingState, VenueFact,
+    MAX_ENVELOPE_BYTES, MarketData, Message, Notice, OperatorCommand, OperatorInput, OperatorRefusal,
+    OrderChange, Output, OutputEnvelope, PrincipalTag, Reason, ReceivedInput, ReconciliationResult,
+    ReconciliationRow, Restriction, Severity, TimerRequest, TradingState, VenueFact,
 };
 pub use portfolio_engine::{
     AccountingId, AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, Confirmation, FeeChange,

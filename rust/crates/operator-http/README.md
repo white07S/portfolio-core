@@ -78,25 +78,35 @@ signing time but no nonce. So **the same request sent again is the same delivery
 envelope and id, which the inbox admits once), but **a command signed again at another time is
 another delivery**: after `not published`, a new request signed at a later time has another id, and
 if the first envelope did reach the broker after all, the node receives the command twice. A new
-nonce at the same signing time makes the same envelope.
+nonce at the same signing time makes the same envelope. The envelope carries the request's
+`expires_at_ms`, so the node can judge the command's age itself.
 
 Nonces are kept in memory, for each credential up to 4096 at a time, so that one credential cannot
 keep another out; a credential at its limit is answered `busy`, the others are not. After a restart
 a request still young enough is accepted again; it makes the same envelope with the same id, which
 the inbox admits once.
 
-### What the node does with a command it receives twice
+### What the node does with a late command and with one it receives twice
 
-Two limits hold today, and a follow-up change in the node closes both:
+The node's controls judge both, from what the envelope carries:
 
-- The node does not look a command up by its `command_id`: a command received twice is carried
-  out twice. A halt or a kill again changes nothing more, but a reconcile asks for another
-  reconciliation and a release is judged again against the node's state.
-- A command's expiry (`expires_at_ms`) is checked by the endpoint only. A command that the broker
-  delivers late, after it expired, is carried out when it arrives.
+- **A late command is refused.** The envelope holds the request's `expires_at_ms`. A command whose
+  expiry is not after the time of the turn that reads it, whichever of the five it is, is not
+  carried out: the node journals `OperatorRefused` with the reason `expired`. A release that the
+  broker delivers late, because the link was down or the node was behind, releases nothing.
+- **A reconcile or a release is carried out once.** The node remembers the `command_id` of each
+  reconcile and release it has taken until that command's expiry. The same id with the same content
+  again changes nothing and is journalled as `duplicate`; the same id with another content is
+  refused as a `conflict`. So a command signed again after `not published` cannot release a hold of
+  the same key that was placed in between, or start a second report under one request id. The
+  memory holds at most `controls.capacity.commands` ids; when it is full a reconcile or a release
+  is refused with `capacity_reached`.
+- A halt, a kill and a cancel are not remembered: repeating them is harmless, and they are never
+  refused for want of room. Only their expiry is checked.
 
-Until then, give a command the shortest `expires_at_ms` that suits it, and do not sign a command
-again before the first attempt's outcome is known to be lost.
+Give a command the shortest `expires_at_ms` that suits it. To sign a command again after `not
+published`, keep its `command_id` and its content: the node then takes it once, however many of the
+envelopes arrive.
 
 ## Use
 

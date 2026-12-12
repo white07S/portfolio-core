@@ -5,9 +5,9 @@ use cache::{Read, Write};
 use clock::Timestamp;
 use contracts::ClientOrderId;
 use controls_engine::{
-    ControlsState, Emitter, Fact as Seen, Hold, HoldId, HoldKey, LastRun, Market, OrderFact, PlaceError,
-    Reason as HoldReason, ReleaseDecision, ReleaseRule, Restriction as HoldRestriction, RunResult,
-    StartupPrerequisite, SubmitError, WatchError,
+    CommandAdmission, CommandContent, ControlsState, Emitter, Fact as Seen, Hold, HoldId, HoldKey, LastRun,
+    Market, OrderFact, PlaceError, Reason as HoldReason, ReasonNumber, ReleaseDecision, ReleaseRule,
+    Restriction as HoldRestriction, RunResult, StartupPrerequisite, SubmitError, WatchError,
 };
 use data_engine::{Cause, DataState};
 use execution_engine::{Command, ExecutionState, Issued, ReportAgreement, SendState, Tracked};
@@ -23,9 +23,10 @@ use crate::controls::{change, evidence_fact, fault_number};
 use crate::data::hold_code;
 use crate::{
     AUDIT_LOG_VENUE, BookAccounting, Code, ControlsEmitter, ControlsViews, Correlation, DataFact, Engine,
-    Event, Fact, HoldRequest, Input, LifecycleInput, OperatorCommand, OperatorInput, Reason, ReceivedInput,
-    RequiredRole, Restriction, StandingLimits, TurnError, VenueFact, Verdict, approval_decision,
-    audit_log_health, breach_hold, controls_timer_owner, overdue_fee_account, risk_scope, submit_code,
+    Event, Fact, HoldRequest, Input, LifecycleInput, OperatorCommand, OperatorInput, OperatorRefusal, Reason,
+    ReceivedInput, RequiredRole, Restriction, Scope, StandingLimits, TurnError, VenueFact, Verdict,
+    approval_decision, audit_log_health, breach_hold, controls_timer_owner, overdue_fee_account, risk_scope,
+    submit_code,
 };
 
 type Out<'a> = ControlsEmitter<'a, ProductionChain>;
@@ -103,6 +104,55 @@ fn orders_agree(
             books.is_some_and(|books| books.request_id == orders.request_id) && since_then(orders)
         })
     })
+}
+
+/// What a command of a kind that is remembered asks for, as controls compares it: a reconcile or a
+/// release. Halts, kills and cancels are not remembered, for repeating them is harmless and they
+/// are never refused for want of room.
+fn taken_content(command: &OperatorCommand) -> Option<CommandContent> {
+    match *command {
+        OperatorCommand::Reconcile { scope } => Some(CommandContent::Reconcile { scope }),
+        OperatorCommand::ReleaseHold {
+            source,
+            scope,
+            reason,
+        } => Some(CommandContent::ReleaseHold {
+            source: source as u8,
+            scope: risk_scope(scope),
+            reason: reason_number(reason),
+        }),
+        OperatorCommand::Halt { .. } | OperatorCommand::Kill { .. } | OperatorCommand::Cancel { .. } => None,
+    }
+}
+
+/// A reason as two numbers, equal for equal reasons and different for different ones.
+fn reason_number(reason: Reason) -> ReasonNumber {
+    let number = |kind, detail| ReasonNumber { kind, detail };
+    match reason {
+        Reason::Fault(code) => number(
+            1,
+            Code::ALL
+                .iter()
+                .position(|each| *each == code)
+                .map_or(0, |at| at as u64),
+        ),
+        Reason::Strategy => number(2, 0),
+        Reason::Startup => number(3, 0),
+        Reason::Operator => number(4, 0),
+        Reason::Shutdown => number(5, 0),
+        Reason::Kill => number(6, 0),
+        Reason::Finding {
+            control,
+            number: found,
+        } => number(
+            7,
+            u64::from(control) << 17 | found.map_or(0, |found| u64::from(found) + 1),
+        ),
+        Reason::Breach { rule } => number(8, rule.map_or(0, |rule| u64::from(rule) + 1)),
+        Reason::AuditLog => number(9, 0),
+        Reason::SessionLost => number(10, 0),
+        Reason::IngressGap => number(11, 0),
+    }
 }
 
 /// What `input`'s command asks of its principal, if the principal does not have it in the
@@ -387,8 +437,50 @@ impl<S: Strategy> Production<S> {
         views: &ControlsViews<'_, ProductionChain>,
         out: &mut Out<'_>,
     ) -> Result<(), TurnError> {
-        if let Some(missing) = missing_role(input, state, views.execution.get()) {
-            out.operator_refused(input, missing).map_err(full)?;
+        let reject = |code| TurnError {
+            code,
+            scope: match input.command {
+                OperatorCommand::Reconcile { scope } => Scope::Account(scope),
+                OperatorCommand::ReleaseHold { scope, .. } => scope,
+                OperatorCommand::Halt { scope } | OperatorCommand::Kill { scope } => scope,
+                OperatorCommand::Cancel { .. } => Scope::Node,
+            },
+            correlation: Correlation {
+                command_id: Some(input.command_id),
+                ..Correlation::default()
+            },
+        };
+        if now >= input.expires_at {
+            state.set_command_verdict(input.command_id, false);
+            return out
+                .operator_refused(input, OperatorRefusal::Expired)
+                .map_err(full);
+        }
+        let missing = missing_role(input, state, views.execution.get());
+        if let Some(missing) = missing {
+            out.operator_refused(input, OperatorRefusal::MissingRole(missing))
+                .map_err(full)?;
+        }
+        let admission = match (missing, taken_content(&input.command)) {
+            (None, Some(content)) => state.admit_command(input.command_id, content, input.expires_at, now),
+            _ => CommandAdmission::Taken,
+        };
+        state.set_command_verdict(
+            input.command_id,
+            missing.is_none() && admission == CommandAdmission::Taken,
+        );
+        let (refusal, code) = match admission {
+            CommandAdmission::Taken => (None, None),
+            CommandAdmission::Duplicate => (Some(OperatorRefusal::Duplicate), None),
+            CommandAdmission::Conflict => (Some(OperatorRefusal::Conflict), Some(Code::InvalidInput)),
+            CommandAdmission::Full => (
+                Some(OperatorRefusal::CapacityReached),
+                Some(Code::CapacityReached),
+            ),
+        };
+        if let Some(refusal) = refusal {
+            out.operator_refused(input, refusal).map_err(full)?;
+            return code.map_or(Ok(()), |code| out.rejected(reject(code)).map_err(full));
         }
         match input.command {
             OperatorCommand::Halt { scope } => {

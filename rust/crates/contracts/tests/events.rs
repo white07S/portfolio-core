@@ -58,6 +58,7 @@ fn operator(command: OperatorCommand) -> Event {
     Event::OperatorCommand(OperatorCommanded {
         command_id: cmd("op-1"),
         principal: 3,
+        expires_at_ms: 1_700_000_060_000,
         command,
     })
 }
@@ -70,7 +71,7 @@ fn cases() -> Vec<(Event, String)> {
             }),
             golden(
                 "operator.command",
-                r#"{"command_id":"op-1","principal":3,"command":{"halt":{"scope":"node"}}}"#,
+                r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"halt":{"scope":"node"}}}"#,
             ),
         ),
         (
@@ -82,7 +83,7 @@ fn cases() -> Vec<(Event, String)> {
             }),
             golden(
                 "operator.command",
-                r#"{"command_id":"op-1","principal":3,"command":{"kill":{"scope":{"account":{"venue":"example-venue","account":"ACC-0001"}}}}}"#,
+                r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"kill":{"scope":{"account":{"venue":"example-venue","account":"ACC-0001"}}}}}"#,
             ),
         ),
         (
@@ -91,7 +92,7 @@ fn cases() -> Vec<(Event, String)> {
             }),
             golden(
                 "operator.command",
-                r#"{"command_id":"op-1","principal":3,"command":{"cancel":{"client_order_id":"ord-1"}}}"#,
+                r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"cancel":{"client_order_id":"ord-1"}}}"#,
             ),
         ),
         (
@@ -103,7 +104,7 @@ fn cases() -> Vec<(Event, String)> {
             }),
             golden(
                 "operator.command",
-                r#"{"command_id":"op-1","principal":3,"command":{"reconcile":{"scope":{"venue":"example-venue","account":"ACC-0001"}}}}"#,
+                r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"reconcile":{"scope":{"venue":"example-venue","account":"ACC-0001"}}}}"#,
             ),
         ),
         (
@@ -117,7 +118,7 @@ fn cases() -> Vec<(Event, String)> {
             }),
             golden(
                 "operator.command",
-                r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"controls","scope":{"strategy":4},"reason":{"finding":{"control":7,"number":null}}}}}"#,
+                r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"release_hold":{"source":"controls","scope":{"strategy":4},"reason":{"finding":{"control":7,"number":null}}}}}"#,
             ),
         ),
         (
@@ -128,7 +129,7 @@ fn cases() -> Vec<(Event, String)> {
             }),
             golden(
                 "operator.command",
-                r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"kernel","scope":"node","reason":"startup"}}}"#,
+                r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"release_hold":{"source":"kernel","scope":"node","reason":"startup"}}}"#,
             ),
         ),
         (
@@ -601,15 +602,15 @@ fn an_over_long_id_fails_the_decode() {
 #[test]
 fn an_operator_command_with_an_unknown_name_or_field_is_refused() {
     for data in [
-        r#"{"command_id":"op-1","principal":3,"command":{"flatten":{"scope":"node"}}}"#,
-        r#"{"command_id":"op-1","principal":3,"command":{"halt":{"scope":"node","extra":1}}}"#,
-        r#"{"command_id":"op-1","principal":3,"command":{"halt":{"scope":"everything"}}}"#,
-        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"nobody","scope":"node","reason":"startup"}}}"#,
-        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"risk","scope":"node","reason":"whim"}}}"#,
-        r#"{"command_id":"op-1","principal":3,"command":{"halt":{"scope":"node"}},"extra":1}"#,
-        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"risk","scope":"node","reason":{"finding":{"control":7,"number":null,"extra":1}}}}}"#,
-        r#"{"command_id":"op-1","principal":3,"command":{"release_hold":{"source":"risk","scope":"node","reason":{"breach":{"rule":4,"extra":1}}}}}"#,
-        r#"{"command_id":"op-1","principal":3,"command":{"reconcile":{"venue":"example-venue","account":"ACC-0001"}}}"#,
+        r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"flatten":{"scope":"node"}}}"#,
+        r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"halt":{"scope":"node","extra":1}}}"#,
+        r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"halt":{"scope":"everything"}}}"#,
+        r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"release_hold":{"source":"nobody","scope":"node","reason":"startup"}}}"#,
+        r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"release_hold":{"source":"risk","scope":"node","reason":"whim"}}}"#,
+        r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"halt":{"scope":"node"}},"extra":1}"#,
+        r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"release_hold":{"source":"risk","scope":"node","reason":{"finding":{"control":7,"number":null,"extra":1}}}}}"#,
+        r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"release_hold":{"source":"risk","scope":"node","reason":{"breach":{"rule":4,"extra":1}}}}}"#,
+        r#"{"command_id":"op-1","principal":3,"expires_at_ms":1700000060000,"command":{"reconcile":{"venue":"example-venue","account":"ACC-0001"}}}"#,
     ] {
         let json = golden("operator.command", data);
         assert!(

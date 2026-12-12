@@ -261,6 +261,7 @@ fn operator(now: i64) -> ReceivedInput {
     let input = OperatorInput {
         command_id: ids::CommandId::new("command-1").unwrap(),
         principal: PrincipalTag(1),
+        expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
         command: OperatorCommand::Halt { scope: Scope::Node },
     };
     received(now, Input::Operator(input))

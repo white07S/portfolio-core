@@ -450,6 +450,7 @@ impl Process {
         Input::Operator(OperatorInput {
             command_id: CommandId::new(id).unwrap(),
             principal: OPERATOR,
+            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
             command,
         })
     }

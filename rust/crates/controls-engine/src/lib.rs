@@ -65,6 +65,16 @@
 //! refuses it, reduce-only refuses it unless risk proved it reduces exposure. It does not
 //! recalculate risk's rules.
 //!
+//! # Operator commands taken
+//!
+//! A reconcile or a release-hold command is carried out once. [`ControlsState::admit_command`]
+//! remembers its id and [`CommandContent`] until the command's expiry: the same id with the same
+//! content is a [`CommandAdmission::Duplicate`], with another content a
+//! [`CommandAdmission::Conflict`], and a new id is taken only while the memory has room
+//! ([`Config::with_command_capacity`]). The memory is preallocated, copied, saved and restored
+//! with the partition. Halts, kills and cancels are not remembered. Whether a command is stale
+//! is the caller's to judge before it asks.
+//!
 //! # Both barriers
 //!
 //! The mandatory checks are startup reconciliation, the holds, the calendar's coverage, the exact
@@ -174,6 +184,7 @@
 
 mod approval;
 mod barrier;
+mod commands;
 mod comparison;
 mod detector;
 mod detectors;
@@ -192,6 +203,7 @@ pub use approval::{
     Submission, SubmitError, Submitted, approval_request_id,
 };
 pub use barrier::{ClearedOrder, Market, Permission, Refused};
+pub use commands::{CommandAdmission, CommandContent, ReasonNumber, TakenCommand};
 pub use comparison::{
     BarField, CROSS_SOURCE, Comparison, PriceComparison, SOURCE_DIVERGENCE, SOURCE_MISSING,
 };
@@ -217,8 +229,8 @@ pub use settings::{
     ReleaseSetting, RestrictionSetting, RoleSetting, ScopeKind, ScopeSettings, Settings, TriggerSetting,
 };
 pub use state::{
-    AccountAccounting, BrokenLimits, Config, ControlsSnapshot, ControlsState, FindingId, InvalidConfig,
-    KillError, LastRun, OrderDecision, Permit, PlaceError, ReleaseDecision, ReleaseError, RunResult,
-    SweptOrders,
+    AccountAccounting, BrokenLimits, Config, ControlsSnapshot, ControlsState, DEFAULT_COMMAND_CAPACITY,
+    FindingId, InvalidConfig, KillError, LastRun, OrderDecision, Permit, PlaceError, ReleaseDecision,
+    ReleaseError, RunResult, SweptOrders,
 };
 pub use watch::{DetectorSlot, FindingRecord, Output, WatchError};

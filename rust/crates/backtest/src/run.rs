@@ -45,6 +45,9 @@ use crate::verify::{RunState, SnapshotError, state_of};
 use crate::{Recording, RunSettings};
 
 /// The destination of the journal's command obligations.
+/// How long the run's own commands stay valid.
+const COMMAND_TTL: Duration = Duration::from_secs(60);
+
 const ORDERS: Destination = Destination(1);
 
 /// What one run is made of.
@@ -251,6 +254,7 @@ where
         let input = Input::Operator(OperatorInput {
             command_id,
             principal: PrincipalTag(self.settings.operator),
+            expires_at: self.clock.now().plus(COMMAND_TTL),
             command,
         });
         let source = SourceTag::new(self.settings.operator_source);

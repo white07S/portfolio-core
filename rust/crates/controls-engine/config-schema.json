@@ -96,6 +96,13 @@
           "default": 0,
           "minimum": 0
         },
+        "commands": {
+          "description": "The most reconcile and release-hold commands remembered at once, each until its expiry.\nWhen it is full such a command is refused with the capacity code; halts, kills and\ncancels are not remembered and never refused for it.",
+          "type": "integer",
+          "format": "uint",
+          "default": 64,
+          "minimum": 0
+        },
         "holds": {
           "description": "The most ordinary holds in force at once; positive.",
           "type": "integer",

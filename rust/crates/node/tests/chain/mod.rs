@@ -55,6 +55,8 @@ pub(crate) fn usd() -> Currency {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Setup {
     pub(crate) each_order: bool,
+    /// The most reconcile and release commands remembered; the default if not set.
+    pub(crate) commands: Option<usize>,
     pub(crate) audit: bool,
     pub(crate) each_activation: bool,
     /// A detector that finds once, at the instrument's scope.
@@ -265,7 +267,12 @@ pub(crate) fn controls_config_with(setup: Setup, checked: &Policies) -> controls
         checked,
     )
     .unwrap()
-    .with_approvals(approvals);
+    .with_approvals(approvals)
+    .with_command_capacity(
+        setup
+            .commands
+            .unwrap_or(controls_engine::DEFAULT_COMMAND_CAPACITY),
+    );
     if setup.compared {
         let registration = Registration {
             control: ControlId(21),

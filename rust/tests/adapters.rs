@@ -118,6 +118,7 @@ fn operator(id: &str, command: OperatorCommand) -> External {
     let input = Input::Operator(OperatorInput {
         command_id: CommandId::new(id).unwrap(),
         principal: common::OPERATOR,
+        expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
         command,
     });
     External::new(OPERATOR_SOURCE, None, input).unwrap()

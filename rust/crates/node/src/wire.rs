@@ -41,7 +41,7 @@ use timers::{Generation, TimerFired, TimerId};
 use crate::{
     Approval, ApprovalFact, BreachCause, Code, CommandResult, Completeness, Correlation, DataFact, Engine,
     Evidence, Fact, Finding, HoldChange, HoldRequest, Input, LifecycleInput, MarketData, Notice,
-    OperatorCommand, OperatorInput, OrderChange, PrincipalTag, Reason, ReconciliationResult,
+    OperatorCommand, OperatorInput, OperatorRefusal, OrderChange, PrincipalTag, Reason, ReconciliationResult,
     ReconciliationRow, Restriction, Scope, Severity, StrategyTag, TradingState, TurnError, VenueFact,
 };
 
@@ -797,11 +797,23 @@ enum RequiredRoleDef {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "OperatorRefusal", rename_all = "snake_case")]
+enum OperatorRefusalDef {
+    MissingRole(#[serde(with = "RequiredRoleDef")] RequiredRole),
+    Expired,
+    Duplicate,
+    Conflict,
+    CapacityReached,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "OperatorInput", deny_unknown_fields)]
 struct OperatorInputDef {
     command_id: CommandId,
     #[serde(with = "PrincipalTagDef")]
     principal: PrincipalTag,
+    #[serde(with = "timestamp")]
+    expires_at: Timestamp,
     #[serde(with = "OperatorCommandDef")]
     command: OperatorCommand,
 }
@@ -2079,8 +2091,8 @@ pub(crate) enum FactDef {
         principal: PrincipalTag,
         #[serde(with = "OperatorCommandDef")]
         command: OperatorCommand,
-        #[serde(with = "RequiredRoleDef")]
-        missing: RequiredRole,
+        #[serde(with = "OperatorRefusalDef")]
+        refusal: OperatorRefusal,
     },
     Command {
         command_id: CommandId,

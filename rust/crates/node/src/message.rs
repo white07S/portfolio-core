@@ -195,7 +195,25 @@ pub enum OperatorCommand {
 pub struct OperatorInput {
     pub command_id: CommandId,
     pub principal: PrincipalTag,
+    /// From this time the request the command was signed in is no longer valid: controls refuses
+    /// the command at a turn whose time is not before it.
+    pub expires_at: Timestamp,
     pub command: OperatorCommand,
+}
+
+/// Why controls did not carry out an operator's command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorRefusal {
+    /// The principal lacks the role for the command in its scope.
+    MissingRole(RequiredRole),
+    /// The command's expiry had passed at the turn's time.
+    Expired,
+    /// A reconcile or release of this id with this content was taken before and has not expired.
+    Duplicate,
+    /// A reconcile or release of this id with another content was taken before.
+    Conflict,
+    /// The memory of taken commands is full.
+    CapacityReached,
 }
 
 /// A decision authenticated at the port. Controls judges its validity against current state.
@@ -507,12 +525,12 @@ pub enum Fact {
     /// A timer a failed turn had suspended is armed again; its owner expects this firing.
     TimerRearmed(TimerFired),
     Hold(HoldChange),
-    /// An operator's command was refused: its principal lacks the role for it in its scope.
+    /// An operator's command was not carried out, for the reason it names.
     OperatorRefused {
         command_id: CommandId,
         principal: PrincipalTag,
         command: OperatorCommand,
-        missing: RequiredRole,
+        refusal: OperatorRefusal,
     },
     Command {
         command_id: CommandId,

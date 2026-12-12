@@ -227,6 +227,7 @@ async fn operator(driver: &mut Resting1<'_>, id: &str, command: OperatorCommand)
     let input = Input::Operator(OperatorInput {
         command_id: CommandId::new(id).unwrap(),
         principal: PrincipalTag(driver.settings.operator),
+        expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
         command,
     });
     let source = SourceTag::new(driver.settings.operator_source);

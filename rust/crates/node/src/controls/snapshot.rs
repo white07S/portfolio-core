@@ -4,11 +4,11 @@
 use clock::Timestamp;
 use contracts::OrderSide;
 use controls_engine::{
-    ApprovalEntry, ApprovalStatus, ApprovalSubject, ControlId, ControlsSnapshot, ControlsState, DetectorSlot,
-    FaultGate, FindingId, Hold, HoldId, HoldKey, HoldsSnapshot, LastRun, Reason, ReleaseRule, Released,
-    Restriction, RunResult, Source, StartupGate,
+    ApprovalEntry, ApprovalStatus, ApprovalSubject, CommandContent, ControlId, ControlsSnapshot,
+    ControlsState, DetectorSlot, FaultGate, FindingId, Hold, HoldId, HoldKey, HoldsSnapshot, LastRun, Reason,
+    ReasonNumber, ReleaseRule, Released, Restriction, RunResult, Source, StartupGate, TakenCommand,
 };
-use ids::{ClientOrderId, InstrumentId, PhaseId};
+use ids::{ClientOrderId, CommandId, InstrumentId, PhaseId};
 use journal::wire::timestamp;
 use money::{Price, Quantity};
 use risk_engine::{RiskScope, RuleId};
@@ -244,7 +244,41 @@ struct ApprovalEntryDef {
     status: ApprovalStatus,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ReasonNumber", deny_unknown_fields)]
+struct ReasonNumberDef {
+    kind: u8,
+    detail: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CommandContent", rename_all = "snake_case", deny_unknown_fields)]
+enum CommandContentDef {
+    Reconcile {
+        #[serde(with = "account")]
+        scope: orders::Scope,
+    },
+    ReleaseHold {
+        source: u8,
+        #[serde(with = "saved_scope")]
+        scope: RiskScope,
+        #[serde(with = "ReasonNumberDef")]
+        reason: ReasonNumber,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "TakenCommand", deny_unknown_fields)]
+struct TakenCommandDef {
+    id: CommandId,
+    #[serde(with = "CommandContentDef")]
+    content: CommandContent,
+    #[serde(with = "timestamp")]
+    expires_at: Timestamp,
+}
+
 form!(
+    TakenCommand => TakenCommandDef,
     LastRun => LastRunDef,
     DetectorSlot => DetectorSlotDef,
     ApprovalEntry => ApprovalEntryDef,
@@ -272,11 +306,14 @@ struct SnapshotDef {
     next_approval: u64,
     #[serde(with = "option")]
     approval_timer: Option<Timestamp>,
+    #[serde(with = "list")]
+    commands: Vec<Option<TakenCommand>>,
 }
 
 /// The version of the saved form of the controls partition. Version 2 added whether the startup
-/// hold has been released in the stream, which a form of version 1 does not say.
-const VERSION: u32 = 2;
+/// hold has been released in the stream, which a form of version 1 does not say. Version 3 added
+/// the reconcile and release-hold commands taken, which a form of version 2 does not say.
+const VERSION: u32 = 3;
 
 /// The controls partition as plain data: [`ControlsSnapshot`] under a version.
 #[derive(Debug, Serialize, Deserialize)]

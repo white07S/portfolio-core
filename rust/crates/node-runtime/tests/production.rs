@@ -23,8 +23,8 @@ use execution_engine::SendState;
 use harness::{BUY_NOW, LARGE_NOW, Process, commands, filled, journalled, run};
 use money::{Quantity, Size};
 use node::{
-    Code, Engine, Fact, Input, LifecycleInput, OperatorCommand, OperatorInput, OutputData, Reason,
-    ReconciliationRow, RequiredRole, Scope, SourceTag, VenueFact,
+    Code, Engine, Fact, Input, LifecycleInput, OperatorCommand, OperatorInput, OperatorRefusal, OutputData,
+    Reason, ReconciliationRow, RequiredRole, Scope, SourceTag, VenueFact,
 };
 use node_runtime::{Dispatched, Query, RequestError, RestoreFrom, SendResult, Transport};
 use orders::{CommandOutcome, OrderEvent, Status};
@@ -460,6 +460,7 @@ fn a_refused_operator_command_is_read_back_from_the_journal() {
         let input = OperatorInput {
             command_id: CommandId::new(id).unwrap(),
             principal: APPROVER,
+            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
             command,
         };
         assert_eq!(commands(&process.step(at, Input::Operator(input))), 0);
@@ -471,7 +472,7 @@ fn a_refused_operator_command_is_read_back_from_the_journal() {
             command_id: CommandId::new(id).unwrap(),
             principal: APPROVER,
             command,
-            missing,
+            refusal: OperatorRefusal::MissingRole(missing),
         });
         let held = turns
             .iter()

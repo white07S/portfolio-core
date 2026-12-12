@@ -1,5 +1,6 @@
 //! A command of the `operator.command` event, read as the node's operator input.
 
+use clock::Timestamp;
 use contracts::{AccountScope, HoldReason, HoldSource, OperatorCommand, OperatorCommanded, OperatorScope};
 use node::{Code, Engine, OperatorInput, PrincipalTag, Reason, Scope};
 
@@ -8,6 +9,7 @@ pub(crate) fn node_input(commanded: &OperatorCommanded) -> Option<OperatorInput>
     Some(OperatorInput {
         command_id: commanded.command_id,
         principal: PrincipalTag(commanded.principal),
+        expires_at: Timestamp::from_unix_millis(commanded.expires_at_ms),
         command: node_command(&commanded.command)?,
     })
 }

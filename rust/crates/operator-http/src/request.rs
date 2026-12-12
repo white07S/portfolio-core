@@ -47,6 +47,7 @@ pub(crate) fn accept(
     let commanded = OperatorCommanded {
         command_id: request.command_id,
         principal: principal.tag,
+        expires_at_ms: request.expires_at_ms,
         command: request.command,
     };
     if request.version != 1 || !may_name(principal, &commanded)? {

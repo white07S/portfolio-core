@@ -277,6 +277,7 @@ pub(crate) fn live() -> Vec<DurableTurn> {
         Input::Operator(OperatorInput {
             command_id: CommandId::new("command-1").unwrap(),
             principal: PrincipalTag(3),
+            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
             command: OperatorCommand::Halt { scope: Scope::Node },
         }),
         Input::Market(MarketData::InstrumentRevision {

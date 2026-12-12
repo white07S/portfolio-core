@@ -62,6 +62,7 @@ fn asked(now: i64) -> ReceivedInput {
         Input::Operator(OperatorInput {
             command_id: request(),
             principal: PrincipalTag(1),
+            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
             command,
         }),
         now,

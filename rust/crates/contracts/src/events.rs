@@ -142,6 +142,9 @@ pub struct OperatorCommanded {
     pub command_id: CommandId,
     /// The principal's tag, as the node's settings know it.
     pub principal: u16,
+    /// The time, in milliseconds since the epoch, from which the request this command was
+    /// signed in is no longer valid. The node carries the command out only before it.
+    pub expires_at_ms: i64,
     pub command: OperatorCommand,
 }
 

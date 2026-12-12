@@ -78,7 +78,7 @@
     ]
   },
   "controls": {
-    "capacity": {"holds": 64, "approvals": 64},
+    "capacity": {"holds": 64, "approvals": 64, "commands": 64},
     "timer_lateness": 1000000000,
     "approval_policy": [
       {"scope": {"scope": "node"}, "policy": "each_order"},

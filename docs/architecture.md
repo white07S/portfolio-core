@@ -1497,9 +1497,24 @@ the node is in every scope.
 | `Reconcile` | release hold, or halt and cancel | the account it names |
 
 A command without its role changes nothing and sends nothing. The refusal is journalled as
-`OperatorRefused` with the command id, the principal's tag, the command and the missing role
-(`release_hold_or_halt_cancel` for a reconciliation), and the audit log holds it as a control
-decision. Approval decisions need the approve order role, or the activate role for an activation.
+`OperatorRefused` with the command id, the principal's tag, the command and the reason: the
+missing role (`release_hold_or_halt_cancel` for a reconciliation), and the audit log holds it as a
+control decision.
+
+An operator command is also carried out only while fresh, and a reconcile or a release only once.
+The command carries the expiry its request was signed with (`expires_at`), from the operator
+endpoint into the node's operator input. Controls refuses a command whose expiry is not after the
+turn's time, whichever command it is, and records it as `OperatorRefused` with the reason
+`expired`; so a release that the broker delivers late releases nothing. Controls remembers the ids
+of the reconcile and release-hold commands it has taken, each until its expiry. The same id with
+the same content changes nothing and is recorded as `duplicate`; with another content it is
+refused as a `conflict`. So a command signed again after `not published` cannot release a hold of
+the same key placed in between, or start a second report under a request id already used. The
+memory is bounded by `controls.capacity.commands`: when it is full a reconcile or a release is
+refused with the capacity code (`capacity_reached`), and no other command is. Halt, kill and
+cancel are not remembered, for repeating them is harmless, and they are never refused for want of
+room; only their expiry is checked. The memory is part of the controls state: it is copied, saved
+and restored with it, and replays the same from genesis and from a snapshot. Approval decisions need the approve order role, or the activate role for an activation.
 There is no role for attesting accounting evidence: nothing attests it, as accounting inputs are
 accepted by their source's permission and carry no principal.
 
@@ -2887,7 +2902,10 @@ operator commands, written as the node's journal writes them (a reconcile names 
 envelope (command id, principal tag, command) on its own subject under its own publisher name. The
 principal's tag comes from the credential's settings, never from the request. The endpoint holds no
 state of the node and decides nothing: the node's `controls.principals` gives or refuses the role,
-and a command without its role changes nothing and is journalled as `OperatorRefused`. A release of
+and a command without its role changes nothing and is journalled as `OperatorRefused`. The
+envelope carries the request's `expires_at_ms`, and the node refuses a command that arrives after
+it, so a command the broker delivers late is not carried out. A reconcile or a release the node
+has taken is not carried out again under the same id until it expires. A release of
 a hold, a halt, a kill or a reconciliation that names a scope the credential's scopes do not cover
 is refused at the endpoint. It is a second endpoint, not a second route of the first, so that the
 right to publish approvals and the right to publish commands are given apart. **Whoever can

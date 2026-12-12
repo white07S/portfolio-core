@@ -403,6 +403,7 @@ fn go(now: Timestamp) -> ReceivedInput {
         Input::Operator(OperatorInput {
             command_id: CommandId::new("op-1").unwrap(),
             principal: PrincipalTag(1),
+            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
             command: OperatorCommand::Reconcile { scope: account() },
         }),
     )
@@ -653,6 +654,7 @@ fn a_lost_reply_and_its_report_are_recovered_through_whole_turns() {
         Input::Operator(OperatorInput {
             command_id: request_id,
             principal: PrincipalTag(1),
+            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
             command: OperatorCommand::Reconcile { scope: account() },
         }),
     );

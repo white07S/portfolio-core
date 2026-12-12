@@ -18,7 +18,7 @@ use crate::controls::scope;
 use crate::{
     ApprovalFact, BreachCause, Chain, Code, Correlation, DataFact, Delivery, Engine, Evidence, Fact, Finding,
     HoldChange, HoldRequest, Input, MAX_ENVELOPE_ALIGN, MAX_ENVELOPE_BYTES, Message, Notice, OperatorInput,
-    OrderChange, Reason, ReconciliationResult, RequiredRole, Restriction, Scope, Severity, TimerRequest,
+    OperatorRefusal, OrderChange, Reason, ReconciliationResult, Restriction, Scope, Severity, TimerRequest,
     TurnError, controls_timer, data_timer, portfolio_timer, report_timer_id, strategy_timer,
 };
 
@@ -365,13 +365,17 @@ impl<C: Chain> ControlsEmitter<'_, C> {
         self.queue.push(Message::Fact(Fact::Evidence(record)))
     }
 
-    /// The record of an operator's command refused for want of a role.
-    pub fn operator_refused(&mut self, input: OperatorInput, missing: RequiredRole) -> Result<(), QueueFull> {
+    /// The record of an operator's command that was not carried out, and why.
+    pub fn operator_refused(
+        &mut self,
+        input: OperatorInput,
+        refusal: OperatorRefusal,
+    ) -> Result<(), QueueFull> {
         self.queue.push(Message::Fact(Fact::OperatorRefused {
             command_id: input.command_id,
             principal: input.principal,
             command: input.command,
-            missing,
+            refusal,
         }))
     }
 

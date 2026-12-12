@@ -180,6 +180,15 @@ pub struct CapacitySettings {
     /// The most approval requests remembered at once. Required where approval is enabled.
     #[serde(default)]
     pub approvals: usize,
+    /// The most reconcile and release-hold commands remembered at once, each until its expiry.
+    /// When it is full such a command is refused with the capacity code; halts, kills and
+    /// cancels are not remembered and never refused for it.
+    #[serde(default = "default_commands")]
+    pub commands: usize,
+}
+
+fn default_commands() -> usize {
+    crate::state::DEFAULT_COMMAND_CAPACITY
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -576,7 +585,8 @@ impl Settings {
             implementations,
             Duration::from_nanos(self.timer_lateness),
         )?
-        .with_approvals(approvals))
+        .with_approvals(approvals)
+        .with_command_capacity(self.capacity.commands))
     }
 }
 

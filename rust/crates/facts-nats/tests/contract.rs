@@ -412,6 +412,7 @@ fn an_operator_command_published_twice_is_admitted_once() {
         event: Event::OperatorCommand(OperatorCommanded {
             command_id: CommandId::new("op-1").unwrap(),
             principal: 2,
+            expires_at_ms: 1_700_000_060_000,
             command: OperatorCommand::Halt {
                 scope: OperatorScope::Node,
             },

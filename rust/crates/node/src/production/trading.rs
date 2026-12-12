@@ -9,7 +9,6 @@ use portfolio_engine::PortfolioState;
 use risk_engine::{Denial, Owner, Refusal, RiskState, View};
 use strategy_engine::{Intent, Proposal};
 
-use super::controls::missing_role;
 use super::{Cleared, Passed, Production, ProductionChain, definition, failed, with_books};
 use crate::{
     AccountingInput, AdoptionTerms, ApprovalFact, Code, Correlation, DataEmitter, DataFact, Event,
@@ -374,7 +373,7 @@ pub(super) fn execution(
     match event {
         Event::Input(Input::Operator(input)) => match input.command {
             // Controls has journalled the refusal.
-            _ if missing_role(*input, controls, state).is_some() => Ok(()),
+            _ if !controls.command_carried(input.command_id) => Ok(()),
             OperatorCommand::Cancel { client_order_id } => state.cancel(client_order_id, None, now, &mut out),
             OperatorCommand::Reconcile { scope } => state.reconcile(input.command_id, scope, now, &mut out),
             OperatorCommand::Halt { .. }

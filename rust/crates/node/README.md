@@ -164,6 +164,15 @@ What it does in a turn:
 - **Operator roles.** Every operator command needs a role in its scope
   ([the list](../../../docs/architecture.md#controls-permission-procedure-and-evidence)). Without
   it the node publishes `Fact::OperatorRefused` and does nothing else the command asked for.
+- **Fresh and once.** An `OperatorInput` carries `expires_at`, the time its request was signed to
+  expire. Controls refuses a command at a turn whose time is not before it, whichever command it
+  is, and records `Fact::OperatorRefused` with `OperatorRefusal::Expired`. Controls also remembers
+  the id of each reconcile and release-hold it has taken, until its expiry (at most
+  `controls.capacity.commands` ids): the same id with the same content is recorded as
+  `OperatorRefusal::Duplicate` and changes nothing; with another content it is refused as
+  `Conflict` and the turn rejects it with `InvalidInput`; with the memory full it is refused as
+  `CapacityReached` and rejected with `Code::CapacityReached`. A halt, a kill and a cancel are not
+  remembered and never refused for room. The memory is part of the saved controls state.
 - **Reconciliation** for the start-up hold and the fault hold: every account's books agree with
   a report whose cutoff is after the hold was last placed, and no order's outcome is unknown (a
   place not yet answered, or a command of unknown outcome). A report restored by a restart, or

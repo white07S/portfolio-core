@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use cache::State;
 use clock::Timestamp;
-use ids::PrincipalTag;
+use ids::{CommandId, PrincipalTag};
 use orders::Scope;
 use risk_engine::{Owner, PassedOrder, Policies, RiskScope, RuleId};
 
 use crate::Output;
 use crate::approval::{ApprovalBook, ApprovalEntry, Approvals};
+use crate::commands::{CommandAdmission, CommandBook, CommandContent, TakenCommand};
 use crate::detector::{Detector, InvalidDetector, Outcome, Registration};
 use crate::detectors::Detectors;
 use crate::evidence::{DecisionCode, Evidence, EvidenceKind};
@@ -27,6 +28,9 @@ use crate::watch::DetectorSlot;
 /// saved or published holds it.
 static NEXT_PARTITION: AtomicU64 = AtomicU64::new(1);
 
+/// How many reconcile and release-hold commands are remembered when the configuration says nothing.
+pub const DEFAULT_COMMAND_CAPACITY: usize = 64;
+
 /// What the partition is built from. The register and principals are validated when they are made,
 /// and [`Self::new`] checks the register against risk's rules, so this cannot hold an inactive
 /// register, a risk rule without a control entry or a node nobody can recover.
@@ -39,6 +43,7 @@ pub struct Config {
     holds: NonZeroUsize,
     detectors: Arc<Detectors>,
     approvals: Arc<Approvals>,
+    commands: usize,
     /// Which bundle of emitters the states built from this accept; zero is none.
     partition: u64,
 }
@@ -82,6 +87,7 @@ impl Config {
             holds,
             detectors: Arc::default(),
             approvals: Arc::default(),
+            commands: DEFAULT_COMMAND_CAPACITY,
             partition: 0,
         })
     }
@@ -112,6 +118,14 @@ impl Config {
     #[must_use]
     pub fn with_approvals(mut self, approvals: Approvals) -> Self {
         self.approvals = Arc::new(approvals);
+        self
+    }
+
+    /// The same configuration remembering at most `commands` reconcile and release-hold commands
+    /// at once, each until its expiry. When it is full such a command is refused; no other is.
+    #[must_use]
+    pub fn with_command_capacity(mut self, commands: usize) -> Self {
+        self.commands = commands;
         self
     }
 
@@ -378,6 +392,8 @@ pub struct ControlsSnapshot {
     pub next_approval: u64,
     /// The deadline of the approval timer.
     pub approval_timer: Option<Timestamp>,
+    /// The commands taken, slot by slot.
+    pub commands: Vec<Option<TakenCommand>>,
 }
 
 /// The controls engine's partition: holds in force, the control register's live side and the
@@ -394,6 +410,7 @@ pub struct ControlsState {
     principals: Arc<Principals>,
     pub(crate) policies: Arc<Approvals>,
     pub(crate) approvals: ApprovalBook,
+    commands: CommandBook,
     /// The holds control, whose id and version stamp this partition's own evidence.
     pub(crate) holds_control: (ControlId, u32),
     pub(crate) holds: Holds,
@@ -408,6 +425,9 @@ pub struct ControlsState {
     pub(crate) slots: Vec<DetectorSlot>,
     /// Where one evaluation writes, sized for the largest. Not part of the state.
     pub(crate) outcomes: Vec<Outcome>,
+    /// Whether the latest operator command controls judged is to be carried out, for the engines
+    /// that handle it after controls in the same turn. Not part of the saved state.
+    command_verdict: Option<(CommandId, bool)>,
     pub(crate) next_finding: u64,
     /// What [`Self::snapshot`] refreshes and returns.
     image: ControlsSnapshot,
@@ -478,6 +498,7 @@ impl State for ControlsState {
         let slots = detector_slots(&config.detectors).ok_or(InvalidConfig::CapacityTooLarge)?;
         let approvals =
             ApprovalBook::with_slots(config.approvals.capacity()).ok_or(InvalidConfig::CapacityTooLarge)?;
+        let commands = CommandBook::with_slots(config.commands).ok_or(InvalidConfig::CapacityTooLarge)?;
         let mut outcomes = Vec::new();
         outcomes
             .try_reserve_exact(
@@ -498,6 +519,9 @@ impl State for ControlsState {
                 .slots,
             next_approval: 0,
             approval_timer: None,
+            commands: CommandBook::with_slots(config.commands)
+                .ok_or(InvalidConfig::CapacityTooLarge)?
+                .slots,
             holds: holds.snapshot(),
             last_runs: last_runs.clone(),
             startup: StartupGate::default(),
@@ -511,6 +535,7 @@ impl State for ControlsState {
             principals: Arc::clone(&config.principals),
             policies: Arc::clone(&config.approvals),
             approvals,
+            commands,
             holds_control,
             holds,
             last_runs,
@@ -521,6 +546,7 @@ impl State for ControlsState {
             detectors: Arc::clone(&config.detectors),
             slots,
             outcomes,
+            command_verdict: None,
             next_finding: 0,
             image,
         })
@@ -536,6 +562,8 @@ impl State for ControlsState {
         copy_slots(&mut self.slots, &source.slots);
         self.next_finding = source.next_finding;
         self.approvals.copy_from(&source.approvals);
+        self.commands.copy_from(&source.commands);
+        self.command_verdict = source.command_verdict;
     }
 }
 
@@ -1166,6 +1194,7 @@ impl ControlsState {
         out.approvals.clone_from(&self.approvals.slots);
         out.next_approval = self.approvals.next;
         out.approval_timer = self.approvals.armed;
+        out.commands.clone_from(&self.commands.slots);
     }
 
     /// Rebuilds a partition from a snapshot made under the same register and capacity, with a new
@@ -1197,6 +1226,7 @@ impl ControlsState {
             });
         if snapshot.last_runs.len() != self.last_runs.len()
             || snapshot.approvals.len() != self.approvals.slots.len()
+            || snapshot.commands.len() != self.commands.slots.len()
             || !detectors_fit
         {
             return Err(InvalidSnapshot::Shape);
@@ -1216,6 +1246,18 @@ impl ControlsState {
                 return Err(InvalidSnapshot::Duplicate);
             }
         }
+        for (at, taken) in snapshot.commands.iter().enumerate() {
+            let Some(taken) = taken else { continue };
+            if snapshot
+                .commands
+                .iter()
+                .take(at)
+                .flatten()
+                .any(|other| other.id == taken.id)
+            {
+                return Err(InvalidSnapshot::Duplicate);
+            }
+        }
         // The start-up hold is only ever out of its slot once it was released, so a state with
         // neither would reopen the opening of the stream.
         if !snapshot.startup_released && snapshot.holds.slots.get(STARTUP).is_none_or(Option::is_none) {
@@ -1232,8 +1274,36 @@ impl ControlsState {
         self.approvals.slots.clone_from(&snapshot.approvals);
         self.approvals.next = snapshot.next_approval;
         self.approvals.armed = snapshot.approval_timer;
+        self.commands.slots.clone_from(&snapshot.commands);
+        self.command_verdict = None;
         self.next_finding = snapshot.next_finding;
         Ok(())
+    }
+
+    /// Takes or refuses a reconcile or release-hold command, after `now` has forgotten the commands
+    /// that expired by it: the same id with the same content is a duplicate, with another content a
+    /// conflict, and a new id is taken only while there is room. Call it once a command has been
+    /// found fresh and permitted, and leave halts, kills and cancels out of it.
+    pub fn admit_command(
+        &mut self,
+        id: CommandId,
+        content: CommandContent,
+        expires_at: Timestamp,
+        now: Timestamp,
+    ) -> CommandAdmission {
+        self.commands.admit(id, content, expires_at, now)
+    }
+
+    /// Records whether the command `id`, which controls has just judged, is to be carried out by
+    /// the engines that handle it after controls in the same turn.
+    pub fn set_command_verdict(&mut self, id: CommandId, carried: bool) {
+        self.command_verdict = Some((id, carried));
+    }
+
+    /// Whether controls judged the command `id` fit to be carried out in this turn.
+    #[must_use]
+    pub fn command_carried(&self, id: CommandId) -> bool {
+        self.command_verdict == Some((id, true))
     }
 
     /// Whether the holds in force allow `order`: a halt stops everything, reduce-only stops an

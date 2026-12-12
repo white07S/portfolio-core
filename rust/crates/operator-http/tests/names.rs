@@ -144,7 +144,7 @@ fn the_names_of_sources_reasons_and_scopes_are_the_nodes() {
                     "source": journal["source"], "scope": journal["scope"], "reason": journal["reason"],
                 }});
                 let commanded: OperatorCommanded = serde_json::from_value(json!({
-                    "command_id": "op-1", "principal": 4, "command": command,
+                    "command_id": "op-1", "principal": 4, "expires_at_ms": 1_000, "command": command,
                 }))
                 .unwrap();
                 assert_eq!(

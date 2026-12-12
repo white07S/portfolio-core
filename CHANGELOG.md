@@ -6,6 +6,26 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Breaking:** `contracts`, `operator-http`, `node`, `controls-engine`: an operator command is
+  carried out only while fresh, and a reconcile or a release only once. `operator.command`
+  (version 1) gains a required `expires_at_ms`, the expiry its request was signed with, which
+  `operator-http` copies from the request. `node::OperatorInput` gains `expires_at`, and its
+  journal form gains `expires_at` (nanoseconds, as other times): **journals and snapshots
+  written before this change do not read**, and the saved controls state is now version 3, with
+  the commands taken. Controls refuses a command, whichever it is, whose expiry is not after the
+  turn's time. It remembers the ids of the reconcile and release-hold commands it takes until
+  their expiry: the same id with the same content changes nothing, with another content it is
+  refused. `Fact::OperatorRefused` carries `refusal: OperatorRefusal` in place of `missing`:
+  `MissingRole(RequiredRole)`, `Expired`, `Duplicate`, `Conflict` or `CapacityReached`, written
+  `{"missing_role": "halt_cancel"}`, `"expired"`, `"duplicate"`, `"conflict"` and
+  `"capacity_reached"`. A new setting `controls.capacity.commands` (default 64) bounds the memory;
+  when it is full a reconcile or a release is refused with the capacity code and no other command
+  is. `controls_engine::Config::with_command_capacity`, `ControlsState::admit_command`,
+  `CommandContent`, `CommandAdmission`, `ReasonNumber` and `TakenCommand` are new, and
+  `ControlsSnapshot` has a `commands` field. **Migration:** give each `OperatorInput` and
+  `OperatorCommanded` an expiry, match `refusal` where you matched `missing`, give each
+  reconcile or release of a run its own command id, start new journals for the nodes you
+  upgrade, and set `controls.capacity.commands` if 64 is not the room you want.
 - **Breaking:** `movements-file` is now `accounting-file`, the source of accounting inputs read
   from files, and gains two sources beside `MovementsSource`, which is unchanged in behaviour.
   `AdoptionsSource` reads the lots an account already holds from a CSV file (`evidence`,

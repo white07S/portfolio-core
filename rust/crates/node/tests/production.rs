@@ -40,10 +40,10 @@ use node::{
     AUDIT_LOG_VENUE, AccountingInput, Approval, ApprovalFact, Books, BreachCause, Cleared, Code, CommandData,
     Completeness, ControlsEmitter, ControlsViews, DataEmitter, DataViews, DispatchGuard as _, Eligibility,
     Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input,
-    LifecycleInput, MarketData, Node, OperatorCommand, OperatorInput, OrderChange, OutputData, Passed,
-    Persist, PortfolioEmitter, PortfolioViews, PrincipalTag, Production, ProductionChain, ProductionError,
-    Reason, ReceivedInput, ReconciliationRow, RequiredRole, RiskEmitter, RiskViews, Scope, Selection,
-    StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict, Views, decode_snapshot,
+    LifecycleInput, MarketData, Node, OperatorCommand, OperatorInput, OperatorRefusal, OrderChange,
+    OutputData, Passed, Persist, PortfolioEmitter, PortfolioViews, PrincipalTag, Production, ProductionChain,
+    ProductionError, Reason, ReceivedInput, ReconciliationRow, RequiredRole, RiskEmitter, RiskViews, Scope,
+    Selection, StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict, Views, decode_snapshot,
 };
 use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{AdoptedLot, Adoption, Balance, ExecutionFee, ReportedPosition};
@@ -260,6 +260,8 @@ struct Run {
     turns: u64,
     quotes: u64,
     reports: u32,
+    /// Each operator command of a run has an id of its own, as a signer gives them.
+    commands: u32,
     /// What a restart replays: each input with the order its strategy then wished for and
     /// where its turn was made to fail.
     log: Vec<Logged>,
@@ -276,6 +278,7 @@ impl Run {
             turns: 0,
             quotes: 0,
             reports: 0,
+            commands: 0,
             log: Vec::new(),
         }
     }
@@ -413,6 +416,7 @@ impl Run {
         }
         next.quotes = self.quotes;
         next.reports = self.reports;
+        next.commands = self.commands;
         next.log = self.log.clone();
         next
     }
@@ -441,9 +445,17 @@ impl Run {
     }
 
     fn operator(&mut self, command: OperatorCommand, now: i64) -> Outputs {
+        self.commands += 1;
+        let id = format!("op-{}", self.commands);
+        self.command(&id, i64::MAX / 1_000_000, command, now)
+    }
+
+    /// The operator's command `id`, valid until `expires_ms`.
+    fn command(&mut self, id: &str, expires_ms: i64, command: OperatorCommand, now: i64) -> Outputs {
         let input = OperatorInput {
-            command_id: CommandId::new("op-1").unwrap(),
+            command_id: CommandId::new(id).unwrap(),
             principal: OPERATOR,
+            expires_at: ms(expires_ms),
             command,
         };
         self.step(now, Input::Operator(input))
@@ -529,6 +541,7 @@ impl Run {
         let asked = OperatorInput {
             command_id: request_id,
             principal: OPERATOR,
+            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
             command: OperatorCommand::Reconcile { scope },
         };
         (request_id, self.step(now, Input::Operator(asked)))
@@ -1894,6 +1907,7 @@ fn a_failed_turn_leaves_all_six_partitions_as_committed() {
                 Input::Operator(OperatorInput {
                     command_id: CommandId::new("halt").unwrap(),
                     principal: OPERATOR,
+                    expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
                     command: OperatorCommand::Halt { scope: Scope::Node },
                 })
             },
@@ -2153,10 +2167,17 @@ fn a_saved_controls_state_of_another_version_shape_or_size_is_refused() {
         &saved,
         || fresh_controls(setup),
         &[
-            ("unknown version", &|v| v["version"] = 3.into()),
+            ("unknown version", &|v| v["version"] = 4.into()),
             ("the version before the stream remembered its start", &|v| {
                 v["version"] = 1.into()
             }),
+            ("the version before the commands taken", &|v| {
+                v["version"] = 2.into()
+            }),
+            ("missing commands", &|v| {
+                v["state"].as_object_mut().unwrap().remove("commands");
+            }),
+            ("commands", &|v| grow(&mut v["state"]["commands"], 65)),
             ("unknown field", &|v| v["state"]["extra"] = 1.into()),
             ("missing start-up release", &|v| {
                 v["state"].as_object_mut().unwrap().remove("startup_released");
@@ -2193,6 +2214,7 @@ fn a_restored_node_goes_on_alike_and_allocates_nothing_in_a_turn() {
         turns: live.turns,
         quotes: live.quotes,
         reports: live.reports,
+        commands: live.commands,
         ..Run::new(setup)
     };
     let allocated = allocation_counter::measure(|| {
@@ -2210,6 +2232,7 @@ fn a_restored_node_goes_on_alike_and_allocates_nothing_in_a_turn() {
         Input::Operator(OperatorInput {
             command_id: CommandId::new("op-2").unwrap(),
             principal: OPERATOR,
+            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
             command: OperatorCommand::Kill { scope: Scope::Node },
         }),
         Input::Lifecycle(LifecycleInput::SweepContinue),
@@ -2527,19 +2550,24 @@ fn command_by(
     let input = OperatorInput {
         command_id,
         principal,
+        expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
         command,
     };
     let outputs = run.step(now, Input::Operator(input));
     let refusals: Vec<RequiredRole> = facts(&outputs)
         .filter_map(|fact| {
-            let Fact::OperatorRefused { missing, .. } = fact else {
+            let Fact::OperatorRefused {
+                refusal: OperatorRefusal::MissingRole(missing),
+                ..
+            } = fact
+            else {
                 return None;
             };
             let record = Fact::OperatorRefused {
                 command_id,
                 principal,
                 command,
-                missing: *missing,
+                refusal: OperatorRefusal::MissingRole(*missing),
             };
             assert_eq!(fact, &record);
             Some(*missing)
@@ -3114,4 +3142,211 @@ fn an_adoption_turn_allocates_nothing() {
     });
     assert_eq!(allocated.count_total, 0);
     assert_eq!(position_of(&run), Decimal::from(10));
+}
+
+// Operator commands are carried out while fresh, and a reconcile or a release once.
+
+fn operator_refusals(outputs: &Outputs) -> Vec<OperatorRefusal> {
+    facts(outputs)
+        .filter_map(|fact| {
+            let Fact::OperatorRefused { refusal, .. } = fact else {
+                return None;
+            };
+            Some(*refusal)
+        })
+        .collect()
+}
+
+fn asks_the_venue(outputs: &Outputs) -> usize {
+    facts(outputs)
+        .filter(|fact| matches!(fact, Fact::VenueQuery(_)))
+        .count()
+}
+
+fn rejected_with(outputs: &Outputs, code: Code) -> bool {
+    facts(outputs).any(|fact| matches!(fact, Fact::Rejected(error) if error.code == code))
+}
+
+fn operator_halt() -> OperatorCommand {
+    OperatorCommand::Halt {
+        scope: Scope::Instrument(instrument("ACME")),
+    }
+}
+
+fn operator_release() -> OperatorCommand {
+    OperatorCommand::ReleaseHold {
+        source: Engine::Controls,
+        scope: Scope::Instrument(instrument("ACME")),
+        reason: Reason::Operator,
+    }
+}
+
+#[test]
+fn each_command_is_carried_out_before_its_expiry_and_refused_after_it() {
+    // What each command does, read back from the node.
+    type Effect = fn(&Run, &Outputs) -> bool;
+    let cases: [(&str, OperatorCommand, Effect); 5] = [
+        ("halt", operator_halt(), |run, _| {
+            run.holds().contains(&HoldReason::Operator)
+        }),
+        (
+            "kill",
+            OperatorCommand::Kill {
+                scope: Scope::Instrument(instrument("ACME")),
+            },
+            |run, _| run.holds().contains(&HoldReason::Kill),
+        ),
+        (
+            "cancel",
+            OperatorCommand::Cancel {
+                client_order_id: ClientOrderId::new("a").unwrap(),
+            },
+            |_, outputs| {
+                outputs
+                    .iter()
+                    .any(|output| matches!(output, OutputData::Command(_)))
+            },
+        ),
+        (
+            "reconcile",
+            OperatorCommand::Reconcile { scope: account() },
+            |_, outputs| asks_the_venue(outputs) == 1,
+        ),
+        // The hold to release is placed first, under another id.
+        ("release", operator_release(), |run, _| {
+            !run.holds().contains(&HoldReason::Operator)
+        }),
+    ];
+    for (name, command, took_effect) in cases {
+        for (at, fresh) in [(300, true), (400, false)] {
+            let mut run = Run::working(Setup::default());
+            if name == "release" {
+                run.command("held", 10_000, operator_halt(), 250);
+                assert!(run.holds().contains(&HoldReason::Operator));
+            }
+            // Valid until 400 ms: the turn at 300 is in time, the one at 400 is not.
+            let outputs = run.command("c-1", 400, command, at);
+            assert_eq!(took_effect(&run, &outputs), fresh, "{name} at {at}");
+            let expected: &[OperatorRefusal] = if fresh { &[] } else { &[OperatorRefusal::Expired] };
+            assert_eq!(operator_refusals(&outputs), expected, "{name} at {at}");
+        }
+    }
+}
+
+#[test]
+fn a_release_of_the_same_id_twice_releases_once() {
+    let mut run = Run::activated(Setup::default());
+    run.command("halt-1", 10_000, operator_halt(), 200);
+    let first = run.command("release-1", 10_000, operator_release(), 201);
+    assert!(operator_refusals(&first).is_empty());
+    assert!(!run.holds().contains(&HoldReason::Operator));
+
+    // A hold of the same key, placed in between, is not the one the command named.
+    run.command("halt-2", 10_000, operator_halt(), 202);
+    let again = run.command("release-1", 10_000, operator_release(), 203);
+    assert_eq!(operator_refusals(&again), [OperatorRefusal::Duplicate]);
+    assert!(run.holds().contains(&HoldReason::Operator));
+}
+
+#[test]
+fn the_same_id_with_another_content_is_a_conflict() {
+    let mut run = Run::activated(Setup::default());
+    run.command("halt-1", 10_000, operator_halt(), 200);
+    run.command("release-1", 10_000, operator_release(), 201);
+    run.command("halt-2", 10_000, operator_halt(), 202);
+    let other = OperatorCommand::ReleaseHold {
+        source: Engine::Controls,
+        scope: Scope::Instrument(instrument("ACME")),
+        reason: Reason::Kill,
+    };
+    let outputs = run.command("release-1", 10_000, other, 203);
+    assert_eq!(operator_refusals(&outputs), [OperatorRefusal::Conflict]);
+    assert!(rejected_with(&outputs, Code::InvalidInput));
+    assert!(run.holds().contains(&HoldReason::Operator));
+}
+
+#[test]
+fn a_reconcile_of_the_same_id_twice_starts_one_report() {
+    let mut run = Run::activated(Setup::default());
+    let reconcile = OperatorCommand::Reconcile { scope: account() };
+    let first = run.command("report-x", 10_000, reconcile, 200);
+    let again = run.command("report-x", 10_000, reconcile, 201);
+    assert_eq!((asks_the_venue(&first), asks_the_venue(&again)), (1, 0));
+    assert_eq!(operator_refusals(&again), [OperatorRefusal::Duplicate]);
+}
+
+#[test]
+fn with_the_memory_full_a_release_is_refused_and_a_halt_is_still_carried_out() {
+    let setup = Setup {
+        commands: Some(4),
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    run.command("halt-1", 10_000, operator_halt(), 200);
+    run.command("release-1", 10_000, operator_release(), 201);
+    run.command("halt-2", 10_000, operator_halt(), 202);
+    let full = run.command("release-2", 10_000, operator_release(), 203);
+    assert_eq!(operator_refusals(&full), [OperatorRefusal::CapacityReached]);
+    assert!(rejected_with(&full, Code::CapacityReached));
+    assert!(run.holds().contains(&HoldReason::Operator));
+
+    // Halts, kills and cancels are never refused for want of room, and a reconcile is.
+    let kill = OperatorCommand::Kill { scope: Scope::Node };
+    let killed = run.command("kill-1", 10_000, kill, 204);
+    assert!(operator_refusals(&killed).is_empty());
+    assert!(run.holds().contains(&HoldReason::Kill));
+    let reconcile = OperatorCommand::Reconcile { scope: account() };
+    let asked = run.command("report-y", 10_000, reconcile, 205);
+    assert_eq!(operator_refusals(&asked), [OperatorRefusal::CapacityReached]);
+}
+
+#[test]
+fn an_id_is_forgotten_after_its_expiry() {
+    let setup = Setup {
+        commands: Some(4),
+        ..Setup::default()
+    };
+    let mut run = Run::activated(setup);
+    run.command("halt-1", 10_000, operator_halt(), 200);
+    run.command("release-1", 300, operator_release(), 201);
+    // Valid until 300 ms; at 300 the id is gone, and so is its room.
+    run.command("halt-2", 10_000, operator_halt(), 299);
+    let outputs = run.command("release-1", 10_000, operator_release(), 300);
+    assert!(operator_refusals(&outputs).is_empty(), "{outputs:?}");
+    assert!(!run.holds().contains(&HoldReason::Operator));
+    let next = run.command("release-2", 10_000, operator_release(), 301);
+    assert_eq!(operator_refusals(&next), [OperatorRefusal::CapacityReached]);
+}
+
+#[test]
+fn the_commands_taken_survive_a_replay_from_genesis_and_a_restore_from_a_snapshot() {
+    let mut live = Run::activated(Setup::default());
+    live.command("halt-1", 10_000, operator_halt(), 200);
+    live.command("release-1", 10_000, operator_release(), 201);
+    live.command("halt-2", 10_000, operator_halt(), 202);
+
+    let mut replayed = live.restart();
+    let bytes = document(&live.node);
+    assert_eq!(document(&replayed.node), bytes);
+
+    let mut scratch = vec![0; bytes.len()];
+    let snapshot = decode_snapshot::<node::NodeData<ProductionChain>>(codec(), &bytes, &mut scratch).unwrap();
+    let mut restored = Run {
+        turns: live.turns,
+        quotes: live.quotes,
+        reports: live.reports,
+        commands: live.commands,
+        ..Run::new(live.setup)
+    };
+    restored
+        .node
+        .restore(SAVED_STREAM, SAVED_MANIFEST, &snapshot)
+        .unwrap();
+    assert_eq!(document(&restored.node), bytes);
+
+    for run in [&mut live, &mut replayed, &mut restored] {
+        let again = run.command("release-1", 10_000, operator_release(), 203);
+        assert_eq!(operator_refusals(&again), [OperatorRefusal::Duplicate]);
+        assert!(run.holds().contains(&HoldReason::Operator));
+    }
 }

@@ -468,6 +468,7 @@ fn inputs() -> Vec<Input> {
         Input::Operator(OperatorInput {
             command_id: command_id(),
             principal: PrincipalTag(5),
+            expires_at: clock::Timestamp::from_unix_nanos(i64::MAX),
             command,
         })
     }));

@@ -218,6 +218,8 @@ async fn each_command_reaches_the_node_as_the_input_it_names() {
         let Input::Operator(input) = test.input(nonce, command.clone()).await else {
             panic!("not an operator input: {command}");
         };
+        // The request's expiry goes to the node, which refuses the command from then on.
+        assert_eq!(input.expires_at, Timestamp::from_unix_millis(NOW_MS + 30_000), "{command}");
         // The principal is the credential's, whatever the request says.
         assert_eq!(
             (input.command_id, input.principal, input.command),

@@ -34,8 +34,8 @@ use contracts::{ClientOrderId, EventId, Subject};
 use controls_engine::{Reason as HoldReason, TradingState};
 use harness::{BUY_NOW, Process, commands, filled};
 use node::{
-    Code, CommandData, Fact, Input, OperatorCommand, OutputData, PrincipalTag, RequiredRole, Scope,
-    SourceTag, VenueFact,
+    Code, CommandData, Fact, Input, OperatorCommand, OperatorRefusal, OutputData, PrincipalTag, RequiredRole,
+    Scope, SourceTag, VenueFact,
 };
 use node_runtime::Dispatched;
 use operator_http::{Endpoint, Publish, PublishError, operator_input};
@@ -228,7 +228,9 @@ fn refusals(outputs: &[OutputData<CommandData>]) -> Vec<(PrincipalTag, RequiredR
         .iter()
         .filter_map(|output| match output {
             OutputData::Fact(Fact::OperatorRefused {
-                principal, missing, ..
+                principal,
+                refusal: OperatorRefusal::MissingRole(missing),
+                ..
             }) => Some((*principal, *missing)),
             OutputData::Command(_)
             | OutputData::Fact(_)
@@ -307,6 +309,79 @@ async fn a_start_up_hold_is_released_through_the_endpoint_only_by_a_principal_wi
 
     let outputs = release(&mut process, "releaser", &releaser, 113).await;
     assert_eq!(refusals(&outputs), []);
+    assert!(!process.holds().contains(&HoldReason::Startup));
+    assert_eq!(process.trading(), TradingState::Active);
+}
+
+/// A clock that stands at `.0` milliseconds.
+struct AtMs(i64);
+
+impl clock::Clock for AtMs {
+    fn now(&self) -> clock::Timestamp {
+        clock::Timestamp::from_unix_millis(self.0)
+    }
+}
+
+#[tokio::test]
+async fn a_release_delivered_after_its_expiry_through_the_endpoint_releases_nothing() {
+    const OPERATORS: SourceTag = SourceTag::new(8);
+    let directory = tempfile::tempdir().unwrap();
+    let (releaser, releaser_file) = operator_keys(directory.path(), 1, "releaser");
+    let settings: operator_http::Settings = serde_json::from_value(json!({
+        "listen": "127.0.0.1:0",
+        "principals": [
+            {"name": "releaser", "key_file": releaser_file, "principal_tag": 1, "scopes": [{"scope": "node"}]},
+        ],
+        "publisher": "operators",
+        "subject": "facts.operators",
+        "broker": {"urls": ["nats://127.0.0.1:4222"]},
+    }))
+    .unwrap();
+    let (to, mut recorded) = tokio::sync::mpsc::unbounded_channel();
+    let endpoint = Endpoint::new(&settings, Recorded(to), AtMs(100)).unwrap();
+    // The request is good when the endpoint reads it; the broker delivers it later.
+    let mut deliver = async |process: &mut Process, id: &str, expires_at_ms: i64, at| {
+        let body = json!({
+            "version": 1,
+            "command_id": id,
+            "nonce": format!("nonce-{id:_<16}"),
+            "signed_at_ms": 99,
+            "expires_at_ms": expires_at_ms,
+            "command": {"release_hold": {"source": "kernel", "scope": "node", "reason": "startup"}},
+        })
+        .to_string()
+        .into_bytes();
+        endpoint
+            .submit("releaser", releaser.sign(&body).as_ref(), &body)
+            .await
+            .unwrap();
+        let envelope = contracts::Envelope::decode(&recorded.try_recv().unwrap()).unwrap();
+        process.step(at, operator_input(OPERATORS, OPERATORS, &envelope).unwrap())
+    };
+
+    let mut process = <Process>::new(Setup::default());
+    process.drain();
+    let session = VenueFact::SessionStatus {
+        venue: ids::VenueId::new("V1").unwrap(),
+        connected: true,
+    };
+    process.step(100, Input::Venue(session));
+    process.quote(100, "10");
+    process.report(account(), "report-1", 110);
+    process.report(orders::Scope::new("V1", "A2").unwrap(), "report-2", 111);
+
+    // Everything else is in order: only the time has passed.
+    let late = deliver(&mut process, "late-release", 112, 113).await;
+    assert!(process.holds().contains(&HoldReason::Startup));
+    assert!(late.iter().any(|output| matches!(
+        output,
+        OutputData::Fact(Fact::OperatorRefused {
+            refusal: OperatorRefusal::Expired,
+            ..
+        })
+    )));
+
+    deliver(&mut process, "fresh-release", 130, 114).await;
     assert!(!process.holds().contains(&HoldReason::Startup));
     assert_eq!(process.trading(), TradingState::Active);
 }
