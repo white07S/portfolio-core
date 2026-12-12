@@ -27,7 +27,7 @@ epoch. A file that is absent has no events of that kind.
   "instruments": ["AAA", "BBB"],
   "sources": [
     {"tag": 1, "name": "feed-one", "continuity": "native"},
-    {"tag": 2, "name": "feed-two", "continuity": "ingress_counter"}
+    {"tag": 2, "name": "adjusted", "continuity": "ingress_counter", "bar_price_step": "0.001"}
   ]
 }
 ```
@@ -39,6 +39,12 @@ epoch. A file that is absent has no events of that kind.
 | `sources[].tag` | A source tag from 0 to 65535; none twice. |
 | `sources[].name` | The feed's name, for people. |
 | `sources[].continuity` | `native`: each event of the source has a `sequence`. `ingress_counter`: none has, the run numbers them. The same words as the data engine's stream setting. |
+| `sources[].bar_price_step` | Optional positive decimal string. If supplied, it must equal the step in the node manifest for every recorded bar of this source. |
+
+Set [`data.streams[].bar_price_step`](../data-engine/README.md#adjusted-bars) in the node
+manifest just as for live data. The recording header can check that choice before the first
+turn. Omitting the header field leaves the manifest in force. Strategies see the bars, but
+the simulated venue never fills orders on them. Supply a separate stream for references.
 
 | File | Columns |
 |---|---|
@@ -88,8 +94,8 @@ names are row 1): a missing column, a number that does not parse or is out of ra
 or instrument not in the header, a `sequence` that is missing for a `native` source or present
 for an `ingress_counter` one, a quote side with only half its fields, an event time that goes
 backwards or a sequence that does not increase within a stream (source, instrument and kind).
-The reader never sorts or repairs. Whether a price fits an instrument's grid or a bar's high is
-above its low is the data engine's admission check, not the reader's.
+The reader never sorts or repairs. The data engine checks whether each price fits the stream's
+grid and whether a bar's high is at least its low.
 
 Events from the three files are merged by event time; equal times keep file order, quotes then
 trades then bars.

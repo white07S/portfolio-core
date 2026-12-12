@@ -23,6 +23,21 @@ fn bounded(
     }
 }
 
+/// `id` as a user or group id. The largest `u32` is the kernel's "no id" (to `chown`, "leave
+/// it as it is"), so it names nobody.
+fn unix_id(option: &'static str, id: u32) -> Result<u32, ConfigError> {
+    const MAX: u32 = u32::MAX - 1;
+    if id > MAX {
+        return Err(ConfigError::CountOutOfRange {
+            option,
+            value: u64::from(id),
+            min: 0,
+            max: u64::from(MAX),
+        });
+    }
+    Ok(id)
+}
+
 /// A delay that doubles after each failure, from `min` up to `max`, and restarts at `min`
 /// after a success.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,11 +85,13 @@ pub struct TransportConfig {
     tick: Duration,
     reconnect: Backoff,
     accept_retry: Backoff,
+    peer_uid: Option<u32>,
+    socket_group: Option<u32>,
 }
 
 impl Default for TransportConfig {
     /// 8 connections, 2 s I/O timeout, 250 ms tick, reconnect 1 s to 30 s, accept retry 100 ms
-    /// to 5 s.
+    /// to 5 s; the peer is this process's own user, with no socket group.
     fn default() -> Self {
         Self {
             max_connections: 8,
@@ -88,6 +105,8 @@ impl Default for TransportConfig {
                 min: Duration::from_millis(100),
                 max: Duration::from_secs(5),
             },
+            peer_uid: None,
+            socket_group: None,
         }
     }
 }
@@ -139,6 +158,32 @@ impl TransportConfig {
     pub fn with_accept_retry(self, min: Duration, max: Duration) -> Result<Self, ConfigError> {
         let accept_retry = Backoff::new("accept_retry", min, max)?;
         Ok(Self { accept_retry, ..self })
+    }
+
+    /// The one user the peer must run as, at either end; unset, this process's own effective
+    /// uid. Any uid but `u32::MAX`. An acceptor that selects another user also needs
+    /// [`Self::with_socket_group`].
+    pub fn with_peer_uid(self, uid: u32) -> Result<Self, ConfigError> {
+        let peer_uid = Some(unix_id("peer_uid", uid)?);
+        Ok(Self { peer_uid, ..self })
+    }
+
+    /// The group through which another user reaches the acceptor's socket. Any gid but
+    /// `u32::MAX`. [`accept`](crate::accept) requires it exactly when [`Self::with_peer_uid`]
+    /// names another user, and [`initiate`](crate::initiate) refuses it.
+    pub fn with_socket_group(self, gid: u32) -> Result<Self, ConfigError> {
+        let socket_group = Some(unix_id("socket_group", gid)?);
+        Ok(Self { socket_group, ..self })
+    }
+
+    #[must_use]
+    pub fn peer_uid(&self) -> Option<u32> {
+        self.peer_uid
+    }
+
+    #[must_use]
+    pub fn socket_group(&self) -> Option<u32> {
+        self.socket_group
     }
 
     #[must_use]
@@ -199,6 +244,32 @@ mod tests {
             c.with_accept_retry(Duration::ZERO, Duration::from_secs(1)),
             Err(ConfigError::OutOfRange {
                 option: "accept_retry",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn the_peer_and_group_default_to_unset_and_refuse_the_no_id_value() {
+        let c = TransportConfig::default();
+        assert_eq!((c.peer_uid(), c.socket_group()), (None, None));
+        let c = c
+            .with_peer_uid(0)
+            .unwrap()
+            .with_socket_group(u32::MAX - 1)
+            .unwrap();
+        assert_eq!((c.peer_uid(), c.socket_group()), (Some(0), Some(u32::MAX - 1)));
+        assert!(matches!(
+            c.with_peer_uid(u32::MAX),
+            Err(ConfigError::CountOutOfRange {
+                option: "peer_uid",
+                ..
+            })
+        ));
+        assert!(matches!(
+            c.with_socket_group(u32::MAX),
+            Err(ConfigError::CountOutOfRange {
+                option: "socket_group",
                 ..
             })
         ));

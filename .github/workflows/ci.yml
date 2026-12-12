@@ -47,6 +47,11 @@ jobs:
       - name: cargo test
         # Includes the allocation checks and the existing size pins in their owning crates.
         run: cargo test --workspace --locked
+      - name: session-uds between two users
+        # Ignored by default: it starts processes as other users, so its binary runs as root.
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+        run: cargo test -p session-uds --locked --lib -- --ignored two_users_in_a_shared_group
 
   decision-rules:
     runs-on: ubuntu-24.04

@@ -473,6 +473,11 @@ publishes `DataFact::Admitted`, `DataFact::Refused` (never given to a strategy) 
 `DataFact::Accepted` for a selected revision, and asks for holds with `hold_code`. Use
 `data_engine::DataState` as the data partition; it is `Persist`.
 
+For [adjusted bars](../data-engine/README.md#adjusted-bars), the manifest's
+`data.streams[].bar_price_step` governs admission, recovery and snapshot restore. Strategies
+receive the admitted prices unchanged. Use a separate stream for `data.references`. The order
+grid and the journal's observation format stay the same.
+
 A later generation of a stream starts with `MarketData::Recovery`, passed to `data_engine::recover`;
 it publishes `DataFact::Recovered`. Time moves quality without a record: the data emitter's
 `Output::timer` arms or cancels the engine's one timer, `data_timer(0)`, only when its deadline

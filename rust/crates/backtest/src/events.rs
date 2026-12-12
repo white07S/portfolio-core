@@ -17,6 +17,8 @@ pub enum Unfit {
     NoStream { event: usize },
     #[error("event {event}: the recording and data.streams disagree on its source's continuity")]
     Continuity { event: usize },
+    #[error("event {event}: the recording's bar_price_step disagrees with data.streams")]
+    BarPriceStep { event: usize },
     #[error("event {event}: the stream has no bar_interval")]
     BarInterval { event: usize },
     #[error("event {event} is not later than backtest.start")]
@@ -57,18 +59,21 @@ pub(crate) fn observations(
             return Err(Unfit::BeforeStart { event });
         }
         let stream = stream(streams, &recorded.event).ok_or(Unfit::NoStream { event })?;
-        let declared = recording
+        let source = recording
             .header
             .source(stream.source)
-            .map(|source| source.continuity);
+            .ok_or(Unfit::Continuity { event })?;
         let native = matches!(stream.continuity, ContinuitySetting::Native);
-        if declared.is_none_or(|declared| matches!(declared, ContinuitySetting::Native) != native) {
+        if matches!(source.continuity, ContinuitySetting::Native) != native {
             return Err(Unfit::Continuity { event });
         }
         let value = match recorded.event {
             Event::Quote(quote) => Value::Quote(quote),
             Event::Trade(trade) => Value::Trade(trade),
             Event::Bar(bar) => {
+                if source.bar_price_step.is_some() && source.bar_price_step != stream.bar_price_step {
+                    return Err(Unfit::BarPriceStep { event });
+                }
                 let interval = stream.bar_interval.ok_or(Unfit::BarInterval { event })?;
                 Value::Bar(bar, BarInterval(interval))
             }

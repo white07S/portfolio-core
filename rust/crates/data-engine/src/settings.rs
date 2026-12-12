@@ -56,6 +56,37 @@ pub enum ContinuitySetting {
     IngressCounter,
 }
 
+/// A positive, exact price increment for a computed series of bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct BarPriceStep(Price);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("bar_price_step must be positive decimal text representable as a Price")]
+pub struct InvalidBarPriceStep;
+
+impl TryFrom<String> for BarPriceStep {
+    type Error = InvalidBarPriceStep;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let step = Decimal::from_str_exact(&text).map_err(|_| InvalidBarPriceStep)?;
+        if step <= Decimal::ZERO {
+            return Err(InvalidBarPriceStep);
+        }
+        Price::from_decimal(step)
+            .map(Self)
+            .map_err(|_| InvalidBarPriceStep)
+    }
+}
+
+impl BarPriceStep {
+    pub(crate) fn contains(self, price: Decimal) -> bool {
+        price
+            .checked_rem(self.0.to_decimal())
+            .is_some_and(|r| r.is_zero())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -71,6 +102,10 @@ pub struct StreamSettings {
     pub kind: KindSetting,
     /// Tag of the bar interval; required for bars, refused otherwise.
     pub bar_interval: Option<u16>,
+    /// Bars only. Positive price step as exact decimal text (up to nine decimal places).
+    /// Omit to use the instrument grid. A stream with its own step cannot supply a reference.
+    #[cfg_attr(test, schemars(with = "Option<String>"))]
+    pub bar_price_step: Option<BarPriceStep>,
     /// Who numbers the records: the source, or the adapter (continuity from the adapter to the node
     /// only).
     pub continuity: ContinuitySetting,
@@ -160,7 +195,9 @@ pub enum SettingsError {
     DuplicateRevision { revision: u32 },
     #[error("data.streams[{stream}]: the revision does not define the instrument")]
     UnknownDefinition { stream: usize },
-    #[error("data.streams[{stream}]: bar_interval is required for bars and refused otherwise")]
+    #[error(
+        "data.streams[{stream}]: bars require bar_interval. Only bars take bar_interval or bar_price_step"
+    )]
     BarInterval { stream: usize },
     #[error("data.streams[{stream}]: the same source, instrument and kind is configured twice")]
     DuplicateStream { stream: usize },
@@ -168,7 +205,7 @@ pub enum SettingsError {
     RevisionDisagrees { stream: usize },
     #[error("data.streams[{stream}].bounds: not exact values, or an empty interval")]
     Bounds { stream: usize },
-    #[error("data.references[{reference}]: no configured stream has this field")]
+    #[error("data.references[{reference}]: no stream on the instrument grid supplies this field")]
     UnknownReference { reference: usize },
     #[error("data.references[{reference}]: the instrument has another reference")]
     DuplicateReference { reference: usize },
@@ -186,6 +223,7 @@ pub enum SettingsError {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StreamRule {
     pub(crate) key: StreamKey,
+    pub(crate) bar_price_step: Option<BarPriceStep>,
     pub(crate) continuity: Continuity,
     pub(crate) generation: u32,
     pub(crate) baseline: u64,
@@ -332,7 +370,9 @@ fn kind(kind: KindSetting, interval: Option<u16>) -> Option<StreamKind> {
 }
 
 fn rule(index: usize, stream: &StreamSettings) -> Result<StreamRule, SettingsError> {
-    let kind = kind(stream.kind, stream.bar_interval).ok_or(SettingsError::BarInterval { stream: index })?;
+    let kind = kind(stream.kind, stream.bar_interval)
+        .filter(|kind| matches!(kind, StreamKind::Bar(_)) || stream.bar_price_step.is_none())
+        .ok_or(SettingsError::BarInterval { stream: index })?;
     let refused = SettingsError::Bounds { stream: index };
     let exact = |text: &str| Decimal::from_str_exact(text).map_err(|_| refused);
     let price = |text: &str| Price::from_decimal(exact(text)?).map_err(|_| refused);
@@ -363,6 +403,7 @@ fn rule(index: usize, stream: &StreamSettings) -> Result<StreamRule, SettingsErr
             instrument: stream.instrument,
             kind,
         },
+        bar_price_step: stream.bar_price_step,
         continuity: match stream.continuity {
             ContinuitySetting::Native => Continuity::Native,
             ContinuitySetting::IngressCounter => Continuity::IngressCounter,
@@ -398,6 +439,11 @@ fn references(
                 kind,
             })
             .and_then(|key| streams.binary_search_by_key(&key, |rule| rule.key).ok())
+            .filter(|&index| {
+                streams
+                    .get(index)
+                    .is_some_and(|rule| rule.bar_price_step.is_none())
+            })
             .ok_or(SettingsError::UnknownReference { reference: index })?;
         if rules.iter().any(|rule| rule.instrument == reference.instrument) {
             return Err(SettingsError::DuplicateReference { reference: index });

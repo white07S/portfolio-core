@@ -6,6 +6,18 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Breaking:** `session-uds` can run its two ends as two users.
+  `TransportConfig::with_peer_uid` names the one user the other end may run as, and an acceptor
+  of another user shares its socket through `with_socket_group`; see the
+  [security boundary](rust/crates/session-uds/README.md#security-boundary). The same-user
+  default is unchanged. `TransportError` has two new variants, `SocketGroupRequired` and
+  `SocketGroupNotUsed`. Migration: an exhaustive `match` on it needs arms for both.
+- **Breaking:** `data-engine`, `backtest`: set `data.streams[].bar_price_step` to an exact
+  positive decimal string for adjusted bars. They reach strategies but cannot supply reference
+  prices or simulated fills. Cross-source comparisons require the same grid.
+  **Migration** Existing manifests, recordings and journals need no changes. In Rust literals
+  for `StreamSettings`, `Stream` and `SourceDeclaration`, add `bar_price_step: None` to keep the
+  instrument grid. Handle `Unfit::BarPriceStep` if a recording declares a different step.
 - `node-app` can internally restore a data-only stream, merge local inputs and drive
   guarded shadow dispatch and timers. No configuration or schema changes are required.
 - Added [`node_app::migrate` and `node-migrate`](rust/crates/node-app/README.md#migrations)

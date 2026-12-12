@@ -54,7 +54,7 @@ impl From<&io::Error> for IoFailure {
 /// Why a peer was not trusted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerProblem {
-    /// The peer process runs as another user.
+    /// The peer process runs as a user other than the expected one.
     WrongUid { uid: u32 },
     /// The peer's credentials could not be read.
     CredentialsUnavailable(IoFailure),

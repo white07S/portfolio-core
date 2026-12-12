@@ -183,6 +183,49 @@ fn a_run_trades_the_recording_and_its_journal_replays_from_its_manifest() {
 }
 
 #[test]
+fn adjusted_bars_are_journaled_and_replayed_but_cannot_fill_an_order() {
+    let mut setup = setup();
+    setup.calendar.bar_schedules.push(backtest::BarScheduleSettings {
+        id: 1,
+        session: 1,
+        bars: vec![backtest::Span {
+            start: 4_500_000_000,
+            end: 5 * SECOND,
+        }],
+    });
+    let data = &mut setup.settings.data;
+    data["capacity"]["streams"] = json!(2);
+    data["streams"].as_array_mut().unwrap().push(json!({
+        "source": 2, "instrument": "ACME", "revision": 1, "kind": "bar", "bar_interval": 1,
+        "continuity": "ingress_counter", "generation": 1, "baseline_sequence": 0,
+        "bar_schedule": 1, "bar_grace": SECOND, "bar_price_step": "0.001",
+        "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "1000"}
+    }));
+    let run_adjusted = |setup: &NodeSetup| written_from("adjusted", &run_settings(), setup, store(setup));
+    let mut finished = run_adjusted(&setup).unwrap();
+    assert_eq!(finished.not_applied, 0);
+    let recorded = read_back(&mut finished.journal);
+    assert_eq!(recorded, setup);
+    verified(&recorded, &mut finished).unwrap();
+    let turns = turns_of(&mut finished.journal);
+    assert!(turns.iter().flat_map(|turn| turn.outputs()).any(|record| {
+        matches!(record.payload(), node::OutputData::Fact(node::Fact::Data(node::DataFact::Admitted(a)))
+            if matches!(a.observation.value, Value::Bar(bar, _) if bar.close == price("9.005")))
+    }));
+    // The low crossed the resting buy at 9.00 after it was placed.
+    let ended = replayed(&recorded, &mut finished.journal).unwrap();
+    assert_eq!(ended.orders, [("rest".to_owned(), OrderStatus::Cancelled)]);
+
+    for different in [json!("0.005"), json!(null)] {
+        setup.settings.data["streams"][1]["bar_price_step"] = different;
+        assert!(matches!(
+            run_adjusted(&setup),
+            Err(DriverError::Recording(backtest::Unfit::BarPriceStep { event: 2 }))
+        ));
+    }
+}
+
+#[test]
 fn a_replay_composed_with_other_settings_does_not_start() {
     let setup = setup();
     let mut journal = written(&setup, store(&setup)).unwrap().journal;

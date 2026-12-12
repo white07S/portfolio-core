@@ -271,19 +271,21 @@ impl CrossSource {
         }
     }
 
-    /// The expected bars, which both streams must share.
+    /// Both streams must share a schedule and a price grid. An explicit step identifies
+    /// a computed series even if it happens to equal the instrument's current tick.
     fn bars<'a>(&self, context: &Context<'a>) -> Result<&'a BarSchedule, DetectorFault> {
         let [first, second] = self.comparison.sources.map(|source| {
-            context.data.expected_bars(&StreamKey {
+            let key = StreamKey {
                 source,
                 instrument: self.comparison.instrument,
                 kind: StreamKind::Bar(self.comparison.bar_interval),
-            })
+            };
+            let stream = context.data.stream(&key)?;
+            Some((context.data.expected_bars(&key)?, stream.bar_price_step))
         });
-        first
-            .zip(second)
-            .filter(|(first, second)| first.id() == second.id())
-            .map(|(bars, _)| bars)
+        let ((bars, step), (other, other_step)) = first.zip(second).ok_or(DetectorFault)?;
+        (bars.id() == other.id() && step == other_step)
+            .then_some(bars)
             .ok_or(DetectorFault)
     }
 

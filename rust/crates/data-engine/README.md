@@ -39,6 +39,19 @@ or of the node if the instrument is not configured.
 `GAP`, `CONFLICT`, `OUT_OF_ORDER` and `MISSING_BAR` stay with the stream: a later good record does
 not clear them. Only a [recovery](#recovery) does.
 
+## Adjusted bars
+
+By default the instrument's tick and tick table apply. For a series adjusted for splits or
+dividends, set `bar_price_step` on its entry in `data.streams`. For example, with `"0.005"`,
+an open of `10.015` is valid even on an instrument with a cent tick, while `10.016` is off
+the stream's grid. The step must be positive decimal text that fits a `Price` exactly (up to
+nine decimal places). All four prices must be exact multiples and still satisfy the instrument's
+sign rule and the stream's bounds. Quotes and trades refuse the setting.
+
+Strategies receive these bars as usual. Startup refuses a `data.references` entry for such a
+stream, even when the step equals the current tick. For a cross-source comparison, use two
+streams on the instrument grid or two with the same explicit step and the same adjustment basis.
+
 ## Quality over time
 
 Whether an observation is current depends on a `timers::Calendar` you load at startup: its

@@ -13,7 +13,8 @@ use crate::admit::{represented, skew};
 use crate::fresh::{evaluate, expected, next_change, overtaken_due};
 use crate::settings::{FreshnessRule, StreamRule, Tables};
 use crate::{
-    Continuity, DataConfig, Defects, Freshness, MissingRange, Observation, SettingsError, StreamKey, Value,
+    BarPriceStep, Continuity, DataConfig, Defects, Freshness, MissingRange, Observation, SettingsError,
+    StreamKey, Value,
 };
 
 /// The defects that stay with a stream until a recovery.
@@ -65,6 +66,8 @@ impl Entry {
 pub struct Stream<'a> {
     pub key: StreamKey,
     pub continuity: Continuity,
+    /// The bar stream's own step, or `None` for the instrument grid.
+    pub bar_price_step: Option<BarPriceStep>,
     pub entry: &'a Entry,
 }
 
@@ -182,6 +185,7 @@ impl DataState {
             .map(|(rule, entry)| Stream {
                 key: rule.key,
                 continuity: rule.continuity,
+                bar_price_step: rule.bar_price_step,
                 entry,
             })
     }
@@ -193,6 +197,7 @@ impl DataState {
         Some(Stream {
             key: rule.key,
             continuity: rule.continuity,
+            bar_price_step: rule.bar_price_step,
             entry: self.entries.get(index)?,
         })
     }

@@ -135,6 +135,12 @@ fn refuses_bad_trades_and_bars() {
         assert!(refusal.to_string().contains(text), "{refusal}");
     }
     let head = "source,instrument,event_time,sequence,open_time,open,high,low,close,volume\n";
+    let dir = with("bars.csv", &format!("{head}1,AAA,100,1,0,1,2,1,1.0000000001,0\n"));
+    let refusal = read_recording(dir.path()).unwrap_err();
+    assert!(matches!(
+        refusal.reason,
+        RefusalReason::BadValue { column: "close", .. }
+    ));
     let dir = with("bars.csv", &format!("{head}1,AAA,100,1,100,1,1,1,1,0\n"));
     let refusal = read_recording(dir.path()).unwrap_err();
     assert_eq!(refusal.row, Some(2));

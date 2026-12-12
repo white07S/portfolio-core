@@ -3,6 +3,7 @@
     reason = "tests await the handle of every task they spawn, and read the paused clock to measure virtual time"
 )]
 
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use tokio::time::Instant;
 use super::*;
 use crate::codec;
 use crate::connection::drain_budget;
+use crate::report::PeerProblem;
 use crate::test_support::{
     CLIENT, HB, Note, Notes, SERVER, TestClock, acceptor_config, directory, id, initiator_config, phase,
     reports, shared, socket_path, until,
@@ -668,4 +670,387 @@ async fn an_acceptor_with_a_non_default_interval_declares_a_silent_peer_dead_aft
 
     stop.send(true).unwrap();
     server.await.unwrap().unwrap();
+}
+
+fn own_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+fn own_gid() -> u32 {
+    rustix::process::getegid().as_raw()
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn mode_of(path: &Path) -> u32 {
+    std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// The acceptor's transport for a peer of another user than this one, sharing through this
+/// process's group.
+fn for_another_user() -> TransportConfig {
+    TransportConfig::default()
+        .with_peer_uid(own_uid() ^ 1)
+        .unwrap()
+        .with_socket_group(own_gid())
+        .unwrap()
+}
+
+/// Far longer than a refusal takes.
+const REFUSAL: Duration = Duration::from_secs(5);
+
+/// Runs `accept` to the error it must refuse to start with.
+async fn start_refusal(path: &Path, transport: TransportConfig) -> TransportError {
+    let (_keep, outgoing) = watch::channel(None);
+    let (_stop, stopped) = watch::channel(false);
+    let (reports, _events) = reports();
+    let endpoint = endpoint(path, acceptor_config(), transport);
+    timeout(REFUSAL, accept(endpoint, outgoing, reports, stopped))
+        .await
+        .expect("accept serves instead of refusing")
+        .unwrap_err()
+}
+
+#[tokio::test]
+async fn a_socket_group_is_required_exactly_when_accepting_another_user() {
+    let dir = directory();
+    let path = socket_path(dir.path(), "session.sock");
+    let other = TransportConfig::default().with_peer_uid(own_uid() ^ 1).unwrap();
+    assert!(matches!(
+        start_refusal(&path, other).await,
+        TransportError::SocketGroupRequired
+    ));
+    let group = TransportConfig::default().with_socket_group(own_gid()).unwrap();
+    for own in [group, group.with_peer_uid(own_uid()).unwrap()] {
+        assert!(matches!(
+            start_refusal(&path, own).await,
+            TransportError::SocketGroupNotUsed
+        ));
+    }
+    let (_keep, outgoing) = watch::channel(None);
+    let (_stop, stopped) = watch::channel(false);
+    let (reports, _events) = reports();
+    let initiator = endpoint(&path, initiator_config(), for_another_user());
+    assert!(matches!(
+        timeout(REFUSAL, initiate(initiator, outgoing, reports, stopped)).await,
+        Ok(Err(TransportError::SocketGroupNotUsed))
+    ));
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn a_shared_socket_needs_its_group_and_a_directory_only_its_owner_can_change() {
+    let dir = directory();
+    let path = socket_path(dir.path(), "session.sock");
+    // Private, group-readable, group-writable, without setgid, and open to others.
+    for mode in [0o700, 0o2750, 0o2730, 0o2770, 0o710, 0o2711] {
+        set_mode(dir.path(), mode);
+        assert!(
+            matches!(
+                start_refusal(&path, for_another_user()).await,
+                TransportError::UnsafeDirectory(_)
+            ),
+            "{mode:o}"
+        );
+    }
+    set_mode(dir.path(), 0o2710);
+    let wrong_group = for_another_user().with_socket_group(own_gid() ^ 1).unwrap();
+    assert!(matches!(
+        start_refusal(&path, wrong_group).await,
+        TransportError::UnsafeDirectory(_)
+    ));
+    // The same-user default still wants a private directory.
+    set_mode(dir.path(), 0o2730);
+    assert!(matches!(
+        start_refusal(&path, TransportConfig::default()).await,
+        TransportError::UnsafeDirectory(_)
+    ));
+    // A lock of any mode but 0600 is refused, not repaired.
+    set_mode(dir.path(), 0o2710);
+    let lock = dir.path().join("session.sock.lock");
+    std::fs::write(&lock, "").unwrap();
+    for mode in [0o640, 0o700, 0o400] {
+        set_mode(&lock, mode);
+        assert!(
+            matches!(
+                start_refusal(&path, for_another_user()).await,
+                TransportError::Io(e) if e.kind() == io::ErrorKind::PermissionDenied
+            ),
+            "{mode:o}"
+        );
+        assert_eq!(mode_of(&lock), mode);
+    }
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn both_ends_refuse_their_own_user_when_another_is_expected() {
+    let dir = directory();
+    set_mode(dir.path(), 0o2710);
+    let path = socket_path(dir.path(), "session.sock");
+    let refused = PeerProblem::WrongUid { uid: own_uid() };
+
+    let (_keep, outgoing) = watch::channel(None);
+    let (stop, stopped) = watch::channel(false);
+    let (server_reports, mut server_events) = reports();
+    let server = tokio::spawn(accept(
+        endpoint(&path, acceptor_config(), for_another_user()),
+        outgoing.clone(),
+        server_reports,
+        stopped.clone(),
+    ));
+    tokio::task::yield_now().await; // Let the acceptor bind before the first connect.
+    assert_eq!(mode_of(&path), 0o660);
+    assert_eq!(std::fs::metadata(&path).unwrap().gid(), own_gid());
+    assert_eq!(mode_of(&dir.path().join("session.sock.lock")), 0o600);
+
+    let mut peer = UnixStream::connect(&path).await.unwrap();
+    let mut received = Vec::new();
+    peer.read_to_end(&mut received).await.unwrap();
+    assert!(received.is_empty());
+    assert_eq!(
+        server_events.recv().await,
+        Some(Report::Refused {
+            reason: RefuseReason::Peer(refused)
+        })
+    );
+
+    let transport = TransportConfig::default().with_peer_uid(own_uid() ^ 1).unwrap();
+    let (client_reports, mut client_events) = reports();
+    let client = tokio::spawn(initiate(
+        endpoint(&path, initiator_config(), transport),
+        outgoing,
+        client_reports,
+        stopped,
+    ));
+    // The first report is the refusal: no session started.
+    let first = client_events.recv().await;
+    assert!(
+        matches!(
+            first,
+            Some(Report::ConnectFailed {
+                error: ConnectFailure::Peer(problem),
+                ..
+            }) if problem == refused
+        ),
+        "{first:?}"
+    );
+    stop.send(true).unwrap();
+    client.await.unwrap().unwrap();
+    server.await.unwrap().unwrap();
+}
+
+/// The group mode between real users. Root is needed only to start processes as other users:
+/// the test re-runs this test binary once for each, with `ROLE` telling it what to be.
+mod two_users {
+    use std::io::{BufRead, BufReader as Lines, Lines as LineIter};
+    use std::os::unix::fs::chown;
+    use std::os::unix::net::UnixListener as StdListener;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, ChildStdout, Command, Stdio};
+
+    use super::*;
+
+    // Made-up ids; none needs an account.
+    const GROUP: u32 = 64000;
+    const CONNECTOR: u32 = 64001;
+    const NODE: u32 = 64002;
+    const THIRD: u32 = 64003;
+
+    const ROLE: &str = "SESSION_UDS_TEST_ROLE";
+    const SOCKET: &str = "SESSION_UDS_TEST_SOCKET";
+    /// Marks a child's lines among the test harness's own.
+    const MARK: &str = "two-users: ";
+    /// No child outlives this, so the parent's reads end even when something never happens.
+    const LIFETIME: Duration = Duration::from_secs(30);
+
+    fn say(line: &str) {
+        println!("{MARK}{line}");
+    }
+
+    struct Process {
+        child: Child,
+        lines: LineIter<Lines<ChildStdout>>,
+    }
+
+    impl Process {
+        fn start(program: &Path, user: u32, role: &str, socket: &Path) -> Self {
+            // Setting the uid as root also drops root's supplementary groups.
+            let mut child = Command::new(program)
+                .args([
+                    "--exact",
+                    "transport::tests::two_users::process",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(ROLE, role)
+                .env(SOCKET, socket)
+                .uid(user)
+                .gid(GROUP)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let lines = Lines::new(child.stdout.take().unwrap()).lines();
+            Self { child, lines }
+        }
+
+        /// Reads up to the child's line `want`.
+        fn expect(&mut self, want: &str) {
+            let mut seen = Vec::new();
+            for line in &mut self.lines {
+                let line = line.unwrap();
+                if let Some((_, said)) = line.split_once(MARK) {
+                    if said == want {
+                        return;
+                    }
+                    seen.push(said.to_owned());
+                }
+            }
+            panic!("the process ended without saying {want:?}; it said {seen:?}");
+        }
+    }
+
+    impl Drop for Process {
+        fn drop(&mut self) {
+            // It may have ended already, which is not a failure.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    #[test]
+    #[ignore = "needs root, to run processes as other users"]
+    fn two_users_in_a_shared_group_connect_and_a_third_is_refused() {
+        assert_eq!(own_uid(), 0, "run this test as root");
+        let base = directory();
+        set_mode(base.path(), 0o755);
+        // The other users may not be able to reach the build directory.
+        let program = base.path().join("test-binary");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        set_mode(&program, 0o755);
+
+        let shared = base.path().join("run");
+        std::fs::create_dir(&shared).unwrap();
+        chown(&shared, Some(CONNECTOR), Some(GROUP)).unwrap();
+        set_mode(&shared, 0o2710);
+        let socket = socket_path(&shared, "session.sock");
+
+        let mut connector = Process::start(&program, CONNECTOR, "acceptor", &socket);
+        connector.expect("listening");
+        let mut node = Process::start(&program, NODE, "initiator", &socket);
+        node.expect("active");
+        connector.expect("active");
+
+        // The third user is in the group, so it can connect, and gets nothing.
+        let mut third = Process::start(&program, THIRD, "intruding-client", &socket);
+        third.expect("closed without a word");
+        connector.expect(&format!("refused {THIRD}"));
+
+        // The connector dies and returns: a stale socket is replaced, the node comes back.
+        drop(connector);
+        let mut connector = Process::start(&program, CONNECTOR, "acceptor", &socket);
+        node.expect("active");
+        connector.expect("active");
+
+        // The third user serving a socket of its own is refused by the node.
+        let theirs = base.path().join("third");
+        std::fs::create_dir(&theirs).unwrap();
+        chown(&theirs, Some(THIRD), Some(GROUP)).unwrap();
+        set_mode(&theirs, 0o750);
+        let socket = socket_path(&theirs, "session.sock");
+        let mut server = Process::start(&program, THIRD, "intruding-server", &socket);
+        server.expect("listening");
+        let mut node = Process::start(&program, NODE, "initiator", &socket);
+        node.expect(&format!("refused {THIRD}"));
+    }
+
+    #[tokio::test]
+    #[ignore = "one process of the two-user test, which starts it"]
+    async fn process() {
+        let Ok(role) = std::env::var(ROLE) else {
+            return;
+        };
+        let socket = std::path::PathBuf::from(std::env::var_os(SOCKET).unwrap());
+        timeout(LIFETIME, run(&role, &socket)).await.unwrap();
+    }
+
+    async fn run(role: &str, socket: &Path) {
+        let (_keep, outgoing) = watch::channel(None);
+        let (_stop, stopped) = watch::channel(false);
+        let reports: Reports<Note> = Arc::new(|report| {
+            if let Report::Session {
+                event: Delivered::StateChanged { to, .. },
+                ..
+            } = report
+            {
+                if is_active(to) {
+                    say("active");
+                }
+            } else if let Report::Refused {
+                reason: RefuseReason::Peer(PeerProblem::WrongUid { uid }),
+            }
+            | Report::ConnectFailed {
+                error: ConnectFailure::Peer(PeerProblem::WrongUid { uid }),
+                ..
+            } = report
+            {
+                say(&format!("refused {uid}"));
+            }
+        });
+        match role {
+            "acceptor" => {
+                let transport = TransportConfig::default()
+                    .with_peer_uid(NODE)
+                    .unwrap()
+                    .with_socket_group(GROUP)
+                    .unwrap();
+                let server = accept(
+                    endpoint(socket, acceptor_config(), transport),
+                    outgoing,
+                    reports,
+                    stopped,
+                );
+                let announce = async {
+                    // A stale socket may be there already; only a live one takes a connection,
+                    // and one from this user is refused without a session.
+                    while UnixStream::connect(socket).await.is_err() {
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                    say("listening");
+                    std::future::pending::<()>().await;
+                };
+                tokio::select! {
+                    result = server => result.unwrap(),
+                    () = announce => {}
+                }
+            }
+            "initiator" => {
+                let transport = TransportConfig::default()
+                    .with_peer_uid(CONNECTOR)
+                    .unwrap()
+                    .with_reconnect(Duration::from_millis(10), Duration::from_millis(100))
+                    .unwrap();
+                let initiator = endpoint(socket, initiator_config(), transport);
+                initiate(initiator, outgoing, reports, stopped).await.unwrap();
+            }
+            "intruding-client" => {
+                let mut stream = UnixStream::connect(socket).await.unwrap();
+                let mut received = Vec::new();
+                stream.read_to_end(&mut received).await.unwrap();
+                assert!(received.is_empty());
+                say("closed without a word");
+            }
+            "intruding-server" => {
+                let listener = StdListener::bind(socket).unwrap();
+                set_mode(socket, 0o660);
+                say("listening");
+                // Hold the connection open: the node refuses it on its credentials alone.
+                let _held = listener.accept().unwrap();
+                std::future::pending::<()>().await;
+            }
+            other => panic!("unknown role {other}"),
+        }
+    }
 }

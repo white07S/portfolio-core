@@ -182,6 +182,10 @@ close as its times. The date asked is the UTC date of the close moved by
 `date_offset_minutes`. Configure the node's stream as `ingress_counter`: the client numbers the
 observations itself.
 
+If `bars_of` selects an adjusted series, set `bar_price_step` on the corresponding node
+stream in [`data.streams`](../data-engine/README.md#adjusted-bars). The client still checks
+the contract's minimum tick against the instrument's tick, independently of the series.
+
 - The connector's contract must have the configured contract id and symbol, the instrument's
   currency, and a minimum tick that divides the instrument's tick. It is never applied to the
   instrument.

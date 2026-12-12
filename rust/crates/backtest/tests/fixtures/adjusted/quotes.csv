@@ -1,0 +1,3 @@
+source,instrument,event_time,sequence,bid_price,bid_size,ask_price,ask_size
+1,ACME,2000000000,,9.98,10,10.00,10
+1,ACME,4000000000,,9.99,10,10.01,10

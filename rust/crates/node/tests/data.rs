@@ -106,6 +106,7 @@ impl Durable for Data {
 #[derive(Default)]
 struct Composition {
     strategy_calls: usize,
+    last_observation: Option<Observation>,
     holds: usize,
     last_hold: Option<HoldRequest>,
 }
@@ -141,12 +142,15 @@ impl Engines<Data> for Composition {
     fn strategy(
         &mut self,
         _: &ReceivedInput,
-        _: Event<'_>,
+        event: Event<'_>,
         _: Write<'_, Nothing>,
         _: StrategyViews<'_, Data>,
         _: StrategyEmitter<'_, Data>,
     ) -> Result<(), TurnError> {
         self.strategy_calls = self.strategy_calls.saturating_add(1);
+        if let Event::Fact(Fact::Data(DataFact::Admitted(admitted))) = event {
+            self.last_observation = Some(admitted.observation);
+        }
         Ok(())
     }
 
@@ -219,6 +223,10 @@ impl Engines<Data> for Composition {
 }
 
 fn node() -> Node<Data> {
+    node_with(config())
+}
+
+fn node_with(data: data_engine::DataConfig) -> Node<Data> {
     let mut subscriptions = Subscriptions::new();
     for (tag, engine) in [
         (Tag::MarketInput, Engine::Data),
@@ -237,7 +245,7 @@ fn node() -> Node<Data> {
         state: StateConfig {
             timers: 1,
             calendars: [].into(),
-            data: config(),
+            data,
             strategy: (),
             risk: (),
             controls: (),
@@ -513,7 +521,7 @@ type Arrival = (i64, u16, Input);
 /// A start, a gap, a late bar, and then silence across a closed session.
 fn script() -> [Arrival; 5] {
     let market = |observation| Input::Market(MarketData::Observation(observation));
-    let prices = ["10", "10.01", "10", "10.01"];
+    let prices = ["10", "10.015", "10", "10.005"];
     [
         (0, 9, Input::Lifecycle(LifecycleInput::Start)),
         (10, 1, market(quote(101, 10, "10", "10.02"))),
@@ -532,8 +540,7 @@ struct Run {
 }
 
 impl Run {
-    fn new() -> Self {
-        let node = node();
+    fn new(node: Node<Data>) -> Self {
         let recorder = Recorder::try_new(&node, STREAM, MANIFEST, SourceTag::new(9)).unwrap();
         Self {
             node,
@@ -584,9 +591,16 @@ impl Run {
 
 const END: i64 = 200_001;
 
+fn adjusted_node() -> Node<Data> {
+    let mut data = config();
+    let stream = data.settings.streams.last_mut().unwrap();
+    stream.bar_price_step = Some("0.001".to_owned().try_into().unwrap());
+    node_with(data)
+}
+
 /// History: the simulated clock jumps to each recorded time and each deadline between them.
 fn history() -> Run {
-    let mut run = Run::new();
+    let mut run = Run::new(adjusted_node());
     let mut clock = SimulatedClock::new(at(0));
     let advance = |run: &mut Run, clock: &mut SimulatedClock, until: Timestamp| {
         while let Some(deadline) = run.deadline().filter(|deadline| *deadline < until) {
@@ -605,7 +619,7 @@ fn history() -> Run {
 
 /// Live: the clock passes through every instant, and the node is asked each time what is due.
 fn live() -> Run {
-    let mut run = Run::new();
+    let mut run = Run::new(adjusted_node());
     let mut arrivals = script().into_iter().peekable();
     for instant in 0..END {
         while let Some((now, source, input)) = arrivals.next_if(|arrival| arrival.0 == instant) {
@@ -619,7 +633,7 @@ fn live() -> Run {
 /// Step a new node with the journal's inputs and times, and compare every regenerated turn.
 /// Returns the position of the first turn that differs.
 fn replay(journal: &[Vec<u8>]) -> Result<Run, usize> {
-    let mut run = Run::new();
+    let mut run = Run::new(adjusted_node());
     let mut clock = SimulatedClock::new(at(0));
     let mut scratch = vec![0; MAX_MESSAGE_BYTES];
     for (index, bytes) in journal.iter().enumerate() {
@@ -643,6 +657,9 @@ fn history_live_and_replay_see_identical_traces_at_identical_times() {
     let live = live();
     assert_eq!(history.journal, live.journal);
     assert_eq!(history.entries(), live.entries());
+    let last = bar(2, 10, 20, ["10", "10.015", "10", "10.005"]);
+    assert_eq!(live.engines.last_observation, Some(last));
+    assert_eq!(history.engines.last_observation, Some(last));
 
     let replayed = replay(&history.journal).unwrap();
     assert_eq!(replayed.entries(), history.entries());
@@ -672,7 +689,7 @@ fn history_live_and_replay_see_identical_traces_at_identical_times() {
 
 #[test]
 fn a_record_or_snapshot_without_freshness_is_refused_by_the_codec() {
-    let mut run = Run::new();
+    let mut run = Run::new(node());
     run.turn(
         at(10),
         1,

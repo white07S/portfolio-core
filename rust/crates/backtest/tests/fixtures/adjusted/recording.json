@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "instruments": ["ACME"],
+  "sources": [
+    {"tag": 1, "name": "quotes", "continuity": "ingress_counter"},
+    {"tag": 2, "name": "adjusted", "continuity": "ingress_counter", "bar_price_step": "0.0010"}
+  ]
+}
