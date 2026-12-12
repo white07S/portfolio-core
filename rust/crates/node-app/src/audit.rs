@@ -1,6 +1,5 @@
 //! Run both projections beside the writer. Only the monitor supplies health
 //! readings to controls. A whole-chain check reports a break through the head.
-#![cfg_attr(not(test), allow(dead_code, reason = "assembled during supervised startup"))]
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
@@ -17,7 +16,7 @@ use tokio::task::JoinSet;
 use tokio::time::sleep;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
+pub enum Error {
     #[error("current projection failed")]
     Current,
     #[error("cannot open the audit log")]
@@ -36,6 +35,7 @@ pub(crate) struct Projections {
     pub(crate) monitor: AuditMonitor,
     /// Initial and subsequent findings for status, never a source of recovery.
     pub(crate) broken_at: watch::Receiver<Option<u64>>,
+    pub(crate) lag: watch::Receiver<Option<u64>>,
     /// Any exit, including a panic, requires the supervisor to stop the run.
     pub(crate) tasks: JoinSet<Error>,
 }
@@ -66,7 +66,8 @@ pub(crate) async fn start(
     let (report, broken_at) = watch::channel(initial);
     let monitor = AuditMonitor::start(audit, source)?;
     let mut tasks = JoinSet::new();
-    tasks.spawn(project(current));
+    let (progress, lag) = watch::channel(None);
+    tasks.spawn(project(current, progress));
     tasks.spawn(async move {
         loop {
             // Measure from completion, so a slow scan cannot pile up checks.
@@ -82,16 +83,22 @@ pub(crate) async fn start(
     Ok(Projections {
         monitor,
         broken_at,
+        lag,
         tasks,
     })
 }
 
-async fn project(mut current: Projector) -> Error {
+async fn project(mut current: Projector, progress: watch::Sender<Option<u64>>) -> Error {
     loop {
-        match current.step().await {
-            Ok(0) => sleep(Duration::from_millis(500)).await,
-            Ok(_) => {}
-            Err(_) => return Error::Current,
+        let Ok(count) = current.step().await else {
+            return Error::Current;
+        };
+        let Ok(lag) = current.lag().await else {
+            return Error::Current;
+        };
+        progress.send_replace(Some(lag));
+        if count == 0 {
+            sleep(Duration::from_millis(500)).await;
         }
     }
 }

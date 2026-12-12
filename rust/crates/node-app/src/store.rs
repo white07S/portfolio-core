@@ -34,7 +34,10 @@ pub(crate) async fn open(config: &Config, codec: Codec) -> Result<PostgresJourna
         })
 }
 
-pub(crate) struct Committed(pub(crate) watch::Sender<RecordSeq>);
+pub(crate) struct Committed(
+    pub(crate) watch::Sender<RecordSeq>,
+    pub(crate) watch::Sender<crate::Status>,
+);
 
 impl Release<CommandData> for Committed {
     fn destination(&self, output: &OutputData<CommandData>) -> Option<Destination> {
@@ -42,6 +45,7 @@ impl Release<CommandData> for Committed {
     }
 
     fn release(&mut self, turn: &DurableTurn<CommandData>) {
+        self.1.send_modify(|status| status.committed(turn));
         self.0.send_replace(turn.footer().end);
     }
 }

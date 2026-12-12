@@ -17,7 +17,7 @@ use node_runtime::{Arrivals, Turned};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use sqlx::{Connection, Executor, PgConnection};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -26,6 +26,9 @@ use url::Url;
 use super::*;
 use crate::{Config, config::chain::NoStrategy, runner::Driver};
 use node::SourceTag;
+
+#[path = "../../tests/support/logon.rs"]
+mod logon;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const LAST: i64 = 230_400_000_000_000;
@@ -176,14 +179,7 @@ async fn session_disconnect_reaches_the_node_without_closes() {
     let (mut inputs, _drains) = attach(&doc, &node, &clock(0), tx).unwrap();
     assert!(inputs.closes.is_none());
     timeout(LIMIT, async {
-        let (mut peer, _) = listener.accept().await.unwrap();
-        let mut line = String::new();
-        BufReader::new(&mut peer).read_line(&mut line).await.unwrap();
-        let mut logon: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(logon["35"], "A");
-        logon["49"] = json!("connector");
-        logon["56"] = json!("node");
-        peer.write_all(format!("{logon}\n").as_bytes()).await.unwrap();
+        let peer = logon::accept(&listener).await;
         let connected = async |session: &mut LivenessClient| {
             let input = poll_fn(|cx| session.poll_input(cx)).await;
             assert_eq!(input.source(), SourceTag::new(4));
@@ -357,7 +353,7 @@ async fn resume_interrupted_history_and_compare_the_last_close() {
     let mut idle = crate::runner::Sources::default();
     let (tx, _first_faults) = mpsc::channel(4);
 
-    let mut driver = Driver::restore(&config, clock.clone()).await.unwrap();
+    let mut driver = Driver::restore(&config, clock.clone(), vec![]).await.unwrap();
     let (mut inputs, drains) = attach(&doc, driver.runner.node(), &clock, tx).unwrap();
     timeout(LIMIT, async {
         commit(&mut driver, &mut idle, 10).await;
@@ -372,7 +368,7 @@ async fn resume_interrupted_history_and_compare_the_last_close() {
     drop((inputs, drains));
     driver.runner.into_journal().close().await.unwrap();
 
-    let mut driver = Driver::restore(&config, clock.clone()).await.unwrap();
+    let mut driver = Driver::restore(&config, clock.clone(), vec![]).await.unwrap();
     // A changed file cannot replace the close already committed.
     fs::write(file.path(), "instrument,date,close\nACME,1970-01-03,10\n").unwrap();
     let (tx, mut rx) = mpsc::channel(4);

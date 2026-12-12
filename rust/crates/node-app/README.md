@@ -1,7 +1,7 @@
 # node-app
 
-Validate a node configuration, build its journal manifest and prepare the PostgreSQL schema.
-The runner is internal. There is no public start operation, publication or order transport.
+Validate a node configuration, prepare the PostgreSQL schema and run a data-only node on Tokio.
+Startup refuses publication and the full profile. There is no order transport.
 
 ```rust,no_run
 let config = node_app::Config::load("node.json")?;
@@ -29,9 +29,50 @@ and state schema version, in ascending tag order. It builds all six engines with
 subscriptions and the reserved audit source. With the minimal example, the node admits bars
 and reports missed deadlines while the startup and audit holds remain in force.
 
+## Run a data-only node
+
+Run [migrations](#migrations) first. Use an empty list of `Implementation<NoStrategy>`.
+Supply exactly one notice destination. Use `start` with the document's `notify` section,
+or omit that section and call `start_with_poster(config, vec![], poster)` with a
+[`NoticePoster`](#notice-delivery). A missing or double binding fails before the journal opens.
+
+```rust,no_run
+async fn run(stop: impl Future<Output = ()>) -> Result<(), node_app::Error> {
+    let config = node_app::Config::load("node.json")?;
+    let running = node_app::start(config, vec![]).await?;
+    let status = running.status();
+    assert!(!status.borrow().ready());
+    running.run_until(stop).await
+}
+```
+
+Both entry points return after restore, the initial audit check and adapter assembly.
+Drive `run_until` while watching the Tokio watch receiver. It carries the latest status,
+so copy the fields you need and drop the borrow before awaiting. Readiness requires an
+applied start, connected session and healthy audit readings from this run. Losing either
+reading, a broken chain, a permanent source failure or shutdown withdraws readiness.
+A ready node still holds the startup halt.
+
+`Status::retry` withdraws readiness on the first failed attempt. For `NotCommitted`,
+inspect the store error and check writer grants, availability or capacity. For
+`ClockBehind`, compare the reported clock and journal times. The runner keeps retrying
+the retained turn and clears the indication on progress. Projection lag, the first
+broken audit position, the latest input fault and the latest post error are separate
+fields. A failed projector, verifier or posting task ends the run with an error.
+
+Resolve the shutdown future to stop admission and dispatch. The runner finishes any
+pending turn, records a waiting gap, commits `Stop`, drains notices and saves a snapshot
+within one `node.shutdown_secs` budget. A deadline or snapshot failure returns an error.
+After cancellation, timeout or writer loss, start again with the same manifest to recover.
+Unacknowledged notices remain pending.
+
+With `JOURNAL_TEST_DATABASE_URL` set to a disposable PostgreSQL database with a superuser
+connection, run `cargo test --locked -p node-app --test lifecycle -- --include-ignored`
+from the Rust workspace.
+
 ## Restore and run turns
 
-The internal data-only runner opens the ordinary PostgreSQL journal on one dedicated writer
+The data-only runner opens the ordinary PostgreSQL journal on one dedicated writer
 connection. It checks the manifest, restores the latest valid snapshot and replays the
 remaining turns without delivering them. A changed manifest requires a new stream. A lost
 writer session or a stopped runner requires a fresh restore.

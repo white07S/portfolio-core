@@ -4,13 +4,22 @@ mod accounting;
 mod audit;
 mod config;
 mod data;
+mod deliveries;
 mod inbound;
 mod migrate;
 mod notices;
 mod queries;
-#[cfg_attr(not(test), allow(dead_code, reason = "assembled during supervised startup"))]
 mod runner;
+mod start;
 mod store;
 
-pub use config::{Config, ConfigError};
+pub use audit::Error as ProjectionError;
+pub use config::{
+    Config, ConfigError,
+    chain::{Implementation, NoStrategy},
+};
+pub use data::{Error as InputError, Fault as InputFault};
 pub use migrate::{MigrationError, Roles, migrate};
+pub use notices::{Error as DeliveryError, NoticePoster};
+pub use runner::Error as RunnerError;
+pub use start::{Error, Running, Status, start, start_with_poster};

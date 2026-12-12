@@ -200,7 +200,7 @@ async fn contract<R: AsyncFnOnce(u16)>(
     }
     let mut writer = open(&url, &schema).await;
     let (wake, commits) = watch::channel(RecordSeq::BEFORE_FIRST);
-    let mut release = Committed(wake);
+    let mut release = Committed(wake, watch::Sender::new(crate::Status::default()));
     let (faults, mut fault) = mpsc::channel(1);
     let report = move |e| faults.try_send(e).unwrap();
     let mut notices = Notices::new(codec(), commits.clone(), poster.clone(), report.clone());

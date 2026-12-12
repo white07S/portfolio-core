@@ -19,10 +19,6 @@ use zeroize::Zeroizing;
 
 use crate::{accounting, inbound, queries};
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "assembly is internal until the runner is attached")
-)]
 pub(crate) mod chain;
 
 /// A configuration failure. Diagnostics identify settings without including their values.
@@ -42,10 +38,6 @@ use ConfigError::Invalid;
 pub(crate) type Result<T> = std::result::Result<T, ConfigError>;
 
 /// Validated settings. Construction reads secret references but retains no resolved credentials.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "validated inputs retained for the runner")
-)]
 pub struct Config {
     document: Document,
     limits: journal::Limits,
@@ -107,6 +99,32 @@ impl Config {
             runtime,
             n.dispatch.try_into().map_err(|_| Invalid("node.dispatch"))?,
         ))
+    }
+
+    pub(crate) fn notify(&self) -> Option<&notify_http::Settings> {
+        self.document.notify.as_ref()
+    }
+
+    pub(crate) fn startup(&self) -> Result<crate::start::Settings<'_>> {
+        let d = &self.document;
+        let n = &d.node;
+        Ok(crate::start::Settings {
+            runtime: self.runtime()?.0,
+            inputs: crate::data::Settings {
+                data: &self.data,
+                client: &d.data_client,
+                closes: d.closes.as_ref(),
+                detectors: &d.controls.detectors,
+                session: &d.session,
+                session_peer_uid: n.session_peer_uid,
+            },
+            projections: d.projections.clone(),
+            audit_source: node::SourceTag::new(n.audit_source),
+            interval: n.audit_interval_secs,
+            shutdown: Duration::from_secs(n.shutdown_secs.get()),
+            current: n.current.resolve("node.current")?,
+            audit: n.audit.resolve("node.audit")?,
+        })
     }
 
     pub(crate) fn writer_url(&self) -> Result<Zeroizing<String>> {
@@ -216,10 +234,6 @@ pub(crate) enum Orders {
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
 #[serde(deny_unknown_fields)]
-#[allow(
-    dead_code,
-    reason = "typed limits and the optional peer uid are retained for startup"
-)]
 struct NodeSettings {
     /// Persistent journal stream id, sixteen bytes.
     stream: [u8; 16],

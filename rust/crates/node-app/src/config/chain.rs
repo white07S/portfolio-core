@@ -149,16 +149,16 @@ impl Document {
 }
 
 /// One caller-supplied strategy and the identity of the code that implements it.
-pub(crate) struct Implementation<S> {
-    pub(crate) tag: u16,
-    pub(crate) implementation: String,
-    pub(crate) version: u32,
-    pub(crate) state_schema_version: u32,
-    pub(crate) strategy: S,
+pub struct Implementation<S> {
+    pub tag: u16,
+    pub implementation: String,
+    pub version: u32,
+    pub state_schema_version: u32,
+    pub strategy: S,
 }
 
 /// No value of this type can be linked into the data-only chain.
-pub(crate) enum NoStrategy {}
+pub enum NoStrategy {}
 
 impl Strategy for NoStrategy {
     fn on_event<O: Output>(

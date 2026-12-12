@@ -1,5 +1,4 @@
 //! The position is a wake-up only. The journal owns the pending notice queue.
-#![cfg_attr(not(test), allow(dead_code, reason = "assembled during supervised startup"))]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +19,7 @@ pub(crate) type Commits = watch::Receiver<RecordSeq>;
 /// receiver's idempotency key, including after a timeout or restart. Return only
 /// a coded error on failure. The delivery loop owns retries and the writer
 /// records progress only for `Delivered` and `BelowMinimum`.
-pub(crate) trait NoticePoster: Send + Sync + 'static {
+pub trait NoticePoster: Send + Sync + 'static {
     fn post(&self, at: NoticeAt, notice: &Notice) -> impl Future<Output = Result<Posted, PostError>> + Send;
 }
 
@@ -31,7 +30,7 @@ impl NoticePoster for Notifier {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
+pub enum Error {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("notice task ended unexpectedly")]
@@ -42,22 +41,27 @@ pub(crate) enum Error {
 
 /// Call `step` at startup and between turns, and select on `wait` when idle.
 /// Dropping the set aborts the post without settling its obligation.
-pub(crate) struct Notices<P, F> {
+pub(crate) struct Notices<P> {
     codec: Codec,
     commits: Commits,
     poster: Arc<P>,
-    report: F,
+    report: Arc<dyn Fn(PostError) + Send + Sync>,
     posting: JoinSet<RecordSeq>,
     ready: Option<RecordSeq>,
 }
 
-impl<P: NoticePoster, F: Fn(PostError) + Clone + Send + 'static> Notices<P, F> {
-    pub(crate) fn new(codec: Codec, commits: Commits, poster: P, report: F) -> Self {
+impl<P: NoticePoster> Notices<P> {
+    pub(crate) fn new(
+        codec: Codec,
+        commits: Commits,
+        poster: P,
+        report: impl Fn(PostError) + Send + Sync + 'static,
+    ) -> Self {
         Self {
             codec,
             commits,
             poster: Arc::new(poster),
-            report,
+            report: Arc::new(report),
             posting: JoinSet::new(),
             ready: None,
         }
@@ -113,6 +117,10 @@ impl<P: NoticePoster, F: Fn(PostError) + Clone + Send + 'static> Notices<P, F> {
                 delay = delay.saturating_mul(2).min(Duration::from_secs(30));
             }
         });
+    }
+
+    pub(crate) async fn stop(&mut self) {
+        self.posting.shutdown().await;
     }
 
     /// Cancel-safe. Keep a completed result until the writer can acknowledge it.

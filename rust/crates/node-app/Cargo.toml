@@ -60,3 +60,6 @@ workspace = true
 
 [[test]]
 name = "migrate"
+
+[[test]]
+name = "lifecycle"
