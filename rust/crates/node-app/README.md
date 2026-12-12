@@ -48,6 +48,22 @@ To test restore, writer ownership, gap handling and timer wake-ups, set
 and run `cargo test --locked -p node-app --lib runner:: -- --include-ignored` from the Rust
 workspace.
 
+## Projections and audit checks
+
+The internal projection tasks use three PostgreSQL sessions. The current projector resumes
+from its stored cursor and applies batches. The audit monitor owns the audit projector and
+reports health on the reserved `node.audit_source` input. Only a healthy reading clears the
+audit hold. A failure followed by recovery between polls still reaches controls.
+
+A separate session with the audit role checks the whole chain before projection begins,
+then waits `node.audit_interval_secs` after each check before starting the next one.
+A recorded break reports the first bad position, stops audit writes and puts the node on
+hold through the monitor. A check error or a break that cannot be recorded fails startup
+or signals the supervisor to shut down. There is no automatic rebuild.
+
+With `JOURNAL_TEST_DATABASE_URL` set as above, run
+`cargo test --locked -p node-app --lib audit:: -- --ignored` to exercise both failure paths.
+
 ## Configuration
 
 Start with [minimal.json](examples/minimal.json) or [full.json](examples/full.json).
