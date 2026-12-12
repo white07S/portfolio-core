@@ -10,7 +10,7 @@ flowchart LR
   data --> strategy --> risk --> controls --> execution --> portfolio
 ```
 
-In v0.4.0, [`node-app`](../../rust/crates/node-app/README.md) runs this chain without
+In v0.5.0, [`node-app`](../../rust/crates/node-app/README.md) runs this chain without
 strategies or order transport. [Collect bars with PostgreSQL](data-only.md) to see how
 it recovers from a missed close. To exercise a strategy, backtest an
 [example strategy](../../rust/crates/example-strategies/README.md) against the simulated

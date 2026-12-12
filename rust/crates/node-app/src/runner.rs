@@ -24,7 +24,7 @@ pub enum Error {
     ConnectTimeout,
     #[error("cannot connect to the journal")]
     Connect,
-    #[error("another writer owns the stream")]
+    #[error("another reader or writer owns the stream")]
     WriterBusy,
     #[error("unsupported journal schema version")]
     SchemaVersion,

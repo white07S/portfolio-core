@@ -6,18 +6,41 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- **Additive:** `journal-postgres` adds [`PostgresReader`](rust/crates/journal-postgres/README.md#inspect-an-existing-stream-offline)
-  to read committed turns from an existing stream with SELECT privileges. It excludes
-  writers across pages and requires no migration.
+## [0.5.0]
+
+The node now reports each hold placement and release, even when trading stays halted.
+This release also adds a startup check for Unix socket directories and an offline
+reader for PostgreSQL journals.
+
+**A journal written by v0.4.0 does not replay under v0.5.0.** Each hold placement
+or release adds one output, and replay compares outputs exactly. Keep the v0.4.0
+build for an existing journal and start a new stream with v0.5.0.
+
+### Breaking changes from v0.4.0
+
+- `node` adds `Code::HoldPlaced` and `Code::HoldReleased` and expands `Code::ALL` from 46 to 48 entries.
+- `node` adds the field `hold_reason` to `Notice`.
+- `node` uses one more message and output per hold placement or release, changing replay.
+- `notify-http` sends the new codes and an optional `hold_reason` field.
+
+### Changes in v0.5.0
+
 - **Breaking:** `node` emits `Code::HoldPlaced` and `Code::HoldReleased` notices even
   when trading stays halted. Repeated requests for an active hold add no notice.
   **Migration** Handle both codes in exhaustive matches and add `hold_reason: None`
-  to existing `Notice` literals. Accept `hold_placed`, `hold_released` and the optional
-  `hold_reason` field in HTTP receivers. Allow one more message and output per hold
-  placement or release. Old notices still decode, but replay compares exact outputs.
-  Keep the previous build for old journals and start a new stream with the new build.
+  to existing `Notice` literals. Include the field or `..` in patterns. Allow one more
+  message and output per hold placement or release. Old notices still decode.
+- **Breaking:** `notify-http` includes the hold reason in placement and release notices.
+  **Migration** Accept `hold_placed`, `hold_released` and the optional `hold_reason`
+  field in HTTP receivers.
 - **Additive:** `session-uds` adds `check_acceptor_socket_path` to check the socket group
   and directory at startup in either mode. `accept` still checks both when it binds.
+- **Additive:** `journal-postgres` adds [`PostgresReader`](rust/crates/journal-postgres/README.md#inspect-an-existing-stream-offline)
+  to read committed turns from an existing stream with SELECT privileges. It excludes
+  writers across pages and requires no migration. On `PostgresJournal`, `Journal::read`
+  and `turn_for_output` now run in read-only transactions without locking the stream
+  row. The new text of `Error::WriterBusy` is “another reader or writer owns this stream”.
+  In `node-app` the message now reads “another reader or writer owns the stream”.
 
 ## [0.4.0]
 
@@ -1540,7 +1563,8 @@ First release of the Rust workspace in `rust/`.
 
 Depend on the crates from this repository at this tag (see the README's quick start). Minimum Rust version 1.97.
 
-[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.5.0
 [0.4.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.2.0

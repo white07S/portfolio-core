@@ -1,7 +1,7 @@
 # The crates
 
 A **crate** is one Rust library or program of this project. All of those below are part of
-v0.4.0. [How it works](how-it-works.md) shows how they fit together.
+v0.5.0. [How it works](how-it-works.md) shows how they fit together.
 
 ## Trading words used here
 
@@ -97,7 +97,9 @@ The six steps of the [chain](how-it-works.md). They do no I/O.
 What connects the node to things outside it, through ports (interfaces the node owns).
 
 - `journal-postgres`: exclusive PostgreSQL journal writer, atomic append with inbox receipts and
-  delivery projection into the outbox, bounded reads and atomic snapshots ([API and migrations](../../rust/crates/journal-postgres/README.md));
+  delivery projection into the outbox, bounded reads, atomic snapshots and an
+  [offline reader](../../rust/crates/journal-postgres/README.md#inspect-an-existing-stream-offline)
+  ([API and migrations](../../rust/crates/journal-postgres/README.md));
 - `projections-postgres`: rebuildable read-side tables of positions, orders, executions, fees
   and holds, a hash-chained audit log (each record sealed with the one before it) with its check command and the monitor that holds trading
   while it is unhealthy, and the projectors that fill them

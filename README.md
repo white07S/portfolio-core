@@ -10,7 +10,7 @@ and configuration.
 It is a set of libraries, not a ready-made trading program. The strategies it ships are examples,
 and the crates are not on crates.io.
 
-**v0.4.0** includes the node, its six engines, a simulated venue with backtests and
+**v0.5.0** includes the node, its six engines, a simulated venue with backtests and
 adapters. [`node-app`](rust/crates/node-app/README.md) runs a data-only node with PostgreSQL.
 There is no stable API before 1.0. [The crates](docs/guides/crates.md) lists what you can use, and
 [Not built yet](docs/architecture.md#not-built-yet) what is missing.
@@ -56,13 +56,15 @@ The crates are not on crates.io. Depend on them by release tag, and use the same
 
 ```toml
 [dependencies]
-money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.4.0" }
-instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.4.0" }
-session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.4.0" }
+money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.0" }
+instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.0" }
+session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.0" }
 rust_decimal = "1.43"
 ```
 
-Upgrading from v0.3.0? See the [v0.4.0 migration notes](CHANGELOG.md#040).
+Upgrading from v0.4.0? **Existing journals will not replay under v0.5.0.** Keep the
+v0.4.0 build for them and start a new stream as described in the [v0.5.0 migration notes](CHANGELOG.md#050).
+From v0.3.0, read the [v0.4.0 migration notes](CHANGELOG.md#040) first.
 For earlier versions, start with the [price and quantity changes](CHANGELOG.md#price-and-quantity-migration-from-v010)
 from v0.1.0 or the [v0.3.0 migration notes](CHANGELOG.md#030) from v0.2.0.
 
