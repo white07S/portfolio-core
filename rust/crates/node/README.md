@@ -432,9 +432,10 @@ stale price or stop latch keeps it back. A place goes only if all of this still 
 | reconciliation, no hold, and the phase's entry interval and cut-off | `trading_halted` |
 | no restriction since it was cleared, and its approval or activation still in force | `stale_clearance` |
 
-A held command returns as `LifecycleInput::DeliveryCheck`. The chain publishes a `Fact::Rejected`
-with the command id, the client order id and the guard's code, and records the command as never
-sent: a place closes as `NeverSent` and releases its reservation, and the strategy is told; a
+A command certainly not sent returns as `LifecycleInput::DeliveryCheck`: one the guard held, or,
+in a shadow run, one the orders port withheld (`node_runtime::ShadowOrders`, with the code
+`shadow_withheld`). The chain publishes a `Fact::Rejected` with the command id, the client order id
+and the code, and records the command as never sent: a place closes as `NeverSent` and releases its reservation, and the strategy is told; a
 cancel is forgotten and its order stays as it was.
 
 A command nothing reports a send of returns as `LifecycleInput::DeliveryFailed`: the port answered

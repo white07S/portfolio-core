@@ -20,12 +20,11 @@ use chain::{Setup, data, ms};
 use contracts::{ClientOrderId, CommandId};
 use controls_engine::{Reason as HoldReason, TradingState};
 use execution_engine::SendState;
-use harness::{BUY_NOW, LARGE_NOW, Process, commands, filled, limits, run};
-use journal::{Codec, Frame, Journal as _, MemoryStore, RecordSeq};
+use harness::{BUY_NOW, LARGE_NOW, Process, commands, filled, journalled, run};
 use money::{Quantity, Size};
 use node::{
-    Code, CommandData, DurableTurn, Engine, Fact, Input, LifecycleInput, OperatorCommand, OperatorInput,
-    OutputData, Reason, ReconciliationRow, RequiredRole, Scope, SourceTag, VenueFact, decode_turn,
+    Code, Engine, Fact, Input, LifecycleInput, OperatorCommand, OperatorInput, OutputData, Reason,
+    ReconciliationRow, RequiredRole, Scope, SourceTag, VenueFact,
 };
 use node_runtime::{Dispatched, Query, RequestError, RestoreFrom, SendResult, Transport};
 use orders::{CommandOutcome, OrderEvent, Status};
@@ -437,30 +436,6 @@ fn a_restart_is_not_blocked_by_the_earlier_end_of_a_source() {
     let mut process = working_when_the_facts_source_ends().restart(RestoreFrom::Genesis);
     process.drain();
     assert!(!process.runner.sending_blocked());
-}
-
-/// The turns of the journal, each decoded from its stored bytes.
-fn journalled(journal: &mut MemoryStore) -> Vec<DurableTurn<CommandData>> {
-    let codec = Codec::new(limits());
-    let mut bytes = vec![0; 1024 * 1024];
-    let mut frames = vec![Frame::default(); 256];
-    let page = run(journal.read(RecordSeq::BEFORE_FIRST, &mut bytes, &mut frames)).unwrap();
-    let mut scratch = vec![0; limits().turn_bytes()];
-    let mut rest = bytes.as_slice();
-    let turns: Vec<DurableTurn<CommandData>> = frames[..page.turns]
-        .iter()
-        .map(|frame| {
-            let (document, after) = rest.split_at(frame.len);
-            rest = after;
-            decode_turn(codec, document, &mut scratch).unwrap()
-        })
-        .collect();
-    assert_eq!(
-        turns.last().map(|turn| turn.footer().end),
-        Some(page.committed_end),
-        "one page holds the whole journal"
-    );
-    turns
 }
 
 #[test]

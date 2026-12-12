@@ -427,7 +427,8 @@ pub(super) fn execution(
             // Fills are booked by the fill call; the session is controls'.
             VenueFact::Execution(_) | VenueFact::SessionStatus { .. } => Ok(()),
         },
-        // Only the dispatcher makes this input, for a command it never gave to the port.
+        // Only the dispatcher makes this input, for a command certainly not sent: one the guard held
+        // before the port, or one a shadow run's port withheld.
         Event::Input(Input::Lifecycle(LifecycleInput::DeliveryCheck {
             command_id,
             client_order_id,

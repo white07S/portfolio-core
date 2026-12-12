@@ -222,13 +222,14 @@ pub enum LifecycleInput {
         source: SourceTag,
         code: Code,
     },
-    /// The dispatch guard held a committed command back, before any send began. Only the
-    /// runtime's dispatcher may make it: the production chain closes the command as never sent.
+    /// A committed command that was certainly not sent: the dispatch guard held it back before
+    /// any send began, or a shadow run's port withheld it. Only the runtime's dispatcher may make
+    /// it: the production chain closes the command as never sent.
     DeliveryCheck {
         record: RecordSeq,
         command_id: CommandId,
         client_order_id: ClientOrderId,
-        /// Why the guard held it.
+        /// Why it was not sent: the guard's code, or [`Code::ShadowWithheld`].
         code: Code,
     },
     /// A committed command whose delivery the dispatcher cannot report: the port did not send

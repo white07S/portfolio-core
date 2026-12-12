@@ -85,11 +85,13 @@ pub enum Code {
     /// An adoption named an instrument whose position adoptions alone did not make: a fill was
     /// booked on it. An earlier adoption of another sign or owner is `invalid_input` instead.
     AdoptionPositionHeld,
+    /// A shadow run's orders port withheld the command: nothing was sent, by design.
+    ShadowWithheld,
 }
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -135,6 +137,7 @@ impl Code {
         Self::RiskState,
         Self::AdoptionOutsideOpening,
         Self::AdoptionPositionHeld,
+        Self::ShadowWithheld,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -186,6 +189,7 @@ impl Code {
             Self::StaleClearance => "stale_clearance",
             Self::AdoptionOutsideOpening => "adoption_outside_opening",
             Self::AdoptionPositionHeld => "adoption_position_held",
+            Self::ShadowWithheld => "shadow_withheld",
         }
     }
 }

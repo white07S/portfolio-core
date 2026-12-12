@@ -232,6 +232,7 @@ impl VenueHarness for Harness {
         match transport {
             Transport::Called(outcome) => outcome,
             Transport::NotSent(code) => panic!("not sent: {code:?}"),
+            Transport::Withheld(_) => panic!("the simulated venue withholds nothing"),
         }
     }
 
