@@ -60,15 +60,24 @@ class Pages(unittest.TestCase):
         root = generate.ROOT
         (root / "README.md").write_text("# Project\n")
         (root / "CHANGELOG.md").write_text("# Changes\n")
-        (root / "docs/architecture.md").write_text("# Architecture\n\n[plan](design/node.md#steps)\n")
+        (root / "docs/architecture.md").write_text(
+            "# Architecture\n\n[plan](design/node.md#steps)\n\n## Adapters\n\n### Ports\n")
+        crate = root / "rust/crates/node"
+        crate.mkdir(parents=True)
+        (crate / "README.md").write_text("# Node\n\n## Production\n")
         (root / "docs/design").mkdir()
-        (root / "docs/design/node.md").write_text("# Node\n\n## Steps\n")
+        (root / "docs/design/node.md").write_text(
+            "# Node\n\n## Steps\n\n[ports](../architecture.md#ports) "
+            "[chain](../../rust/crates/node/README.md#production)\n")
         with patch.object(generate, "CONTENT", root / "content"):
             generate.main()
         docs = root / "content/(documentation)"
         self.assertIn("...design", json.loads((docs / "meta.json").read_text())["pages"])
         self.assertEqual(json.loads((docs / "design/meta.json").read_text())["pages"], ["node"])
         self.assertIn("[plan](/design/node/#steps)", (docs / "concepts/index.md").read_text())
+        proposal = (docs / "design/node.md").read_text()
+        self.assertIn("[ports](/concepts/adapters/#ports)", proposal)
+        self.assertIn("[chain](/reference/node/#production)", proposal)
 
     def test_a_dead_link_in_a_section_without_a_page_is_refused(self):
         root = generate.ROOT
