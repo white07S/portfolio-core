@@ -276,7 +276,9 @@ source tag that a data reference names ([details](rust/crates/closes-file/README
 `MovementsSettings`, `AdoptionsSettings` and `ClassificationsSettings`. `MovementsSource::start` and
 `ClassificationsSource::start` also take the `portfolio` settings and the runner's clock, and
 refuse a book they do not find or one that does not bind the source tag for their kind (for
-movements also one with no opening cash). `AdoptionsSource::start` takes the `portfolio` settings
+movements also one with no opening cash). The kinds of a movements file are the cash movements
+and `conversion`, cash of one currency turned into cash of another; a book binds a source for
+each in `accounting_sources`. `AdoptionsSource::start` takes the `portfolio` settings
 and the node's instrument set, reads its file once and refuses it whole with the line at fault
 ([details](rust/crates/accounting-file/README.md)).
 

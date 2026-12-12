@@ -1,4 +1,4 @@
-//! Fees and cash movements: admission through the book, the fee grace timer and the accounting
+//! Fees, cash movements and conversions: admission through the book, the fee grace timer and the accounting
 //! facts. Every balance is the book's; nothing is calculated a second time.
 
 use std::time::Duration;
@@ -10,8 +10,9 @@ use market_data::SourceTag;
 use money::Currency;
 use orders::{ExecutionLedger, Scope};
 use portfolio::{
-    Adoption, AdoptionDisposition, ApplyError, Balance, Book, CashMovement, ExecutionConfirmation,
-    ExecutionFee, FeeChange, FeeDisposition, FeeStatus, MovementChange, MovementDisposition, MovementKind,
+    Adoption, AdoptionDisposition, ApplyError, Balance, Book, CashConversion, CashMovement, ConversionChange,
+    ConversionLeg, ExecutionConfirmation, ExecutionFee, FeeChange, FeeDisposition, FeeStatus, MovementChange,
+    MovementDisposition, MovementKind,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -20,14 +21,16 @@ use crate::fill::Output;
 use crate::report::{Classification, ReportFault};
 use crate::state::{Held, PortfolioState};
 
-/// A fee, a cash movement, an adoption or an execution confirmation that arrived on a port. The
-/// values of a fee and a movement are checked by the constructors of [`ExecutionFee`] and
-/// [`CashMovement`], those of an adoption by [`Book::adopt`]; whether the source may report the input is checked here, against
+/// A fee, a cash movement, a conversion, an adoption or an execution confirmation that arrived on
+/// a port. The values of a fee, a movement and a conversion are checked by the constructors of
+/// [`ExecutionFee`], [`CashMovement`] and [`CashConversion`], those of an adoption by [`Book::adopt`]; whether the source may report the input is checked here, against
 /// `portfolio.books[].accounting_sources`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountingInput {
     Fee(ExecutionFee),
     Movement(CashMovement),
+    /// Cash of one currency turned into cash of another. See [`CashConversion`].
+    Conversion(CashConversion),
     Confirmation(Confirmation),
     /// Evidence about an execution a report lists and the ledger does not know.
     Classification(Classification),
@@ -54,6 +57,7 @@ impl AccountingInput {
         match self {
             Self::Fee(fee) => fee.scope(),
             Self::Movement(movement) => movement.scope(),
+            Self::Conversion(conversion) => conversion.scope(),
             Self::Confirmation(confirmation) => &confirmation.scope,
             Self::Classification(classification) => &classification.scope,
             Self::Adoption(adoption) => adoption.scope(),
@@ -65,6 +69,7 @@ impl AccountingInput {
         match self {
             Self::Fee(fee) => AccountingId::Fee(fee.id()),
             Self::Movement(movement) => AccountingId::Movement(movement.id()),
+            Self::Conversion(conversion) => AccountingId::Movement(conversion.id()),
             Self::Confirmation(confirmation) => AccountingId::Confirmation(confirmation.execution),
             Self::Classification(classification) => AccountingId::Classification(classification.execution),
             Self::Adoption(adoption) => AccountingId::Adoption(adoption.evidence()),
@@ -76,6 +81,7 @@ impl AccountingInput {
         match self {
             Self::Fee(fee) => fee.evidence(),
             Self::Movement(movement) => movement.evidence(),
+            Self::Conversion(conversion) => conversion.evidence(),
             Self::Confirmation(confirmation) => confirmation.evidence,
             Self::Classification(classification) => classification.evidence,
             Self::Adoption(adoption) => adoption.evidence(),
@@ -86,6 +92,7 @@ impl AccountingInput {
     pub fn kind(&self) -> AccountingKind {
         match self {
             Self::Fee(_) => AccountingKind::Fee,
+            Self::Conversion(_) => AccountingKind::Conversion,
             Self::Confirmation(_) => AccountingKind::Confirmation,
             Self::Classification(_) => AccountingKind::ForeignEvidence,
             Self::Adoption(_) => AccountingKind::Adoption,
@@ -114,6 +121,7 @@ pub enum AccountingKind {
     Confirmation,
     ForeignEvidence,
     Adoption,
+    Conversion,
 }
 
 impl AccountingKind {
@@ -122,7 +130,8 @@ impl AccountingKind {
     }
 }
 
-/// A fee or movement id, which are separate identities, or the execution a confirmation names.
+/// A fee or movement id, which are separate identities, or the execution a confirmation names. A
+/// conversion's id is a movement id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountingId {
     Fee(FeeId),
@@ -161,6 +170,8 @@ pub enum AccountingRefusal {
     /// booked on it. An adoption of another sign or owner than the earlier ones is
     /// [`Self::InvalidAdoption`].
     PositionHeld,
+    /// A conversion of a currency the book holds no cash balance of.
+    CurrencyNotHeld,
 }
 
 /// What an adoption needs besides the input and the book, which only the composition knows. The
@@ -295,12 +306,17 @@ pub fn accounting<O: Output>(
             .book
             .admit_movement(*movement, now)
             .map(|disposition| disposition != MovementDisposition::Duplicate),
+        AccountingInput::Conversion(conversion) => held
+            .book
+            .admit_conversion(*conversion, now)
+            .map(|disposition| disposition != MovementDisposition::Duplicate),
     };
     let reason = match admitted {
         Ok(true) => None,
         Ok(false) => Some(AccountingRefusal::Duplicate),
         Err(ApplyError::NotEffective) => Some(AccountingRefusal::NotEffective),
         Err(ApplyError::AccountingConflict) => Some(AccountingRefusal::Conflict),
+        Err(ApplyError::CurrencyNotHeld) => Some(AccountingRefusal::CurrencyNotHeld),
         Err(error) => return Err(error.into()),
     };
     if let Some(reason) = reason {
@@ -318,6 +334,7 @@ pub fn accounting<O: Output>(
             _ => held.reports.admitted(fee.effective_at()),
         },
         AccountingInput::Movement(movement) => held.reports.posted(movement.effective_at()),
+        AccountingInput::Conversion(conversion) => held.reports.posted(conversion.effective_at()),
         AccountingInput::Confirmation(_)
         | AccountingInput::Classification(_)
         | AccountingInput::Adoption(_) => {}
@@ -334,6 +351,10 @@ pub fn accounting<O: Output>(
         AccountingInput::Movement(movement) => {
             let change = movement_change(&held.book, movement, revision)?;
             out.movement(change).map_err(AccountingError::Output)?;
+        }
+        AccountingInput::Conversion(conversion) => {
+            let change = conversion_change(&held.book, conversion, revision)?;
+            out.conversion(change).map_err(AccountingError::Output)?;
         }
     }
     rearm(index, before, held.book.next_fee_deadline(), now, out).map_err(AccountingError::Output)
@@ -599,6 +620,34 @@ fn movement_change(
         cash: of(book.cash(), currency),
         totals: *totals,
         net_income: book.net_income(currency)?.amount(),
+        revision,
+    })
+}
+
+fn conversion_change(
+    book: &Book,
+    conversion: &CashConversion,
+    revision: u64,
+) -> Result<ConversionChange, ApplyError> {
+    let leg = |amount: Balance| {
+        let currency = amount.currency();
+        let totals = book
+            .movement_totals()
+            .iter()
+            .find(|totals| totals.currency() == currency)
+            .ok_or(ApplyError::BrokenState)?;
+        Ok::<_, ApplyError>(ConversionLeg {
+            amount,
+            cash: of(book.cash(), currency),
+            converted: totals.conversions(),
+        })
+    };
+    Ok(ConversionChange {
+        scope: *conversion.scope(),
+        id: conversion.id(),
+        evidence: conversion.evidence(),
+        sold: leg(conversion.sold())?,
+        bought: leg(conversion.bought())?,
         revision,
     })
 }

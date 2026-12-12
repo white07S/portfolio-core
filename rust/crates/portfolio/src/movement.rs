@@ -104,7 +104,8 @@ pub enum MovementDisposition {
 }
 
 /// The applied movements of one currency, by category. Deposits, withdrawals, dividends and
-/// charges are nonnegative totals of magnitudes; interest is signed.
+/// charges are nonnegative totals of magnitudes; interest is signed, and so is what conversions
+/// added or took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MovementTotals {
     currency: Currency,
@@ -113,6 +114,7 @@ pub struct MovementTotals {
     interest: Decimal,
     dividends: Decimal,
     charges: Decimal,
+    conversions: Decimal,
 }
 
 impl MovementTotals {
@@ -124,6 +126,7 @@ impl MovementTotals {
         interest: Decimal,
         dividends: Decimal,
         charges: Decimal,
+        conversions: Decimal,
     ) -> Self {
         Self {
             currency,
@@ -132,6 +135,7 @@ impl MovementTotals {
             interest,
             dividends,
             charges,
+            conversions,
         }
     }
 
@@ -143,6 +147,7 @@ impl MovementTotals {
             interest: Decimal::ZERO,
             dividends: Decimal::ZERO,
             charges: Decimal::ZERO,
+            conversions: Decimal::ZERO,
         }
     }
 
@@ -158,6 +163,18 @@ impl MovementTotals {
         };
         *slot = money::arithmetic::exact_add(*slot, delta)?;
         Ok(())
+    }
+
+    /// Adds one leg of a conversion, signed, whose currency is this one.
+    pub(crate) fn add_conversion(&mut self, amount: Decimal) -> Result<(), ApplyError> {
+        self.conversions = money::arithmetic::exact_add(self.conversions, amount)?;
+        Ok(())
+    }
+
+    /// Sets the two signed totals, each summed from all its terms at once.
+    pub(crate) fn set_signed(&mut self, interest: Decimal, conversions: Decimal) {
+        self.interest = interest;
+        self.conversions = conversions;
     }
 
     pub fn currency(&self) -> Currency {
@@ -179,9 +196,13 @@ impl MovementTotals {
     pub fn charges(&self) -> Decimal {
         self.charges
     }
+    /// Signed: what conversions added to this currency, less what they took.
+    pub fn conversions(&self) -> Decimal {
+        self.conversions
+    }
 
-    /// `deposits - withdrawals + interest + dividends - charges`: the change of cash that
-    /// movements account for.
+    /// `deposits - withdrawals + interest + dividends - charges + conversions`: the change of
+    /// cash that movements and conversions account for.
     ///
     /// Terms of opposite sign are added alternately, so a partial sum only leaves the range of
     /// `Decimal` when the exact net does.
@@ -192,6 +213,7 @@ impl MovementTotals {
             Some(self.interest),
             Some(self.dividends),
             Some(-self.charges),
+            Some(self.conversions),
         ];
         let mut sum = Decimal::ZERO;
         loop {

@@ -447,3 +447,86 @@ fn adoptions_from_a_file_replay_alike_from_genesis_and_from_a_snapshot() {
         process.step(500, inputs[1].clone())
     });
 }
+
+const CONVERSION: &str = "fx-1,conversion,USD,-110,1970-01-01T00:00:00.150Z,statement-1#7,EUR,100";
+
+/// The books hold dollars and euros and bind the source for conversions.
+fn two_currencies() -> Setup {
+    Setup {
+        euro_cash: true,
+        conversions: true,
+        ..Setup::default()
+    }
+}
+
+fn balances(process: &Process) -> Vec<Balance> {
+    process.runner.node().read(|state| {
+        let views = state.get().views();
+        let books = views.portfolio.get();
+        books.book(&account()).unwrap().cash().to_vec()
+    })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_conversion_row_changes_both_balances_and_a_report_that_holds_them_agrees() {
+    let portfolio = chain::state_config(
+        two_currencies(),
+        chain::controls_config(two_currencies()).issue_emitters().0,
+    )
+    .portfolio;
+    let content = format!(
+        "id,kind,currency,amount,effective_at,evidence,counter_currency,counter_amount\n{CONVERSION}\n"
+    );
+    let input = Run::with(&content, &portfolio).next().await.input().clone();
+    let eur = money::Currency::new("EUR", 2).unwrap();
+    let after = [
+        Balance::new(Decimal::from(890), usd()),
+        Balance::new(Decimal::from(600), eur),
+    ];
+    let history = || {
+        let mut process = Process::activated(two_currencies());
+        let outputs = process.step(200, input.clone());
+        assert!(
+            outputs
+                .iter()
+                .any(|output| matches!(output, OutputData::Fact(Fact::Conversion(_))))
+        );
+        run(process.runner.store_snapshot()).unwrap();
+        process
+    };
+    let tail = |process: &mut Process| {
+        // The same row again, as after a new start, changes nothing.
+        let released = process.step(400, input.clone());
+        assert_eq!(balances(process), after);
+        let id = "report-5";
+        let (request_id, scope) = (CommandId::new(id).unwrap(), account());
+        process.step(410, Process::operator(OperatorCommand::Reconcile { scope }, id));
+        for balance in after {
+            process.step(
+                410,
+                Input::Venue(VenueFact::ReconciliationRow {
+                    request_id,
+                    scope,
+                    row: ReconciliationRow::Cash(balance),
+                }),
+            );
+        }
+        let end = VenueFact::ReconciliationEnd {
+            request_id,
+            scope,
+            rows: 2,
+            cutoff: chain::ms(410),
+            complete: Completeness::ALL,
+        };
+        let ended = process.step(410, Input::Venue(end));
+        assert!(
+            ended.iter().any(|output| matches!(
+                output,
+                OutputData::Fact(Fact::BookReport(summary)) if summary.result == ReportResult::Agreed
+            )),
+            "{ended:?}"
+        );
+        released
+    };
+    accepted(history, tail);
+}

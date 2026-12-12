@@ -276,7 +276,8 @@ An audit log's health arrives as a session status of the venue `AUDIT_LOG_VENUE`
 
 Admission judges an order. A mark, a fill, a fee or a cash movement can put what was already
 admitted past a limit with no order to refuse. In a turn that carried an accepted market record, a
-booked fill, a fee fact (waiting, overdue or applied) or a cash movement, the node calls
+booked fill, a fee fact (waiting, overdue or applied), a cash movement or a conversion, the node
+calls
 `Engines::breaches`: before the next intent is checked, or else once nothing is left to deliver.
 It needs no subscription.
 
@@ -501,17 +502,18 @@ by the node and `apply` consumes it, so no other call can write the books and a 
 most one execution. Do not book from `Engines::execution`.
 
 `PortfolioState` is `Persist` (`PortfolioSnapshot`): a snapshot keeps each book's cash,
-positions, lots and revision, its remembered fees and cash movements, their totals, its
+positions, lots and revision, its remembered fees, cash movements and conversions, their totals, its
 adoptions and the waiting fees with their original deadlines.
 
 ## Fees and cash movements
 
-`Input::Accounting` carries a fee, a cash movement or a `Confirmation` that an execution was
+`Input::Accounting` carries a fee, a cash movement, a conversion of cash or a `Confirmation` that an execution was
 booked. Subscribe `Engine::Portfolio` to
 `Tag::AccountingInput` and `Tag::TimerInput`; from `Engines::portfolio`, give an input to
 `portfolio_engine::accounting`, with the turn's `source` and execution's ledger, and a firing that
 `portfolio_timer_book` names to `portfolio_engine::fee_timer`. The portfolio emitter is their
-`Output`: it publishes `Fact::Fee`, `Fact::Movement` and `Fact::AccountingRefused`, arms
+`Output`: it publishes `Fact::Fee`, `Fact::Movement`, `Fact::Conversion` and
+`Fact::AccountingRefused`, arms
 `portfolio_timer(book)` and asks controls for an account halt, with the reason
 `fee_execution_overdue` or `accounting_conflict`. `accounting_code` gives the code of a refusal.
 Size `timers` for one timer per book. An error of
@@ -543,9 +545,9 @@ Risk needs no subscription for these: it reads the book, and deducts the waiting
 A fee or withdrawal is booked even when it breaks a limit; [the restriction](#broken-limits)
 follows.
 
-**Strategies.** Subscribe `Engine::Strategy` to `Tag::FeeFact` and `Tag::MovementFact` and
-deliver them as `strategy_engine::Event::Fee`, with `fee_owner` as the owner, and
-`Event::Movement`. An applied fee carries the order of the execution that applied it, so its
+**Strategies.** Subscribe `Engine::Strategy` to `Tag::FeeFact`, `Tag::MovementFact` and
+`Tag::ConversionFact` and deliver them as `strategy_engine::Event::Fee`, with `fee_owner` as the
+owner, `Event::Movement` and `Event::Conversion`. An applied fee carries the order of the execution that applied it, so its
 owner is known even after the execution ledger has dropped that execution, for as long as the
 partition holds the order ([reclaiming](../execution-engine/README.md#capacity)); without an
 owner it reaches no strategy.

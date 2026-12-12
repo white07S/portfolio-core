@@ -193,6 +193,7 @@ pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<
                 | Fact::Portfolio(_)
                 | Fact::Fee(_)
                 | Fact::Movement(_)
+                | Fact::Conversion(_)
                 | Fact::Adoption(_)
                 | Fact::Breach { .. }
                 | Fact::AccountingRefused(_)

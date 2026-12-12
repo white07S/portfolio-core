@@ -97,6 +97,7 @@ impl<S: Strategy> Production<S> {
                 owner: fee_owner(execution, change),
             },
             Event::Fact(Fact::Movement(change)) => Told::Movement(change),
+            Event::Fact(Fact::Conversion(change)) => Told::Conversion(change),
             Event::Input(Input::Timer(fired)) if is_strategy_timer(fired.timer_id) => {
                 let (tag, local) = strategy_timer_of(fired.timer_id)?;
                 only = Some(tag);

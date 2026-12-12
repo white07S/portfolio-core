@@ -976,7 +976,7 @@ impl Strategy for Tally {
     ) -> Result<(), StrategyFault> {
         match context.event {
             Event::Fee { .. } => state[0] = state[0].saturating_add(1),
-            Event::Movement(_) => state[1] = state[1].saturating_add(1),
+            Event::Movement(_) | Event::Conversion(_) => state[1] = state[1].saturating_add(1),
             Event::Observation(_) | Event::Timer { .. } | Event::Order(_) => {}
         }
         Ok(())
@@ -1013,6 +1013,7 @@ fn accounting_facts_reach_the_account_and_an_applied_fee_only_its_owner() {
         totals: MovementTotals::restored(
             usd,
             Decimal::ONE,
+            Decimal::ZERO,
             Decimal::ZERO,
             Decimal::ZERO,
             Decimal::ZERO,

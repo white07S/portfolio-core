@@ -6,6 +6,22 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Breaking:** `portfolio`, `portfolio-engine`, `node`, `strategy-engine`, `accounting-file`: a
+  conversion of cash from one currency to another is one accounting input, applied to both
+  currencies or neither, and it is neither a withdrawal and a deposit nor profit. New:
+  `portfolio::CashConversion`, `Book::admit_conversion`, `ConversionChange`, `ConversionLeg`,
+  `MovementTotals::conversions` (a term of `net()` and of the cash identity), the accounting kind
+  `conversion`, which a source must be bound for, `AccountingInput::Conversion`,
+  `Output::conversion`, `Fact::Conversion`, `Tag::ConversionFact`, `Event::Conversion`,
+  `ApplyError::InvalidConversion` and `CurrencyNotHeld`, and `AccountingRefusal::CurrencyNotHeld`.
+  A movements file takes a row of the kind `conversion` with the columns `counter_currency` and
+  `counter_amount`. The saved books gain a required `conversions` list and each saved total a
+  required `conversions` amount, so **saved books without them are refused**; an earlier build
+  cannot read a journal, or a saved book, that holds a conversion. **Migration:** add arms for the
+  new variants to exhaustive matches; add `conversion` to `Output` implementations; give
+  `MovementTotals::restored` the conversions total and `RestoredAccounting` the field
+  `conversions`; `read_movements` now returns `MovementRow`, a movement or a conversion; and do not
+  restore a snapshot of the books saved by an earlier build.
 - **Breaking:** `connector-client`, `node`, `portfolio`, `portfolio-engine`, `venue-contract`: an
   execution that is not the node's is a row of the report, not a gap. The query client gives
   `node::ReconciliationRow::UnattributedExecution { execution_id, executed_at }` for an execution

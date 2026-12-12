@@ -25,13 +25,13 @@ use market_data::{Aggressor, Bar, Header, Quote, SourceTag, Trade};
 use money::{Currency, Notional, Price, Quantity, Size};
 use orders::{CommandOutcome, Execution, Fill, OrderEvent, RejectCode, Status};
 use portfolio::{
-    AdoptedLot, Adoption, Balance, CashMovement, ExecutionFee, FeeStatus, MovementKind, MovementTotals,
-    ReportedPosition,
+    AdoptedLot, Adoption, Balance, CashConversion, CashMovement, ExecutionFee, FeeStatus, MovementKind,
+    MovementTotals, ReportedPosition,
 };
 use portfolio_engine::{
-    AccountingId, AccountingInput, AccountingRefusal, AdoptionChange, Classification, Confirmation, Defect,
-    Difference, FeeChange, ForeignClass, MovementChange, PortfolioChange, Refused, ReportFinding,
-    ReportResult, ReportSummary,
+    AccountingId, AccountingInput, AccountingRefusal, AdoptionChange, Classification, Confirmation,
+    ConversionChange, ConversionLeg, Defect, Difference, FeeChange, ForeignClass, MovementChange,
+    PortfolioChange, Refused, ReportFinding, ReportResult, ReportSummary,
 };
 use risk_engine::{Breach, Check, Measure, Measurement, Reference, RuleId, RuleRefusal, Unit};
 use rust_decimal::Decimal;
@@ -1127,6 +1127,44 @@ through!(
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct CashConversionData {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    id: MovementId,
+    #[serde(with = "balance")]
+    sold: Balance,
+    #[serde(with = "balance")]
+    bought: Balance,
+    #[serde(with = "timestamp")]
+    effective_at: Timestamp,
+    evidence: EvidenceId,
+}
+
+through!(
+    cash_conversion,
+    CashConversion,
+    CashConversionData,
+    |conversion| CashConversionData {
+        scope: *conversion.scope(),
+        id: conversion.id(),
+        sold: conversion.sold(),
+        bought: conversion.bought(),
+        effective_at: conversion.effective_at(),
+        evidence: conversion.evidence(),
+    },
+    |data| CashConversion::new(
+        data.scope,
+        data.id,
+        data.sold,
+        data.bought,
+        data.effective_at,
+        data.evidence
+    )
+    .map_err(de::Error::custom)
+);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct MovementTotalsData {
     #[serde(with = "currency")]
     currency: Currency,
@@ -1140,6 +1178,8 @@ pub(crate) struct MovementTotalsData {
     dividends: Decimal,
     #[serde(with = "decimal")]
     charges: Decimal,
+    #[serde(with = "decimal")]
+    conversions: Decimal,
 }
 
 through!(
@@ -1153,6 +1193,7 @@ through!(
         interest: totals.interest(),
         dividends: totals.dividends(),
         charges: totals.charges(),
+        conversions: totals.conversions(),
     },
     |data| Ok(MovementTotals::restored(
         data.currency,
@@ -1160,7 +1201,8 @@ through!(
         data.withdrawals,
         data.interest,
         data.dividends,
-        data.charges
+        data.charges,
+        data.conversions
     ))
 );
 
@@ -1169,6 +1211,7 @@ through!(
 enum AccountingInputDef {
     Fee(#[serde(with = "execution_fee")] ExecutionFee),
     Movement(#[serde(with = "cash_movement")] CashMovement),
+    Conversion(#[serde(with = "cash_conversion")] CashConversion),
     Confirmation(#[serde(with = "ConfirmationDef")] Confirmation),
     Classification(#[serde(with = "ClassificationDef")] Classification),
     Adoption(#[serde(with = "adoption")] Adoption),
@@ -1408,6 +1451,7 @@ enum AccountingRefusalDef {
     UnknownOwner,
     InvalidAdoption,
     PositionHeld,
+    CurrencyNotHeld,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1496,6 +1540,31 @@ struct MovementChangeDef {
     totals: MovementTotals,
     #[serde(with = "decimal")]
     net_income: Decimal,
+    revision: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ConversionLeg", deny_unknown_fields)]
+struct ConversionLegDef {
+    #[serde(with = "balance")]
+    amount: Balance,
+    #[serde(with = "decimal")]
+    cash: Decimal,
+    #[serde(with = "decimal")]
+    converted: Decimal,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ConversionChange", deny_unknown_fields)]
+struct ConversionChangeDef {
+    #[serde(with = "account")]
+    scope: orders::Scope,
+    id: MovementId,
+    evidence: EvidenceId,
+    #[serde(with = "ConversionLegDef")]
+    sold: ConversionLeg,
+    #[serde(with = "ConversionLegDef")]
+    bought: ConversionLeg,
     revision: u64,
 }
 
@@ -2083,6 +2152,7 @@ pub(crate) enum FactDef {
     Portfolio(#[serde(with = "PortfolioChangeDef")] PortfolioChange),
     Fee(#[serde(with = "FeeChangeDef")] FeeChange),
     Movement(#[serde(with = "MovementChangeDef")] MovementChange),
+    Conversion(#[serde(with = "ConversionChangeDef")] ConversionChange),
     Adoption(#[serde(with = "AdoptionChangeDef")] AdoptionChange),
     AccountingRefused(#[serde(with = "RefusedDef")] Refused),
     BookReport(#[serde(with = "ReportSummaryDef")] ReportSummary),

@@ -8,7 +8,7 @@ use orders::{Applied, Execution, FillRefused, NewExecution, Order, Scope};
 use portfolio::{ApplyError, Balance};
 use rust_decimal::Decimal;
 
-use portfolio::{FeeChange, MovementChange};
+use portfolio::{ConversionChange, FeeChange, MovementChange};
 
 use crate::accounting::{AdoptionChange, Alert, Refused, fee_change, rearm};
 use crate::report::{ReportFinding, ReportSummary};
@@ -48,11 +48,13 @@ pub trait Output {
 
     /// A cash movement was applied.
     fn movement(&mut self, change: MovementChange) -> Result<(), Self::Error>;
+    /// A conversion was applied, both legs.
+    fn conversion(&mut self, change: ConversionChange) -> Result<(), Self::Error>;
 
     /// An adoption was applied.
     fn adopted(&mut self, change: AdoptionChange) -> Result<(), Self::Error>;
 
-    /// A fee, movement or adoption changed nothing.
+    /// A fee, movement, conversion or adoption changed nothing.
     fn refused(&mut self, refused: Refused) -> Result<(), Self::Error>;
 
     /// Ask for a halt of the account `scope`.

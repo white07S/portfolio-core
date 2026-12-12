@@ -311,6 +311,7 @@ impl<S: Strategy> Production<S> {
                     Tag::DataFact,
                     Tag::FeeFact,
                     Tag::MovementFact,
+                    Tag::ConversionFact,
                     Tag::TimerInput,
                     Tag::TimerRearmedFact,
                 ],

@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "accounting_capacity": {
-      "description": "The most fees and cash movements each book remembers; positive. None is evicted.",
+      "description": "The most fees, cash movements and conversions each book remembers; positive. None is evicted.",
       "type": "integer",
       "format": "uint",
       "minimum": 0
@@ -62,7 +62,8 @@
         "charge",
         "confirmation",
         "foreign_evidence",
-        "adoption"
+        "adoption",
+        "conversion"
       ]
     },
     "BookSettings": {
@@ -73,7 +74,7 @@
           "type": "string"
         },
         "accounting_sources": {
-          "description": "Which sources may report which fees, movements and adoptions of this book, and confirm\nits executions. An empty list accepts none. A source bound for `confirmation` is bound for no\nother kind of this book.",
+          "description": "Which sources may report which fees, movements, conversions and adoptions of this book, and confirm\nits executions. An empty list accepts none. A source bound for `confirmation` is bound for no\nother kind of this book.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/SourceSettings"

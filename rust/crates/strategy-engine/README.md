@@ -13,7 +13,7 @@ ascending tag order, as the partition lists them.
 A `Context` holds `now`, the strategy's tag and immutable `parameters`, the trading permission
 (`Trading::Open`, `ReduceOnly` or `Halted`), a read-only `DataState` and the `Event`: an accepted
 observation of one of its instruments, one of its timers, a fact about one of its orders, or a
-fee or cash movement of one of its accounts. It
+fee, cash movement or conversion of one of its accounts. It
 also gets its own state as a byte slice, as large as `capacity.state_bytes`, and an `Emitter`.
 It gets no clock, storage, network, random source, other strategy's state, bank or proof. A
 `Context` and an `Emitter` can be made only here. Rust cannot stop an implementation from
@@ -26,7 +26,7 @@ node learns of while it finalizes a turn is queued with `record_disposition` (no
 runs) and delivered later, one per firing of the strategy's notification timer, which is armed
 for the earliest time after `now`.
 
-An `Event::Fee` or `Event::Movement` is delivered after the book changed. It reaches a strategy
+An `Event::Fee`, `Event::Movement` or `Event::Conversion` is delivered after the book changed. It reaches a strategy
 only if it is registered for the account. An applied fee whose `owner` you name reaches that
 strategy alone; a waiting or overdue fee has no verified execution yet and reaches every strategy
 of the account you deliver it to.

@@ -1,11 +1,11 @@
 //! The accounting inputs of a recording: the adoptions of the positions the account held at the
-//! start and the cash movements dated after it, read through the accounting-file readers.
+//! start and the cash movements and conversions dated after it, read through the accounting-file readers.
 
 use std::collections::VecDeque;
 
 use accounting_file::{
-    AdoptionsSettings, AdoptionsStartError, MovementsSettings, ReadError, StartError, read_adoptions,
-    read_movements,
+    AdoptionsSettings, AdoptionsStartError, MovementRow, MovementsSettings, ReadError, StartError,
+    read_adoptions, read_movements,
 };
 use clock::Timestamp;
 use data_engine::Settings as DataSettings;
@@ -13,7 +13,7 @@ use ids::InstrumentId;
 use instruments::{Instrument, InstrumentSet};
 use market_data::SourceTag;
 use node::AccountingInput;
-use portfolio::{Adoption, CashMovement};
+use portfolio::Adoption;
 
 use crate::setup::{NodeSetup, Setting, SetupError};
 use crate::{Recording, RunSettings};
@@ -78,7 +78,7 @@ pub(crate) struct Inputs {
     /// In the file's order.
     pub(crate) adoptions: Vec<(SourceTag, Adoption)>,
     /// Ordered by effective time; movements of one time stay in file order.
-    pub(crate) movements: VecDeque<(SourceTag, CashMovement)>,
+    pub(crate) movements: VecDeque<(SourceTag, MovementRow)>,
 }
 
 /// The error of `input`, if it is of a recording's files, when the book did not take it.
@@ -86,6 +86,10 @@ pub(crate) fn not_taken(input: &AccountingInput, reason: &'static str) -> Option
     match input {
         AccountingInput::Movement(movement) => Some(AccountingFilesError::MovementNotTaken {
             id: movement.id().as_str().to_owned(),
+            reason,
+        }),
+        AccountingInput::Conversion(conversion) => Some(AccountingFilesError::MovementNotTaken {
+            id: conversion.id().as_str().to_owned(),
             reason,
         }),
         AccountingInput::Adoption(adoption) => Some(AccountingFilesError::AdoptionNotTaken {
@@ -176,15 +180,15 @@ pub(crate) fn read(
             max_rows: accounting.max_rows,
         };
         let mut read = read_movements(&movements, &portfolio)?;
-        let id = |movement: &CashMovement| movement.id().as_str().to_owned();
+        let id = |movement: &MovementRow| movement.id().as_str().to_owned();
         if let Some(early) = read.iter().find(|movement| movement.effective_at() < start) {
             return Err(AccountingFilesError::BeforeStart { id: id(early) });
         }
-        let late = |movement: &&CashMovement| end.is_none_or(|end| movement.effective_at() > end);
+        let late = |movement: &&MovementRow| end.is_none_or(|end| movement.effective_at() > end);
         if let Some(late) = read.iter().find(late) {
             return Err(AccountingFilesError::AfterEnd { id: id(late) });
         }
-        read.sort_by_key(CashMovement::effective_at);
+        read.sort_by_key(MovementRow::effective_at);
         inputs.movements = read.into_iter().map(|movement| (source, movement)).collect();
     }
     Ok(inputs)

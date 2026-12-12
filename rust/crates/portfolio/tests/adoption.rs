@@ -445,6 +445,7 @@ fn an_adopted_book_restores_from_its_saved_form() {
             RestoredAccounting {
                 fees: [],
                 movements: [],
+                conversions: [],
                 fee_totals: [],
                 movement_totals: [],
                 adoptions: book.adoptions().iter().copied(),
@@ -478,6 +479,7 @@ fn a_saved_adoption_of_an_instrument_the_book_does_not_hold_is_refused() {
         RestoredAccounting {
             fees: [],
             movements: [],
+            conversions: [],
             fee_totals: [],
             movement_totals: [],
             adoptions: [record],
@@ -517,6 +519,7 @@ fn a_saved_adoption_that_overlaps_another_or_exceeds_the_limit_is_refused() {
             RestoredAccounting {
                 fees: [],
                 movements: [],
+                conversions: [],
                 fee_totals: [],
                 movement_totals: [],
                 adoptions: records,

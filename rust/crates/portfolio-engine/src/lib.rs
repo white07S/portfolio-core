@@ -11,7 +11,10 @@ pub use accounting::{
     AdoptionTerms, Alert, Confirmation, Refused, accounting, fee_timer,
 };
 pub use fill::{BookingError, FillError, Output, PortfolioChange, fill};
-pub use portfolio::{AdoptedLot, Adoption, FeeChange, MovementChange, ReportedPosition};
+pub use portfolio::{
+    AdoptedLot, Adoption, CashConversion, ConversionChange, ConversionLeg, FeeChange, MovementChange,
+    ReportedPosition,
+};
 pub use report::{
     Agreement, Classification, Comparing, Defect, Difference, ForeignClass, ReportEnd, ReportFault,
     ReportFinding, ReportResult, ReportRow, ReportState, ReportSummary, SavedReport, Session, report_begin,

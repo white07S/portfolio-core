@@ -5,9 +5,9 @@ use ids::{CommandId, EvidenceId, ExecutionId, InstrumentId, StrategyTag};
 use money::Price;
 use orders::Execution;
 use portfolio::{
-    AdoptionRecord, Balance, Book, CashMovement, Comparison, ComparisonStage, ExecutionFee, Limits,
-    MovementTotals, ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition, RestoredWaiting,
-    SavedComparison, Unattributed,
+    AdoptionRecord, Balance, Book, CashConversion, CashMovement, Comparison, ComparisonStage, ExecutionFee,
+    Limits, MovementTotals, ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition,
+    RestoredWaiting, SavedComparison, Unattributed,
 };
 use portfolio_engine::{
     Agreement, Classification, Comparing, Defect, PortfolioState, ReportRow, ReportState, SavedReport,
@@ -19,13 +19,13 @@ use serde::{Deserialize, Serialize};
 use journal::wire::{decimal, timestamp};
 
 use crate::wire::{
-    ClassificationDef, DefectDef, ExecutionDef, ReportedPositionDef, account, balance, cash_movement,
-    execution_fee, movement_totals, optional_strategy, price,
+    ClassificationDef, DefectDef, ExecutionDef, ReportedPositionDef, account, balance, cash_conversion,
+    cash_movement, execution_fee, movement_totals, optional_strategy, price,
 };
 use crate::{Persist, StateRefused};
 
-/// The portfolio partition as plain data: every book, in scope order, with the fees and cash
-/// movements it remembers, their totals, each waiting fee's original deadline and its reports. A
+/// The portfolio partition as plain data: every book, in scope order, with the fees, cash
+/// movements and conversions it remembers, their totals, each waiting fee's original deadline and its reports. A
 /// form that
 /// lacks any of these is refused.
 #[derive(Debug, Serialize, Deserialize)]
@@ -56,6 +56,8 @@ struct SavedContents {
     fees: Vec<SavedFee>,
     /// In movement-id order.
     movements: Vec<SavedMovement>,
+    /// In movement-id order. The field is required.
+    conversions: Vec<SavedConversion>,
     fee_totals: Vec<SavedCash>,
     movement_totals: Vec<SavedTotals>,
     /// In evidence-id order. The field is required.
@@ -197,6 +199,10 @@ struct SavedMovement(#[serde(with = "cash_movement")] CashMovement);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(transparent)]
+struct SavedConversion(#[serde(with = "cash_conversion")] CashConversion);
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
 struct SavedTotals(#[serde(with = "movement_totals")] MovementTotals);
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -308,6 +314,7 @@ impl SavedContents {
             lots: Vec::with_capacity(limits.positions.saturating_mul(limits.lots_per_position)),
             fees: Vec::with_capacity(limits.accounting_identities),
             movements: Vec::with_capacity(limits.accounting_identities),
+            conversions: Vec::with_capacity(limits.accounting_identities),
             fee_totals: Vec::with_capacity(limits.currencies),
             movement_totals: Vec::with_capacity(limits.currencies),
             adoptions: Vec::with_capacity(limits.positions.saturating_mul(limits.lots_per_position)),
@@ -320,6 +327,7 @@ impl SavedContents {
         self.lots.clear();
         self.fees.clear();
         self.movements.clear();
+        self.conversions.clear();
         self.fee_totals.clear();
         self.movement_totals.clear();
         self.adoptions.clear();
@@ -352,6 +360,8 @@ impl SavedContents {
         }));
         self.movements
             .extend(book.movements().copied().map(SavedMovement));
+        self.conversions
+            .extend(book.conversions().copied().map(SavedConversion));
         self.fee_totals
             .extend(book.applied_fees().iter().copied().map(SavedCash));
         self.movement_totals
@@ -377,6 +387,7 @@ impl SavedContents {
             RestoredAccounting<
                 impl Iterator<Item = RestoredFee> + Clone,
                 impl Iterator<Item = CashMovement> + Clone,
+                impl Iterator<Item = CashConversion> + Clone,
                 impl Iterator<Item = Balance> + Clone,
                 impl Iterator<Item = MovementTotals> + Clone,
                 impl Iterator<Item = AdoptionRecord> + Clone,
@@ -418,6 +429,7 @@ impl SavedContents {
                 }),
             }),
             movements: self.movements.iter().map(|saved| saved.0),
+            conversions: self.conversions.iter().map(|saved| saved.0),
             fee_totals: self.fee_totals.iter().map(|saved| saved.0),
             movement_totals: self.movement_totals.iter().map(|saved| saved.0),
             adoptions: self.adoptions.iter().map(|saved| AdoptionRecord {

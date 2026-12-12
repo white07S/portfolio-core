@@ -16,8 +16,8 @@ use crate::position::Lot;
 use crate::{Adoption, AdoptionDisposition, AdoptionRecord, adoption::MAX_ADOPTED_LOTS};
 use crate::{ApplyError, Balance, Capacity, Position};
 use crate::{
-    CashMovement, ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, MovementDisposition,
-    MovementKind, MovementTotals, WaitingFee,
+    CashConversion, CashMovement, ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus,
+    MovementDisposition, MovementKind, MovementTotals, WaitingFee,
 };
 
 /// The most a [`Book`] holds, set when it is built. Every limit is required and above zero.
@@ -30,9 +30,9 @@ pub struct Limits {
     pub lots_per_position: usize,
     /// Cash currencies, those of the opening cash included.
     pub currencies: usize,
-    /// Fees and cash movements the book remembers, together; a fee may be waiting. None is ever
-    /// forgotten, so that an old redelivery cannot be applied twice; when the tables are full a
-    /// new fee or movement is refused.
+    /// Fees, cash movements and conversions the book remembers, together; a fee may be waiting.
+    /// None is ever forgotten, so that an old redelivery cannot be applied twice; when the tables
+    /// are full a new one is refused.
     pub accounting_identities: usize,
     /// Fees waiting for their execution, overdue ones included. At most `accounting_identities`.
     pub waiting_fees: usize,
@@ -71,11 +71,13 @@ pub struct RestoredWaiting {
 
 /// What a saved book holds beyond its fills, as [`Book::restore`] takes it.
 #[derive(Debug, Clone)]
-pub struct RestoredAccounting<F, M, FT, MT, A> {
+pub struct RestoredAccounting<F, M, V, FT, MT, A> {
     /// Every admitted fee, in fee-id order.
     pub fees: F,
     /// Every admitted cash movement, in movement-id order.
     pub movements: M,
+    /// Every admitted conversion, in movement-id order.
+    pub conversions: V,
     /// [`Book::applied_fees`].
     pub fee_totals: FT,
     /// [`Book::movement_totals`].
@@ -106,7 +108,10 @@ pub struct Book {
     /// Every admitted cash movement, sorted by movement id. Shares `accounting_identities`
     /// with `fees`.
     movements: Vec<CashMovement>,
-    /// Applied movement totals, one entry per currency that has had a movement applied.
+    /// Every admitted conversion, sorted by id; no id is also a movement's. Shares
+    /// `accounting_identities` too.
+    conversions: Vec<CashConversion>,
+    /// Applied movement and conversion totals, one entry per currency that has had either.
     movement_totals: Vec<MovementTotals>,
     /// Fees not yet applied, sorted by fee id.
     waiting: Vec<Waiting>,
@@ -176,6 +181,7 @@ impl Book {
             fee_totals: Vec::new(),
             fees: Vec::new(),
             movements: Vec::new(),
+            conversions: Vec::new(),
             movement_totals: Vec::new(),
             waiting: Vec::new(),
             adoptions: Vec::new(),
@@ -200,6 +206,9 @@ impl Book {
             .try_reserve_exact(accounting_identities)
             .map_err(too_large)?;
         book.movements
+            .try_reserve_exact(accounting_identities)
+            .map_err(too_large)?;
+        book.conversions
             .try_reserve_exact(accounting_identities)
             .map_err(too_large)?;
         book.waiting.try_reserve_exact(waiting_fees).map_err(too_large)?;
@@ -236,6 +245,8 @@ impl Book {
         self.fees.extend_from_slice(&source.fees);
         self.movements.clear();
         self.movements.extend_from_slice(&source.movements);
+        self.conversions.clear();
+        self.conversions.extend_from_slice(&source.conversions);
         self.movement_totals.clear();
         self.movement_totals.extend_from_slice(&source.movement_totals);
         self.waiting.clear();
@@ -244,17 +255,18 @@ impl Book {
         self.adoptions.extend_from_slice(&source.adoptions);
     }
 
-    /// Replace the whole state with saved state: cash, positions, the remembered fees and
-    /// movements, their totals and the waiting fees with their original deadlines. Every rule
+    /// Replace the whole state with saved state: cash, positions, the remembered fees,
+    /// movements and conversions, their totals and the waiting fees with their original deadlines. Every rule
     /// and limit is checked first, so a refusal changes nothing. Does not allocate.
     ///
     /// Cash and realized profit are taken as saved; they are not derived again. The totals must
-    /// be what the saved movements, and the saved fees that are not waiting, add up to.
-    pub fn restore<C, P, L, F, M, FT, MT, A>(
+    /// be what the saved movements and conversions, and the saved fees that are not waiting, add
+    /// up to.
+    pub fn restore<C, P, L, F, M, V, FT, MT, A>(
         &mut self,
         cash: C,
         positions: P,
-        accounting: RestoredAccounting<F, M, FT, MT, A>,
+        accounting: RestoredAccounting<F, M, V, FT, MT, A>,
     ) -> Result<(), ApplyError>
     where
         C: IntoIterator<Item = Balance> + Clone,
@@ -262,6 +274,7 @@ impl Book {
         L: IntoIterator<Item = (Decimal, Price)> + Clone,
         F: IntoIterator<Item = RestoredFee> + Clone,
         M: IntoIterator<Item = CashMovement> + Clone,
+        V: IntoIterator<Item = CashConversion> + Clone,
         FT: IntoIterator<Item = Balance> + Clone,
         MT: IntoIterator<Item = MovementTotals> + Clone,
         A: IntoIterator<Item = AdoptionRecord> + Clone,
@@ -269,6 +282,7 @@ impl Book {
         let RestoredAccounting {
             fees,
             movements,
+            conversions,
             fee_totals,
             movement_totals,
             adoptions,
@@ -302,7 +316,14 @@ impl Book {
             last = Some(position.instrument);
             Position::basis_of(position.quantity, position.lots, self.limits.lots_per_position)?;
         }
-        self.check_accounting(&cash, &fees, &movements, &fee_totals, &movement_totals)?;
+        self.check_accounting(
+            &cash,
+            &fees,
+            &movements,
+            &conversions,
+            &fee_totals,
+            &movement_totals,
+        )?;
         let mut previous = None;
         for (index, record) in adoptions.clone().into_iter().enumerate() {
             // In evidence order, each once, for an instrument the book holds, with lots inside
@@ -350,6 +371,8 @@ impl Book {
         self.fee_totals.extend(fee_totals);
         self.movements.clear();
         self.movements.extend(movements);
+        self.conversions.clear();
+        self.conversions.extend(conversions);
         self.movement_totals.clear();
         self.movement_totals.extend(movement_totals);
         self.adoptions.clear();
@@ -389,12 +412,13 @@ impl Book {
         Ok(())
     }
 
-    /// The rules and limits of the saved fees, movements and totals.
-    fn check_accounting<C, F, M, FT, MT>(
+    /// The rules and limits of the saved fees, movements, conversions and totals.
+    fn check_accounting<C, F, M, V, FT, MT>(
         &self,
         cash: &C,
         fees: &F,
         movements: &M,
+        conversions: &V,
         fee_totals: &FT,
         movement_totals: &MT,
     ) -> Result<(), ApplyError>
@@ -402,6 +426,7 @@ impl Book {
         C: IntoIterator<Item = Balance> + Clone,
         F: IntoIterator<Item = RestoredFee> + Clone,
         M: IntoIterator<Item = CashMovement> + Clone,
+        V: IntoIterator<Item = CashConversion> + Clone,
         FT: IntoIterator<Item = Balance> + Clone,
         MT: IntoIterator<Item = MovementTotals> + Clone,
     {
@@ -485,6 +510,30 @@ impl Book {
             }
             last = Some(movement.id());
         }
+        let totalled = |currency: Currency| {
+            movement_totals
+                .clone()
+                .into_iter()
+                .any(|total| total.currency() == currency)
+        };
+        let mut last = None;
+        for conversion in conversions.clone() {
+            identities = identities.saturating_add(1);
+            if *conversion.scope() != self.scope {
+                return Err(ApplyError::ScopeMismatch);
+            }
+            if last.is_some_and(|last| last >= conversion.id())
+                || movements
+                    .clone()
+                    .into_iter()
+                    .any(|movement| movement.id() == conversion.id())
+                || !totalled(conversion.sold().currency())
+                || !totalled(conversion.bought().currency())
+            {
+                return Err(ApplyError::BrokenState);
+            }
+            last = Some(conversion.id());
+        }
         for total in fee_totals.clone() {
             let mut applied = Decimal::ZERO;
             for RestoredFee { fee, waiting } in fees.clone() {
@@ -497,7 +546,7 @@ impl Book {
             }
         }
         for total in movement_totals.clone() {
-            if movements_total(movements, total.currency())? != total {
+            if movements_total(movements, conversions, total.currency())? != total {
                 return Err(ApplyError::BrokenState);
             }
         }
@@ -539,8 +588,8 @@ impl Book {
     pub fn applied_fees(&self) -> &[Balance] {
         &self.fee_totals
     }
-    /// How many fees the book remembers; with [`Book::movement_count`] it is bounded by
-    /// [`Limits::accounting_identities`].
+    /// How many fees the book remembers; with [`Book::movement_count`] and
+    /// [`Book::conversion_count`] it is bounded by [`Limits::accounting_identities`].
     pub fn fee_count(&self) -> usize {
         self.fees.len()
     }
@@ -553,7 +602,21 @@ impl Book {
         let index = self.movements.binary_search_by(|held| held.id().cmp(id)).ok()?;
         self.movements.get(index)
     }
-    /// Applied cash movements by category, one entry per currency that has had one.
+    /// How many conversions the book remembers.
+    pub fn conversion_count(&self) -> usize {
+        self.conversions.len()
+    }
+    /// An admitted conversion.
+    pub fn conversion(&self, id: &MovementId) -> Option<&CashConversion> {
+        let index = self.conversions.binary_search_by(|held| held.id().cmp(id)).ok()?;
+        self.conversions.get(index)
+    }
+    /// Every admitted conversion, in movement-id order.
+    pub fn conversions(&self) -> impl ExactSizeIterator<Item = &CashConversion> {
+        self.conversions.iter()
+    }
+    /// Applied cash movements by category and what conversions added or took, one entry per
+    /// currency that has had either.
     pub fn movement_totals(&self) -> &[MovementTotals] {
         &self.movement_totals
     }
@@ -623,7 +686,8 @@ impl Book {
         self.movements.iter()
     }
     /// `realized profit - applied fees + interest + dividends - charges` in `currency`, exact.
-    /// Deposits and withdrawals are capital, not income, and a waiting fee is not yet applied.
+    /// Deposits and withdrawals are capital and a conversion changes which cash is held: none of
+    /// them is income. A waiting fee is not yet applied.
     pub fn net_income(&self, currency: Currency) -> Result<Balance, ApplyError> {
         let mut total = Decimal::ZERO;
         for (_, position) in &self.positions {
@@ -766,7 +830,8 @@ impl Book {
     /// Admit `movement` at `now` and apply it to cash and its category total, atomically. One
     /// already admitted is a [`MovementDisposition::Duplicate`] when identical and an
     /// [`ApplyError::AccountingConflict`] otherwise, so a deposit cannot become a withdrawal
-    /// under the same id. Nothing changes on an error. Cash may go negative.
+    /// under the same id, nor a conversion a movement. Nothing changes on an error. Cash may go
+    /// negative.
     pub fn admit_movement(
         &mut self,
         movement: CashMovement,
@@ -788,17 +853,84 @@ impl Book {
             }
             Err(slot) => slot,
         };
+        if self.conversion(&movement.id()).is_some() {
+            return Err(ApplyError::AccountingConflict);
+        }
         if movement.effective_at() > now {
             return Err(ApplyError::NotEffective);
         }
         self.check_identity_room()?;
-        let currency = movement.amount().currency();
         self.reload_stage();
+        self.stage_moved(movement.amount(), |totals| totals.add(&movement))?;
+        self.commit_stage(None);
+        std::mem::swap(&mut self.movement_totals, &mut self.stage_movements);
+        self.movements.insert(slot, movement);
+        Ok(MovementDisposition::Applied)
+    }
+
+    /// Admit `conversion` at `now` and apply both its legs to cash and the conversion totals, or
+    /// neither. Both currencies must be ones the book holds a cash balance of, else
+    /// [`ApplyError::CurrencyNotHeld`]. One already admitted is a
+    /// [`MovementDisposition::Duplicate`] when identical and an [`ApplyError::AccountingConflict`]
+    /// otherwise, a movement's id included. Nothing changes on an error. Cash may go negative.
+    pub fn admit_conversion(
+        &mut self,
+        conversion: CashConversion,
+        now: Timestamp,
+    ) -> Result<MovementDisposition, ApplyError> {
+        if *conversion.scope() != self.scope {
+            return Err(ApplyError::ScopeMismatch);
+        }
+        let slot = match self
+            .conversions
+            .binary_search_by(|held| held.id().cmp(&conversion.id()))
+        {
+            Ok(index) => {
+                return if self.conversions.get(index) == Some(&conversion) {
+                    Ok(MovementDisposition::Duplicate)
+                } else {
+                    Err(ApplyError::AccountingConflict)
+                };
+            }
+            Err(slot) => slot,
+        };
+        if self.movement(&conversion.id()).is_some() {
+            return Err(ApplyError::AccountingConflict);
+        }
+        if conversion.effective_at() > now {
+            return Err(ApplyError::NotEffective);
+        }
+        let legs = [conversion.sold(), conversion.bought()];
+        if legs
+            .iter()
+            .any(|leg| !self.cash.iter().any(|held| held.currency() == leg.currency()))
+        {
+            return Err(ApplyError::CurrencyNotHeld);
+        }
+        self.check_identity_room()?;
+        self.reload_stage();
+        for leg in legs {
+            self.stage_moved(leg, |totals| totals.add_conversion(leg.amount()))?;
+        }
+        self.commit_stage(None);
+        std::mem::swap(&mut self.movement_totals, &mut self.stage_movements);
+        self.conversions.insert(slot, conversion);
+        Ok(MovementDisposition::Applied)
+    }
+
+    /// Post `change` to the staged cash, and record it with `add` in the staged totals of its
+    /// currency.
+    fn stage_moved(
+        &mut self,
+        change: Balance,
+        add: impl FnOnce(&mut MovementTotals) -> Result<(), ApplyError>,
+    ) -> Result<(), ApplyError> {
+        let currency = change.currency();
         post(
             &mut self.stage_cash,
             self.limits.currencies,
             currency,
-            movement.amount().amount(),
+            change.amount(),
         )?;
         let index = match self
             .stage_movements
@@ -826,11 +958,7 @@ impl Book {
             }
             .into());
         }
-        totals.add(&movement)?;
-        self.commit_stage(None);
-        std::mem::swap(&mut self.movement_totals, &mut self.stage_movements);
-        self.movements.insert(slot, movement);
-        Ok(MovementDisposition::Applied)
+        add(totals)
     }
 
     /// The adoptions applied, in evidence-id order.
@@ -984,9 +1112,14 @@ impl Book {
         Ok(AdoptionDisposition::Applied)
     }
 
-    /// Fees and movements share one bounded identity table.
+    /// Fees, movements and conversions share one bounded identity table.
     fn check_identity_room(&self) -> Result<(), ApplyError> {
-        if self.fees.len().saturating_add(self.movements.len()) >= self.limits.accounting_identities {
+        let held = self
+            .fees
+            .len()
+            .saturating_add(self.movements.len())
+            .saturating_add(self.conversions.len());
+        if held >= self.limits.accounting_identities {
             return Err(ApplyError::CapacityReached(Capacity::AccountingIdentities));
         }
         Ok(())
@@ -1042,12 +1175,15 @@ impl Book {
     }
 }
 
-/// What the movements of `currency` in `movements` add up to. Interest has both signs and the
-/// order it was admitted in is not saved, so its terms are taken from whichever side pulls the
-/// sum toward zero: a partial sum then leaves the range of `Decimal` only if the total does.
-fn movements_total<M>(movements: &M, currency: Currency) -> Result<MovementTotals, ApplyError>
+/// What the movements and conversions of `currency` add up to.
+fn movements_total<M, V>(
+    movements: &M,
+    conversions: &V,
+    currency: Currency,
+) -> Result<MovementTotals, ApplyError>
 where
     M: IntoIterator<Item = CashMovement> + Clone,
+    V: IntoIterator<Item = CashConversion> + Clone,
 {
     let of_currency = || {
         movements
@@ -1055,27 +1191,44 @@ where
             .into_iter()
             .filter(move |movement| movement.amount().currency() == currency)
     };
-    let interest = |negative: bool| {
-        of_currency().filter(move |movement| {
-            movement.kind() == MovementKind::Interest
-                && movement.amount().amount().is_sign_negative() == negative
-        })
-    };
     let mut totals = MovementTotals::empty(currency);
     for movement in of_currency().filter(|movement| movement.kind() != MovementKind::Interest) {
         totals.add(&movement)?;
     }
-    let (mut credits, mut debits) = (interest(false), interest(true));
+    let interest = || {
+        of_currency()
+            .filter(|movement| movement.kind() == MovementKind::Interest)
+            .map(|movement| movement.amount().amount())
+    };
+    let legs = || {
+        conversions
+            .clone()
+            .into_iter()
+            .flat_map(|conversion| [conversion.sold(), conversion.bought()])
+            .filter(move |leg| leg.currency() == currency)
+            .map(Balance::amount)
+    };
+    totals.set_signed(signed_sum(interest)?, signed_sum(legs)?);
+    Ok(totals)
+}
+
+/// The sum of the terms `terms` yields, which have both signs. The order they were admitted in is not saved, so
+/// they are taken from whichever side pulls the sum toward zero: a partial sum then leaves the
+/// range of `Decimal` only if the total does.
+fn signed_sum<I: Iterator<Item = Decimal>>(terms: impl Fn() -> I) -> Result<Decimal, ApplyError> {
+    let mut credits = terms().filter(|term| !term.is_sign_negative());
+    let mut debits = terms().filter(Decimal::is_sign_negative);
+    let mut sum = Decimal::ZERO;
     loop {
-        let next = if totals.interest().is_sign_negative() {
+        let next = if sum.is_sign_negative() {
             credits.next().or_else(|| debits.next())
         } else {
             debits.next().or_else(|| credits.next())
         };
-        let Some(movement) = next else {
-            return Ok(totals);
+        let Some(term) = next else {
+            return Ok(sum);
         };
-        totals.add(&movement)?;
+        sum = exact_add(sum, term)?;
     }
 }
 
@@ -1096,6 +1249,7 @@ impl Clone for Book {
             fee_totals: Vec::with_capacity(self.limits.currencies),
             fees: Vec::with_capacity(self.limits.accounting_identities),
             movements: Vec::with_capacity(self.limits.accounting_identities),
+            conversions: Vec::with_capacity(self.limits.accounting_identities),
             movement_totals: Vec::with_capacity(self.limits.currencies),
             waiting: Vec::with_capacity(self.limits.waiting_fees),
             adoptions: Vec::with_capacity(
@@ -1122,6 +1276,7 @@ impl PartialEq for Book {
             && self.fee_totals == other.fee_totals
             && self.fees == other.fees
             && self.movements == other.movements
+            && self.conversions == other.conversions
             && self.movement_totals == other.movement_totals
             && self.waiting == other.waiting
             && self.adoptions == other.adoptions

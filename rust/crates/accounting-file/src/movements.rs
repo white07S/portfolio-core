@@ -1,4 +1,4 @@
-//! The node's source of cash movements from a file.
+//! The node's source of cash movements and conversions from a file.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,13 +12,13 @@ use money::Currency;
 use node::{AccountingInput, SourceTag};
 use node_runtime::{Arrivals, External};
 use orders::Scope;
-use portfolio::{Balance, CashMovement, MovementKind};
+use portfolio::{Balance, CashConversion, CashMovement, MovementKind};
 use portfolio_engine::AccountingKind;
 use rust_decimal::Decimal;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
-use crate::file::{Common, Feed, column, parse, read};
+use crate::file::{Common, Feed, column, optional_column, parse, read};
 use crate::poll::{Fault, NoBook, Polled, find_book};
 use crate::settings::MovementsSettings;
 
@@ -36,16 +36,20 @@ pub enum MovementsFaultKind {
     TooLarge,
     #[error("the file does not end with a line break, so it may be unfinished")]
     Incomplete,
-    #[error("the file is not CSV with the columns id, kind, currency, amount, effective_at and evidence")]
+    #[error(
+        "the file is not CSV with the columns id, kind, currency, amount, effective_at and evidence, each column once"
+    )]
     Malformed,
     #[error("the file has more than max_rows rows")]
     TooManyRows,
-    #[error("the row's kind is not deposit, withdrawal, interest, dividend or charge")]
+    #[error("the row's kind is not deposit, withdrawal, interest, dividend, charge or conversion")]
     UnknownKind,
     #[error("the row's amount is not exact decimal text, is zero or has a sign its kind does not allow")]
     BadAmount,
-    #[error("the row's currency is not one of the book's")]
+    #[error("the row's currency is not one of the book's, or a conversion names one currency twice")]
     BadCurrency,
+    #[error("counter_currency and counter_amount are required for a conversion and refused for another kind")]
+    BadCounter,
     #[error("the row's effective_at is not a time in UTC, like 2026-01-05T10:30:00Z")]
     BadTime,
     #[error("the row's id is missing or not a movement id")]
@@ -75,7 +79,41 @@ pub enum StartError {
     NoRuntime,
 }
 
-/// An [`Arrivals`] source of cash movements read from a file.
+/// What one row of the file is: a cash movement, or a conversion of cash between two currencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MovementRow {
+    Movement(CashMovement),
+    Conversion(CashConversion),
+}
+
+impl MovementRow {
+    #[must_use]
+    pub fn id(&self) -> MovementId {
+        match self {
+            Self::Movement(movement) => movement.id(),
+            Self::Conversion(conversion) => conversion.id(),
+        }
+    }
+
+    #[must_use]
+    pub fn effective_at(&self) -> Timestamp {
+        match self {
+            Self::Movement(movement) => movement.effective_at(),
+            Self::Conversion(conversion) => conversion.effective_at(),
+        }
+    }
+
+    /// The input a node takes the row as.
+    #[must_use]
+    pub fn input(&self) -> AccountingInput {
+        match self {
+            Self::Movement(movement) => AccountingInput::Movement(*movement),
+            Self::Conversion(conversion) => AccountingInput::Conversion(*conversion),
+        }
+    }
+}
+
+/// An [`Arrivals`] source of cash movements and conversions read from a file.
 ///
 /// Each row is delivered once per run, in the file's order, once it is effective; rows added
 /// later are delivered when the file is next read, and a new start delivers every row again. If the task that reads ends,
@@ -136,7 +174,7 @@ pub enum ReadError {
     },
 }
 
-/// The movements of the file, in its order, for a caller that delivers them itself at their
+/// The movements and conversions of the file, in its order, for a caller that delivers them itself at their
 /// times, such as a run on recorded data. The settings are checked as [`MovementsSource::start`]
 /// checks them, except `poll_interval`, which is not used; the file is read once, and nothing is
 /// returned if it, or any row of it, is refused.
@@ -146,7 +184,7 @@ pub enum ReadError {
 pub fn read_movements(
     settings: &MovementsSettings,
     portfolio: &portfolio_engine::Settings,
-) -> Result<Vec<CashMovement>, ReadError> {
+) -> Result<Vec<MovementRow>, ReadError> {
     let feed = feed(settings, portfolio)?;
     let refused = |kind, row| ReadError::Refused { kind, row };
     let kind = MovementsFeed::kind;
@@ -160,12 +198,13 @@ pub fn read_movements(
     Ok(table.items.into_iter().map(|row| row.item).collect())
 }
 
-const CASH_KINDS: [AccountingKind; 5] = [
+const CASH_KINDS: [AccountingKind; 6] = [
     AccountingKind::Deposit,
     AccountingKind::Withdrawal,
     AccountingKind::Interest,
     AccountingKind::Dividend,
     AccountingKind::Charge,
+    AccountingKind::Conversion,
 ];
 
 fn feed(
@@ -220,11 +259,14 @@ pub(crate) struct Columns {
     amount: usize,
     effective_at: usize,
     evidence: usize,
+    /// Absent in a file that holds no conversion.
+    counter_currency: Option<usize>,
+    counter_amount: Option<usize>,
 }
 
 impl Feed for MovementsFeed {
     type Id = MovementId;
-    type Item = CashMovement;
+    type Item = MovementRow;
     type Kind = MovementsFaultKind;
     type Columns = Columns;
 
@@ -254,6 +296,8 @@ impl Feed for MovementsFeed {
             amount: column(header, "amount")?,
             effective_at: column(header, "effective_at")?,
             evidence: column(header, "evidence")?,
+            counter_currency: optional_column(header, "counter_currency")?,
+            counter_amount: optional_column(header, "counter_amount")?,
         })
     }
 
@@ -266,52 +310,73 @@ impl Feed for MovementsFeed {
         record: &StringRecord,
         columns: &Columns,
         id: MovementId,
-    ) -> Result<CashMovement, MovementsFaultKind> {
+    ) -> Result<MovementRow, MovementsFaultKind> {
         use MovementsFaultKind as Kind;
         let cell = |index: usize| record.get(index).unwrap_or_default();
         let evidence = EvidenceId::new(cell(columns.evidence)).map_err(|_| Kind::BadEvidence)?;
+        // `None` for a conversion.
         let kind = match cell(columns.kind) {
-            "deposit" => MovementKind::Deposit,
-            "withdrawal" => MovementKind::Withdrawal,
-            "interest" => MovementKind::Interest,
-            "dividend" => MovementKind::Dividend,
-            "charge" => MovementKind::Charge,
+            "deposit" => Some(MovementKind::Deposit),
+            "withdrawal" => Some(MovementKind::Withdrawal),
+            "interest" => Some(MovementKind::Interest),
+            "dividend" => Some(MovementKind::Dividend),
+            "charge" => Some(MovementKind::Charge),
+            "conversion" => None,
             _ => return Err(Kind::UnknownKind),
         };
-        let currency = self
-            .currencies
-            .iter()
-            .find(|currency| currency.code() == cell(columns.currency))
-            .ok_or(Kind::BadCurrency)?;
-        // The book keeps an amount as it is, even finer than the currency's unit. Normalized, so
-        // that the journal, which writes decimals normalized, replays the amount the turn applied.
-        let amount = Decimal::from_str_exact(cell(columns.amount))
-            .map_err(|_| Kind::BadAmount)?
-            .normalize();
+        let amount = self.balance(cell(columns.currency), cell(columns.amount))?;
         let effective_at = effective_at(cell(columns.effective_at)).ok_or(Kind::BadTime)?;
-        CashMovement::new(
-            self.scope,
-            id,
-            kind,
-            Balance::new(amount, *currency),
-            effective_at,
-            evidence,
-        )
-        .map_err(|_| Kind::BadAmount)
+        let counter_currency = columns.counter_currency.map_or("", cell);
+        let counter_amount = columns.counter_amount.map_or("", cell);
+        let Some(kind) = kind else {
+            if counter_currency.is_empty() || counter_amount.is_empty() {
+                return Err(Kind::BadCounter);
+            }
+            let bought = self.balance(counter_currency, counter_amount)?;
+            if bought.currency() == amount.currency() {
+                return Err(Kind::BadCurrency);
+            }
+            return CashConversion::new(self.scope, id, amount, bought, effective_at, evidence)
+                .map(MovementRow::Conversion)
+                .map_err(|_| Kind::BadAmount);
+        };
+        if !counter_currency.is_empty() || !counter_amount.is_empty() {
+            return Err(Kind::BadCounter);
+        }
+        CashMovement::new(self.scope, id, kind, amount, effective_at, evidence)
+            .map(MovementRow::Movement)
+            .map_err(|_| Kind::BadAmount)
     }
 
-    fn id_of(item: &CashMovement) -> MovementId {
+    fn id_of(item: &MovementRow) -> MovementId {
         item.id()
     }
 
-    fn input(item: &CashMovement) -> AccountingInput {
-        AccountingInput::Movement(*item)
+    fn input(item: &MovementRow) -> AccountingInput {
+        item.input()
     }
 
     /// The book refuses a movement whose time is ahead of the node's and does not ask for it
     /// again: it is held back, and sent at a later poll.
-    fn due(item: &CashMovement, now: Timestamp) -> bool {
+    fn due(item: &MovementRow, now: Timestamp) -> bool {
         item.effective_at() <= now
+    }
+}
+
+impl MovementsFeed {
+    /// An amount of one of the book's currencies, from its two cells.
+    fn balance(&self, currency: &str, amount: &str) -> Result<Balance, MovementsFaultKind> {
+        let currency = self
+            .currencies
+            .iter()
+            .find(|held| held.code() == currency)
+            .ok_or(MovementsFaultKind::BadCurrency)?;
+        // The book keeps an amount as it is, even finer than the currency's unit. Normalized, so
+        // that the journal, which writes decimals normalized, replays the amount the turn applied.
+        let amount = Decimal::from_str_exact(amount)
+            .map_err(|_| MovementsFaultKind::BadAmount)?
+            .normalize();
+        Ok(Balance::new(amount, *currency))
     }
 }
 

@@ -7,8 +7,8 @@ use ids::FeeId;
 use money::Price;
 use orders::{Booking, FillBook, Scope};
 use portfolio::{
-    AdoptionRecord, ApplyError, Balance, Book, CashMovement, MovementTotals, RestoredAccounting, RestoredFee,
-    RestoredPosition,
+    AdoptionRecord, ApplyError, Balance, Book, CashConversion, CashMovement, MovementTotals,
+    RestoredAccounting, RestoredFee, RestoredPosition,
 };
 use rust_decimal::Decimal;
 
@@ -87,15 +87,15 @@ impl PortfolioState {
     }
 
     /// Replace the book of `scope` and its revision with saved ones, as [`Book::restore`]
-    /// does. Each fill that opened a position and each admitted fee and movement raised the
-    /// revision, so a lower revision than their number is refused. A refusal changes nothing.
-    pub fn restore_book<C, P, L, F, M, FT, MT, A>(
+    /// does. Each fill that opened a position and each admitted fee, movement and conversion raised
+    /// the revision, so a lower revision than their number is refused. A refusal changes nothing.
+    pub fn restore_book<C, P, L, F, M, V, FT, MT, A>(
         &mut self,
         scope: &Scope,
         revision: u64,
         cash: C,
         positions: P,
-        accounting: RestoredAccounting<F, M, FT, MT, A>,
+        accounting: RestoredAccounting<F, M, V, FT, MT, A>,
     ) -> Result<(), BookingError>
     where
         C: IntoIterator<Item = Balance> + Clone,
@@ -103,6 +103,7 @@ impl PortfolioState {
         L: IntoIterator<Item = (Decimal, Price)> + Clone,
         F: IntoIterator<Item = RestoredFee> + Clone,
         M: IntoIterator<Item = CashMovement> + Clone,
+        V: IntoIterator<Item = CashConversion> + Clone,
         FT: IntoIterator<Item = Balance> + Clone,
         MT: IntoIterator<Item = MovementTotals> + Clone,
         A: IntoIterator<Item = AdoptionRecord> + Clone,
@@ -117,7 +118,8 @@ impl PortfolioState {
                 .into_iter()
                 .count()
                 .saturating_add(accounting.fees.clone().into_iter().count())
-                .saturating_add(accounting.movements.clone().into_iter().count()),
+                .saturating_add(accounting.movements.clone().into_iter().count())
+                .saturating_add(accounting.conversions.clone().into_iter().count()),
         );
         if opened.map_or(true, |opened| opened > revision) {
             return Err(ApplyError::BrokenState.into());

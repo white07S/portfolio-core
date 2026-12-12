@@ -366,6 +366,8 @@ fn finish(
                 | ApplyError::InvalidAdoption
                 | ApplyError::PositionHeld
                 | ApplyError::InvalidCashMovement
+                | ApplyError::InvalidConversion
+                | ApplyError::CurrencyNotHeld
                 | ApplyError::NotEffective
                 | ApplyError::AccountingConflict
                 | ApplyError::AssociationMismatch

@@ -178,6 +178,7 @@ impl<S> Production<S> {
             | Fact::Breach { .. }
             | Fact::Fee(_)
             | Fact::Movement(_)
+            | Fact::Conversion(_)
             | Fact::AccountingRefused(_)
             | Fact::BookReport(_)
             | Fact::BookDifference(_)

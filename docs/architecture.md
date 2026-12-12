@@ -381,10 +381,10 @@ an arbitrary payload escape hatch. `node::Input` and `node::Output` hold:
 | Input: timer | `TimerFired { timer_id, generation, scheduled_at }` |
 | Input: operator | halt, kill, cancel, reconcile and release-hold, each with a command id and authenticated principal tag. `operator-http` produces them: a signed request becomes an `operator.command` envelope that reaches the node as a delivery, and `operator_http::operator_input` reads it |
 | Input: approval | decision, request id, scope, principal tag and expiry; authentication happens at the port, validity against current state in controls |
-| Input: accounting | a fee, cash movement or adoption of held positions, accepted only from a source bound to its book |
+| Input: accounting | a fee, cash movement, conversion or adoption of held positions, accepted only from a source bound to its book |
 | Input: lifecycle/fault | `Start`, `Stop`, `IngressGap`, `InputFault`, `DeliveryCheck`, `DeliveryFailed`, `ReportContinue` and `SweepContinue`, which come from the runtime |
 | Output: order command | the execution engine's place or cancel, with stable command and client order ids and a deadline; a place also carries its scope (venue and account) and instrument, and a cancel is tied to its order by client order id. **Modifying an order is not supported**: a strategy's modify is refused as an unsupported intent |
-| Output: fact to publish | data results; refusals and limit breaches; order, portfolio, fee, movement and adoption changes; report results and differences; timer scheduled, cancelled and rearmed; hold changes; operator and command dispositions; reconciliation results; findings, evidence and approvals; venue queries; and work left for a later turn |
+| Output: fact to publish | data results; refusals and limit breaches; order, portfolio, fee, movement, conversion and adoption changes; report results and differences; timer scheduled, cancelled and rearmed; hold changes; operator and command dispositions; reconciliation results; findings, evidence and approvals; venue queries; and work left for a later turn |
 | Output: notice | severity, stable code, scope and correlation ids |
 | Output: request for a hold | source, scope, reason and requested restriction; only controls turns it into a hold-change fact |
 
@@ -1105,7 +1105,7 @@ root supplies implementations as `(tag, strategy)` pairs, and the `strategy` set
 immutable registration records (tag, implementation and version, accounts, instruments,
 parameters and capacities); the core names no particular implementation.
 There is no dynamic code loading or plugin discovery in a turn. The settings have no
-subscriptions: a strategy gets observations of its instruments, fees and movements of its
+subscriptions: a strategy gets observations of its instruments, fees, movements and conversions of its
 accounts, and its own timers and order facts. The registration's `implementation` and `version`
 are not compared with the code you compose; the production chain checks only that the pairs are
 in tag order, and a registration without a pair silently never runs. Registration order is ascending
@@ -1277,7 +1277,7 @@ Rolling-window usage charges successful risk admissions, even if controls later 
 it is not refunded by cancellation or rejection. A modification, once admitted, charges its complete proposed
 size, a deliberately conservative policy that cannot be evaded by repeated replacement.
 Window entries expire by recorded `now`, never by an unrecorded timer or early eviction. New
-market marks, fills, fees (including waiting fees) and cash movements also refresh exposure
+market marks, fills, fees (including waiting fees), cash movements and conversions also refresh exposure
 and available cash; an existing breach emits a report and requests reduce-only. Unknown valuation
 uses the scoped restriction above; unknown accounting/order state halts. A recorded waiting fee
 is a known liability with a bounded association wait, not unknown accounting state.
@@ -1720,7 +1720,7 @@ codes.
 `portfolio-engine` owns one bounded `portfolio::Book` per configured venue/account
 scope, inside the node banks. The book remains the sole owner of FIFO lots, signed quantities,
 cash and realized profit. Opening cash and initial holdings are explicit manifest/replayed
-accounting inputs, never inferred from an absent report. The book takes fees, cash movements
+accounting inputs, never inferred from an absent report. The book takes fees, cash movements, conversions
 and adoptions of positions the account already holds. Corporate actions, multipliers and
 settlement conventions are not silently approximated.
 
@@ -1831,7 +1831,7 @@ table decides. Set the retention to cover the latest fee a venue may report.
 **Client order ids** must not be used again. The partition refuses an id it holds, and cannot
 tell that a new order has the id of one that has left.
 
-**One accounting path.** `portfolio` owns typed fee and cash-movement application alongside
+**One accounting path.** `portfolio` owns typed fee, cash-movement and conversion application alongside
 its fill booking, and all three share one checked cash primitive. `portfolio-engine` validates evidence/scope and calls
 the book, never calculates a second balance.
 The closed node input vocabulary and versioned journal mappings carry:
@@ -1861,9 +1861,21 @@ The closed node input vocabulary and versioned journal mappings carry:
   book for its kind; `accounting-file` reads them from a file, each with its evidence. It also
   reads the positions an account already holds (adoptions) and the decisions about executions the
   node does not know (classifications).
+- `CashConversion`: cash of one currency turned into cash of another, as one input with two legs:
+  bound venue/account, canonical movement id, the amount sold (a currency and a negative exact
+  amount), the amount bought (another currency and a positive exact amount), effective time and
+  evidence reference. The book holds cash in both currencies already, applies both legs or
+  neither, and refuses one dated after its time. It is neither a withdrawal and a deposit nor
+  profit: each currency keeps a signed total of what conversions added or took. Its accounting
+  kind is `conversion`, which a source must be bound for, and it is published as a fact of its own
+  with both legs. It comes from the same sources as a movement: in an `accounting-file` movements
+  file, a row of the kind `conversion`. It books what an evidenced record says the account did; the
+  node places no conversion as an order, takes no rate and values nothing in a base currency. A
+  fee of a conversion is a `Charge` movement.
 
 Deduplication keys are `(venue, account, Fee | Movement, own id)`, independent of execution ids
-and movement category; changing a deposit into a withdrawal at the same id is a conflict.
+and movement category; a conversion's id is a movement id. Changing a deposit into a withdrawal
+or a conversion at the same id is a conflict.
 Check this table before resolving a fee's execution association, so a duplicate remains a
 duplicate even after the execution ledger prunes its fill. Identical repeated fees/movements
 commit a duplicate disposition and change no balance or
@@ -1939,7 +1951,9 @@ cash - opening_cash = gross_realized_trading_profit - signed_open_cost_basis
 adopted_cost_basis = the sum over adoptions of each lot's signed quantity times its cost:
                      an adoption adds cost basis and no cash, so the term is fixed once
                      adopted and zero for a book that adopted nothing
-net_cash_movements = deposits - withdrawals + interest + dividends - other_charges
+net_cash_movements = deposits - withdrawals + interest + dividends - other_charges + conversions
+conversions        = the sum of the signed legs of the currency: what conversions bought of it,
+                     less what they sold
 net_realized_income = gross_realized_trading_profit - execution_fees
                       + interest + dividends - other_charges
 ```
@@ -1947,7 +1961,7 @@ net_realized_income = gross_realized_trading_profit - execution_fees
 Deposits/withdrawals are capital flows, not profit. Fees are separate from gross FIFO profit,
 including when their fill still has an open lot, so later delivery changes net income/cash
 without rewriting fill history. In these identities deposits, withdrawals, fees, dividends and
-charges are nonnegative category totals; interest and net movements are signed. Currency totals
+charges are nonnegative category totals; interest, conversions and net movements are signed. Currency totals
 are exact; no implicit FX conversion. `execution_fees` counts applied fees only; waiting fees
 remain separately visible and reduce risk-available cash until the atomic application removes
 that deduction and posts the real debit. The same amount is never deducted twice.
@@ -1963,7 +1977,10 @@ never a vector of arbitrary length on the bus.
 Fee/movement facts additionally carry their own id, kind, execution association when present,
 evidence, cash delta, resulting cash/category totals, net income and book revision. Risk sees
 every relevant cash change before the next intent; the execution's owning strategy receives
-its fee fact and strategies subscribed to the permitted account receive cash-movement facts.
+its fee fact and strategies subscribed to the permitted account receive cash-movement and
+conversion facts. A conversion fact carries its id and evidence, both legs, each currency's
+resulting cash and conversion total, and the book revision. Risk judges its limits again after it,
+as after a movement.
 No synthetic fill or invented strategy ownership is needed for an account deposit.
 Waiting/overdue fee facts expose identity, evidence, amount/currency, deadline, status, waiting
 totals and book revision with zero booked cash delta. Account subscribers and risk receive
@@ -1973,7 +1990,7 @@ The venue report is authoritative evidence of external positions and cash; disag
 the local book is not reconciled, not that the report should be overwritten with local values.
 It also does not authorize an unexplained write to the book. Keep a halt, obtain missing order,
 execution, fee or cash-movement history and replay it through the single accounting path.
-Cash comparison includes all applied fees and movements at the aligned cutoff. An unresolved
+Cash comparison includes all applied fees, movements and conversions at the aligned cutoff. An unresolved
 waiting fee effective at or before that cutoff makes accounting history incomplete: report
 `ReportUnaligned` until the execution and fee are booked, without treating risk's conservative
 deduction as a booked debit. During the fee grace, this condition alone cannot create a
@@ -1991,7 +2008,7 @@ completion of positions, cash and execution window. Missing is unknown; omission
 **only** in a complete report. Both directions are compared, including venue-only holdings and
 currencies; duplicate rows, inconsistent currency scales and foreign scopes are refused.
 The report is aligned to the book and ledger revision at the cutoff, including the effective
-times of fees and movements. A late input effective at or before that cutoff invalidates the
+times of fees, movements and conversions. A late input effective at or before that cutoff invalidates the
 comparison, never by editing a committed turn. If the facts make alignment unprovable, the report
 ends `Unaligned`; nothing asks for a new one by itself. An agreement expires at
 `portfolio.report_max_age` after the cutoff and its timer requests a hold.
@@ -2014,7 +2031,8 @@ node's own execution, already booked: the report differs as `Foreign` and halts 
 no `Classification` excuses it. Any other id is `Foreign` and halts unless a `Classification`
 names it, and then it is listed without a fault. The row books nothing: what the execution did to
 the account shows in the positions and cash of the same report, which must still agree with the
-books (a conversion of cash is booked by its own input). Execution refuses a listed order or
+books (a conversion of cash is booked by its own input: the venue's execution of it is not the
+node's, so it is listed as an execution to classify). Execution refuses a listed order or
 execution it does not know, but this row it only counts and does not look up. An execution that
 lacks its id or its time is left out with the fault, and the execution kind is then not complete.
 
@@ -2077,7 +2095,7 @@ final barrier or at the dispatch guard.
    subscribed: the order, ledger and book change, with matching waiting fees, before anyone hears
    of the input.
 2. **Deliver the input and its facts.** Data validates and updates its cache; execution applies
-   venue facts; portfolio applies evidenced fees and cash movements or records waiting fees and
+   venue facts; portfolio applies evidenced fees, cash movements and conversions or records waiting fees and
    processes report rows; controls processes operator commands and approval decisions. Data
    timers reevaluate calendar status, session age and expected bars; portfolio timers mark due
    waiting fees overdue; detector timers go only to their registered owner. Risk takes order and

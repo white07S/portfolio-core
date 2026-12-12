@@ -3,15 +3,15 @@
 Sources of accounting inputs read from files, for books whose accounts are kept by a program or a
 person that can write a CSV file, with no provider code, credentials or network:
 
-- **cash movements** (`movements`): deposits, withdrawals, interest, dividends and charges, each
-  with the evidence it rests on, so that a book's cash follows the account and the reconciliation
+- **cash movements** (`movements`): deposits, withdrawals, interest, dividends, charges and
+  conversions between two currencies, each with the evidence it rests on, so that a book's cash follows the account and the reconciliation
   keeps agreeing;
 - **adoptions** (`adoptions`): the lots an account already holds when the node's stream opens;
 - **classifications** (`classifications`): a decision about an execution a venue's report lists
   and the node does not know: excluded, or from before the adoption.
 
 None of the sources decides anything about the book. The portfolio engine accepts an input only
-from a source bound to the book for its kind (a cash kind, `adoption` or `foreign_evidence`),
+from a source bound to the book for its kind (a cash kind, `adoption` or `foreign_evidence`; `conversion` is a cash kind),
 answers the same input again as a duplicate and other contents under the same identity as a
 conflict. The three share how a file is read: whole, from a regular file, bounded by `max_rows`,
 and not at all if it was written while it was read or does not end with a line break.
@@ -38,21 +38,28 @@ ignored.
 ## Cash movements
 
 CSV with a header line. The columns `id`, `kind`, `currency`, `amount`, `effective_at` and
-`evidence` are required, others are ignored.
+`evidence` are required. `counter_currency` and `counter_amount` are needed only by a file that
+holds a conversion. Others are ignored.
 
 ```csv
-id,kind,currency,amount,effective_at,evidence
-div-2026-01,dividend,USD,12.50,2026-01-05T10:30:00Z,statement-2026-01#14
+id,kind,currency,amount,effective_at,evidence,counter_currency,counter_amount
+div-2026-01,dividend,USD,12.50,2026-01-05T10:30:00Z,statement-2026-01#14,,
+fx-2026-01,conversion,USD,-1100.00,2026-01-06T09:00:00Z,statement-2026-01#15,EUR,1000.00
 ```
 
 | Column | Holds |
 |---|---|
 | `id` | the movement's identity, at most 64 visible ASCII characters; the same movement carries the same id every time |
-| `kind` | `deposit`, `withdrawal`, `interest`, `dividend` or `charge` |
+| `kind` | `deposit`, `withdrawal`, `interest`, `dividend`, `charge` or `conversion` |
 | `currency` | a currency of the book's `opening_cash` |
-| `amount` | exact decimal text of any number of places, the signed change of cash: positive for a deposit or a dividend, negative for a withdrawal or a charge, either sign for interest; never zero. An amount finer than the currency's unit is passed on as it is, and one written with trailing zeros is sent without them (`5.00` is `5`) |
+| `amount` | exact decimal text of any number of places, the signed change of cash: positive for a deposit or a dividend, negative for a withdrawal or a charge, either sign for interest, negative for a conversion (the amount sold); never zero. An amount finer than the currency's unit is passed on as it is, and one written with trailing zeros is sent without them (`5.00` is `5`) |
 | `effective_at` | a time in UTC, written with its `Z` |
 | `evidence` | the id of the record that shows the movement, at most 64 visible ASCII characters |
+| `counter_currency` | for a conversion, the currency bought: another currency of the book's `opening_cash`; empty for any other kind |
+| `counter_amount` | for a conversion, the amount bought: positive exact decimal text, written as `amount` is; empty for any other kind |
+
+A conversion is one row and one input: the book applies both amounts or neither. It is not a
+withdrawal and a deposit, and its fee, if it has one, is a `charge` row of its own.
 
 ### Setup
 
@@ -91,6 +98,7 @@ fault carries an amount or an account.
 |---|---|
 | The file is missing, unreadable, too long, unfinished or not the CSV above | nothing is sent until it is mended |
 | A row's kind is unknown, its amount is not exact decimal text, is zero or has the wrong sign for its kind, its currency is not the book's, its time cannot be read, or its id or evidence is missing or too long | that row is left out |
+| A conversion lacks `counter_currency` or `counter_amount`, another kind has either, or a conversion names one currency twice | that row is left out |
 | Two rows of one id differ, or one of them is left out for its own fault | neither is sent, and the one that was valid is reported as a conflict; the same row twice is one movement |
 | A row changes a movement that was already sent | the node keeps the first |
 

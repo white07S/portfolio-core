@@ -13,8 +13,8 @@ use money::Currency;
 use orders::{Admission, Applied, Execution, ExecutionLedger, Fill, FillRefused, Order, PlaceOrder, Scope};
 use portfolio::{ApplyError, Capacity};
 use portfolio_engine::{
-    Alert, BookingError, FeeChange, FillError, MovementChange, Output, PortfolioChange, PortfolioState,
-    Refused, ReportFinding, ReportSummary, Settings, SettingsError, fill,
+    Alert, BookingError, ConversionChange, FeeChange, FillError, MovementChange, Output, PortfolioChange,
+    PortfolioState, Refused, ReportFinding, ReportSummary, Settings, SettingsError, fill,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -131,6 +131,9 @@ impl Output for Facts {
     }
 
     fn movement(&mut self, _: MovementChange) -> Result<(), Full> {
+        Ok(())
+    }
+    fn conversion(&mut self, _: ConversionChange) -> Result<(), Full> {
         Ok(())
     }
 

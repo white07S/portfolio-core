@@ -172,6 +172,15 @@ pub(crate) fn column(header: &StringRecord, name: &str) -> Option<usize> {
     }
 }
 
+/// As [`column`], for a column a file may leave out: `None` only if it is repeated.
+pub(crate) fn optional_column(header: &StringRecord, name: &str) -> Option<Option<usize>> {
+    if header.iter().any(|column| column == name) {
+        column(header, name).map(Some)
+    } else {
+        Some(None)
+    }
+}
+
 /// The line a CSV error is on.
 pub(crate) fn line_of(error: &csv::Error) -> Option<u64> {
     error.position().map(csv::Position::line)

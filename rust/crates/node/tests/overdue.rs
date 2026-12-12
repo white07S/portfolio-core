@@ -148,7 +148,7 @@ impl Strategy for Watcher {
                 FeeStatus::Overdue => OVERDUE,
                 FeeStatus::Applied => APPLIED,
             },
-            strategy_engine::Event::Movement(_) => MOVEMENTS,
+            strategy_engine::Event::Movement(_) | strategy_engine::Event::Conversion(_) => MOVEMENTS,
             strategy_engine::Event::Observation(_)
             | strategy_engine::Event::Timer { .. }
             | strategy_engine::Event::Order(_) => return Ok(()),
@@ -369,6 +369,7 @@ impl Engines<Test> for Composed {
                 }
             }
             Event::Fact(Fact::Movement(change)) => strategy_engine::Event::Movement(change),
+            Event::Fact(Fact::Conversion(change)) => strategy_engine::Event::Conversion(change),
             Event::Input(_) | Event::Fact(_) => return Ok(()),
         };
         let inputs = Inputs {

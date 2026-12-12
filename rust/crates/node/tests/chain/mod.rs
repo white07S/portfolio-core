@@ -88,6 +88,8 @@ pub(crate) struct Setup {
     pub(crate) coverage_end_ms: Option<i64>,
     /// The books also bind source 1 for dividends.
     pub(crate) dividends: bool,
+    /// The books also bind source 1 for conversions.
+    pub(crate) conversions: bool,
     /// The books also bind source 1 for foreign evidence.
     pub(crate) foreign_evidence: bool,
     /// The most open lots of one position; 4 if not set.
@@ -417,6 +419,9 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
     let mut kinds = vec!["fee", "deposit", "adoption"];
     if setup.dividends {
         kinds.push("dividend");
+    }
+    if setup.conversions {
+        kinds.push("conversion");
     }
     if setup.foreign_evidence {
         kinds.push("foreign_evidence");

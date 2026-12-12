@@ -501,6 +501,7 @@ impl Collected {
                     }
                 }
                 Fact::Movement(movement) => self.holdings.moved(movement),
+                Fact::Conversion(conversion) => self.holdings.converted(conversion),
                 Fact::Adoption(adoption) => {
                     self.holdings.adopted(adoption);
                     // An adopted instrument is booked as a traded one is, so that a summary

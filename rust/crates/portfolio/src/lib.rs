@@ -3,6 +3,7 @@
 mod adoption;
 mod book;
 mod change;
+mod conversion;
 mod fee;
 mod movement;
 mod position;
@@ -10,7 +11,8 @@ mod reconcile;
 
 pub use adoption::{AdoptedLot, Adoption, AdoptionDisposition, AdoptionRecord, MAX_ADOPTED_LOTS};
 pub use book::{Book, Limits, RestoredAccounting, RestoredFee, RestoredPosition, RestoredWaiting};
-pub use change::{FeeChange, MovementChange};
+pub use change::{ConversionChange, ConversionLeg, FeeChange, MovementChange};
+pub use conversion::CashConversion;
 pub use fee::{ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, WaitingFee};
 pub use movement::{CashMovement, MovementDisposition, MovementKind, MovementTotals};
 pub use position::Position;
@@ -60,7 +62,7 @@ pub enum Capacity {
     Positions,
     Lots,
     Currencies,
-    /// Fees and movements remembered: [`Limits::accounting_identities`].
+    /// Fees, movements and conversions remembered: [`Limits::accounting_identities`].
     AccountingIdentities,
     /// Fees waiting for their execution: [`Limits::waiting_fees`].
     WaitingFees,
@@ -89,6 +91,11 @@ pub enum ApplyError {
     PositionHeld,
     #[error("a cash movement is zero or its sign does not fit its kind")]
     InvalidCashMovement,
+    #[error("a conversion sells one currency and buys another, each a nonzero amount of the right sign")]
+    InvalidConversion,
+    /// A conversion names a currency the book holds no cash balance of.
+    #[error("the book holds no cash in a currency of the conversion")]
+    CurrencyNotHeld,
     /// The input is dated after `now`. Submit it again once it is effective.
     #[error("the input is not yet effective")]
     NotEffective,

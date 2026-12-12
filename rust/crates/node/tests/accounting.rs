@@ -85,6 +85,7 @@ fn arrived(input: AccountingInput, now: i64) -> ReceivedInput {
             AccountingInput::Confirmation(_) => 2,
             AccountingInput::Fee(_)
             | AccountingInput::Movement(_)
+            | AccountingInput::Conversion(_)
             | AccountingInput::Classification(_)
             | AccountingInput::Adoption(_) => 1,
         }),

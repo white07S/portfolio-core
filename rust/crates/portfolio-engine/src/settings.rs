@@ -20,7 +20,7 @@ pub(crate) type Sources = Box<[(SourceTag, u16)]>;
 pub struct Settings {
     /// One book per venue and account; not empty.
     pub books: Vec<BookSettings>,
-    /// The most fees and cash movements each book remembers; positive. None is evicted.
+    /// The most fees, cash movements and conversions each book remembers; positive. None is evicted.
     pub accounting_capacity: usize,
     /// The most fees each book holds waiting for their execution; positive, at most
     /// `accounting_capacity`.
@@ -63,7 +63,7 @@ pub struct BookSettings {
     pub opening_cash: Vec<CashSettings>,
     /// What the book may hold, reserved at startup.
     pub limits: LimitSettings,
-    /// Which sources may report which fees, movements and adoptions of this book, and confirm
+    /// Which sources may report which fees, movements, conversions and adoptions of this book, and confirm
     /// its executions. An empty list accepts none. A source bound for `confirmation` is bound for no
     /// other kind of this book.
     pub accounting_sources: Vec<SourceSettings>,

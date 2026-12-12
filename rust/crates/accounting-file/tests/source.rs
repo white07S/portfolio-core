@@ -468,3 +468,86 @@ fn read_movements_gives_every_row_in_the_files_order_or_none() {
         }
     );
 }
+
+const COUNTER_HEADER: &str =
+    "id,kind,currency,amount,effective_at,evidence,counter_currency,counter_amount\n";
+
+#[test]
+fn a_conversion_row_has_both_amounts_and_no_other_kind_has_counter_columns() {
+    let at = "2026-01-05T10:30:00Z";
+    let good = format!(
+        "{COUNTER_HEADER}c-1,conversion,USD,-10.50,{at},e#1,JPY,1600.0\nm-1,deposit,USD,5,{at},e#2,,\n"
+    );
+    let file = Written::new(&good);
+    let read = accounting_file::read_movements(&settings(file.path()), &every_cash_kind()).unwrap();
+    let [
+        accounting_file::MovementRow::Conversion(conversion),
+        accounting_file::MovementRow::Movement(_),
+    ] = read.as_slice()
+    else {
+        panic!("{read:?}")
+    };
+    assert_eq!(conversion.id().to_string(), "c-1");
+    assert_eq!(conversion.sold().currency().code(), "USD");
+    assert_eq!(conversion.sold().amount().to_string(), "-10.5");
+    assert_eq!(conversion.bought().currency().code(), "JPY");
+    assert_eq!(conversion.bought().amount().to_string(), "1600");
+
+    for (row, kind) in [
+        (format!("conversion,USD,-10,{at},e#1,,"), Kind::BadCounter),
+        (format!("conversion,USD,-10,{at},e#1,JPY,"), Kind::BadCounter),
+        (format!("conversion,USD,-10,{at},e#1,,1600"), Kind::BadCounter),
+        (format!("deposit,USD,10,{at},e#1,JPY,"), Kind::BadCounter),
+        (format!("deposit,USD,10,{at},e#1,,5"), Kind::BadCounter),
+        (format!("conversion,USD,-10,{at},e#1,EUR,9"), Kind::BadCurrency),
+        (format!("conversion,USD,-10,{at},e#1,USD,9"), Kind::BadCurrency),
+        (format!("conversion,USD,10,{at},e#1,JPY,1600"), Kind::BadAmount),
+        (format!("conversion,USD,-10,{at},e#1,JPY,-1600"), Kind::BadAmount),
+        (format!("conversion,USD,-10,{at},e#1,JPY,0"), Kind::BadAmount),
+        (format!("conversion,USD,-10,{at},e#1,JPY,many"), Kind::BadAmount),
+    ] {
+        let file = Written::new(&format!("{COUNTER_HEADER}c-1,{row}\n"));
+        let refused =
+            accounting_file::read_movements(&settings(file.path()), &every_cash_kind()).unwrap_err();
+        assert_eq!(
+            refused,
+            accounting_file::ReadError::Refused { kind, row: Some(2) },
+            "{row}"
+        );
+    }
+
+    // A file without the columns holds no conversion, and a repeated column is not the format.
+    let file = Written::new(&rows(&[&format!("c-1,conversion,USD,-10,{at},e#1")]));
+    let refused = accounting_file::read_movements(&settings(file.path()), &every_cash_kind()).unwrap_err();
+    assert_eq!(
+        refused,
+        accounting_file::ReadError::Refused {
+            kind: Kind::BadCounter,
+            row: Some(2)
+        }
+    );
+    let file = Written::new("id,kind,currency,amount,effective_at,evidence,counter_amount,counter_amount\n");
+    let refused = accounting_file::read_movements(&settings(file.path()), &every_cash_kind()).unwrap_err();
+    assert_eq!(
+        refused,
+        accounting_file::ReadError::Refused {
+            kind: Kind::Malformed,
+            row: None
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_conversion_dated_ahead_is_held_back() {
+    let ahead = "2027-01-01T00:00:00Z";
+    let mut run = Run::new(&format!(
+        "{COUNTER_HEADER}c-1,conversion,USD,-10,{ahead},e#1,JPY,1600\n"
+    ));
+    run.assert_quiet().await;
+    run.clock.set(1_798_761_600_000_000_000);
+    let external = run.next().await;
+    assert!(matches!(
+        external.input(),
+        node::Input::Accounting(node::AccountingInput::Conversion(_))
+    ));
+}

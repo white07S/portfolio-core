@@ -1,4 +1,4 @@
-//! What a fee or a cash movement changed, as its subscribers are told. Every total is the book's.
+//! What a fee, a cash movement or a conversion changed, as its subscribers are told. Every total is the book's.
 
 use clock::Timestamp;
 use ids::{ClientOrderId, EvidenceId, ExecutionId, FeeId, MovementId};
@@ -46,5 +46,26 @@ pub struct MovementChange {
     pub cash: Decimal,
     pub totals: MovementTotals,
     pub net_income: Decimal,
+    pub revision: u64,
+}
+
+/// One currency of an applied conversion. The totals are the book's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversionLeg {
+    /// Signed: the change of cash in its currency.
+    pub amount: Balance,
+    pub cash: Decimal,
+    /// [`MovementTotals::conversions`] of the currency.
+    pub converted: Decimal,
+}
+
+/// An applied conversion, both legs. It changes no net income.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversionChange {
+    pub scope: Scope,
+    pub id: MovementId,
+    pub evidence: EvidenceId,
+    pub sold: ConversionLeg,
+    pub bought: ConversionLeg,
     pub revision: u64,
 }

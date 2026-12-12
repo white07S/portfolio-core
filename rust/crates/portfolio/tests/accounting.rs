@@ -19,9 +19,10 @@ use orders::{
     PlaceOrder, Scope, Status,
 };
 use portfolio::{
-    AdoptionRecord, ApplyError, Balance, Book, Capacity, CashMovement, Difference, ExecutionFee,
-    ForeignPolicy, Limits, MovementKind, MovementTotals, Reconciliation, Report, ReportedPosition,
-    RestoredAccounting, RestoredFee, RestoredPosition, Snapshot, SnapshotError, Unattributed,
+    AdoptionRecord, ApplyError, Balance, Book, Capacity, CashConversion, CashMovement, Difference,
+    ExecutionFee, ForeignPolicy, Limits, MovementKind, MovementTotals, Reconciliation, Report,
+    ReportedPosition, RestoredAccounting, RestoredFee, RestoredPosition, Snapshot, SnapshotError,
+    Unattributed,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -887,6 +888,7 @@ fn restore_from(target: &mut Book, source: &Book) -> Result<(), ApplyError> {
         RestoredAccounting {
             fees: source.saved_fees().collect::<Vec<_>>(),
             movements: source.movements().copied().collect::<Vec<_>>(),
+            conversions: source.conversions().copied().collect::<Vec<_>>(),
             fee_totals: source.applied_fees().iter().copied(),
             movement_totals: source.movement_totals().iter().copied(),
             adoptions: source.adoptions().iter().copied(),
@@ -897,6 +899,7 @@ fn restore_from(target: &mut Book, source: &Book) -> Result<(), ApplyError> {
 type Nothing = RestoredAccounting<
     [RestoredFee; 0],
     [CashMovement; 0],
+    [CashConversion; 0],
     [Balance; 0],
     [MovementTotals; 0],
     [AdoptionRecord; 0],
@@ -906,6 +909,7 @@ fn nothing_accounted() -> Nothing {
     RestoredAccounting {
         fees: [],
         movements: [],
+        conversions: [],
         fee_totals: [],
         movement_totals: [],
         adoptions: [],
@@ -985,6 +989,7 @@ fn restored_totals_must_be_what_the_fees_and_movements_add_up_to() {
             dec(interest),
             Decimal::ZERO,
             Decimal::ZERO,
+            Decimal::ZERO,
         )
     };
     let restore = |fee_total: &str, movement_total: MovementTotals| {
@@ -996,6 +1001,7 @@ fn restored_totals_must_be_what_the_fees_and_movements_add_up_to() {
             RestoredAccounting {
                 fees,
                 movements,
+                conversions: [],
                 fee_totals: [cash(fee_total)],
                 movement_totals: [movement_total],
                 adoptions: [],
@@ -1049,4 +1055,63 @@ fn a_refused_restore_changes_nothing() {
     );
     assert_eq!(target.book, before);
     assert_eq!(source.position(&instrument()).unwrap().quantity(), dec("2"));
+}
+
+#[test]
+fn a_saved_book_restores_its_conversions_and_their_totals_must_add_up() {
+    let eur = Currency::new("EUR", 2).unwrap();
+    let opening = vec![cash("0"), Balance::new(Decimal::ZERO, eur)];
+    // Signed legs both ways: summed in id order they would leave the range of a decimal.
+    let large = "50000000000000000000000000000";
+    let conversion = |id: &str, from: Currency, to: Currency, amount: &str| {
+        CashConversion::new(
+            scope(),
+            MovementId::new(id).unwrap(),
+            Balance::new(-dec(amount), from),
+            Balance::new(dec(amount), to),
+            Timestamp::from_unix_nanos(0),
+            EvidenceId::new("statement-1").unwrap(),
+        )
+        .unwrap()
+    };
+    let history = [
+        conversion("c1", usd(), eur, large),
+        conversion("c3", eur, usd(), large),
+        conversion("c2", usd(), eur, large),
+        conversion("c4", eur, usd(), large),
+    ];
+    let mut source = tracked(scope(), opening.clone());
+    for input in history {
+        source
+            .book
+            .admit_conversion(input, Timestamp::from_unix_nanos(0))
+            .unwrap();
+    }
+    let mut restored = tracked(scope(), opening.clone());
+    restore_from(&mut restored.book, &source.book).unwrap();
+    assert_eq!(restored.book, source.book);
+
+    let conversions: Vec<_> = source.book.conversions().copied().collect();
+    let totals: Vec<_> = source.book.movement_totals().to_vec();
+    let refused = |conversions: Vec<CashConversion>, totals: Vec<MovementTotals>| {
+        let mut target = tracked(scope(), opening.clone());
+        let before = target.book.clone();
+        let result = target.book.restore(
+            source.book.cash().iter().copied(),
+            std::iter::empty::<RestoredPosition<Vec<(Decimal, money::Price)>>>(),
+            RestoredAccounting {
+                fees: [],
+                movements: [],
+                conversions,
+                fee_totals: [],
+                movement_totals: totals,
+                adoptions: [],
+            },
+        );
+        assert_eq!(result, Err(ApplyError::BrokenState));
+        assert_eq!(target.book, before);
+    };
+    refused(conversions[..3].to_vec(), totals.clone());
+    refused(conversions.iter().rev().copied().collect(), totals.clone());
+    refused(conversions, totals[..1].to_vec());
 }

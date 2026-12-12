@@ -489,7 +489,7 @@ fn breach_cause(fact: &Fact) -> Option<BreachCause> {
         Fact::Data(DataFact::Accepted(_) | DataFact::Admitted(_)) => Some(BreachCause::Mark),
         Fact::Portfolio(_) => Some(BreachCause::Fill),
         Fact::Fee(_) => Some(BreachCause::Fee),
-        Fact::Movement(_) => Some(BreachCause::Movement),
+        Fact::Movement(_) | Fact::Conversion(_) => Some(BreachCause::Movement),
         Fact::Adoption(_) => Some(BreachCause::Adoption),
         Fact::Data(
             DataFact::Rejected(_) | DataFact::Refused(_) | DataFact::Quality(_) | DataFact::Recovered(_),

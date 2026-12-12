@@ -122,7 +122,8 @@ What connects the node to things outside it, through ports (interfaces the node 
   price comparison; it never supplies a valuation, risk or order price
   ([file format and rules](../../rust/crates/closes-file/README.md));
 - `accounting-file`: accounting inputs read from CSV files: deposits, withdrawals, interest,
-  dividends and charges as the cash movements of one book, each with the evidence it rests on, so
+  dividends and charges as the cash movements of one book, and conversions of cash between two of
+  its currencies, each with the evidence it rests on, so
   that the book's cash follows the account; the lots an account already holds, adopted once when
   the node's stream opens; and decisions about executions the node does not know
   ([file format and rules](../../rust/crates/accounting-file/README.md));

@@ -81,7 +81,14 @@ pub fn with_limits(kinds: &[&str], positions: usize, lots: usize) -> portfolio_e
 }
 
 pub fn every_cash_kind() -> portfolio_engine::Settings {
-    portfolio(&["deposit", "withdrawal", "interest", "dividend", "charge"])
+    portfolio(&[
+        "deposit",
+        "withdrawal",
+        "interest",
+        "dividend",
+        "charge",
+        "conversion",
+    ])
 }
 
 pub fn settings(path: &str) -> MovementsSettings {

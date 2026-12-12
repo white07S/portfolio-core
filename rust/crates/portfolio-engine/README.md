@@ -26,8 +26,9 @@ a `node::Books` in `Engines::fill`.
 
 ## Fees and cash movements
 
-An `AccountingInput` is a fee for an execution or a cash movement, with its own id and evidence,
-a `Confirmation` that an execution was booked, a `Classification` of a foreign execution, or an
+An `AccountingInput` is a fee for an execution, a cash movement or a
+[conversion](../portfolio/README.md#conversions) of cash between two currencies, each with its own
+id and evidence, a `Confirmation` that an execution was booked, a `Classification` of a foreign execution, or an
 [`Adoption`](#adopting-positions-an-account-already-holds).
 `accounting` admits it through the book, if the source it came from is bound to that book for its
 kind. A fee whose execution the execution ledger has recorded is applied at once. Otherwise it
@@ -37,6 +38,8 @@ applies it, with every other fee waiting for that execution, in the same step as
 | Outcome | Facts and requests |
 |---|---|
 | Applied or waiting | `fee` or `movement`, with the book's cash, totals, net income and revision |
+| Conversion applied | `conversion`, with both legs, each currency's cash and conversion total, and the revision |
+| Conversion of a currency the book has no cash in | `refused` with `CurrencyNotHeld` |
 | Identical redelivery | `refused` with `Duplicate`; no deadline restarts |
 | Same id, other contents | `refused` with `Conflict`, and an `alert` for the account |
 | Unbound source, no such book, dated in the future | `refused` |
@@ -120,7 +123,7 @@ book, is therefore not listed. Any cash difference beyond that, and every positi
 listed and halts whether or not a fee waits.
 
 `PortfolioState::reconciled_since` says whether a report with a cutoff after a given time agreed
-and still holds. A fee, movement or fill effective by that cutoff, admitted afterwards, or a
+and still holds. A fee, movement, conversion or fill effective by that cutoff, admitted afterwards, or a
 later report that differs, makes it out of date. It expires `report_max_age` after the cutoff:
 give the firing of `Output::report_timer` to `report_timer`, which asks for a halt.
 
@@ -143,7 +146,7 @@ an [adoption](#adopting-positions-an-account-already-holds).
 ## Snapshots
 
 `PortfolioState` is `node::Persist`, so a node with this partition can be `node::Durable`. The
-saved form holds every book's cash, positions, FIFO lots and revision, the fees and movements it
+saved form holds every book's cash, positions, FIFO lots and revision, the fees, movements and conversions it
 remembers, their totals, the adoptions it has applied and each waiting fee's admission time,
 deadline and status, and its reports: a report under way with its frozen book, the last agreement and the foreign evidence.
 Restoring goes

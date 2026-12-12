@@ -7,8 +7,8 @@ use ids::CommandId;
 use orders::{Applied, NewExecution, Order, Scope};
 use portfolio::ApplyError;
 use portfolio_engine::{
-    AccountingRefusal, AdoptionChange, Alert, BookingError, FeeChange, FillError, MovementChange, Output,
-    PortfolioChange, PortfolioState, Refused, ReportFinding, ReportSummary,
+    AccountingRefusal, AdoptionChange, Alert, BookingError, ConversionChange, FeeChange, FillError,
+    MovementChange, Output, PortfolioChange, PortfolioState, Refused, ReportFinding, ReportSummary,
 };
 
 use crate::Code;
@@ -114,6 +114,11 @@ impl Output for Pending<'_> {
         Ok(())
     }
 
+    fn conversion(&mut self, _: ConversionChange) -> Result<(), Infallible> {
+        self.0.lost = Some(Code::InvariantViolation);
+        Ok(())
+    }
+
     fn refused(&mut self, _: Refused) -> Result<(), Infallible> {
         self.0.lost = Some(Code::InvariantViolation);
         Ok(())
@@ -168,7 +173,7 @@ pub fn booking_code(error: &BookingError) -> Code {
 #[must_use]
 pub fn accounting_code(refusal: AccountingRefusal) -> Code {
     match refusal {
-        AccountingRefusal::UnknownBook => Code::InvalidInput,
+        AccountingRefusal::UnknownBook | AccountingRefusal::CurrencyNotHeld => Code::InvalidInput,
         AccountingRefusal::EvidenceMissing => Code::AccountingEvidenceMissing,
         AccountingRefusal::NotEffective => Code::AccountingNotEffective,
         AccountingRefusal::Conflict => Code::AccountingConflict,

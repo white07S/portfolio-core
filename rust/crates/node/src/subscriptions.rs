@@ -34,6 +34,7 @@ pub enum Tag {
     AccountingInput,
     FeeFact,
     MovementFact,
+    ConversionFact,
     AdoptionFact,
     AccountingRefusedFact,
     BookReportFact,
@@ -80,6 +81,7 @@ impl Tag {
             Fact::Portfolio(_) => Self::PortfolioFact,
             Fact::Fee(_) => Self::FeeFact,
             Fact::Movement(_) => Self::MovementFact,
+            Fact::Conversion(_) => Self::ConversionFact,
             Fact::Adoption(_) => Self::AdoptionFact,
             Fact::AccountingRefused(_) => Self::AccountingRefusedFact,
             Fact::TimerScheduled(_) => Self::TimerScheduledFact,
@@ -134,6 +136,7 @@ impl Subscriptions {
                 | Tag::PortfolioFact
                 | Tag::FeeFact
                 | Tag::MovementFact
+                | Tag::ConversionFact
                 | Tag::TimerInput
                 | Tag::TimerRearmedFact
         );

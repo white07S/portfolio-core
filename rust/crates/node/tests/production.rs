@@ -116,7 +116,8 @@ impl Strategy for Scripted {
             strategy_engine::Event::Order(fact) => script.told.push(fact),
             strategy_engine::Event::Timer { .. }
             | strategy_engine::Event::Fee { .. }
-            | strategy_engine::Event::Movement(_) => return Ok(()),
+            | strategy_engine::Event::Movement(_)
+            | strategy_engine::Event::Conversion(_) => return Ok(()),
         }
         if let Some(wish) = script.next.take() {
             let side = if wish.quantity < 0 {
@@ -812,6 +813,7 @@ fn decisions(outputs: &Outputs) -> Vec<DecisionCode> {
             | Fact::Portfolio(_)
             | Fact::Fee(_)
             | Fact::Movement(_)
+            | Fact::Conversion(_)
             | Fact::Adoption(_)
             | Fact::AccountingRefused(_)
             | Fact::BookReport(_)

@@ -7,7 +7,7 @@ use contracts::OrderSide;
 use ids::InstrumentId;
 use money::arithmetic::{exact_add, exact_mul, exact_sub};
 use money::{Currency, MoneyError, Price};
-use portfolio::{Balance, FeeChange, MovementChange};
+use portfolio::{Balance, ConversionChange, FeeChange, MovementChange};
 use portfolio_engine::{AdoptionChange, PortfolioChange};
 use rust_decimal::Decimal;
 
@@ -110,6 +110,13 @@ impl Holdings {
         let currency = movement.amount.currency();
         set(&mut self.cash, Balance::new(movement.cash, currency));
         self.revision = movement.revision;
+    }
+
+    pub(crate) fn converted(&mut self, conversion: &ConversionChange) {
+        for leg in [conversion.sold, conversion.bought] {
+            set(&mut self.cash, Balance::new(leg.cash, leg.amount.currency()));
+        }
+        self.revision = conversion.revision;
     }
 
     pub(crate) fn cash(&self) -> &[Balance] {

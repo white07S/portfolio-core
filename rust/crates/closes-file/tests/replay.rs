@@ -561,6 +561,7 @@ fn consumers(runner: &Subject, limit: &str) -> (Result<(), DecisionCode>, [Resul
             RestoredAccounting {
                 fees: [],
                 movements: [],
+                conversions: [],
                 fee_totals: [],
                 movement_totals: [],
                 adoptions: [],

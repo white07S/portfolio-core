@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use accounting_file::MovementRow;
 use clock::{Clock, SimulatedClock, Timestamp};
 use contracts::CommandId;
 use controls_engine::{Detector, Reason as HoldReason};
@@ -35,7 +36,7 @@ use node_runtime::{
     Arrivals, Dispatched, Dispatcher, External, Query, Release, RunError, Runner, SetupError as RunnerError,
     Turned,
 };
-use portfolio::{Adoption, Balance, CashMovement, ReportedPosition};
+use portfolio::{Adoption, Balance, ReportedPosition};
 use sim_venue::{Script, SimError, SimOrders, SimVenue};
 use strategy_engine::Strategy;
 use timers::Calendar;
@@ -205,7 +206,7 @@ struct Driver<'a, S: Strategy, J> {
     /// The adoptions the node takes just before the operator reconciles.
     adoptions: Vec<(SourceTag, Adoption)>,
     /// The cash movements not delivered yet, by effective time.
-    movements: VecDeque<(SourceTag, CashMovement)>,
+    movements: VecDeque<(SourceTag, MovementRow)>,
     calendar: Calendar,
     /// Inputs that go to the node before anything else of the venue.
     ready: VecDeque<(SourceTag, Input)>,
@@ -530,8 +531,7 @@ where
         } else if movement_at.is_some_and(|at| at <= self.clock.now())
             && let Some((source, movement)) = self.movements.pop_front()
         {
-            self.deliver_accounting(source, AccountingInput::Movement(movement))
-                .await?;
+            self.deliver_accounting(source, movement.input()).await?;
             self.operate().await?;
         } else if data_at.is_some_and(|at| at <= self.clock.now())
             && let Some(observation) = events.next()

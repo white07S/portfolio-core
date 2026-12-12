@@ -172,10 +172,24 @@ currency, all or nothing, through the same checked path as fills and fees:
 A fee and a movement may share a text id: they are different identities. A movement dated after
 `now` is `NotEffective`; one in another scope is `ScopeMismatch`. `movement_totals()` gives, per
 currency, `deposits`, `withdrawals`, `dividends` and `charges` as nonnegative totals,
-`interest` signed, and `net()`. Deposits and withdrawals are capital flows, not profit. The
+`interest` and `conversions` signed, and `net()`. Deposits and withdrawals are capital flows, not profit. The
 identity per currency is `cash - opening cash = realized profit - signed open cost basis +
 adopted cost basis - applied fees + net movements`. Replaying the same history, in any order and with repeats,
 gives an equal book; copy, restore and equality include the movements and totals.
+
+## Conversions
+
+A `CashConversion` is cash of one currency turned into cash of another, as one fact: its id (a
+`MovementId`), the amount sold (negative), the amount bought (positive, another currency), an
+effective time and an `EvidenceId`. A zero amount, another sign or one currency for both is
+`ApplyError::InvalidConversion`. `Book::admit_conversion(conversion, now)` applies both legs or
+neither, with the outcomes of a movement: `Applied`, `Duplicate`, `AccountingConflict` (other
+contents under the id, or the id of a movement) and `NotEffective`. The book must already hold a
+cash balance of both currencies, else `ApplyError::CurrencyNotHeld`.
+
+A conversion is neither a withdrawal and a deposit nor income: each currency's
+`MovementTotals::conversions()` is the signed total of what conversions added or took, a term of
+`net()` and so of the cash identity, and `net_income` leaves it out.
 
 ## Capacity
 
@@ -186,7 +200,7 @@ gives an equal book; copy, restore and equality include the movements and totals
 | `positions` | instruments with a position; one that returns to flat keeps its place and realized profit |
 | `lots_per_position` | open FIFO lots in each position |
 | `currencies` | cash currencies, those of the opening cash included; applied-fee and movement totals use the same |
-| `accounting_identities` | fees (applied and waiting) and cash movements the book remembers, together; none is ever evicted |
+| `accounting_identities` | fees (applied and waiting), cash movements and conversions the book remembers, together; none is ever evicted |
 | `waiting_fees` | fees waiting for their execution, overdue ones included; at most `accounting_identities` |
 
 There is no default. Lot memory grows with `positions * lots_per_position`, for each book.

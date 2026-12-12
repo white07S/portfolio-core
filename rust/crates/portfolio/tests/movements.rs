@@ -14,8 +14,8 @@ use ids::{EvidenceId, FeeId, MovementId};
 use money::{Currency, MoneyError};
 use orders::Scope;
 use portfolio::{
-    ApplyError, Balance, Book, Capacity, CashMovement, ExecutionFee, Limits, MovementDisposition,
-    MovementKind, MovementTotals,
+    ApplyError, Balance, Book, Capacity, CashConversion, CashMovement, ExecutionFee, Limits,
+    MovementDisposition, MovementKind, MovementTotals,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -394,7 +394,7 @@ fn movement_values_are_small_and_plain() {
     copyable::<MovementTotals>();
 }
 const SIZE_MOVEMENT: usize = 240;
-const SIZE_TOTALS: usize = 96;
+const SIZE_TOTALS: usize = 112;
 
 proptest! {
     /// Any delivery order, with repeats, ends in the same book, and cash follows the net total.
@@ -421,4 +421,189 @@ proptest! {
         prop_assert_eq!(&shuffled, &reference);
         prop_assert_eq!(cash(&shuffled, usd()) - dec("1000"), totals(&shuffled, usd()).net().unwrap());
     }
+}
+
+/// A book with cash in both currencies.
+fn two_currencies() -> Book {
+    Book::new(
+        scope(),
+        LIMITS,
+        vec![Balance::new(dec("1000"), usd()), Balance::new(dec("500"), eur())],
+    )
+    .unwrap()
+}
+fn conversion(id: &str, sold: &str, bought: &str) -> CashConversion {
+    CashConversion::new(
+        scope(),
+        MovementId::new(id).unwrap(),
+        Balance::new(dec(sold), usd()),
+        Balance::new(dec(bought), eur()),
+        secs(0),
+        EvidenceId::new(format!("evidence-{id}")).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_conversion_sells_one_currency_and_buys_another() {
+    let gbp = Currency::new("GBP", 2).unwrap();
+    for (sold, bought, into) in [
+        ("1", "1", eur()),
+        ("-1", "-1", eur()),
+        ("0", "1", eur()),
+        ("-1", "0", eur()),
+        ("-1", "1", usd()),
+        ("-1", "1", Currency::new("USD", 0).unwrap()),
+    ] {
+        let refused = CashConversion::new(
+            scope(),
+            MovementId::new("x").unwrap(),
+            Balance::new(dec(sold), usd()),
+            Balance::new(dec(bought), into),
+            secs(0),
+            EvidenceId::new("e").unwrap(),
+        );
+        assert_eq!(refused, Err(ApplyError::InvalidConversion), "{sold} {bought}");
+    }
+    let normalized = conversion("x", "-10.50", "9.00");
+    assert_eq!(normalized.sold().amount().scale(), 1);
+    assert_eq!(normalized.bought().amount().scale(), 0);
+    assert!(
+        CashConversion::new(
+            scope(),
+            MovementId::new("y").unwrap(),
+            Balance::new(dec("-1"), gbp),
+            Balance::new(dec("1"), eur()),
+            secs(0),
+            EvidenceId::new("e").unwrap(),
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_conversion_moves_both_currencies_and_is_no_income_or_capital() {
+    let mut b = two_currencies();
+    let first = conversion("c1", "-110", "100");
+    assert_eq!(
+        b.admit_conversion(first, secs(0)),
+        Ok(MovementDisposition::Applied)
+    );
+    b.admit_conversion(conversion("c2", "-22", "20"), secs(0))
+        .unwrap();
+    assert_eq!(cash(&b, usd()), dec("868"));
+    assert_eq!(cash(&b, eur()), dec("620"));
+    for (currency, converted) in [(usd(), "-132"), (eur(), "120")] {
+        let t = totals(&b, currency);
+        assert_eq!(t.conversions(), dec(converted));
+        assert_eq!(t.net().unwrap(), dec(converted));
+        for untouched in [
+            t.deposits(),
+            t.withdrawals(),
+            t.interest(),
+            t.dividends(),
+            t.charges(),
+        ] {
+            assert_eq!(untouched, Decimal::ZERO);
+        }
+        assert_eq!(b.net_income(currency).unwrap().amount(), Decimal::ZERO);
+    }
+    assert_eq!(b.conversion(&first.id()), Some(&first));
+    assert_eq!((b.conversion_count(), b.movement_count()), (2, 0));
+    let mut copy = two_currencies();
+    copy.copy_from(&b);
+    assert_eq!(copy, b);
+    assert_ne!(b, two_currencies());
+}
+
+#[test]
+fn a_conversion_is_applied_once_and_its_id_is_a_movement_id() {
+    let mut b = two_currencies();
+    let applied = conversion("c1", "-110", "100");
+    b.admit_conversion(applied, secs(0)).unwrap();
+    b.admit_movement(movement("m1", Deposit, "1"), secs(0)).unwrap();
+    let before = b.clone();
+    assert_eq!(
+        b.admit_conversion(applied, secs(9)),
+        Ok(MovementDisposition::Duplicate)
+    );
+    assert_eq!(
+        b.admit_conversion(conversion("c1", "-110", "101"), secs(0)),
+        Err(ApplyError::AccountingConflict)
+    );
+    // Neither a movement nor a conversion takes the other's id.
+    assert_eq!(
+        b.admit_conversion(conversion("m1", "-110", "100"), secs(0)),
+        Err(ApplyError::AccountingConflict)
+    );
+    assert_eq!(
+        b.admit_movement(movement("c1", Withdrawal, "-110"), secs(0)),
+        Err(ApplyError::AccountingConflict)
+    );
+    assert_eq!(b, before);
+}
+
+#[test]
+fn a_conversion_is_applied_whole_or_not_at_all() {
+    let large = "79228162514264337593543950000";
+    let mut b = Book::new(
+        scope(),
+        LIMITS,
+        vec![Balance::new(dec("1000"), usd()), Balance::new(dec(large), eur())],
+    )
+    .unwrap();
+    let before = b.clone();
+    // The sold leg fits, the bought one leaves the range of a decimal.
+    assert!(matches!(
+        b.admit_conversion(conversion("c1", "-1", large), secs(0)),
+        Err(ApplyError::Arithmetic(_))
+    ));
+    assert_eq!(b, before);
+
+    let dated_ahead = conversion("c2", "-1", "1");
+    assert_eq!(
+        b.admit_conversion(dated_ahead, secs(-1)),
+        Err(ApplyError::NotEffective)
+    );
+    // A book without cash in one of the currencies takes neither leg.
+    let mut dollars = book();
+    let untouched = dollars.clone();
+    assert_eq!(
+        dollars.admit_conversion(dated_ahead, secs(0)),
+        Err(ApplyError::CurrencyNotHeld)
+    );
+    assert_eq!(dollars, untouched);
+    assert_eq!(b, before);
+}
+
+#[test]
+fn conversions_share_the_identity_table() {
+    let mut b = two_currencies();
+    for index in 0..LIMITS.accounting_identities - 1 {
+        b.admit_movement(movement(&format!("m{index}"), Deposit, "1"), secs(0))
+            .unwrap();
+    }
+    let last = conversion("c1", "-1", "1");
+    b.admit_conversion(last, secs(0)).unwrap();
+    let full = Err(ApplyError::CapacityReached(Capacity::AccountingIdentities));
+    assert_eq!(b.admit_conversion(conversion("c2", "-1", "1"), secs(0)), full);
+    assert_eq!(b.admit_movement(movement("new", Deposit, "1"), secs(0)), full);
+    assert_eq!(
+        b.admit_conversion(last, secs(0)),
+        Ok(MovementDisposition::Duplicate)
+    );
+}
+
+#[test]
+fn conversion_operations_and_copies_do_not_allocate_after_construction() {
+    let mut b = two_currencies();
+    let mut other = b.clone();
+    let input = conversion("c1", "-110", "100");
+    let allocated = allocation_counter::measure(|| {
+        b.admit_conversion(input, secs(0)).unwrap();
+        b.admit_conversion(input, secs(0)).unwrap();
+        other.copy_from(&b);
+    });
+    assert_eq!(allocated.count_total, 0);
+    assert_eq!(other.conversion_count(), 1);
 }

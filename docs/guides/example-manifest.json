@@ -145,7 +145,7 @@
       {"venue": "XNAS", "account": "main",
        "opening_cash": [{"currency": "USD", "scale": 2, "amount": "10000"}],
        "limits": {"positions": 100, "lots_per_position": 64, "currencies": 4},
-       "accounting_sources": [{"source": 2, "kinds": ["fee", "deposit", "withdrawal"]}]}
+       "accounting_sources": [{"source": 2, "kinds": ["fee", "deposit", "withdrawal", "conversion"]}]}
     ],
     "accounting_capacity": 10000,
     "waiting_fee_capacity": 100,

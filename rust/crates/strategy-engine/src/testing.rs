@@ -138,7 +138,7 @@ impl Strategy for Probe {
                 count(state, 2)?;
                 out.cancel(fact.client_order_id)?;
             }
-            Event::Fee { .. } | Event::Movement(_) => {}
+            Event::Fee { .. } | Event::Movement(_) | Event::Conversion(_) => {}
         }
         Ok(())
     }

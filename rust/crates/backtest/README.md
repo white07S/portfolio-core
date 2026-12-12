@@ -57,7 +57,7 @@ A recording may also hold the accounting inputs of the book, in the formats the
 
 | File | Holds |
 |---|---|
-| `movements.csv` | cash movements (`id,kind,currency,amount,effective_at,evidence`), each taken when simulated time reaches its `effective_at` |
+| `movements.csv` | cash movements and conversions (`id,kind,currency,amount,effective_at,evidence`, and `counter_currency,counter_amount` for a conversion), each taken when simulated time reaches its `effective_at` |
 | `adoptions.csv` | the positions the account held at the start (`evidence,instrument,quantity,cost,owner`) |
 
 They are not read with the market data: `read_recording` only notes which of them are there, and

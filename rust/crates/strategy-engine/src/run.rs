@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use clock::Timestamp;
 use data_engine::{Admitted, DataState};
-use portfolio::{FeeChange, FeeStatus, MovementChange};
+use portfolio::{ConversionChange, FeeChange, FeeStatus, MovementChange};
 
 use crate::emit::{Emitter, Failure, Output};
 use crate::state::{Meta, Ring};
@@ -44,6 +44,9 @@ pub enum Event<'a> {
     /// A cash movement, after the book changed. It reaches the strategies registered for its
     /// account.
     Movement(&'a MovementChange),
+    /// A conversion of cash, after the book changed, with both legs. It reaches the strategies
+    /// registered for its account.
+    Conversion(&'a ConversionChange),
 }
 
 /// What the turn gives every call.
@@ -184,7 +187,7 @@ pub fn record_disposition<O: Output>(
 /// Run strategy `tag` on `event`.
 ///
 /// An observation of an instrument the strategy does not list is not delivered, and neither is
-/// the fee or movement of an account it is not registered for, or an applied fee it does not
+/// the fee, movement or conversion of an account it is not registered for, or an applied fee it does not
 /// own. The
 /// notification timer delivers one pending fact and rearms while more wait. A refusal of a
 /// request is a value and a coded output; an error means the turn must be rolled back.
@@ -248,6 +251,12 @@ pub fn deliver<S: Strategy, O: Output>(
             event
         }
         Event::Movement(change) => {
+            if registration.accounts.binary_search(&change.scope).is_err() {
+                return Ok(());
+            }
+            event
+        }
+        Event::Conversion(change) => {
             if registration.accounts.binary_search(&change.scope).is_err() {
                 return Ok(());
             }

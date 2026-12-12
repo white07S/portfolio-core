@@ -58,8 +58,8 @@ pub use message::{
     ReconciliationRow, Restriction, Severity, TimerRequest, TradingState, VenueFact,
 };
 pub use portfolio_engine::{
-    AccountingId, AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, Confirmation, FeeChange,
-    MovementChange, PortfolioChange, Refused,
+    AccountingId, AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, CashConversion,
+    Confirmation, ConversionChange, ConversionLeg, FeeChange, MovementChange, PortfolioChange, Refused,
 };
 pub use production::{
     Cleared, MAX_PRODUCTION_BOOKS, Passed, Production, ProductionChain, ProductionError, ProductionGuard,

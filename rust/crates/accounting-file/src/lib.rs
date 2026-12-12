@@ -12,7 +12,7 @@ pub use classifications::{
     ClassificationsFault, ClassificationsFaultKind, ClassificationsSource, ClassificationsStartError,
 };
 pub use movements::{
-    MovementsFault, MovementsFaultKind, MovementsSource, ReadError, StartError, read_movements,
+    MovementRow, MovementsFault, MovementsFaultKind, MovementsSource, ReadError, StartError, read_movements,
 };
 pub use poll::Fault;
 pub use settings::{AdoptionsSettings, ClassificationsSettings, MovementsSettings};

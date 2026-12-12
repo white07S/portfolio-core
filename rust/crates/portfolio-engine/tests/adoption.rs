@@ -16,10 +16,10 @@ use money::{Currency, Price};
 use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
 use portfolio::{AdoptedLot, Adoption, ApplyError, Balance, Capacity, ReportedPosition};
 use portfolio_engine::{
-    AccountingError, AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, Alert, FeeChange,
-    ForeignClass, MovementChange, Output, PortfolioChange, PortfolioState, Refused, ReportEnd, ReportFinding,
-    ReportResult, ReportRow, ReportSummary, Settings, accounting, fill, report_begin, report_continue,
-    report_end, report_row,
+    AccountingError, AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, Alert,
+    ConversionChange, FeeChange, ForeignClass, MovementChange, Output, PortfolioChange, PortfolioState,
+    Refused, ReportEnd, ReportFinding, ReportResult, ReportRow, ReportSummary, Settings, accounting, fill,
+    report_begin, report_continue, report_end, report_row,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -101,6 +101,9 @@ impl Output for Seen {
         Ok(())
     }
     fn movement(&mut self, _: MovementChange) -> Result<(), Full> {
+        Ok(())
+    }
+    fn conversion(&mut self, _: ConversionChange) -> Result<(), Full> {
         Ok(())
     }
     fn adopted(&mut self, change: AdoptionChange) -> Result<(), Full> {
