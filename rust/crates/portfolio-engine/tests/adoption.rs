@@ -9,16 +9,17 @@ use cache::State;
 use clock::Timestamp;
 use contracts::{ClientOrderId, CommandId, ExecutionId, OrderSide};
 use ids::{EvidenceId, InstrumentId, StrategyTag};
+use ids::{ExecutionPhase, PhaseId, SessionId};
 use instruments::{InstrumentSpec, PriceSign};
 use market_data::SourceTag;
 use money::{Currency, Price};
-use orders::{Execution, ExecutionLedger, Fill, Scope};
+use orders::{Admission, Execution, ExecutionLedger, Fill, Order, PlaceOrder, Scope};
 use portfolio::{AdoptedLot, Adoption, ApplyError, Balance, Capacity, ReportedPosition};
 use portfolio_engine::{
     AccountingError, AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, Alert, FeeChange,
     ForeignClass, MovementChange, Output, PortfolioChange, PortfolioState, Refused, ReportEnd, ReportFinding,
-    ReportResult, ReportRow, ReportSummary, Settings, accounting, report_begin, report_continue, report_end,
-    report_row,
+    ReportResult, ReportRow, ReportSummary, Settings, accounting, fill, report_begin, report_continue,
+    report_end, report_row,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -472,4 +473,51 @@ fn an_adoption_while_a_comparison_is_under_way_ends_it_unaligned() {
     });
     assert_eq!(result, ReportResult::Unaligned);
     assert!(!account.state.reconciled_since(&self::account(), at(0)));
+}
+
+#[test]
+fn an_instrument_a_fill_has_been_booked_on_is_refused_as_held() {
+    let mut account = Account::new();
+    let execution = Execution {
+        scope: self::account(),
+        instrument: acme(),
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        side: OrderSide::Buy,
+        fill: Fill {
+            execution_id: ExecutionId::new("exec-1").unwrap(),
+            quantity: spec().quantity(Decimal::from(2)).unwrap(),
+            price: spec().price(Decimal::TEN).unwrap(),
+            executed_at: at(1),
+        },
+        currency: usd(),
+    };
+    let mut order = Order::new(&PlaceOrder::new(
+        CommandId::new("place-1").unwrap(),
+        execution.client_order_id,
+        execution.scope,
+        execution.instrument,
+        execution.side,
+        execution.fill.quantity,
+        None,
+        PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::Continuous,
+        },
+        1000,
+    ));
+    let mut ledger = ExecutionLedger::new(8, Duration::from_secs(60)).unwrap();
+    ledger.restore(at(0), []).unwrap();
+    let Admission::New(new) = ledger.admit(execution, at(1)).unwrap() else {
+        unreachable!("the execution is new")
+    };
+    fill(&mut account.state, new, &mut order, at(1), &mut account.seen).unwrap();
+    let revision = account.state.revision(&self::account());
+    account
+        .adopt(&adoption("holding-1", None, &[lot(1, 10)]))
+        .unwrap();
+    assert_eq!(account.refusals(), [AccountingRefusal::PositionHeld]);
+    assert_eq!(account.held(), Decimal::from(2));
+    assert_eq!(account.state.revision(&self::account()), revision);
+    assert!(account.seen.adopted.is_empty());
 }

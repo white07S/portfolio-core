@@ -802,6 +802,7 @@ fn restore_from(target: &mut Book, source: &Book) -> Result<(), ApplyError> {
             instrument,
             quantity: position.quantity(),
             realized: position.realized_profit(),
+            filled: position.filled(),
             lots: position.lots(),
         })
         .collect();
@@ -953,6 +954,7 @@ fn a_refused_restore_changes_nothing() {
         instrument: instrument(),
         quantity: dec("2"),
         realized: cash("0"),
+        filled: false,
         lots,
     };
     assert_eq!(

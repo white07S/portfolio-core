@@ -321,6 +321,34 @@ fn a_position_that_adoptions_did_not_make_is_held() {
         book.adopt(&adoption("holding-2", &[lot("1", "5")]), &spec()),
         Err(ApplyError::PositionHeld)
     );
+
+    // A sale at exactly the cost realizes nothing and leaves the lots as adopted, but a fill
+    // has been booked: a further adoption is refused.
+    let (mut book, mut ledger) = (self::book(), self::ledger());
+    book.adopt(&adoption("holding-1", &[lot("2", "5")]), &spec())
+        .unwrap();
+    fill(&mut book, &mut ledger, "1", OrderSide::Sell, "1", "5");
+    assert_eq!(
+        book.position(&instrument()).unwrap().realized_profit().amount(),
+        Decimal::ZERO
+    );
+    let before = book.clone();
+    assert_eq!(
+        book.adopt(&adoption("holding-2", &[lot("1", "5")]), &spec()),
+        Err(ApplyError::PositionHeld)
+    );
+    assert_eq!(book, before);
+
+    // A sale at cost of all the lots, then a purchase: the one open lot is the fill's.
+    let (mut book, mut ledger) = (self::book(), self::ledger());
+    book.adopt(&adoption("holding-1", &[lot("2", "5")]), &spec())
+        .unwrap();
+    fill(&mut book, &mut ledger, "1", OrderSide::Sell, "2", "5");
+    fill(&mut book, &mut ledger, "2", OrderSide::Buy, "1", "9");
+    assert_eq!(
+        book.adopt(&adoption("holding-2", &[lot("1", "5")]), &spec()),
+        Err(ApplyError::PositionHeld)
+    );
 }
 
 #[test]
@@ -411,6 +439,7 @@ fn an_adopted_book_restores_from_its_saved_form() {
                 instrument: instrument(),
                 quantity: position.quantity(),
                 realized: position.realized_profit(),
+                filled: position.filled(),
                 lots: position.lots(),
             }],
             RestoredAccounting {
@@ -469,6 +498,8 @@ fn a_saved_adoption_that_overlaps_another_or_exceeds_the_limit_is_refused() {
         |records: &mut [portfolio::AdoptionRecord]| records[1].first = 1,
         |records: &mut [portfolio::AdoptionRecord]| records[1].first = 3,
         |records: &mut [portfolio::AdoptionRecord]| records[1].count = 0,
+        // A gap: the first record ends before the second starts, and nothing overlaps or exceeds.
+        |records: &mut [portfolio::AdoptionRecord]| records[0].count = 1,
         |records: &mut [portfolio::AdoptionRecord]| records[1].owner = Some(StrategyTag(1)),
     ] {
         let mut records = book.adoptions().to_vec();
@@ -480,6 +511,7 @@ fn a_saved_adoption_that_overlaps_another_or_exceeds_the_limit_is_refused() {
                 instrument: instrument(),
                 quantity: position.quantity(),
                 realized: position.realized_profit(),
+                filled: position.filled(),
                 lots: position.lots(),
             }],
             RestoredAccounting {

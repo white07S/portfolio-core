@@ -1700,7 +1700,8 @@ An adoption is accepted only:
   and not zero, all lots of one sign, at most `portfolio.books[].limits.lots_per_position` of
   them, and a valid price for each cost. A book refuses (`adoption_position_held`) an adoption of
   an instrument whose position was not made by adoptions alone: one a fill opened, and one that
-  was opened and closed again, though it is flat. Too many lots fail the turn with the capacity
+  was opened and closed again, though it is flat. A position carries a mark that a fill has been
+  booked on it, and an adoption is refused by that mark, not by a profit realized; Too many lots fail the turn with the capacity
   code, and nothing changes. An adoption is all or nothing;
 - with an owner, if one is named, that is a strategy registered for the account and the
   instrument. Otherwise it is refused before anything changes.
@@ -1956,8 +1957,9 @@ cannot suppress position or cash differences or conflicting ids, and applies no 
 refusal, and a cash movement with a wrong sign cannot be built. **A limit:** an error that fails
 the turn of a fee, movement, confirmation, classification or fee timer, a full table included, is
 reported as `invariant_violation`, not as a capacity or arithmetic code. A fill's booking does
-report `capacity_reached` or `arithmetic_overflow`, and so does an adoption whose book is full
-(`capacity_reached`): that code is for adoptions only, and no other accounting input has one.
+report `capacity_reached` or `arithmetic_overflow`. An adoption is the one accounting input that
+does too: one whose book is full fails its turn with `capacity_reached`, and one whose arithmetic
+fails with `invariant_violation`, like the others.
 
 ### Exact turn order and failure propagation
 

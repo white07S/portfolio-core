@@ -65,6 +65,7 @@ no stable API: a minor version may change any public item, and the entry says ho
   nor the start-up hold is refused), so earlier saved forms are refused.
   `controls_engine::ControlsState::startup_released` and `strategy_engine::StrategyState::registered`
   are new.
+- `portfolio`: `Position::filled` says a fill has been booked on a position, and `Book::adopt` refuses `PositionHeld` by it. **Migration:** `RestoredPosition` has a `filled` field; the node's saved form of a book carries it, so older saved books are refused.
 - Docs: the Architecture page opens with an overview diagram and a map of its sections. Six more
   diagrams show the turn and its commit, the trading state and its holds, the order lifecycle, an
   order's path through risk, controls' clearance and final barrier, and the dispatch guard, the

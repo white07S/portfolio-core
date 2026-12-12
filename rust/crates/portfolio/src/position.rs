@@ -25,6 +25,8 @@ pub struct Position {
     quantity: Decimal,
     basis: Balance,
     realized: Balance,
+    /// Whether a fill has been booked on this position, as opposed to adoptions alone.
+    filled: bool,
     lots: VecDeque<Lot>,
 }
 
@@ -49,6 +51,7 @@ impl Position {
             quantity: Decimal::ZERO,
             basis: Balance::new(Decimal::ZERO, currency),
             realized: Balance::new(Decimal::ZERO, currency),
+            filled: false,
             lots,
         }
     }
@@ -61,6 +64,10 @@ impl Position {
     }
     pub fn realized_profit(&self) -> Balance {
         self.realized
+    }
+    /// Whether a fill has been booked on this position. Adoptions alone leave it false.
+    pub fn filled(&self) -> bool {
+        self.filled
     }
     /// How many FIFO lots are open, out of [`crate::Limits::lots_per_position`].
     pub fn open_lots(&self) -> usize {
@@ -120,11 +127,13 @@ impl Position {
         quantity: Decimal,
         basis: Balance,
         realized: Balance,
+        filled: bool,
         lots: impl IntoIterator<Item = (Decimal, Price)>,
     ) {
         self.quantity = quantity;
         self.basis = basis;
         self.realized = realized;
+        self.filled = filled;
         self.lots.clear();
         self.lots
             .extend(lots.into_iter().map(|(quantity, price)| Lot { quantity, price }));
@@ -149,6 +158,7 @@ impl Position {
         self.quantity = source.quantity;
         self.basis = source.basis;
         self.realized = source.realized;
+        self.filled = source.filled;
         self.lots.clear();
         self.lots.extend(source.lots.iter().copied());
     }
@@ -225,6 +235,7 @@ impl Position {
         self.quantity = change.quantity;
         self.basis = change.basis;
         self.realized = change.realized;
+        self.filled = true;
         self.lots.drain(..change.closed);
         if let (Some(left), Some(lot)) = (change.reduced, self.lots.front_mut()) {
             lot.quantity = left;

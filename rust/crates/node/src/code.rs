@@ -82,7 +82,8 @@ pub enum Code {
     StaleClearance,
     /// An adoption arrived after the stream's start-up hold had been released.
     AdoptionOutsideOpening,
-    /// An adoption named an instrument of which the book already holds a lot.
+    /// An adoption named an instrument whose position adoptions alone did not make: a fill was
+    /// booked on it. An earlier adoption of another sign or owner is `invalid_input` instead.
     AdoptionPositionHeld,
 }
 

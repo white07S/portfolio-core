@@ -13,7 +13,7 @@ use orders::{Booking, FillBook, Scope};
 
 use crate::fee::{Waiting, post};
 use crate::position::Lot;
-use crate::{Adoption, AdoptionDisposition, AdoptionRecord};
+use crate::{Adoption, AdoptionDisposition, AdoptionRecord, adoption::MAX_ADOPTED_LOTS};
 use crate::{ApplyError, Balance, Capacity, Position};
 use crate::{
     CashMovement, ExecutionConfirmation, ExecutionFee, FeeDisposition, FeeStatus, MovementDisposition,
@@ -46,6 +46,8 @@ pub struct RestoredPosition<L> {
     pub quantity: Decimal,
     /// Its currency is the position's.
     pub realized: Balance,
+    /// [`Position::filled`].
+    pub filled: bool,
     /// [`Position::lots`], oldest first. The cost basis follows from them.
     pub lots: L,
 }
@@ -313,7 +315,16 @@ impl Book {
                     .saturating_mul(self.limits.lots_per_position)
                 || previous.is_some_and(|previous| previous >= record.evidence)
                 || record.count == 0
+                || record.count > MAX_ADOPTED_LOTS
                 || end.is_none_or(|end| end > self.limits.lots_per_position)
+                // Records of an instrument run from its first lot without a gap: each starts at
+                // lot 0 or where another record of the instrument ends. Evidence order need not
+                // be the order the adoptions were applied in.
+                || (record.first != 0
+                    && !adoptions.clone().into_iter().any(|other| {
+                        other.instrument == record.instrument
+                            && other.first.checked_add(other.count) == Some(record.first)
+                    }))
                 || !positions
                     .clone()
                     .into_iter()
@@ -370,6 +381,7 @@ impl Book {
                 saved.quantity,
                 Balance::new(basis, currency),
                 saved.realized,
+                saved.filled,
                 saved.lots,
             );
             self.positions.push((saved.instrument, position));
@@ -520,8 +532,10 @@ impl Book {
     /// Fees applied so far, one balance per currency; waiting fees are not in it. Together with
     /// the book's realized profit and cost basis and [`Book::movement_totals`], this closes the
     /// cash identity: `cash - opening cash = realized profit - signed open cost basis +
-    /// adopted cost basis - applied fees + net movements`; the adopted cost basis is what
-    /// [`Book::adopt`] brought in, which has no cash.
+    /// adopted cost basis - applied fees + net movements`. The book keeps no figure for the
+    /// adopted cost basis: that term is the cost basis of the lots the adoptions brought in,
+    /// which a caller takes from the adoptions it delivered (each has its lots and prices), not
+    /// from the book; it has no cash.
     pub fn applied_fees(&self) -> &[Balance] {
         &self.fee_totals
     }
@@ -888,7 +902,7 @@ impl Book {
             quantity = exact_add(quantity, lot.quantity)?;
         }
         // A position that exists must be made by earlier adoptions of the instrument alone: its
-        // lots are exactly theirs, and no fill has realized anything.
+        // lots are exactly theirs, and no fill has been booked on it.
         let before = match found {
             Ok(index) => {
                 let (_, position) = self.positions.get(index).ok_or(ApplyError::BrokenState)?;
@@ -898,10 +912,7 @@ impl Book {
                     .filter(|record| record.instrument == adoption.instrument());
                 let owner = own.clone().next().map(|record| record.owner);
                 let adopted: usize = own.clone().map(|record| record.count).sum();
-                if own.next().is_none()
-                    || adopted != position.open_lots()
-                    || !position.realized_profit().amount.is_zero()
-                {
+                if own.next().is_none() || adopted != position.open_lots() || position.filled() {
                     return Err(ApplyError::PositionHeld);
                 }
                 if owner != Some(adoption.owner()) || position.quantity().is_sign_negative() != sign_negative

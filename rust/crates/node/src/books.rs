@@ -212,6 +212,8 @@ struct SavedPosition {
     quantity: Decimal,
     #[serde(with = "balance")]
     realized: Balance,
+    /// Whether a fill has been booked on the position.
+    filled: bool,
     /// How many of the book's lots are this position's.
     lots: usize,
 }
@@ -320,6 +322,7 @@ impl SavedContents {
                 instrument,
                 quantity: position.quantity(),
                 realized: position.realized_profit(),
+                filled: position.filled(),
                 lots: position.open_lots(),
             });
             self.lots.extend(
@@ -385,6 +388,7 @@ impl SavedContents {
                 instrument: position.instrument,
                 quantity: position.quantity,
                 realized: position.realized,
+                filled: position.filled,
                 lots: self
                     .lots
                     .get(from..*start)?

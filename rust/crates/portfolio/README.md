@@ -71,7 +71,7 @@ original acceptance order, with the same opening cash. Positions the account alr
 whose fills are not known, are [adopted](#adopting-existing-positions).
 
 A snapshot reader can instead call `Book::restore` with saved cash, for each position its
-`quantity`, `realized_profit` and `lots` (`RestoredPosition`; the cost basis follows from the
+`quantity`, `realized_profit`, `filled` (whether a fill was booked on it) and `lots` (`RestoredPosition`; the cost basis follows from the
 lots), and a `RestoredAccounting`: `saved_fees()` with the admission time and deadline of each
 waiting one, `movements()`, `applied_fees()`, `movement_totals()` and `adoptions()`. It checks the limits, the
 order of the identities, that the lots add up and that the saved movements, and the saved fees
@@ -109,7 +109,7 @@ It is all or nothing, and a refusal changes nothing:
 | Adoption | Result |
 |---|---|
 | No lots or more than seven (`Adoption::new`), a zero one, of both signs, or a quantity off the lot grid of `spec`; a further adoption of another sign or owner than the earlier ones | `ApplyError::InvalidAdoption` |
-| The instrument's position was not made by adoptions alone: a fill opened it, or it was opened and closed again (flat, but with its entry) | `ApplyError::PositionHeld` |
+| The instrument's position was not made by adoptions alone: a fill opened it, or it was opened and closed again (flat, but with its entry); a position carries a mark that a fill was booked, and a sale at cost does not clear it | `ApplyError::PositionHeld` |
 | More lots than `Limits::lots_per_position` in all, or no room for another position | `ApplyError::CapacityReached` |
 | New | `Applied`; the lots follow those already adopted, and the cost basis grows by theirs |
 | Same evidence, same contents, and the position still holds those lots where they were put, also after a later adoption of the instrument | `Duplicate`: nothing changes |

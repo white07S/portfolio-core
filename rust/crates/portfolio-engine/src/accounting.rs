@@ -157,7 +157,9 @@ pub enum AccountingRefusal {
     UnknownOwner,
     /// An adoption whose lots are none, zero, of both signs or off the lot grid.
     InvalidAdoption,
-    /// An adoption of an instrument of which the book already holds a lot.
+    /// An adoption of an instrument whose position adoptions alone did not make: a fill was
+    /// booked on it. An adoption of another sign or owner than the earlier ones is
+    /// [`Self::InvalidAdoption`].
     PositionHeld,
 }
 
