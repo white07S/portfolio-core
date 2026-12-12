@@ -27,8 +27,9 @@ use journal::{
 };
 use market_data::SourceTag;
 use node::{
-    CommandData, DurableTurn, Engine, Fact, Input, MarketData, OperatorCommand, OperatorInput, OutputData,
-    Production, ProductionChain, ProductionGuard, Reason, ReconciliationRow, Scope, VenueFact,
+    AccountingInput, CommandData, DurableTurn, Engine, Fact, Input, MarketData, OperatorCommand,
+    OperatorInput, OutputData, Production, ProductionChain, ProductionGuard, Reason, ReconciliationRow,
+    Scope, VenueFact, accounting_code,
 };
 use node_runtime::{
     Arrivals, Dispatched, Dispatcher, External, Query, Release, RunError, Runner, SetupError as RunnerError,
@@ -39,7 +40,7 @@ use sim_venue::{Script, SimError, SimOrders, SimVenue};
 use strategy_engine::Strategy;
 use timers::Calendar;
 
-use crate::accounting::{self, AccountingRefused};
+use crate::accounting::{self, AccountingFilesError};
 use crate::events::{Unfit, closing_session, observations, received};
 use crate::setup::{NodeSetup, RunManifest, Setting, SetupError};
 use crate::verify::{RunState, SnapshotError, state_of};
@@ -103,7 +104,7 @@ pub enum DriverError {
     #[error("the simulated venue failed")]
     Venue(#[from] SimError),
     #[error(transparent)]
-    Accounting(#[from] AccountingRefused),
+    Accounting(#[from] AccountingFilesError),
     /// A broken invariant of the driver: the node did not take an input it was offered.
     #[error("the node did not take an input")]
     Stalled,
@@ -153,6 +154,8 @@ struct Committed {
     queries: Vec<Query>,
     turns: u64,
     not_applied: u64,
+    /// The first input of the recording's accounting files that the book did not take.
+    not_taken: Option<AccountingFilesError>,
 }
 
 impl Release<CommandData> for Committed {
@@ -162,13 +165,24 @@ impl Release<CommandData> for Committed {
 
     fn release(&mut self, turn: &DurableTurn<CommandData>) {
         self.turns = self.turns.saturating_add(1);
-        if turn.footer().disposition != Disposition::Applied {
+        let failed = turn.footer().disposition != Disposition::Applied;
+        if failed {
             self.not_applied = self.not_applied.saturating_add(1);
         }
+        let mut reason = failed.then_some("turn_failed");
         for record in turn.outputs() {
             if let OutputData::Fact(Fact::VenueQuery(query)) = record.payload() {
                 self.queries.push(*query);
             }
+            if let OutputData::Fact(Fact::AccountingRefused(refused)) = record.payload() {
+                reason = Some(accounting_code(refused.reason).wire_name());
+            }
+        }
+        if let Some(reason) = reason
+            && let Input::Accounting(input) = &turn.input().payload().0
+            && self.not_taken.is_none()
+        {
+            self.not_taken = accounting::not_taken(input, reason);
         }
     }
 }
@@ -189,9 +203,9 @@ struct Driver<'a, S: Strategy, J> {
     settings: &'a RunSettings,
     book: orders::Scope,
     /// The adoptions the node takes just before the operator reconciles.
-    adoptions: Vec<Adoption>,
+    adoptions: Vec<(SourceTag, Adoption)>,
     /// The cash movements not delivered yet, by effective time.
-    movements: VecDeque<CashMovement>,
+    movements: VecDeque<(SourceTag, CashMovement)>,
     calendar: Calendar,
     /// Inputs that go to the node before anything else of the venue.
     ready: VecDeque<(SourceTag, Input)>,
@@ -254,11 +268,18 @@ where
         Ok(())
     }
 
-    /// An accounting input of the recording, under the source of `backtest.accounting`.
-    async fn deliver_accounting(&mut self, input: Input) -> Result<(), DriverError> {
-        // Only a run with accounting settings has anything of the recording to deliver.
-        let source = self.settings.accounting.map_or(0, |accounting| accounting.source);
-        self.deliver(SourceTag::new(source), input).await
+    /// An accounting input of the recording's files. A run that went on without it would give
+    /// results that look right and are not, so one the book does not take fails the run.
+    async fn deliver_accounting(
+        &mut self,
+        source: SourceTag,
+        input: AccountingInput,
+    ) -> Result<(), DriverError> {
+        self.deliver(source, Input::Accounting(input)).await?;
+        match self.runner.release_mut().inner_mut().not_taken.take() {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
     }
 
     async fn command(&mut self, command_id: CommandId, command: OperatorCommand) -> Result<(), DriverError> {
@@ -303,11 +324,11 @@ where
     async fn operate(&mut self) -> Result<(), DriverError> {
         if self.reconciling.is_none() && self.may_release() {
             // The book takes adoptions only while its stream is opening, so now, before the
-            // report and the release. Every reference is usable by now, which an adopted
-            // position needs to be valued at once and not held as a breach of risk.
-            for adoption in std::mem::take(&mut self.adoptions) {
-                let input = Input::Accounting(node::AccountingInput::Adoption(adoption));
-                self.deliver_accounting(input).await?;
+            // report and the release, and not before the references: an adopted position of an
+            // instrument with none yet would be held as a breach of risk for want of a value.
+            for (source, adoption) in std::mem::take(&mut self.adoptions) {
+                let input = AccountingInput::Adoption(adoption);
+                self.deliver_accounting(source, input).await?;
             }
             let request = self.command_id()?;
             self.reconciling = Some(Reconciling {
@@ -382,7 +403,7 @@ where
         }
         if fee_at == Some(first) {
             let fee = venue.fees().pop_due(made_by);
-            let input = |(_, fee)| Input::Accounting(node::AccountingInput::Fee(fee));
+            let input = |(_, fee)| Input::Accounting(AccountingInput::Fee(fee));
             return Ok(fee.map(|fee| (fee_source, input(fee))));
         }
         let Some((_, answer)) = venue.answers().pop_due(made_by) else {
@@ -484,7 +505,10 @@ where
     /// Moves to the next thing that happens and takes it; `false` when nothing is left.
     async fn step(&mut self, events: &mut Events) -> Result<bool, DriverError> {
         let data_at = events.peek().map(|next| next.value.header().event_time);
-        let movement_at = self.movements.front().map(CashMovement::effective_at);
+        let movement_at = self
+            .movements
+            .front()
+            .map(|(_, movement)| movement.effective_at());
         let venue_at = self.venue_next();
         // Timers alone do not keep a run going: some are periodic.
         let Some(next) = [data_at, movement_at, venue_at].into_iter().flatten().min() else {
@@ -504,9 +528,9 @@ where
             self.deliver(source, input).await?;
             self.operate().await?;
         } else if movement_at.is_some_and(|at| at <= self.clock.now())
-            && let Some(movement) = self.movements.pop_front()
+            && let Some((source, movement)) = self.movements.pop_front()
         {
-            self.deliver_accounting(Input::Accounting(node::AccountingInput::Movement(movement)))
+            self.deliver_accounting(source, AccountingInput::Movement(movement))
                 .await?;
             self.operate().await?;
         } else if data_at.is_some_and(|at| at <= self.clock.now())
@@ -594,8 +618,9 @@ impl From<ManifestError> for DriverError {
 /// order of it is working.
 ///
 /// # Errors
-/// A setup or recording that does not fit, refused before the first turn; or a journal, runner
-/// or venue that failed.
+/// A setup or recording that does not fit, refused before the first turn; an input of the
+/// recording's accounting files that the book did not take, or adoptions left undelivered; or a
+/// journal, runner or venue that failed.
 pub async fn run<S, J>(backtest: Backtest<'_, S, J>) -> Result<Finished<J>, DriverError>
 where
     S: Strategy,
@@ -624,6 +649,10 @@ where
     J: Journal + Deliveries,
 {
     while driver.step(&mut events).await? {}
+    if !driver.adoptions.is_empty() {
+        let count = driver.adoptions.len();
+        return Err(AccountingFilesError::AdoptionsUndelivered { count }.into());
+    }
     let committed = driver.runner.release_mut().inner_mut();
     let (turns, not_applied) = (committed.turns, committed.not_applied);
     let state = state_of(driver.runner.node(), stream, manifest_id, limits)?;
@@ -656,7 +685,9 @@ where
     let start = Timestamp::from_unix_nanos(settings.start);
     let events = observations(recording, &node.data()?.streams, start)?;
     let (venue, book) = venue(node, settings)?;
-    let accounting::Inputs { adoptions, movements } = accounting::read(recording, node, settings, start)?;
+    let end = events.iter().map(|event| event.value.header().event_time).max();
+    let accounting::Inputs { adoptions, movements } =
+        accounting::read(recording, node, settings, start, end)?;
     let calendar = node.calendar.calendar()?;
     let (composed, chain) = node.compose(strategies, detectors)?;
     let manifest = node.manifest(runtime.stream, runtime.manifest, strategy_id, build_id);

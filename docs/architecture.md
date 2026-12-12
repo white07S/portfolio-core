@@ -2232,7 +2232,7 @@ It has three parts, built against the [interfaces](#interfaces-the-proof-needs) 
 |---|---|---|
 | `venue-contract` | The contract suite: a harness trait and a set of check functions generic over it. No venue logic. | `orders`, `contracts`, `ids`, `money`, `clock` |
 | `sim-venue` | The simulated venue: matching rules, fees, scripted faults. A synchronous state machine plus a thin adapter for `OrdersPort`. No I/O, no async runtime. | `clock`, `contracts`, `ids`, `instruments`, `journal`, `market-data`, `money`, `node`, `node-runtime`, `orders`, `portfolio` |
-| `backtest` | Reading recorded history, the deterministic driver, the report. | `node`, `node-runtime`, `journal`, `sim-venue`, the engines it composes and their value crates ([sketch](#crates-and-migration)) |
+| `backtest` | Reading recorded history, the deterministic driver, the report. | `node`, `node-runtime`, `journal`, `sim-venue`, `accounting-file`, the engines it composes and their value crates ([sketch](#crates-and-migration)) |
 | `example-strategies` | The two strategies of [below](#the-example-strategies), with a small tool that backtests them. | `strategy-engine`, `data-engine`, `contracts`, `market-data`, `orders`, `money`, `ids`, `clock`; with the default feature `tool` also `backtest`, `journal`, `node`, `node-runtime`, `sim-venue` |
 
 **Why separate crates.** `sim-venue` must be usable by a test of the node (no files, no driver),
@@ -2378,6 +2378,7 @@ flowchart TB
   node -- "commands and questions" --> venue["simulated venue"]
   driver -- "the recorded quotes and bars" --> venue
   venue -- "fills, order events,<br/>fees, answers" --> driver
+  files["accounting files:<br/>movements, adoptions"] -- "read by accounting-file" --> driver
   node --> journal[("journal")]
   journal --> report["report files"]
   journal --> check["self-check: replay from genesis<br/>and from a snapshot"]
@@ -2390,13 +2391,14 @@ flowchart TB
    [Data](#data-one-admission-path) requires, and up to one CSV file each for quotes, trades and
    bars with fixed, documented columns, read with the maintained `csv` crate. It may also hold
    `movements.csv` and `adoptions.csv`, in the formats of `accounting-file` and read by its
-   readers, not by a second parser, against the node's book when the run starts. Everything the
+   readers, not by a second parser, against the node's book when the run starts, so a file
+   changed after `read_recording` changes the run. Everything the
    reader cannot place unambiguously (a missing column, an unparseable price, a time going
    backwards within a stream) is a refusal before the run starts, with the row number.
 2. **Configuration:** the node's setup as a live node would have it (`NodeSetup`: engine
    settings, instrument definitions and calendar) and the run's own settings (`RunSettings`:
    start, the instruments the venue trades, participation, fees, latency, operator and source
-   tags). Neither has defaults. The venue's account and the opening cash are those of the node's
+   tags). Neither has a default value, and only the run's `accounting` may be left out. The venue's account and the opening cash are those of the node's
    one book. The fault script is not among them: it is an argument of the run.
 3. **Strategies:** supplied by the caller's composition root, as for a live node
    (`strategy-engine`'s registration). The runner never names or loads one.
@@ -2408,10 +2410,11 @@ wall time, ambient randomness and floating point in a turn. The merge rule: the 
 simulated time to the earliest of the next recorded event, the next due timer, the next thing
 the venue does and the next cash movement of the recording; at one time, timers go first (as
 [Timers](#timers-calendars-and-replay) fixes), then the venue's reports, then cash movements,
-then recorded events in the recording's order. The movement goes before the data of its instant
-so that an order sent in answer to that data is judged against the cash the account has. That order is by event
+then recorded events in the recording's order. That order is by event
 time; **events of equal time go by file (quotes, then trades, then bars) and then by row. The
-source tag plays no part.** The run is not parallel. Every sampled time is the turn's `now`.
+source tag plays no part.** A cash movement goes before the data of its instant, so that an order
+sent in answer to that data is judged against the cash the account has. The run is not parallel.
+Every sampled time is the turn's `now`.
 
 **Latency.** `latency` delays what comes back from the venue: its facts, fees and answers. It
 **does not delay order entry**: the venue takes a command at the simulated time it was committed
@@ -2425,10 +2428,15 @@ latency.
   sends `Reconcile` for the account, completes the report from the book (its cash and positions,
   which the venue does not hold) and releases the start-up hold, as the configured `operator`.
   The adoptions go at that moment because the book takes them only while the hold is unreleased,
-  and a position adopted before a reference is usable would be a risk breach for want of a value.
+  and a position adopted before its instrument has a reference would be a risk breach for want of
+  a value. A movement booked while the report is awaited is after its cutoff, so the release is
+  refused and tried again at the next input.
 - The accounting files are accounting inputs of a source bound to the book, delivered under the
-  run's `accounting.source`: each cash movement when simulated time reaches its effective time;
-  a movement dated before `start` refuses the run before its first turn. The summary counts an
+  run's `accounting.source`: each cash movement when simulated time reaches its effective time.
+  A recording's movements lie between `start` and its last event: one outside refuses the run
+  before its first turn. A run also fails, rather than give results without them, when the book
+  does not take a movement or an adoption, and when adoptions are undelivered at its end. The
+  summary counts an
   adopted instrument as booked, so a figure that spans an adopted and a traded instrument names
   its positions.
 - One book and one account; the instruments traded at the venue are those the run's settings name.
@@ -2534,6 +2542,7 @@ Where each part of the proof lives. Test paths are relative to `rust/crates`.
 | Declared behaviour | `execution-engine` | The `execution.venues` setting the retry decision reads | `execution-engine/tests/execution/recovery.rs` |
 | Data reader | `backtest` | The recording format and its refusals | `backtest/tests/read.rs` |
 | Driver | `backtest` | Merge rule, simulated clock, operator steps, journal | `backtest/tests/run.rs` |
+| Accounting files | `backtest`, `accounting-file` | Movements and adoptions of a recording, and the refusals that fail a run | `backtest/tests/accounting.rs`, `accounting-file/tests/source.rs`, `accounting-file/tests/adoptions.rs` |
 | Self-check and faults | `backtest` | Replay from genesis and a snapshot, restarts under scripted faults | `backtest/tests/run.rs`, `backtest/src/run/tests/faults.rs` |
 | Report | `backtest` | The four report files from a journal | `backtest/tests/run.rs` |
 | Examples | `example-strategies` | The two strategies and `example-backtest` | `example-strategies/tests/strategy.rs`, `example-strategies/tests/run.rs` |

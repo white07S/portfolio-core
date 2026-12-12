@@ -19,7 +19,7 @@ mod verify;
 use clock::Timestamp;
 use market_data::{Bar, Quote, SourceTag, Trade};
 
-pub use accounting::AccountingRefused;
+pub use accounting::AccountingFilesError;
 pub use events::Unfit;
 pub use header::{AccountingFiles, Recording, RecordingHeader, SourceDeclaration};
 pub use read::{Refusal, RefusalReason, read_recording};

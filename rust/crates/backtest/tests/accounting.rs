@@ -13,16 +13,17 @@
 
 use std::path::Path;
 
+use accounting_file::{AdoptionsStartError, ReadError, StartError};
 use backtest::{
-    AccountingRefused, AccountingSettings, Backtest, DriverError, Finished, NodeSetup, RunSettings, Verify,
-    read_recording, report, run,
+    AccountingFilesError, AccountingSettings, Backtest, DriverError, Finished, NodeSetup, Recording,
+    RunSettings, Verify, read_recording, report, run,
 };
 use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag};
 use journal::MemoryStore;
 use money::Quantity;
-use node::{AccountingInput, Fact, Input, OutputData};
+use node::{AccountingInput, Fact, Input, OutputData, ReconciliationRow, VenueFact};
 use node_runtime::RestoreFrom;
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -98,19 +99,52 @@ fn settings(instruments: &[&str]) -> RunSettings {
     settings
 }
 
+fn fixture(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
 fn try_run(
-    fixture: &str,
+    name: &str,
     setup: &NodeSetup,
     settings: &RunSettings,
 ) -> Result<Finished<MemoryStore>, DriverError> {
-    let recording = read_recording(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(fixture),
-    )
-    .unwrap();
+    run_of(&read_recording(&fixture(name)).unwrap(), setup, settings)
+}
+
+/// A run over the quotes of the `accounting` fixture with these accounting files.
+fn try_files(
+    movements: Option<&str>,
+    adoptions: Option<&str>,
+    setup: &NodeSetup,
+    settings: &RunSettings,
+) -> Result<Finished<MemoryStore>, DriverError> {
+    let directory = tempfile::tempdir().unwrap();
+    for name in ["recording.json", "quotes.csv"] {
+        std::fs::copy(fixture("accounting").join(name), directory.path().join(name)).unwrap();
+    }
+    let movements = movements.map(|rows| {
+        (
+            "movements.csv",
+            "id,kind,currency,amount,effective_at,evidence",
+            rows,
+        )
+    });
+    let adoptions = adoptions.map(|rows| ("adoptions.csv", "evidence,instrument,quantity,cost,owner", rows));
+    for (name, header, rows) in [movements, adoptions].into_iter().flatten() {
+        std::fs::write(directory.path().join(name), format!("{header}\n{rows}\n")).unwrap();
+    }
+    run_of(&read_recording(directory.path()).unwrap(), setup, settings)
+}
+
+fn run_of(
+    recording: &Recording,
+    setup: &NodeSetup,
+    settings: &RunSettings,
+) -> Result<Finished<MemoryStore>, DriverError> {
     block_on(run(Backtest {
-        recording: &recording,
+        recording,
         node: setup,
         settings,
         script: Script::new(),
@@ -123,11 +157,59 @@ fn try_run(
     }))
 }
 
-fn summary(finished: &mut Finished<MemoryStore>) -> serde_json::Value {
+/// The error of the recording's accounting files that the run failed with.
+fn failed(run: Result<Finished<MemoryStore>, DriverError>) -> AccountingFilesError {
+    match run {
+        Err(DriverError::Accounting(error)) => error,
+        Err(error) => panic!("{error:?}"),
+        Ok(_) => panic!("the run succeeded"),
+    }
+}
+
+/// The files of the report: `summary.json` and the rows of `book.csv`.
+fn reported(finished: &mut Finished<MemoryStore>) -> (serde_json::Value, Vec<String>) {
     let made = block_on(report(&mut finished.journal, runtime().limits)).unwrap();
     let directory = tempfile::tempdir().unwrap();
     made.write(directory.path()).unwrap();
-    serde_json::from_str(&std::fs::read_to_string(directory.path().join("summary.json")).unwrap()).unwrap()
+    let read = |name: &str| std::fs::read_to_string(directory.path().join(name)).unwrap();
+    let summary = serde_json::from_str(&read("summary.json")).unwrap();
+    (summary, read("book.csv").lines().map(str::to_owned).collect())
+}
+
+/// The rows of the reports the venue was asked for, as the node received them, and each result
+/// of the books' comparison with one.
+fn reports(journal: &mut MemoryStore) -> (Vec<(String, String)>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut results = Vec::new();
+    for turn in turns_of(journal) {
+        if let Input::Venue(VenueFact::ReconciliationRow { row, .. }) = &turn.input().payload().0 {
+            rows.push(match row {
+                ReconciliationRow::Cash(cash) => (
+                    cash.currency().code().to_string(),
+                    cash.amount().normalize().to_string(),
+                ),
+                ReconciliationRow::Position(position) => (
+                    position.instrument.as_str().to_owned(),
+                    position.quantity.normalize().to_string(),
+                ),
+                other => panic!("{other:?}"),
+            });
+        }
+        for record in turn.outputs() {
+            if let OutputData::Fact(Fact::BookReport(summary)) = record.payload() {
+                results.push(format!("{:?}", summary.result));
+            }
+        }
+    }
+    (rows, results)
+}
+
+fn accounting_refusals(journal: &mut MemoryStore) -> usize {
+    turns_of(journal)
+        .iter()
+        .flat_map(|turn| turn.outputs())
+        .filter(|record| matches!(record.payload(), OutputData::Fact(Fact::AccountingRefused(_))))
+        .count()
 }
 
 /// Each accounting input of the journal, in order, with the time of its turn and what it was.
@@ -180,14 +262,39 @@ fn a_run_adopts_a_position_takes_cash_at_its_times_and_trades() {
             .any(|record| matches!(record.payload(), OutputData::Fact(Fact::Adoption(_))))
     }));
 
-    let report = summary(&mut finished);
+    assert_eq!(accounting_refusals(&mut finished.journal), 0);
+    // The venue holds nothing before an order: the report is the book, as the movement left it.
+    let (rows, results) = reports(&mut finished.journal);
+    let row = |name: &str, amount: &str| (name.to_owned(), amount.to_owned());
+    assert_eq!(rows, [row("USD", "1100"), row("ACME", "3")]);
+    assert_eq!(results, ["Agreed"]);
+
+    // The open units cost 28.80 adopted, 10.02 bought, less 10.50 sold, plus 1.00 realized,
+    // 29.32; at the last midpoint of 10.51 they are worth 31.53.
+    let (report, book) = reported(&mut finished);
     let usd = &report["currencies"][0];
+    assert_eq!(usd["unrealized_profit"], "2.21");
+    assert_eq!(usd["ending_equity"], "1136.49");
     assert_eq!(usd["opening_cash"], "1000");
     assert_eq!(usd["ending_cash"], "1104.96");
     assert_eq!(usd["realized_profit"], "1");
     assert_eq!(usd["filled_quantity"], json!({"buy": "1", "sell": "1"}));
     assert_eq!(report["orders"], json!({"filled": 2}));
     assert_eq!(report["refusals"], json!({}));
+    // The deposit, the adoption, the dividend, and each fill with its fee.
+    assert_eq!(
+        book,
+        [
+            "turn,time,currency,instrument,position,cash,reference_price,valuation_basis,equity",
+            "5,1500000000,USD,,,1100,,,1100",
+            "10,2000000000,USD,ACME,3,1100,9.99,midpoint,1129.97",
+            "23,3000000000,USD,ACME,3,1104.5,9.99,midpoint,1134.47",
+            "37,3001000000,USD,ACME,4,1094.48,10.01,midpoint,1134.52",
+            "40,3001000000,USD,ACME,4,1094.47,10.01,midpoint,1134.51",
+            "60,5001000000,USD,ACME,3,1104.97,10.51,midpoint,1136.5",
+            "63,5001000000,USD,ACME,3,1104.96,10.51,midpoint,1136.49",
+        ]
+    );
 
     // Replayed from its own journal, the run ends in the same book.
     block_on(finished.verify(Verify {
@@ -231,15 +338,65 @@ fn a_repeat_of_the_run_writes_the_same_bytes() {
 }
 
 #[test]
-fn a_movement_dated_before_the_start_refuses_the_run_before_its_first_turn() {
+fn a_movement_dated_outside_the_recording_refuses_the_run() {
     let setup = bound(setup());
-    let refused = try_run("accounting_early", &setup, &settings(&["ACME"]))
-        .err()
-        .unwrap();
+    let dated = |id: &str, at: &str| format!("{id},deposit,USD,1,1970-01-01T00:00:{at}Z,statement#{id}");
+    let early = failed(try_files(
+        Some(&dated("early", "00.999999999")),
+        None,
+        &setup,
+        &settings(&["ACME"]),
+    ));
     assert!(
-        matches!(&refused, DriverError::Accounting(AccountingRefused::BeforeStart { id }) if id == "dep-0"),
-        "{refused:?}"
+        matches!(&early, AccountingFilesError::BeforeStart { id } if id == "early"),
+        "{early:?}"
     );
+    // The last quote is at 5 s.
+    let late = failed(try_files(
+        Some(&dated("late", "05.000000001")),
+        None,
+        &setup,
+        &settings(&["ACME"]),
+    ));
+    assert!(
+        matches!(&late, AccountingFilesError::AfterEnd { id } if id == "late"),
+        "{late:?}"
+    );
+}
+
+#[test]
+fn movements_are_taken_from_the_start_to_the_last_event_and_at_one_instant_in_file_order() {
+    let setup = bound(setup());
+    // A withdrawal of more than was there before the deposit of its instant, and a deposit at
+    // the start and at the last event.
+    let movements = "last,deposit,USD,4,1970-01-01T00:00:05Z,s#1
+first,deposit,USD,1,1970-01-01T00:00:01Z,s#2
+second,deposit,USD,2,1970-01-01T00:00:01.5Z,s#3
+third,withdrawal,USD,-3,1970-01-01T00:00:01.5Z,s#4";
+    let mut bound_to_withdraw = setup;
+    bound_to_withdraw.settings.portfolio["books"][0]["accounting_sources"][1]["kinds"] =
+        json!(["deposit", "withdrawal"]);
+    let mut finished = try_files(Some(movements), None, &bound_to_withdraw, &settings(&["ACME"])).unwrap();
+    let taken: Vec<_> = turns_of(&mut finished.journal)
+        .iter()
+        .filter_map(|turn| match &turn.input().payload().0 {
+            Input::Accounting(AccountingInput::Movement(movement)) => {
+                Some((turn.input().now().unix_nanos(), movement.id().as_str().to_owned()))
+            }
+            _ => None,
+        })
+        .collect();
+    let at = |nanos: i64, id: &str| (nanos, id.to_owned());
+    assert_eq!(
+        taken,
+        [
+            at(SECOND, "first"),
+            at(3 * SECOND / 2, "second"),
+            at(3 * SECOND / 2, "third"),
+            at(5 * SECOND, "last")
+        ]
+    );
+    assert_eq!(accounting_refusals(&mut finished.journal), 0);
 }
 
 #[test]
@@ -247,30 +404,156 @@ fn accounting_files_with_no_accounting_settings_refuse_the_run() {
     let setup = bound(setup());
     let mut without = settings(&["ACME"]);
     without.accounting = None;
-    let refused = try_run("accounting", &setup, &without).err().unwrap();
-    assert!(matches!(
-        refused,
-        DriverError::Accounting(AccountingRefused::NoSettings)
-    ));
+    let refused = failed(try_run("accounting", &setup, &without));
+    assert!(matches!(refused, AccountingFilesError::NoSettings));
 }
 
 #[test]
-fn a_book_that_does_not_bind_the_source_refuses_the_adoptions() {
-    let refused = try_run("accounting", &setup(), &settings(&["ACME"]))
-        .err()
-        .unwrap();
-    assert!(matches!(
-        refused,
-        DriverError::Accounting(AccountingRefused::Adoptions(_))
+fn a_book_that_does_not_bind_the_source_refuses_either_file() {
+    // The book of `setup` binds the venue's fees only.
+    let adoptions = failed(try_files(
+        None,
+        Some("holding-1,ACME,2,9.50,1"),
+        &setup(),
+        &settings(&["ACME"]),
     ));
+    assert!(
+        matches!(
+            adoptions,
+            AccountingFilesError::Adoptions(AdoptionsStartError::NotBound)
+        ),
+        "{adoptions:?}"
+    );
+    let movements = failed(try_files(
+        Some("dep-1,deposit,USD,100,1970-01-01T00:00:01.5Z,s#1"),
+        None,
+        &setup(),
+        &settings(&["ACME"]),
+    ));
+    assert!(
+        matches!(
+            movements,
+            AccountingFilesError::Movements(ReadError::Start(StartError::NotBound))
+        ),
+        "{movements:?}"
+    );
+    assert_eq!(
+        movements.to_string(),
+        "movements.csv: portfolio.books must bind backtest.accounting.source for a cash movement"
+    );
 }
 
 #[test]
-fn a_recording_without_the_files_runs_as_it_did_with_or_without_the_settings() {
+fn a_movement_the_book_refuses_fails_the_run() {
+    // The reader asks for a source bound for some cash kind; the book checks each row's.
+    let mut setup = bound(setup());
+    setup.settings.portfolio["books"][0]["accounting_sources"][1]["kinds"] = json!(["adoption", "deposit"]);
+    let refused = failed(try_run("accounting", &setup, &settings(&["ACME"])));
+    assert!(
+        matches!(
+            &refused,
+            AccountingFilesError::MovementNotTaken { id, reason: "accounting_evidence_missing" }
+                if id == "div-1"
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn an_adoption_the_book_refuses_fails_the_run() {
+    // Strategy 2 is not registered.
+    let refused = failed(try_files(
+        None,
+        Some("holding-1,ACME,2,9.50,2"),
+        &bound(setup()),
+        &settings(&["ACME"]),
+    ));
+    assert!(
+        matches!(
+            &refused,
+            AccountingFilesError::AdoptionNotTaken { evidence, reason: "strategy_scope" }
+                if evidence == "holding-1#1"
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn adoptions_left_undelivered_fail_the_run() {
+    // ZETA never has a quote, so the start-up hold cannot be released.
+    let refused = failed(try_files(
+        None,
+        Some("holding-1,ACME,2,9.50,1"),
+        &bound(pair_setup("USD")),
+        &settings(&["ACME", "ZETA"]),
+    ));
+    assert!(
+        matches!(refused, AccountingFilesError::AdoptionsUndelivered { count: 1 }),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_movement_in_a_turn_that_is_not_applied_fails_the_run() {
+    // Movements and fees share the book's accounting capacity, here of one.
+    let mut setup = bound(setup());
+    setup.settings.portfolio["accounting_capacity"] = json!(1);
+    setup.settings.portfolio["waiting_fee_capacity"] = json!(1);
+    let refused = failed(try_run("accounting", &setup, &settings(&["ACME"])));
+    assert!(
+        matches!(
+            &refused,
+            AccountingFilesError::MovementNotTaken { id, reason: "turn_failed" } if id == "div-1"
+        ),
+        "{refused:?}"
+    );
+}
+
+/// The settings are read only for the files; that a run without them writes the bytes it wrote
+/// before the files existed is what the golden test shows.
+#[test]
+fn the_accounting_settings_alone_change_nothing() {
     let setup = bound(setup());
     let mut with = try_run("run", &setup, &settings(&["ACME"])).unwrap();
     let mut without = try_run("run", &setup, &run_settings()).unwrap();
     assert_eq!(bytes_of(&mut with.journal), bytes_of(&mut without.journal));
+}
+
+/// The run reconciles at 2 s and the report arrives 1 ms later. A deposit between the two is
+/// after the report's cutoff, so the report does not agree and the release is refused; the run
+/// tries again at the next quote, and the buy of that quote is never made. The one refusal is of
+/// the sell at 5 s, which has nothing to sell.
+#[test]
+fn a_movement_while_the_start_up_report_is_awaited_delays_the_release() {
+    let movements = "dep-1,deposit,USD,100,1970-01-01T00:00:02.0005Z,s#1";
+    let mut finished = try_files(Some(movements), None, &bound(setup()), &settings(&["ACME"])).unwrap();
+    let (_, results) = reports(&mut finished.journal);
+    assert_eq!(results, ["Unaligned", "Agreed"]);
+    let (report, _) = reported(&mut finished);
+    assert_eq!(report["orders"], json!({}));
+    assert_eq!(report["refusals"], json!({"risk_refused": 1}));
+    assert_eq!(report["currencies"][0]["ending_cash"], "1100");
+}
+
+/// ZETA settles in a currency the book has no opening cash in, and is only adopted.
+#[test]
+fn a_position_adopted_in_a_currency_without_opening_cash_is_reported() {
+    let mut setup = bound(pair_setup("EUR"));
+    setup.settings.portfolio["books"][0]["opening_cash"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let mut finished = try_run("accounting_pair", &setup, &settings(&["ACME", "ZETA"])).unwrap();
+    assert_eq!(finished.not_applied, 0);
+    let (report, book) = reported(&mut finished);
+    let eur = &report["currencies"][1];
+    assert_eq!(eur["currency"], "EUR", "{report}");
+    assert_eq!(eur["opening_cash"], "0");
+    assert_eq!(eur["ending_cash"], "0");
+    // Two units that cost 19.00 each, at the last midpoint of 19.98.
+    assert_eq!(eur["unrealized_profit"], "1.96");
+    assert_eq!(eur["ending_equity"], "39.96");
+    assert!(book.iter().any(|row| row.contains(",EUR,ZETA,2,0,")), "{book:?}");
 }
 
 /// ZETA is adopted and ACME is bought and sold, so that one position is open at the end and two
@@ -280,7 +563,7 @@ fn an_adopted_instrument_counts_as_booked_in_the_summary() {
     let setup = bound(pair_setup("USD"));
     let mut finished = try_run("accounting_pair", &setup, &settings(&["ACME", "ZETA"])).unwrap();
     assert_eq!(finished.not_applied, 0);
-    let report = summary(&mut finished);
+    let (report, _) = reported(&mut finished);
     let positions = &report["currencies"][0]["positions"];
     assert_eq!(positions.as_array().unwrap().len(), 1, "{positions}");
     assert_eq!(positions[0]["instrument"], "ZETA");

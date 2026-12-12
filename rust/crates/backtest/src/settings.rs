@@ -42,7 +42,8 @@ pub struct AccountingSettings {
     pub max_rows: u32,
 }
 
-/// What a run needs besides the node's setup. There are no defaults.
+/// What a run needs besides the node's setup. Only `accounting` may be left out; nothing has a
+/// default value.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunSettings {

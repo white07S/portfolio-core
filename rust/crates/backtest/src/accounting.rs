@@ -4,12 +4,15 @@
 use std::collections::VecDeque;
 
 use accounting_file::{
-    AdoptionsSettings, AdoptionsStartError, MovementsSettings, ReadError, read_adoptions, read_movements,
+    AdoptionsSettings, AdoptionsStartError, MovementsSettings, ReadError, StartError, read_adoptions,
+    read_movements,
 };
 use clock::Timestamp;
 use data_engine::Settings as DataSettings;
 use ids::InstrumentId;
 use instruments::{Instrument, InstrumentSet};
+use market_data::SourceTag;
+use node::AccountingInput;
 use portfolio::{Adoption, CashMovement};
 
 use crate::setup::{NodeSetup, Setting, SetupError};
@@ -17,26 +20,83 @@ use crate::{Recording, RunSettings};
 
 /// Why the accounting files of a recording are not taken.
 #[derive(Debug, thiserror::Error)]
-pub enum AccountingRefused {
+pub enum AccountingFilesError {
     #[error("the recording has accounting files and backtest.accounting is not set")]
     NoSettings,
     #[error(transparent)]
     Setup(#[from] SetupError),
-    #[error("adoptions.csv: {0}")]
+    #[error("adoptions.csv: {}", adoptions_message(.0))]
     Adoptions(#[from] AdoptionsStartError),
-    #[error("movements.csv: {0}")]
+    #[error("movements.csv: {}", movements_message(.0))]
     Movements(#[from] ReadError),
     #[error("movements.csv: movement {id} is dated before backtest.start")]
     BeforeStart { id: String },
+    #[error("movements.csv: movement {id} is dated after the recording's last event")]
+    AfterEnd { id: String },
+    /// The book did not take a movement the run delivered. `reason` is the node's code of the
+    /// refusal, or `turn_failed` for a turn that was not applied, as with a full book.
+    #[error("movements.csv: the book did not take movement {id}: {reason}")]
+    MovementNotTaken { id: String, reason: &'static str },
+    /// As [`Self::MovementNotTaken`], for an adoption; `evidence` is that of the file with the
+    /// part of the holding, as `holding-1#1`.
+    #[error("adoptions.csv: the book did not take the adoption of {evidence}: {reason}")]
+    AdoptionNotTaken { evidence: String, reason: &'static str },
+    #[error(
+        "adoptions.csv: {count} adoptions were not delivered: the start-up hold could not be \
+         released at any point of the recording"
+    )]
+    AdoptionsUndelivered { count: usize },
 }
 
-/// What a run delivers besides the recorded events.
+/// The reader's error, naming the settings of a run where it names those of a live node's source.
+fn adoptions_message(error: &AdoptionsStartError) -> String {
+    match error {
+        AdoptionsStartError::ZeroRows => "backtest.accounting.max_rows must be above zero".to_owned(),
+        AdoptionsStartError::NotBound => {
+            "portfolio.books must bind backtest.accounting.source for adoption".to_owned()
+        }
+        AdoptionsStartError::NoBook | AdoptionsStartError::Refused { .. } => error.to_string(),
+    }
+}
+
+/// As [`adoptions_message`].
+fn movements_message(error: &ReadError) -> String {
+    match error {
+        ReadError::Start(StartError::ZeroRows) => {
+            "backtest.accounting.max_rows must be above zero".to_owned()
+        }
+        ReadError::Start(StartError::NotBound) => {
+            "portfolio.books must bind backtest.accounting.source for a cash movement".to_owned()
+        }
+        ReadError::Start(_) | ReadError::Refused { .. } => error.to_string(),
+    }
+}
+
+/// What a run delivers besides the recorded events, each with the source it is delivered under.
 #[derive(Default)]
 pub(crate) struct Inputs {
     /// In the file's order.
-    pub(crate) adoptions: Vec<Adoption>,
+    pub(crate) adoptions: Vec<(SourceTag, Adoption)>,
     /// Ordered by effective time; movements of one time stay in file order.
-    pub(crate) movements: VecDeque<CashMovement>,
+    pub(crate) movements: VecDeque<(SourceTag, CashMovement)>,
+}
+
+/// The error of `input`, if it is of a recording's files, when the book did not take it.
+pub(crate) fn not_taken(input: &AccountingInput, reason: &'static str) -> Option<AccountingFilesError> {
+    match input {
+        AccountingInput::Movement(movement) => Some(AccountingFilesError::MovementNotTaken {
+            id: movement.id().as_str().to_owned(),
+            reason,
+        }),
+        AccountingInput::Adoption(adoption) => Some(AccountingFilesError::AdoptionNotTaken {
+            evidence: adoption.evidence().to_string(),
+            reason,
+        }),
+        // Fees are the venue's, and the run makes no other.
+        AccountingInput::Fee(_) | AccountingInput::Confirmation(_) | AccountingInput::Classification(_) => {
+            None
+        }
+    }
 }
 
 /// The instruments the run trades, as their definitions give them: the lot grid an adoption is
@@ -75,21 +135,23 @@ fn traded(
 }
 
 /// Reads the files the recording has. A recording without them gives nothing, and the run is
-/// the run it was before.
+/// the run it was before. A movement lies between `start` and `end`, the recording's last event.
 pub(crate) fn read(
     recording: &Recording,
     node: &NodeSetup,
     settings: &RunSettings,
     start: Timestamp,
-) -> Result<Inputs, AccountingRefused> {
+    end: Option<Timestamp>,
+) -> Result<Inputs, AccountingFilesError> {
     let files = &recording.accounting;
     if files.movements.is_none() && files.adoptions.is_none() {
         return Ok(Inputs::default());
     }
-    let accounting = settings.accounting.ok_or(AccountingRefused::NoSettings)?;
+    let accounting = settings.accounting.ok_or(AccountingFilesError::NoSettings)?;
     let portfolio = node.portfolio()?;
     let (_, book) = node.book()?;
     let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let source = SourceTag::new(accounting.source);
     let mut inputs = Inputs::default();
     if let Some(file) = &files.adoptions {
         let adoptions = AdoptionsSettings {
@@ -100,7 +162,8 @@ pub(crate) fn read(
             max_rows: accounting.max_rows,
         };
         let instruments = traded(node, &node.data()?, settings)?;
-        inputs.adoptions = read_adoptions(&adoptions, &portfolio, &instruments)?;
+        let read = read_adoptions(&adoptions, &portfolio, &instruments)?;
+        inputs.adoptions = read.into_iter().map(|adoption| (source, adoption)).collect();
     }
     if let Some(file) = &files.movements {
         let movements = MovementsSettings {
@@ -113,13 +176,16 @@ pub(crate) fn read(
             max_rows: accounting.max_rows,
         };
         let mut read = read_movements(&movements, &portfolio)?;
+        let id = |movement: &CashMovement| movement.id().as_str().to_owned();
         if let Some(early) = read.iter().find(|movement| movement.effective_at() < start) {
-            return Err(AccountingRefused::BeforeStart {
-                id: early.id().as_str().to_owned(),
-            });
+            return Err(AccountingFilesError::BeforeStart { id: id(early) });
+        }
+        let late = |movement: &&CashMovement| end.is_none_or(|end| movement.effective_at() > end);
+        if let Some(late) = read.iter().find(late) {
+            return Err(AccountingFilesError::AfterEnd { id: id(late) });
         }
         read.sort_by_key(CashMovement::effective_at);
-        inputs.movements = read.into();
+        inputs.movements = read.into_iter().map(|movement| (source, movement)).collect();
     }
     Ok(inputs)
 }

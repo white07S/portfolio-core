@@ -45,7 +45,9 @@ pub struct AccountingFiles {
     pub adoptions: Option<PathBuf>,
 }
 
-/// A whole recording: its header and every event, in the order the run feeds them.
+/// A recording: its header and every event, in the order the run feeds them, and where its
+/// accounting files are. Those are only named here: [`run`](crate::run) reads them when it
+/// starts, so a file changed in between changes the run.
 ///
 /// Events are ordered by event time; events with the same time stay in file order, files in the
 /// order quotes, trades, bars.
