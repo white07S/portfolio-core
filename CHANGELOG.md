@@ -17,6 +17,12 @@ no stable API: a minor version may change any public item, and the entry says ho
   removed). `filled_quantity` adds units of different instruments. A run of one instrument
   writes the same journal, files and summary as before. **Migration:** write
   `instruments = ["ACME"]` where the settings had `instrument = "ACME"`.
+- `risk-engine`, `node`: an accepted adoption that names an owner counts as that strategy's own
+  position of the instrument (`RiskState::adopt`, which adds the quantity the adoption added), so the strategy can reduce it under its rules
+  and under reduce-only, and its caps and breach evaluation see it. An adoption without an owner
+  stays unattributed. `portfolio_engine::AdoptionChange` has a new field `added`, the signed
+  quantity the adoption added. **Migration:** construct `AdoptionChange` with `added`; saved risk
+  state is unchanged in form.
 - **Breaking:** `contracts`, `orders`, `connector-client`: a connector's order events say what
   they are about. `order.acknowledged`, `order.rejected`, `order.cancelled`, `order.modified` and
   `order.filled` move to version 2: each carries `venue` and `account`, and `order.filled` also

@@ -475,6 +475,30 @@ impl Run {
         self.step(now, Input::Venue(VenueFact::Execution(execution)))
     }
 
+    /// Fill the whole of a sell `order` at 10.
+    fn fill_sell(&mut self, order: &str, execution: &str, quantity: i64, now: i64) -> Outputs {
+        let execution = filled_of(order, execution, quantity, now);
+        self.step(now, Input::Venue(VenueFact::Execution(execution)))
+    }
+
+    /// The signed position risk attributes to the strategy in ACME.
+    fn attributed_in_risk(&self) -> Decimal {
+        self.node.read(|state| {
+            let risk = state.get().views().risk;
+            risk.get()
+                .position(common::ME, &instrument("ACME"))
+                .map_or(Decimal::ZERO, |held| {
+                    held.bought.to_decimal() - held.sold.to_decimal()
+                })
+        })
+    }
+
+    /// How many positions risk attributes to a strategy.
+    fn attributed_positions(&self) -> usize {
+        self.node
+            .read(|state| state.get().views().risk.get().positions().len())
+    }
+
     /// A report of `account`'s cash and position, asked for, observed and ended at `now`.
     fn report(&mut self, scope: orders::Scope, position: i64, cash: i64, now: i64) -> Outputs {
         self.report_of(scope, position, cash, &[], now, Completeness::ALL, now)
@@ -702,10 +726,17 @@ impl Run {
 
 fn filled(order: &str, execution: &str, quantity: i64, at: i64) -> Execution {
     Execution {
+        side: OrderSide::Buy,
+        ..filled_of(order, execution, quantity, at)
+    }
+}
+
+fn filled_of(order: &str, execution: &str, quantity: i64, at: i64) -> Execution {
+    Execution {
         scope: account(),
         instrument: instrument("ACME"),
         client_order_id: ClientOrderId::new(order).unwrap(),
-        side: OrderSide::Buy,
+        side: OrderSide::Sell,
         fill: Fill {
             execution_id: ExecutionId::new(execution).unwrap(),
             quantity: Quantity::from_decimal(Decimal::from(quantity)).unwrap(),
@@ -2882,6 +2913,55 @@ fn an_account_adopts_its_positions_and_the_start_up_hold_follows_the_venue() {
     // The venue agrees later, and the hold is released.
     release_with(&mut run, 10, 140);
     assert_eq!(run.trading(), TradingState::Active);
+    run.assert_restarts_alike();
+}
+
+/// A node that adopted 600 of ACME for A1, over the exposure cap, so that the breach leaves it
+/// reducing only; its start-up hold is released.
+fn reducing_only_with(owner: Option<ids::StrategyTag>) -> Run {
+    let mut run = Run::new(Setup::default());
+    run.start(100);
+    let outputs = run.step(105, adoption_of(account(), "holding-1", owner, &[lot(600, 10)]));
+    assert_eq!(breach(&outputs), Some(BreachCause::Adoption), "{outputs:?}");
+    release_with(&mut run, 600, 120);
+    assert_eq!(run.trading(), TradingState::ReduceOnly);
+    run.quote(150);
+    run
+}
+
+#[test]
+fn under_reduce_only_the_owner_of_an_adopted_position_sells_it_and_nothing_else_passes() {
+    let mut run = reducing_only_with(Some(common::ME));
+    assert_eq!(run.attributed_in_risk(), Decimal::from(600));
+    let outputs = run.propose("buy-1", 1, 200);
+    assert!(commands(&outputs).is_empty(), "{outputs:?}");
+    let outputs = run.propose("sell-1", -4, 201);
+    assert_eq!(commands(&outputs).len(), 1, "{outputs:?}");
+    run.fill_sell("sell-1", "exec-1", 4, 202);
+    assert_eq!(position_of(&run), Decimal::from(596));
+    assert_eq!(run.attributed_in_risk(), Decimal::from(596));
+    run.assert_restarts_alike();
+}
+
+#[test]
+fn under_reduce_only_an_adoption_without_an_owner_is_reduced_by_no_strategy() {
+    let mut run = reducing_only_with(None);
+    assert_eq!(run.attributed_in_risk(), Decimal::ZERO);
+    assert_eq!(run.attributed_positions(), 0);
+    let outputs = run.propose("sell-1", -4, 200);
+    assert!(commands(&outputs).is_empty(), "{outputs:?}");
+}
+
+#[test]
+fn two_adoptions_of_one_account_add_up_to_the_owners_position() {
+    let mut run = adopting();
+    let outputs = run.step(
+        106,
+        adoption_of(account(), "holding-2", Some(common::ME), &[lot(5, 12)]),
+    );
+    assert_eq!(adopted(&outputs).len(), 1, "{outputs:?}");
+    assert_eq!(position_of(&run), Decimal::from(15));
+    assert_eq!(run.attributed_in_risk(), Decimal::from(15));
     run.assert_restarts_alike();
 }
 

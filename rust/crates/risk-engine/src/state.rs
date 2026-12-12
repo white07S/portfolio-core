@@ -5,13 +5,15 @@ use clock::Timestamp;
 use contracts::{ClientOrderId, OrderSide};
 use ids::{InstrumentId, StrategyTag};
 use money::{Currency, Notional, Price, Quantity, Size};
+use rust_decimal::Decimal;
 
 use crate::config::{Config, InvalidConfig};
 use crate::refusal::Refusal;
 use crate::reservation::{NewReservation, Released, Reservation, RiskScope, size_of};
 use crate::usage::{self, Usage, Window};
 
-/// What one strategy's accepted fills added up to for one instrument.
+/// What one strategy's accepted fills and adoptions named it owner of added up to for one
+/// instrument, over all its accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttributedPosition {
     pub strategy: StrategyTag,
@@ -188,6 +190,26 @@ impl RiskState {
             None => self.positions.push(updated),
         }
         Ok(())
+    }
+
+    /// Attribute an accepted adoption to its owner: the signed `added` quantity this adoption
+    /// put into the account's book is added to the strategy's position of the instrument, as
+    /// accepted fills of that strategy would have added it. A strategy's attribution is over all
+    /// its accounts, so each account's adoption adds. The books accept adoptions only in the
+    /// opening, while the node is halted, so no fill-built attribution is replaced. It gives the
+    /// strategy no headroom: the quantity counts against its caps like any holding.
+    pub fn adopt(
+        &mut self,
+        strategy: StrategyTag,
+        instrument: InstrumentId,
+        added: Decimal,
+    ) -> Result<(), Refusal> {
+        let side = if added.is_sign_negative() {
+            OrderSide::Sell
+        } else {
+            OrderSide::Buy
+        };
+        self.book(strategy, instrument, side, Quantity::from_decimal(added.abs())?)
     }
 
     /// Hold the worse of the order's current and proposed exposure until the venue answers.

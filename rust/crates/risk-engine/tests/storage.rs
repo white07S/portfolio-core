@@ -259,6 +259,57 @@ fn usage_does_not_count_entries_after_now() {
 }
 
 #[test]
+fn adoptions_add_to_the_strategys_position_over_all_its_accounts() {
+    let mut state = state();
+    let held = |state: &RiskState| {
+        let position = state
+            .position(strategy("alpha"), &instrument("AAA"))
+            .expect("held");
+        (position.bought, position.sold)
+    };
+    let dec = |n: i64| Decimal::from(n);
+    state
+        .adopt(strategy("alpha"), instrument("AAA"), dec(100))
+        .expect("first");
+    state
+        .adopt(strategy("alpha"), instrument("AAA"), dec(30))
+        .expect("second");
+    assert_eq!(held(&state), (size(130), size(0)));
+    state
+        .adopt(strategy("alpha"), instrument("AAA"), dec(-5))
+        .expect("short");
+    assert_eq!(held(&state), (size(130), size(5)));
+    // Another strategy's adoption does not touch it.
+    state
+        .adopt(strategy("beta"), instrument("AAA"), dec(7))
+        .expect("beta");
+    assert_eq!(held(&state), (size(130), size(5)));
+    assert_eq!(state.positions().len(), 2);
+}
+
+#[test]
+fn a_refused_adoption_changes_nothing() {
+    let mut state = state();
+    state
+        .adopt(strategy("alpha"), instrument("AAA"), Decimal::from(1))
+        .expect("adopt");
+    state
+        .adopt(strategy("alpha"), instrument("BBB"), Decimal::from(1))
+        .expect("adopt");
+    let before = format!("{state:?}");
+    // The table of two positions is full.
+    assert_eq!(
+        state.adopt(strategy("alpha"), instrument("CCC"), Decimal::from(1)),
+        Err(Refusal::PositionsFull)
+    );
+    // A total that does not fit.
+    state
+        .adopt(strategy("alpha"), instrument("AAA"), Decimal::MAX)
+        .expect_err("too large");
+    assert_eq!(format!("{state:?}"), before);
+}
+
+#[test]
 fn a_fill_that_cannot_be_booked_changes_nothing() {
     let mut state = state();
     state

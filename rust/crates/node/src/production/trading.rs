@@ -121,6 +121,13 @@ impl<S> Production<S> {
                         .map_err(refused)?;
                 }
             }
+            Fact::Adoption(change) => {
+                if let Some(owner) = change.owner {
+                    state
+                        .adopt(owner, change.instrument, change.added)
+                        .map_err(refused)?;
+                }
+            }
             Fact::Order(change) => {
                 let terminal = matches!(
                     change.status,
@@ -172,7 +179,6 @@ impl<S> Production<S> {
             | Fact::Breach { .. }
             | Fact::Fee(_)
             | Fact::Movement(_)
-            | Fact::Adoption(_)
             | Fact::AccountingRefused(_)
             | Fact::BookReport(_)
             | Fact::BookDifference(_)

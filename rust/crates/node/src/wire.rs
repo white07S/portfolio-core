@@ -1491,6 +1491,8 @@ struct AdoptionChangeDef {
     #[serde(with = "optional_strategy")]
     owner: Option<StrategyTag>,
     #[serde(with = "decimal")]
+    added: Decimal,
+    #[serde(with = "decimal")]
     quantity: Decimal,
     lots: usize,
     #[serde(with = "balance")]
