@@ -13,8 +13,14 @@ no stable API: a minor version may change any public item, and the entry says ho
   enter as observations, the newest as a recovery of the next generation, which clears the
   stream's lasting defects; a missing date or a bar a live bar would not pass sends nothing. The
   moving-average crossover takes every admitted bar into its window and decides only on a current
-  one. `DataStreamSettings` has a new field `history` and `StartError` a new variant
-  `HistoryTooLong`. **Migration:** set `history: 0` where `DataStreamSettings` is built.
+  one; a repaired bar and the live bar after it are both admitted current. The crossover's
+  `VERSION` is now 2, as it decides differently: a registration names `"version": 2`. A date the
+  connector never answers holds back the stream's bars for up to `history` expected bars; the
+  README says what an operator does. **Breaking:** `DataStreamSettings` has a new field `history`
+  and `StartError` a new variant `HistoryTooLong`, and `StartError` is not `non_exhaustive`.
+  **Migration:** set `history: 0` where `DataStreamSettings` is built, add an arm for
+  `HistoryTooLong` to an exhaustive `match` on `StartError`, and change a crossover registration's
+  `version` to 2.
 - `node-runtime`, `node`: `ShadowOrders`, an orders port that sends nothing, for running a node on
   live data with no order able to leave it. It answers each placement with the new
   `Transport::Withheld`, which only it can make; the runner returns that as a `DeliveryCheck` with

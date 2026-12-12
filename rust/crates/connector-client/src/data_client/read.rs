@@ -1,5 +1,5 @@
-//! The reads of one bar: the checks of the contract and its hours and the bar itself, with the
-//! retry rules.
+//! The reads of daily bars: the checks of the contract and its hours and the bars of one or more
+//! dates, with the retry rules.
 
 use std::time::Duration;
 

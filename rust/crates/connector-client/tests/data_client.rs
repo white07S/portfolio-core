@@ -619,8 +619,8 @@ fn at(text: &str) -> Timestamp {
     Timestamp::from_unix_nanos(i64::try_from(at.as_nanosecond()).unwrap())
 }
 
-/// One bar a day from 2026-02-23 to 2026-03-02, each open from 14:30 to 21:00 UTC, so that the
-/// connector's date of a bar is the date of its close.
+/// One bar a day from 2026-02-23 to 2026-03-03, skipping 28 February, each open from 14:30 to
+/// 21:00 UTC, so that the connector's date of a bar is the date of its close.
 const DAYS: [&str; 8] = [
     "2026-02-23",
     "2026-02-24",
@@ -717,17 +717,51 @@ fn start_daily(
     settings: &DataClientSettings,
     position: Position,
 ) -> (DataClient, mpsc::Receiver<DataFault>) {
+    start_daily_with(Arc::new(Fixed(at(now))), settings, position)
+}
+
+fn start_daily_with(
+    clock: Arc<dyn Clock + Send + Sync>,
+    settings: &DataClientSettings,
+    position: Position,
+) -> (DataClient, mpsc::Receiver<DataFault>) {
     let (revisions, calendar) = (revisions(), daily_calendar());
     DataClient::start(
         settings,
         DataSources {
             revisions: &revisions,
             calendar: &calendar,
-            clock: Arc::new(Fixed(at(now))),
+            clock,
             positions: &[position],
         },
     )
     .unwrap()
+}
+
+/// A clock that shows `start` to the first reader, which is the client's start, and `later` to
+/// every reader after, so that each bar after the start is due at once and nothing waits.
+struct Jump {
+    start: Timestamp,
+    later: Timestamp,
+    reads: AtomicBool,
+}
+
+fn jump(start: &str, later: &str) -> Arc<Jump> {
+    Arc::new(Jump {
+        start: at(start),
+        later: at(later),
+        reads: AtomicBool::new(false),
+    })
+}
+
+impl Clock for Jump {
+    fn now(&self) -> Timestamp {
+        if self.reads.swap(true, Ordering::SeqCst) {
+            self.later
+        } else {
+            self.start
+        }
+    }
 }
 
 fn history(settings: &mut DataClientSettings, history: u16) {
@@ -878,7 +912,7 @@ async fn a_failed_live_bar_is_repaired_before_the_next_one_as_a_recovery() {
 }
 
 #[tokio::test]
-async fn a_catch_up_that_fails_again_holds_the_next_bar_back_for_the_next_try() {
+async fn a_catch_up_that_fails_again_holds_the_next_bar_back() {
     let connector = connector().await;
     // Two attempts each: the first bar's read, then the catch-up before the second bar.
     for _ in 0..4 {
@@ -914,4 +948,157 @@ async fn a_history_above_the_bound_is_refused() {
         start(&settings, position(0, None)).unwrap_err(),
         StartError::HistoryTooLong(0)
     );
+}
+
+#[tokio::test]
+async fn a_date_the_connector_never_answers_holds_back_every_bar_until_it_leaves_the_range() {
+    // Every day but 26 February is answered.
+    let dates: Vec<&str> = DAYS.iter().copied().filter(|date| *date != "2026-02-26").collect();
+    let connector = daily_connector(&dates).await;
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(&connector, &dir);
+    history(&mut settings, 2);
+    let later = "2026-03-04T00:00:00Z";
+    // The client starts after 25 February closed, so 26 February is its first live bar.
+    let clock = jump("2026-02-25T22:00:00Z", later);
+    let (mut client, mut faults) = start_daily_with(clock, &settings, position(41, None));
+
+    // The start's catch-up sends 24 and 25 February. The first live bar, 26 February, is then
+    // missed; 27 February is held back because the repair of 26 February fails, and so is
+    // 1 March, whose repair asks for both and still lacks 26 February.
+    let received = at(later);
+    assert_eq!(next(&mut client).await, record("2026-02-24", received, 3, 42, false));
+    assert_eq!(next(&mut client).await, record("2026-02-25", received, 4, 43, true));
+    for close in ["2026-02-26", "2026-02-26", "2026-02-27"] {
+        let missed = fault(&mut faults).await;
+        assert_eq!(
+            (missed.close, missed.kind),
+            (Some(day_close(close)), DataFaultKind::NoBar)
+        );
+    }
+    // 26 February has left the two newest expected bars before 2 March: the catch-up repairs the
+    // stream past it, and the bars after it follow in the new generation.
+    assert_eq!(next(&mut client).await, record("2026-02-27", received, 4, 44, false));
+    assert_eq!(next(&mut client).await, record("2026-03-01", received, 5, 45, true));
+    assert_eq!(next(&mut client).await, record("2026-03-02", received, 5, 46, false));
+    assert_eq!(next(&mut client).await, record("2026-03-03", received, 5, 47, false));
+    assert_eq!(fault(&mut faults).await, ended());
+}
+
+#[tokio::test]
+async fn a_catch_up_that_fails_at_the_start_is_tried_again_before_the_next_bar() {
+    let dates = &DAYS[..3];
+    let connector = daily_connector(dates).await;
+    // Two attempts: the start's catch-up is not answered.
+    connector.script(DataScript::Silent).await;
+    connector.script(DataScript::Silent).await;
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(&connector, &dir);
+    settings.request_timeout = 100;
+    history(&mut settings, 3);
+    let clock = jump("2026-02-24T22:00:00Z", "2026-02-25T22:00:00Z");
+    let (mut client, mut faults) = start_daily_with(clock, &settings, position(41, None));
+
+    let missed = fault(&mut faults).await;
+    assert_eq!(
+        (missed.close, missed.kind),
+        (Some(day_close("2026-02-24")), DataFaultKind::Unavailable)
+    );
+    // Before 25 February the owed bars come as observations and a recovery, and 25 February is
+    // then asked for on its own, in the new generation.
+    let received = at("2026-02-25T22:00:00Z");
+    assert_eq!(next(&mut client).await, record("2026-02-23", received, 3, 42, false));
+    assert_eq!(next(&mut client).await, record("2026-02-24", received, 4, 43, true));
+    assert_eq!(next(&mut client).await, record("2026-02-25", received, 4, 44, false));
+}
+
+#[tokio::test]
+async fn a_restart_after_the_recovery_was_sent_sends_and_asks_for_nothing() {
+    let dates = &DAYS[..7];
+    let connector = daily_connector(dates).await;
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(&connector, &dir);
+    history(&mut settings, 5);
+    // The node took all five, the recovery last.
+    let taken = Position {
+        generation: 4,
+        sequence: 46,
+        last_close: Some(day_close("2026-03-02")),
+        ..position(0, None)
+    };
+    let (mut client, mut faults) = start_daily("2026-03-02T22:00:00Z", &settings, taken);
+    let sent = tokio::time::timeout(Duration::from_millis(300), next(&mut client)).await;
+    assert!(sent.is_err());
+    assert!(faults.try_recv().is_err());
+    assert_eq!(connector.requests().await, []);
+}
+
+/// Answers the next three reads, of the contract, the hours and the bars, as a connector that
+/// holds all of `DAYS` but sends `bars` for the range.
+async fn answer_bars(connector: &FakeDataConnector, bars: Vec<DailyBar>) {
+    let raw = |body: String| DataScript::Raw { status: 200, body };
+    connector
+        .script(raw(serde_json::to_string(&[details()]).unwrap()))
+        .await;
+    connector
+        .script(raw(serde_json::to_string(&hours(&[])).unwrap()))
+        .await;
+    let answer = connector_wire::data::DailyBars { conid: CONID, bars };
+    connector.script(raw(serde_json::to_string(&answer).unwrap())).await;
+}
+
+#[tokio::test]
+async fn a_catch_up_answer_out_of_order_twice_or_out_of_range_sends_nothing() {
+    let now = "2026-03-02T22:00:00Z";
+    // The five owed days, 25 February to 2 March, as the connector would send them.
+    let owed: Vec<DailyBar> = DAYS[2..7].iter().map(|date| daily(date, &close_of(date))).collect();
+    let mut swapped = owed.clone();
+    swapped.swap(1, 2);
+    let mut twice = owed.clone();
+    twice.insert(2, owed[1].clone());
+    let mut outside = owed.clone();
+    outside.push(daily("2026-03-05", "10.05"));
+    for (answer, what) in [
+        (swapped, "out of order"),
+        (twice, "a date twice"),
+        (outside, "a bar out of the range"),
+    ] {
+        let connector = daily_connector(&[]).await;
+        answer_bars(&connector, answer).await;
+        let dir = TempDir::new().unwrap();
+        let mut settings = settings(&connector, &dir);
+        history(&mut settings, 5);
+        let (mut client, mut faults) = start_daily(now, &settings, position(41, None));
+        let reported = fault(&mut faults).await;
+        assert_eq!(
+            (reported.close, reported.kind),
+            (Some(day_close("2026-03-02")), DataFaultKind::BadAnswer),
+            "{what}"
+        );
+        let sent = tokio::time::timeout(Duration::from_millis(300), next(&mut client)).await;
+        assert!(sent.is_err(), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_bar_in_the_range_that_was_not_asked_for_is_left_out() {
+    // The connector has a bar on a day the calendar does not expect, inside the range.
+    let mut dates = DAYS[..7].to_vec();
+    dates.insert(5, "2026-02-28");
+    let connector = daily_connector(&dates).await;
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(&connector, &dir);
+    history(&mut settings, 5);
+    let now = "2026-03-02T22:00:00Z";
+    let (mut client, mut faults) = start_daily(now, &settings, position(41, None));
+    for (offset, date) in DAYS[2..7].iter().enumerate() {
+        let last = offset == 4;
+        let sequence = 42 + u64::try_from(offset).unwrap();
+        let generation = if last { 4 } else { 3 };
+        assert_eq!(
+            next(&mut client).await,
+            record(date, at(now), generation, sequence, last)
+        );
+    }
+    assert!(faults.try_recv().is_err());
 }

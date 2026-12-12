@@ -2,7 +2,8 @@
 //!
 //! Each configured stream runs as one task: it waits for the next expected bar of its calendar
 //! schedule to close, asks the connector, and hands the node one observation. What it cannot
-//! get it reports once and leaves out; the node's expected-bar schedule notices the absence.
+//! get it reports as one fault and leaves out; the node's expected-bar schedule notices the
+//! absence. A stream with a `history` tries again for what it lacks before its next bar.
 
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -138,13 +139,17 @@ impl From<LinkError> for StartError {
 ///
 /// The connector numbers nothing, so the streams are `IngressCounter`: the client numbers each
 /// observation before it queues it. A bar it cannot get takes no number; it is reported as one
-/// [`DataFault`] and not asked again. A bar whose time to be asked, its close plus the delay,
-/// passed before the client started is not asked for on its own. A stream with a `history` asks,
-/// when it starts and again before the next expected bar after a bar could not be delivered,
-/// for the expected bars it lacks in one request: all but the newest as ordinary observations,
-/// the newest as a recovery that starts the next generation, which clears the stream's lasting
-/// defects. Nothing of it is sent unless every date is answered and every bar passes the checks
-/// of a live bar. A stream's task that ends, because it has
+/// [`DataFault`], and a stream without a `history` does not ask for it again. A bar whose time to
+/// be asked, its close plus the delay, passed before the client started is not asked for on its
+/// own. A stream with a `history` asks, when it starts and again before the next expected bar
+/// after a bar could not be delivered, for the expected bars it lacks in one request: all but the
+/// newest as ordinary observations, the newest as a recovery that starts the next generation,
+/// which clears the stream's lasting defects. Nothing of it is sent unless every date is answered
+/// and every bar passes the checks of a live bar, and a date that is never answered holds back
+/// every later bar until it has left the `history` newest expected bars (see the README). A
+/// repair runs at the next bar's time to be asked, so it can delay that bar by up to one
+/// deadline. If the node refuses the recovery the client is one generation ahead of the node and
+/// every later bar is out of order until the client starts again. A stream's task that ends, because it has
 /// asked for every expected bar, by a panic or with its runtime, is reported as
 /// [`DataFaultKind::TaskEnded`] and not started again. Dropping the client stops the reads and is
 /// not reported.
@@ -156,7 +161,8 @@ pub struct DataClient {
 
 impl DataClient {
     /// Checks the settings, reads the token and starts one task per stream. The connector is
-    /// not called until a bar is due.
+    /// not called until a bar is due, except by a stream with a `history`, which asks for the bars
+    /// it lacks at once.
     ///
     /// The receiver yields the faults. Take them: a stream with a fault to report waits while
     /// the channel is full. Dropping the receiver discards them.
@@ -422,8 +428,8 @@ impl Worker {
 
     /// Sends the up to `history` bars before `before` that the node lacks, oldest first: all but
     /// the newest as observations, the newest as a recovery of the next generation. One request
-    /// asks for all of them, and nothing is sent unless every one of them is whole. A fault is
-    /// reported once, with the close of the newest bar owed.
+    /// asks for all of them, and nothing is sent unless every one of them is whole. A failed try
+    /// is reported as one fault, with the close of the newest bar owed.
     async fn catch_up(&self, stream: &mut Stream, before: usize) -> Result<(), Stopped> {
         let mut owed: Vec<(Interval, Date)> = stream
             .bars
@@ -505,6 +511,13 @@ fn catch_up_inputs(
     received: Timestamp,
 ) -> Result<Vec<External>, DataFaultKind> {
     let next_generation = stream.generation.checked_add(1).ok_or(DataFaultKind::BadRecord)?;
+    // The read answers the dates it was asked, one for one; a shorter or different answer must
+    // not send a batch that lacks its recovery and still advance the generation.
+    let same = bars.len() == owed.len()
+        && owed.iter().zip(bars).all(|((_, date), daily)| daily.date == *date);
+    if !same {
+        return Err(DataFaultKind::BadAnswer);
+    }
     let mut inputs = Vec::with_capacity(owed.len());
     for (offset, ((interval, _), daily)) in (1u64..).zip(owed.iter().zip(bars)) {
         let sequence = stream

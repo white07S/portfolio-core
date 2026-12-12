@@ -117,7 +117,7 @@
           "$ref": "#/$defs/Auth"
         },
         "deadline": {
-          "description": "Milliseconds bounding everything done for one bar of one stream: calls, backoff and busy\nwaits. Above zero.",
+          "description": "Milliseconds bounding everything done for one request of one stream, a single bar or a\ncatch-up: calls, backoff and busy waits. Above zero.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

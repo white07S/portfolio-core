@@ -58,7 +58,7 @@ pub struct MovingAverageCrossover;
 impl MovingAverageCrossover {
     /// The name a registration of this strategy uses.
     pub const IMPLEMENTATION: &'static str = "moving_average_crossover";
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
     pub const STATE_SCHEMA_VERSION: u32 = 1;
     /// The names of the parameters a registration gives, all of them required.
     pub const PARAMETERS: [&'static str; 9] = [

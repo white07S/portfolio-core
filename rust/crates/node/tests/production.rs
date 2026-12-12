@@ -81,6 +81,11 @@ struct Script {
     attributed: Option<Decimal>,
     /// Whether each bar it was handed was current, in order.
     bars_seen: Vec<data_engine::Freshness>,
+    /// The close time of every bar it was handed, in order: the window of a strategy that keeps
+    /// every admitted bar.
+    window: Vec<i64>,
+    /// The window as it stood at each current bar, which is when such a strategy decides.
+    decided: Vec<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -98,6 +103,12 @@ impl Strategy for Scripted {
             strategy_engine::Event::Observation(admitted) => {
                 if matches!(admitted.observation.value, data_engine::Value::Bar(..)) {
                     script.bars_seen.push(admitted.freshness);
+                    let closed = admitted.observation.value.header().event_time.unix_nanos();
+                    script.window.push(closed);
+                    if admitted.freshness == data_engine::Freshness::Current {
+                        let window = script.window.clone();
+                        script.decided.push(window);
+                    }
                 }
                 script.attributed = context.attribution.positions().map(|held| held.quantity).next();
             }
@@ -2892,6 +2903,16 @@ fn a_stream_that_starts_with_history_hands_the_strategy_bars_that_are_not_curren
 
     use data_engine::Freshness::{Current, Stale};
     assert_eq!(run.script.0.borrow().bars_seen, [Stale, Stale, Current, Current]);
+    // A strategy with a window takes every admitted bar into it, and its first decision, on the
+    // first current bar, is made from the window the history filled; nothing was decided before.
+    let ms = |close: i64| close * 1_000_000;
+    assert_eq!(
+        run.script.0.borrow().decided,
+        [
+            vec![ms(500), ms(1_000), ms(1_500)],
+            vec![ms(500), ms(1_000), ms(1_500), ms(2_000)]
+        ]
+    );
     // The recovery cleared the missed bars; the hold they placed is the operator's to release.
     assert_eq!(cleared(&recovered), [data_engine::Defects::MISSING_BAR]);
     assert_eq!(run.instrument_trading(), TradingState::Halted);
@@ -2919,6 +2940,13 @@ fn a_bar_repaired_before_the_next_one_clears_the_stream_and_leaves_the_hold() {
     let next = Input::Market(MarketData::Observation(late_bar(source, 2, 3, 1_500, 1_600)));
     run.step_from(at, 1_600, next);
 
+    // The repaired bar arrives before a later one reaches its close plus grace, so it is
+    // current, and so is the live bar after it.
+    let seen = run.script.0.borrow().bars_seen.clone();
+    assert_eq!(
+        seen.iter().rev().take(2).collect::<Vec<_>>(),
+        [&data_engine::Freshness::Current, &data_engine::Freshness::Current]
+    );
     assert_eq!(cleared(&repaired), [data_engine::Defects::MISSING_BAR]);
     assert_eq!(run.holds(), held);
     assert_eq!(run.instrument_trading(), TradingState::Halted);

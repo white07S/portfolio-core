@@ -154,8 +154,8 @@ pub struct DataClientSettings {
     pub auth: Auth,
     /// Milliseconds bounding one call; above zero.
     pub request_timeout: u64,
-    /// Milliseconds bounding everything done for one bar of one stream: calls, backoff and busy
-    /// waits. Above zero.
+    /// Milliseconds bounding everything done for one request of one stream, a single bar or a
+    /// catch-up: calls, backoff and busy waits. Above zero.
     pub deadline: u64,
     /// How a failed read is tried again.
     #[serde(default)]
