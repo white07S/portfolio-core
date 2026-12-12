@@ -112,7 +112,7 @@ A **port** is an interface the node owns. An **adapter** implements it against s
 |---|---|---|---|
 | inputs: market data, session status, cash movements | `Arrivals` | in | `connector-client` (bars, liveness), `closes-file`, `movements-file` (cash movements), `backtest`, the audit monitor of `projections-postgres` |
 | inbound deliveries: venue facts, approvals, operator commands | `Inbound` | in, acknowledged | `facts-nats`; `approval-http` and `operator-http` publish approvals and commands to the broker it reads |
-| orders | `OrdersPort` | out, answered with the send outcome | `connector-client`, `sim-venue` |
+| orders | `OrdersPort` | out, answered with the send outcome | `connector-client`, `sim-venue`, `node-runtime` (`ShadowOrders`, which sends nothing) |
 | venue queries (read-only) | `VenueQueries` | out, with an answer | `connector-client`, `sim-venue`; your program drives it, the runner does not |
 | storage | `Journal`, `Snapshots`, `Deliveries` | out and in | `journal-postgres`; an in-memory store in `journal` |
 | notices | a delivery destination | out | `notify-http` |
@@ -125,8 +125,12 @@ configuration. Replay is `node_runtime::Replay`; a backtest runs the node agains
 paper and live are whatever venue your connector reaches; shadow runs on live data with
 `node_runtime::ShadowOrders`, an orders port that holds no transport: it answers every placement
 as withheld, the production chain closes the order as never sent with the code `shadow_withheld`,
-and no hold is raised. The journal then records each command the node committed and that it was
-withheld. There is no separate backtest engine whose
+and for a withheld placement no hold is raised and no account is halted. The journal then records
+each command the node committed and that it was withheld. A shadow run does halt an account where
+a command is owed and not held (after a restart between a placement's commit and its withholding,
+or beyond the dispatcher's `capacity`), and where a journal that holds orders working at a venue is
+continued with `ShadowOrders`, whose cancels cannot leave; it starts on a journal with no open
+orders. There is no separate backtest engine whose
 behaviour could drift from the live one.
 
 The **profiles** say how the node is deployed. What main supports is the **slow** profile: the
@@ -609,11 +613,13 @@ by the runtime's `Dispatcher`. It preserves order for commands and uses the same
 safe retry. At actual send it applies a read-only dispatch guard against current holds, session
 state and deadline, with no intervening turn before initiating the call. This guard can only
 restrict an already committed command; it cannot authorise a new command or mutate decision state.
-A command that is not sent as committed returns to the node by one of two paths:
+A command that is not sent as committed returns to the node by one of three paths:
 
-- **Withheld by a shadow port:** `ShadowOrders` sends nothing. The command returns as a
+- **Withheld by a shadow port:** `ShadowOrders` sends nothing. A placement returns as a
   `DeliveryCheck` with `shadow_withheld`, and the production chain closes it as never sent, as for
-  a command the guard held.
+  a command the guard held. The proof of it is made only by that crate, for one record; one
+  attached to another record is an unknown outcome. A cancel committed while its placement waits
+  reaches the port after the placement is withheld, is answered `NotSent` and changes nothing.
 - **Held by the guard:** the process still holds the command and has not sent it, and its
   clearance is stale. It returns as a `DeliveryCheck` input, and the production chain closes it as
   never sent.
@@ -1676,7 +1682,7 @@ Late fills after a cancel and overfills are accounted in full and reported, neve
 booking or capacity failure discards the whole turn (`NotApplied`).
 
 **Refusals** carry the codes `order_contradiction`, `unknown_order`, `delivery_unknown` (also for
-too many unresolved commands), `command_expired`, `stale_clearance`, `duplicate_conflict`,
+too many unresolved commands), `command_expired`, `shadow_withheld`, `stale_clearance`, `duplicate_conflict`,
 `execution_too_old`, `overfill`, `cancel_incomplete` and the kernel's arithmetic and capacity
 codes.
 

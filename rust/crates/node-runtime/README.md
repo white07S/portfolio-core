@@ -7,7 +7,8 @@ decisions. It needs no particular async runtime.
 
 `Replay` reproduces recorded turns from genesis or a restored snapshot and checks outputs and
 logical state. Committed order commands are sent through a [guarded dispatch boundary](#dispatch).
-It ships no orders port. The guard of the production chain is
+It ships one orders port, [`ShadowOrders`](#shadow-running), which sends nothing; you supply the
+port of a real venue. The guard of the production chain is
 [`node::Production::dispatch_guard`](../node/README.md#dispatch-guard).
 
 ## What you supply
@@ -138,18 +139,36 @@ send, with `CommandOutcome::Unknown` after a time limit of its own.
 ### Shadow running
 
 `ShadowOrders::try_new(capacity)` is an orders port that sends nothing, for running the whole node
-on live data and a real account's reports while no order can leave it. It holds no transport, and
-only it can make `Transport::Withheld`. It answers every placement with that result; the runner
-returns it as a `DeliveryCheck` with the code `shadow_withheld`, so the production chain closes the
-order as never sent, releases its reservation and raises no hold: the account is not halted.
-Everything before the port runs as with a real port, and a refusal or a hold by risk, controls or
-the guard is unchanged. Give `ShadowOrders` the dispatcher's `capacity`.
+on live data and a real account's reports while no order can leave it. It holds no transport. It
+answers every placement with `Transport::Withheld`, a proof made only by this crate and only for
+the one command it answers: the dispatcher takes it as withheld for the record it was made for and
+as a command of unknown outcome (`delivery_unknown`) for any other. The runner returns a withheld
+placement as a `DeliveryCheck` with the code `shadow_withheld`, so the production chain closes the
+order as never sent, releases its reservation and raises no hold. Everything before the port runs
+as with a real port, and a refusal or a hold by risk, controls or the guard is unchanged. Give
+`ShadowOrders` the dispatcher's `capacity`.
 
 The port keeps no record. The journal holds each command the node committed and, as the input of
-a later turn, that it was withheld: that is what would have been sent. No order is working in a
-shadow run, so a modify or a cancel does not reach the port; one that does is answered
-`Transport::NotSent` and ends as for any port. The program chooses the port when it builds the
+a later turn, that it was withheld: that is what would have been sent. A cancel can reach the
+port: a strategy, an operator or a kill's sweep can commit one while its placement still waits to
+be sent. The placement is sent first and its withholding is applied, which closes the order; the
+cancel is then answered `Transport::NotSent`, which changes nothing for an order that is already
+resolved. A modify is answered the same way. The program chooses the port when it builds the
 runner; nothing switches a running node between shadow and live.
+
+A withheld placement raises no hold and halts no account; that is true of nothing else in a
+shadow run. An account is halted in three cases:
+
+- **A command owed at a restart.** A process that stops between a placement's commit and the turn
+  of its withholding leaves the command owed. The next process returns it as `delivery_unknown`
+  whatever its port, because a journal does not say which port wrote it: the outcome is unknown,
+  the reservation is kept, the account is halted and the venue is asked.
+- **More commands than `capacity`.** A command committed while the send queue is full is owed but
+  not held, and returns the same way.
+- **A journal with orders working at a venue.** One written with a real port can be continued with
+  `ShadowOrders`, but then the cancels of those orders cannot leave: a cancel or a kill ends as an
+  unknown outcome, the account is halted and the sweep is incomplete. Start a shadow run on a
+  journal with no open orders.
 
 The ids of a command the dispatcher does not hold are read back from the journal, by reading
 turns forward to its record: after a restart that search starts at the first turn.

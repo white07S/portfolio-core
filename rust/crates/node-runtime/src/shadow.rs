@@ -16,8 +16,12 @@ use crate::dispatch::{CommandIdentity, Dispatch, OrdersPort, SendResult, Transpo
 /// never sent and goes on. It keeps no record: the journal holds each command the node
 /// committed and its closing as withheld, which is what would have been sent.
 ///
-/// No order is ever working in a shadow run, so a modify or a cancel does not reach the port; one
-/// that does is answered [`Transport::NotSent`] with [`Code::VenueUnreachable`].
+/// The proof it gives, [`Withheld`], is made only here and is for the one command it answers. A
+/// modify or a cancel is answered [`Transport::NotSent`] with [`Code::VenueUnreachable`]. A cancel
+/// can reach the port: one committed while its placement still waits to be sent is sent after the
+/// placement's withholding is applied, which has closed the order, so the answer changes nothing.
+/// A cancel of an order that is working at a venue cannot leave: a shadow run starts on a journal
+/// with no open orders.
 #[derive(Debug)]
 pub struct ShadowOrders {
     results: VecDeque<SendResult>,
@@ -46,7 +50,7 @@ impl<C: Clone + Into<Command>> OrdersPort<C> for ShadowOrders {
     fn send(&mut self, dispatch: Dispatch<C>) {
         let command: Command = dispatch.command().clone().into();
         let transport = match command {
-            Command::Place(_) => Transport::Withheld(Withheld(())),
+            Command::Place(_) => Transport::Withheld(Withheld::of(&dispatch)),
             Command::Modify(_) | Command::Cancel(_) => Transport::NotSent(Code::VenueUnreachable),
         };
         self.results.push_back(SendResult {
