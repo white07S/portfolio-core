@@ -40,6 +40,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 - Added [`node_app::migrate` and `node-migrate`](rust/crates/node-app/README.md#migrations)
   to install and upgrade a dedicated PostgreSQL schema with separate runtime roles.
   Start with an empty schema. Existing configurations need no changes.
+- Rerunning `node-migrate` removes schema `USAGE` and table, column and sequence grants
+  from omitted roles, including those with only a column grant. A failed rollback
+  preserves the installation error. The schema check does not cover members of the
+  migration role, who may also be able to create objects.
 - `node-app` now builds the journal manifest, checks its encoded size and assembles the
   production chain internally. If loading fails at `node.manifest_bytes`, raise the limit
   to fit the complete manifest.

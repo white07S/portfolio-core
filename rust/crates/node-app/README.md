@@ -175,7 +175,11 @@ Stop the node, both projectors and any relay. Start with an empty, dedicated sch
 Set the owner's PostgreSQL URL in an environment variable such as `OWNER_URL` and put
 the schema first on the connection's search path, for example with the URL query
 `?options[search_path]=node_data`. Use the same schema for the runtime connections.
-Only the migration role may own or create objects in the schema.
+
+The migration checks that the current role owns the schema and that no other role
+or `PUBLIC` has a direct `CREATE` grant on it. It does not check membership in the
+migration role. Members who inherit its privileges or can use `SET ROLE` can also
+create objects in the schema. Grant membership only to trusted users.
 
 From the Rust workspace, pass the **name** of the variable followed by the writer,
 current projector and audit role names. Append the relay role only for publication.
@@ -202,9 +206,13 @@ async fn prepare(owner: &mut sqlx::PgConnection) -> Result<(), MigrationError> {
 ```
 
 Create distinct, dedicated runtime roles first. Use ordinary roles without other role
-memberships, `CREATEROLE`, `SUPERUSER` or `BYPASSRLS`. Each run replaces table and sequence
-grants in this schema. The writer uses the inbox and journal. Both projectors read the
-journal. Only the current projector updates current rows and cursors. The audit role
+memberships, `CREATEROLE`, `SUPERUSER` or `BYPASSRLS`. Each run replaces schema `USAGE`
+and table, column and sequence grants in this dedicated schema. An omitted relay
+loses schema access and its outbox grants. Even a role with only a column grant
+loses that grant if omitted.
+
+The writer uses the inbox and journal. Both projectors read the journal.
+Only the current projector updates current rows and cursors. The audit role
 appends entries and can update heads. Rebuilds require maintenance access. Supplying a
 relay enables writer inserts and relay reads and updates on the outbox.
 
@@ -212,6 +220,7 @@ The migration takes a transaction-scoped schema lock and commits the shipped SQL
 checksums, forced row security and grants together. Rerun after a lost connection to
 check the outcome. It refuses unknown history, unexplained tables or mismatched journal
 and projection versions. It cannot adopt an existing installation without its history.
+If installation and rollback both fail, the migration returns the installation error.
 
 To run the migration tests, set `JOURNAL_TEST_DATABASE_URL` to a disposable PostgreSQL
 database with a superuser connection and run

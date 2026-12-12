@@ -95,7 +95,8 @@ const STEPS: &[Step] = &[
 pub async fn migrate(owner: &mut PgConnection, roles: &Roles<'_>) -> Result<()> {
     let mut tx = owner.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     if let Err(error) = install(&mut tx, roles).await {
-        tx.rollback().await?;
+        // A lost connection can also break rollback. Keep the installation error.
+        let _ = tx.rollback().await;
         return Err(error);
     }
     tx.commit().await.map_err(MigrationError::Commit)
@@ -241,14 +242,23 @@ impl Roles<'_> {
     }
 
     async fn grant(&self, db: &mut PgConnection, schema: &str, runtime: Vec<String>) -> Result<()> {
-        // Replace the previous grants, including a relay omitted on this run.
-        // Also remove any privileges assigned by ALTER DEFAULT PRIVILEGES.
+        // Include roles with only schema or column grants and those granted
+        // access by ALTER DEFAULT PRIVILEGES. REVOKE on a table covers its columns.
         let previous: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT r.rolname::text FROM pg_class c
-             JOIN pg_namespace n ON n.oid = c.relnamespace
-             CROSS JOIN LATERAL aclexplode(c.relacl) acl
-             JOIN pg_roles r ON r.oid = acl.grantee
-             WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'S') AND acl.grantee <> c.relowner",
+            "WITH target AS (
+                 SELECT oid, nspacl FROM pg_namespace WHERE nspname = current_schema()
+             ), relations AS (
+                 SELECT oid, relacl FROM pg_class
+                 WHERE relnamespace = (SELECT oid FROM target) AND relkind IN ('r', 'S')
+             ), grants AS (
+                 SELECT nspacl AS acl FROM target
+                 UNION ALL SELECT relacl FROM relations
+                 UNION ALL SELECT attacl FROM pg_attribute JOIN relations ON attrelid = relations.oid
+             )
+             SELECT DISTINCT r.rolname::text FROM grants
+             CROSS JOIN LATERAL aclexplode(grants.acl) privilege
+             JOIN pg_roles r ON r.oid = privilege.grantee
+             WHERE r.rolname <> current_user",
         )
         .fetch_all(&mut *db)
         .await?;
@@ -261,7 +271,8 @@ impl Roles<'_> {
         let current = identifier(self.current);
         let audit = identifier(self.audit);
         let grants = format!(
-            "REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {revoke};
+            "REVOKE USAGE ON SCHEMA {schema} FROM {revoke};
+             REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {revoke};
              REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schema} FROM {revoke};
              GRANT USAGE ON SCHEMA {schema} TO {writer}, {current}, {audit};
              GRANT SELECT ON journal_schema TO {writer};

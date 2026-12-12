@@ -45,12 +45,15 @@ async fn migrations() {
     db.execute(
         "DROP SCHEMA IF EXISTS node_test CASCADE;
          DROP ROLE IF EXISTS node_test_owner, node_test_writer, node_test_current, node_test_audit,
-             node_test_relay, node_test_bypass, node_test_member, \"node_test_\"\"writer\";
+             node_test_relay, node_test_bypass, node_test_member, \"node_test_\"\"writer\",
+             node_test_column, node_test_schema;
          CREATE ROLE node_test_owner;
          CREATE ROLE node_test_writer;
          CREATE ROLE node_test_current;
          CREATE ROLE node_test_audit;
          CREATE ROLE node_test_relay;
+         CREATE ROLE node_test_column;
+         CREATE ROLE node_test_schema;
          CREATE ROLE node_test_bypass BYPASSRLS;
          CREATE ROLE node_test_member IN ROLE node_test_owner;
          CREATE ROLE \"node_test_\"\"writer\";
@@ -95,9 +98,15 @@ async fn migrations() {
     db.execute("SET ROLE \"node_test_\"\"writer\"; SELECT version FROM journal_schema")
         .await
         .unwrap();
-    db.execute("SET ROLE node_test_owner; GRANT UPDATE (manifest) ON journal_stream TO node_test_writer")
-        .await
-        .unwrap();
+    db.execute(
+        "SET ROLE node_test_owner;
+         GRANT UPDATE (manifest) ON journal_stream TO node_test_writer, node_test_column;
+         GRANT USAGE ON SCHEMA node_test TO node_test_schema",
+    )
+    .await
+    .unwrap();
+    // The command replaces the writer and omits the relay.
+    check_previous_grants(&mut db, true).await;
     let mut owner = Url::parse(&url).unwrap();
     owner
         .query_pairs_mut()
@@ -108,6 +117,7 @@ async fn migrations() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    check_previous_grants(&mut db, false).await;
 
     db.execute("SET ROLE node_test_writer").await.unwrap();
     denied(&mut db, "UPDATE journal_stream SET manifest = 'changed'").await;
@@ -124,13 +134,28 @@ async fn migrations() {
     db.execute("SET ROLE node_test_relay; SET outbox.relay = 'on'")
         .await
         .unwrap();
-    denied(&mut db, "SELECT * FROM outbox").await;
+    denied(&mut db, "SELECT * FROM node_test.outbox").await;
     db.execute("SET ROLE node_test_owner").await.unwrap();
     let mut second = PgConnection::connect(owner.as_str()).await.unwrap();
     tokio::try_join!(migrate(&mut db, &ROLES), migrate(&mut second, &ROLES)).unwrap();
     check_schema(&mut db).await;
     check_access(&mut db).await;
     check_upgrade(&mut db).await;
+}
+
+async fn check_previous_grants(db: &mut PgConnection, expected: bool) {
+    // Check object privileges as the owner so missing schema access cannot mask a stale grant.
+    for sql in [
+        "SELECT has_schema_privilege('node_test_relay', 'node_test', 'USAGE')",
+        "SELECT has_table_privilege('node_test_relay', 'outbox', 'SELECT')",
+        "SELECT has_table_privilege('node_test_relay', 'outbox', 'UPDATE')",
+        "SELECT has_sequence_privilege('node_test_\"writer', 'journal_stream_writer_key_seq', 'USAGE')",
+        "SELECT has_column_privilege('node_test_column', 'journal_stream', 'manifest', 'UPDATE')",
+        "SELECT has_schema_privilege('node_test_schema', 'node_test', 'USAGE')",
+    ] {
+        let granted: bool = sqlx::query_scalar(sql).fetch_one(&mut *db).await.unwrap();
+        assert_eq!(granted, expected, "{sql}");
+    }
 }
 
 async fn check_schema(db: &mut PgConnection) {
