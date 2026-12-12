@@ -110,7 +110,7 @@ A **port** is an interface the node owns. An **adapter** implements it against s
 
 | Port | Interface | Direction | Adapters in this repository |
 |---|---|---|---|
-| inputs: market data, session status | `Arrivals` | in | `connector-client` (bars, liveness), `closes-file`, `backtest`, the audit monitor of `projections-postgres` |
+| inputs: market data, session status, cash movements | `Arrivals` | in | `connector-client` (bars, liveness), `closes-file`, `movements-file` (cash movements), `backtest`, the audit monitor of `projections-postgres` |
 | inbound deliveries: venue facts, approvals, operator commands | `Inbound` | in, acknowledged | `facts-nats`; `approval-http` and `operator-http` publish approvals and commands to the broker it reads |
 | orders | `OrdersPort` | out, answered with the send outcome | `connector-client`, `sim-venue` |
 | venue queries (read-only) | `VenueQueries` | out, with an answer | `connector-client`, `sim-venue`; your program drives it, the runner does not |
@@ -842,6 +842,8 @@ crates are free of I/O and async runtimes.
   ibkr-mapping         -> connector-wire, money
   closes-file          -> clock, data-engine, ids, market-data, money, node, node-runtime,
                           timers
+  movements-file       -> clock, ids, money, node, node-runtime, orders, portfolio,
+                          portfolio-engine
   notify-http          -> ids, journal, node
   signed-http          -> clock, contracts, facts-nats, risk-engine
   approval-http        -> clock, contracts, ids, inbox, node, orders, risk-engine,
@@ -1804,7 +1806,8 @@ The closed node input vocabulary and versioned journal mappings carry:
   either sign. Zero or a sign inconsistent with the kind is refused. Evidence is a source
   transaction/report reference or an authorized recorded adjustment, never a cash difference
   used as authority. A transfer across accounts requires an evidenced movement in each book;
-  it cannot mutate two account books implicitly.
+  it cannot mutate two account books implicitly. A movement comes from a source bound to its
+  book for its kind; `movements-file` reads them from a file, each with its evidence.
 
 Deduplication keys are `(venue, account, Fee | Movement, own id)`, independent of execution ids
 and movement category; changing a deposit into a withdrawal at the same id is a conflict.
@@ -2525,6 +2528,7 @@ Two rules shape everything below.
 | Operator | publishes signed operator commands to the facts broker | in | `operator-http` |
 | Audit log | a projection of the journal; no port of its own | out | `projections-postgres` |
 | Closing-price source | `Arrivals` source of daily bar observations under its own source tag | in | `closes-file` |
+| Cash-movement source | `Arrivals` source of cash movements for one book under its own source tag | in | `movements-file` |
 
 Shared wire types of the connector's three HTTP interfaces (data, execution and orders) live in
 `connector-wire`, which has no I/O, so a connector and its clients cannot drift apart.
@@ -2925,6 +2929,41 @@ nothing older than the latest bar closed by then is sent.
 instrument), `closes.field` (the column), `closes.poll_interval` (positive), `closes.max_rows`
 (positive). All required except the interval's default (60 s).
 
+### Cash-movement source
+
+**Port.** An `Arrivals` source of cash movement inputs under its **own** source tag, for one
+book. Deposits, withdrawals, interest, dividends and charges reach the book from a file that a
+program or a person keeps, each with the id of the record that shows it, so that the book's cash
+follows an account that has such movements and the reconciliation keeps agreeing. The adapter,
+`movements-file`, reads a CSV file (`id`, `kind`, `currency`, `amount`, `effective_at`,
+`evidence`) at a configured path. **Why a file:** as for the closing prices, it needs no
+provider-specific code, no credentials in the core and no network from the node, and it is
+replayable. Reading a broker's statement is yours, behind the same port.
+
+**The source decides nothing about the book.** The portfolio engine takes a movement only from a
+source bound to the book for its kind, answers the same row again as a duplicate and a different
+row under one id as a conflict. The adapter refuses to start for a book that does not bind its
+tag for a cash movement. Each row is sent once per run, in the file's order, and rows added later
+when the file is next read; a new start sends every row again, which the duplicate rule answers.
+A row dated after the node's time is held back, with no fault, until it is effective, because the
+book refuses a movement that is still ahead and the source would not ask again. The source takes
+the node's clock for this. A row whose turn the node does not apply is not sent again in the run.
+
+**Failure.** A missing file, an unreadable one, one that is unfinished or is not that CSV is a
+coded fault, not an empty answer. A file that changed while it was read is dropped without a
+fault, and the rows of the read before stay in use. A row with an unknown kind, an amount that is
+not exact decimal text, is zero or has the wrong sign for its kind, a currency that is not one of
+the book's, a time that cannot be read, or an id or evidence that is missing or too long is left
+out with its line number. An amount is passed on exactly, even finer than its currency's unit, as
+the books keep unrounded amounts; it is normalized first, so that the journal, which writes a
+decimal normalized, replays what the turn applied. Two rows of one id that differ, or one of which
+is left out, are both left out. The source remembers what it sent only for the ids the file holds.
+No fault carries an amount or an account.
+
+**Configuration.** `movements.path`, `movements.source_tag`, `movements.venue`,
+`movements.account`, `movements.poll_interval` (positive, default 60 s) and `movements.max_rows`
+(positive). All required except the interval.
+
 ### Security of each link
 
 | Link | Who may call | Secrets (held outside the core) | What a failure reveals |
@@ -3005,6 +3044,7 @@ ignored by default.
 | Approval endpoint | `approval-http` | Signed, expiring request to approval envelope | `approval-http/tests/endpoint.rs` |
 | Operator endpoint | `operator-http` | Signed, expiring request to operator-command envelope, and the node's input | `operator-http/tests/endpoint.rs`, `operator-http/tests/names.rs`, `rust/tests/production.rs` |
 | Closing prices | `closes-file` | File source and the divergence replay | `closes-file/tests/source.rs`, `closes-file/tests/replay.rs` |
+| Cash movements | `movements-file` | File source, cash following a dividend row, and replay | `movements-file/tests/source.rs`, `movements-file/tests/replay.rs` |
 | Acceptance | `rust/tests` | Send, unknown, query, fact, approval, notice and audit together | `rust/tests/adapters.rs`, `rust/tests/production.rs` |
 
 ### Maintainer decisions
@@ -3068,7 +3108,7 @@ The base types came first, then the node, the engines, the proof and the adapter
 
 ### What exists today
 
-Every crate below is part of v0.2.0 except `operator-http` and `signed-http`, which are on main only;
+Every crate below is part of v0.2.0 except `operator-http`, `signed-http` and `movements-file`, which are on main only;
 `money`, `session` and `session-uds` were also in v0.1.0.
 Each is in `rust/crates/<name>`, and the test paths are relative to
 `rust/crates`. `rust/tests` runs the adapters together, and `rust/benches` holds the
@@ -3130,6 +3170,7 @@ decision-turn checks.
 | `ibkr-mapping` | pure mapping of Interactive Brokers records | `ibkr-mapping/tests/execution.rs` |
 | `facts-nats` | a connector's facts from NATS into the node | `facts-nats/tests/contract.rs` |
 | `closes-file` | daily bars from a file of closing prices | `closes-file/tests/source.rs` |
+| `movements-file` | cash movements of a book from a file | `movements-file/tests/source.rs` |
 | `notify-http` | notices posted to a URL | `notify-http/tests/post.rs` |
 | `approval-http` | signed operator approvals over HTTP | `approval-http/tests/endpoint.rs` |
 | `operator-http` | signed operator commands over HTTP | `operator-http/tests/endpoint.rs` |

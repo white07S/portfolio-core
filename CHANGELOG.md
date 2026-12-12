@@ -66,6 +66,13 @@ no stable API: a minor version may change any public item, and the entry says ho
   `controls_engine::ControlsState::startup_released` and `strategy_engine::StrategyState::registered`
   are new.
 - `portfolio`: `Position::filled` says a fill has been booked on a position, and `Book::adopt` refuses `PositionHeld` by it. **Migration:** `RestoredPosition` has a `filled` field; the node's saved form of a book carries it, so older saved books are refused.
+- `movements-file`: new crate. `MovementsSource` is an `Arrivals` source of cash movements
+  (deposits, withdrawals, interest, dividends and charges) read from a CSV file for one book, each
+  row with the id of the record that shows it. `start` takes the settings, the `portfolio`
+  settings and the runner's clock. Rows are sent once per run in the file's order, once they are
+  effective; a row that cannot be a movement is left out and reported with its line, an amount is
+  passed on exactly and normalized, and the book's own rules answer a repeat or a conflict. Adds
+  the `movements.*` settings (README configuration reference). **Migration:** none.
 - Docs: the Architecture page opens with an overview diagram and a map of its sections. Six more
   diagrams show the turn and its commit, the trading state and its holds, the order lifecycle, an
   order's path through risk, controls' clearance and final barrier, and the dispatch guard, the

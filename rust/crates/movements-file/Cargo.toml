@@ -1,0 +1,45 @@
+[package]
+name = "movements-file"
+description = "A source of cash movements (deposits, withdrawals, interest, dividends, charges) read from a file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+csv = "1.4"
+ids.workspace = true
+jiff.workspace = true
+clock.workspace = true
+money.workspace = true
+node = { path = "../node" }
+node-runtime = { path = "../node-runtime" }
+orders.workspace = true
+portfolio = { path = "../portfolio" }
+portfolio-engine = { path = "../portfolio-engine" }
+rust_decimal.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "time", "sync"] }
+
+[dev-dependencies]
+allocation-counter.workspace = true
+cache.workspace = true
+contracts.workspace = true
+controls-engine = { path = "../controls-engine" }
+data-engine = { path = "../data-engine" }
+execution-engine = { path = "../execution-engine" }
+instruments.workspace = true
+journal.workspace = true
+market-data = { path = "../market-data" }
+risk-engine.workspace = true
+schemars = "1"
+strategy-engine = { path = "../strategy-engine" }
+timers.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
+
+[lints]
+workspace = true

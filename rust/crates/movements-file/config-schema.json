@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MovementsSettings",
+  "description": "The `movements` settings. Unknown keys are refused.",
+  "type": "object",
+  "properties": {
+    "account": {
+      "description": "The account of the book the file is for.",
+      "type": "string"
+    },
+    "max_rows": {
+      "description": "The most rows the file may hold, the header not counted.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "path": {
+      "description": "The CSV file of cash movements.",
+      "type": "string"
+    },
+    "poll_interval": {
+      "description": "Milliseconds between two reads of the file.",
+      "type": "integer",
+      "format": "uint64",
+      "default": 60000,
+      "minimum": 0
+    },
+    "source_tag": {
+      "description": "The source tag the movements carry. The book must bind it for cash movements.",
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0
+    },
+    "venue": {
+      "description": "The venue of the book the file is for.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "path",
+    "source_tag",
+    "venue",
+    "account",
+    "max_rows"
+  ]
+}
