@@ -1,10 +1,13 @@
 //! The first events. Each struct is one event type's `data` at its current version: 2 for
 //! `order.place`, `order.modify` and the five events a connector publishes about an order, 1 for
-//! the others.
+//! the others (`order.fee` is a sixth event a connector publishes about an order, at version 1).
 
 use serde::{Deserialize, Serialize};
 
-use ids::{AccountId, ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InstrumentId, VenueId};
+use ids::{
+    AccountId, ClientOrderId, CommandId, EvidenceId, ExecutionId, ExecutionPhase, FeeId, InstrumentId,
+    VenueId,
+};
 
 /// The sequence numbers at the moment of a session change: the last number sent and the last
 /// number received on the connection, `0` while none has been. (The `session` crate numbers
@@ -314,6 +317,24 @@ pub struct OrderFilled {
     pub executed_at_ns: i64,
 }
 
+/// `order.fee`, version 1: one charge the venue made for an execution. A connector publishes one
+/// for each commission report, also for an execution it reads again after a reconnect; the
+/// execution's own events carry no fee. `amount` is decimal text, zero or more, in `currency`;
+/// `evidence_id` names the broker's record that shows the charge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderFee {
+    pub venue: VenueId,
+    pub account: AccountId,
+    pub execution_id: ExecutionId,
+    pub fee_id: FeeId,
+    pub amount: String,
+    pub currency: String,
+    /// When the venue charged it, nanoseconds since the Unix epoch (UTC).
+    pub charged_at_ns: i64,
+    pub evidence_id: EvidenceId,
+}
+
 /// `order.cancelled`: the order is cancelled; what it filled before stays filled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderCancelled {
@@ -348,6 +369,7 @@ pub enum Event {
     OrderFilled(OrderFilled),
     OrderCancelled(OrderCancelled),
     OrderModified(OrderModified),
+    OrderFee(OrderFee),
     ApprovalDecided(ApprovalDecided),
     OperatorCommand(OperatorCommanded),
 }
@@ -367,6 +389,7 @@ pub(crate) const ORDER_REJECTED: &str = "order.rejected";
 pub(crate) const ORDER_FILLED: &str = "order.filled";
 pub(crate) const ORDER_CANCELLED: &str = "order.cancelled";
 pub(crate) const ORDER_MODIFIED: &str = "order.modified";
+pub(crate) const ORDER_FEE: &str = "order.fee";
 
 impl Event {
     /// The wire `type`.
@@ -386,6 +409,7 @@ impl Event {
             Self::OrderFilled(_) => ORDER_FILLED,
             Self::OrderCancelled(_) => ORDER_CANCELLED,
             Self::OrderModified(_) => ORDER_MODIFIED,
+            Self::OrderFee(_) => ORDER_FEE,
             Self::ApprovalDecided(_) => APPROVAL_DECIDED,
             Self::OperatorCommand(_) => OPERATOR_COMMAND,
         }
@@ -408,6 +432,7 @@ impl Event {
             | Self::SessionPeerDead(_)
             | Self::SessionPeerStatusChanged(_)
             | Self::OrderCancel(_)
+            | Self::OrderFee(_)
             | Self::ApprovalDecided(_)
             | Self::OperatorCommand(_) => 1,
         }
@@ -431,6 +456,7 @@ impl Serialize for Event {
             Self::OrderFilled(e) => e.serialize(serializer),
             Self::OrderCancelled(e) => e.serialize(serializer),
             Self::OrderModified(e) => e.serialize(serializer),
+            Self::OrderFee(e) => e.serialize(serializer),
             Self::ApprovalDecided(e) => e.serialize(serializer),
             Self::OperatorCommand(e) => e.serialize(serializer),
         }

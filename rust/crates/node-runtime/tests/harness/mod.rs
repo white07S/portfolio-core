@@ -34,8 +34,8 @@ use data_engine::Value;
 use execution_engine::SendState;
 use execution_engine::{Command, ExecutionState};
 use journal::{
-    BuildId, Capacity, Codec, Destination, Disposition, Limits, Manifest, ManifestData, ManifestId,
-    MemoryStore, StreamId,
+    BuildId, Capacity, Codec, Destination, Disposition, Frame, Journal as _, Limits, Manifest, ManifestData,
+    ManifestId, MemoryStore, RecordSeq, StreamId,
 };
 use market_data::{Header, Quote};
 use money::{Price, Quantity, Size};
@@ -45,7 +45,7 @@ use node::{
     LifecycleInput, MarketData, Node, OperatorCommand, OperatorInput, OrderChange, OutputData, Passed,
     PortfolioEmitter, PortfolioViews, Production, ProductionChain, ProductionGuard, Reason, ReceivedInput,
     ReconciliationRow, RiskEmitter, RiskViews, Scope, SourceTag, StrategyEmitter, StrategyViews, TurnError,
-    VenueFact, Verdict, Views,
+    VenueFact, Verdict, Views, decode_turn,
 };
 use node_runtime::{
     Arrivals, CommandIdentity, Config, Dispatch, Dispatched, Dispatcher, External, OrdersPort, Release,
@@ -58,7 +58,7 @@ use risk_engine::RiskScope;
 use risk_engine::RiskState;
 use rust_decimal::Decimal;
 use strategy_engine::{Context as Called, Emitter, Proposal, Strategy, StrategyFault};
-use strategy_engine::{Intent, StrategyState};
+use strategy_engine::{Intent, OrderFact, StrategyState};
 
 pub(crate) const STREAM: StreamId = StreamId::new([1; 16]);
 pub(crate) const MANIFEST: ManifestId = ManifestId::new([2; 16]);
@@ -74,6 +74,16 @@ pub(crate) const REOPENED_NOW: &str = "9.96";
 pub(crate) const LARGE_NOW: &str = "9.95";
 const LARGE: i64 = 200;
 
+thread_local! {
+    /// The last fact about its orders that the strategy was told, by the test's own thread.
+    static TOLD: Cell<Option<OrderFact>> = const { Cell::new(None) };
+}
+
+/// The last fact about its orders that the strategy was told.
+pub(crate) fn told() -> Option<OrderFact> {
+    TOLD.with(Cell::get)
+}
+
 /// A strategy that decides from its input and its own saved byte alone, so that a replay
 /// proposes what the live run did.
 pub(crate) struct Quoted;
@@ -85,6 +95,9 @@ impl Strategy for Quoted {
         state: &mut [u8],
         out: &mut Emitter<'_, O>,
     ) -> Result<(), StrategyFault> {
+        if let strategy_engine::Event::Order(fact) = context.event {
+            TOLD.with(|told| told.set(Some(fact)));
+        }
         let strategy_engine::Event::Observation(admitted) = context.event else {
             return Ok(());
         };
@@ -453,7 +466,18 @@ impl Process {
     }
 
     /// A new process over the journal of this one, which is gone.
-    pub(crate) fn restart(mut self, from: RestoreFrom) -> Self {
+    pub(crate) fn restart(self, from: RestoreFrom) -> Self {
+        self.restart_with(from, Port::default())
+    }
+}
+
+impl<P: OrdersPort<CommandData>> Process<P> {
+    /// As [`Process::restart`], sending through `port`.
+    pub(crate) fn restart_with<Q: OrdersPort<CommandData>>(
+        mut self,
+        from: RestoreFrom,
+        port: Q,
+    ) -> Process<Q> {
         let mut journal = std::mem::replace(self.runner.journal_mut(), store());
         let (node, chain) = compose(self.setup, None, Quoted);
         let chain = Faulty {
@@ -462,7 +486,7 @@ impl Process {
         };
         let (node, chain) = run(restore(node, chain, &mut journal, &manifest(), &config(), from)).unwrap();
         let at = self.clock.0.get() + 10;
-        let mut next = Self::failing(node, chain.chain, journal, at, self.faults);
+        let mut next = Process::wired(node, chain.chain, journal, at, self.faults, port);
         next.failed = self.failed;
         next.turns = self.turns;
         next.quotes = self.quotes;
@@ -585,7 +609,14 @@ impl<P: OrdersPort<CommandData>> Process<P> {
         let request_id = CommandId::new(id).unwrap();
         self.step(at, <Process>::operator(OperatorCommand::Reconcile { scope }, id));
         let cash = ReconciliationRow::Cash(Balance::new(Decimal::from(1_000), usd()));
-        let rows: Vec<_> = open.into_iter().chain([cash]).collect();
+        // The venue holds the opening euros too, when the book does.
+        let euros = self.setup.euro_cash.then(|| {
+            ReconciliationRow::Cash(Balance::new(
+                Decimal::from(500),
+                money::Currency::new("EUR", 2).unwrap(),
+            ))
+        });
+        let rows: Vec<_> = open.into_iter().chain([cash]).chain(euros).collect();
         let count = rows.len() as u64;
         for row in rows {
             let fact = VenueFact::ReconciliationRow {
@@ -637,9 +668,14 @@ impl<P: OrdersPort<CommandData>> Process<P> {
     }
 
     pub(crate) fn trading(&self) -> TradingState {
+        self.trading_in(RiskScope::Node)
+    }
+
+    /// The state of one scope: a halt of the node is not a halt of an account.
+    pub(crate) fn trading_in(&self, scope: RiskScope) -> TradingState {
         self.runner
             .node()
-            .read(|state| state.get().views().controls.get().state_at(RiskScope::Node))
+            .read(|state| state.get().views().controls.get().state_at(scope))
     }
 
     pub(crate) fn holds(&self) -> Vec<HoldReason> {
@@ -661,6 +697,30 @@ impl<P: OrdersPort<CommandData>> Process<P> {
         bytes.truncate(len);
         bytes
     }
+}
+
+/// The turns of the journal, each decoded from its stored bytes.
+pub(crate) fn journalled(journal: &mut MemoryStore) -> Vec<DurableTurn<CommandData>> {
+    let codec = Codec::new(limits());
+    let mut bytes = vec![0; 1024 * 1024];
+    let mut frames = vec![Frame::default(); 256];
+    let page = run(journal.read(RecordSeq::BEFORE_FIRST, &mut bytes, &mut frames)).unwrap();
+    let mut scratch = vec![0; limits().turn_bytes()];
+    let mut rest = bytes.as_slice();
+    let turns: Vec<DurableTurn<CommandData>> = frames[..page.turns]
+        .iter()
+        .map(|frame| {
+            let (document, after) = rest.split_at(frame.len);
+            rest = after;
+            decode_turn(codec, document, &mut scratch).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        turns.last().map(|turn| turn.footer().end),
+        Some(page.committed_end),
+        "one page holds the whole journal"
+    );
+    turns
 }
 
 pub(crate) fn commands(outputs: &[OutputData<CommandData>]) -> usize {

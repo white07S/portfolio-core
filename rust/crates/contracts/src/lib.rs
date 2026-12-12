@@ -31,9 +31,10 @@
 //!   [`DecodeError::UnsupportedVersion`] and never guesses at the fields. The same holds for an
 //!   unknown `type` ([`DecodeError::UnknownType`]). The caller decides what refusing means for
 //!   its stream; it must not drop the event silently.
-//! - **`operator.command` is the exception to ignoring unknown fields.** It tells the node what
-//!   to do, so a reader refuses a field it does not know, at any depth, instead of dropping it:
-//!   a field added to it is a new version.
+//! - **`operator.command` and `order.fee` are the exceptions to ignoring unknown fields.**
+//!   `operator.command` tells the node what to do, and an `order.fee` is money the book books, so
+//!   a reader refuses a field it does not know instead of dropping it (`operator.command` at any
+//!   depth): a field added to either is a new version.
 //!
 //! A publisher that moves to a new version keeps publishing the old one until every reader
 //! understands the new one; a reader that supports both versions matches on both.
@@ -67,13 +68,14 @@ pub use envelope::{DecodeError, Envelope};
 pub use events::{
     AccountScope, ApprovalDecided, ApprovalScope, Event, GatewayLoginChanged, HoldReason, HoldSource,
     LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope, OrderAcknowledged,
-    OrderCancel, OrderCancelled, OrderFilled, OrderModified, OrderModify, OrderPlace, OrderRejected,
-    OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
+    OrderCancel, OrderCancelled, OrderFee, OrderFilled, OrderModified, OrderModify, OrderPlace,
+    OrderRejected, OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead,
     SessionPeerStatusChanged,
 };
 /// The order ids, from the `ids` crate: [`ClientOrderId::new`] and the others refuse with
 /// [`InvalidId`].
 pub use ids::{
-    AccountId, ClientOrderId, CommandId, ExecutionId, ExecutionPhase, InstrumentId, InvalidId, VenueId,
+    AccountId, ClientOrderId, CommandId, EvidenceId, ExecutionId, ExecutionPhase, FeeId, InstrumentId,
+    InvalidId, VenueId,
 };
 pub use name::{EventId, InvalidName, Source, Subject};

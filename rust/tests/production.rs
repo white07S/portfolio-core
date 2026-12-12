@@ -13,6 +13,9 @@
 
 #[path = "../crates/node/tests/chain/mod.rs"]
 mod chain;
+#[allow(dead_code, reason = "shared with the node's tests; this run uses some of it")]
+#[path = "../crates/node/tests/connector/mod.rs"]
+mod connector;
 #[path = "../crates/node-runtime/tests/harness/mod.rs"]
 mod harness;
 
@@ -21,7 +24,9 @@ use std::time::Duration;
 // The chain's shared test files name `common` and `data` at the crate root.
 use chain::common::{self, account, instrument};
 use chain::{Setup, data};
+use connector::Connector;
 use connector_client::fake::FakeConnector;
+use connector_client::order_event_input;
 use connector_client::{ListedVenue, OrdersClient, OrdersClientSettings};
 use connector_wire::execution::Side;
 use connector_wire::orders::CommandRequest;
@@ -35,6 +40,7 @@ use node::{
 use node_runtime::Dispatched;
 use operator_http::{Endpoint, Publish, PublishError, operator_input};
 use orders::{OrderEvent, Status};
+use portfolio_engine::ReportResult;
 use rust_decimal::Decimal;
 use serde_json::json;
 use venue_access::Access;
@@ -303,4 +309,286 @@ async fn a_start_up_hold_is_released_through_the_endpoint_only_by_a_principal_wi
     assert_eq!(refusals(&outputs), []);
     assert!(!process.holds().contains(&HoldReason::Startup));
     assert_eq!(process.trading(), TradingState::Active);
+}
+
+/// The program's instruments: ACME, which settles in USD.
+fn program_instruments() -> instruments::InstrumentSet {
+    let tick = Decimal::new(1, 2);
+    let spec = instruments::InstrumentSpec::new(
+        tick,
+        Decimal::ONE,
+        Decimal::ZERO,
+        chain::usd(),
+        instruments::PriceSign::Positive,
+    )
+    .unwrap();
+    instruments::InstrumentSet::new(vec![instruments::Instrument {
+        id: instrument("ACME"),
+        spec,
+        tick_table: instruments::TickTable::new(vec![(Decimal::ZERO, tick)]).unwrap(),
+    }])
+    .unwrap()
+}
+
+fn envelope(id: &str, event: contracts::Event) -> contracts::Envelope {
+    contracts::Envelope {
+        id: EventId::new(id).unwrap(),
+        occurred_at_ms: 1,
+        source: contracts::Source::new("connector").unwrap(),
+        subject: Subject::new("orders.A1").unwrap(),
+        event,
+    }
+}
+
+/// What the connector publishes for one fill of order `a`: one ACME bought at 10.
+fn published_fill(execution: &str, at_ms: i64) -> Input {
+    let event = contracts::Event::OrderFilled(contracts::OrderFilled {
+        venue: account().venue(),
+        account: account().account(),
+        instrument: instrument("ACME"),
+        side: contracts::OrderSide::Buy,
+        currency: "USD".to_owned(),
+        client_order_id: ClientOrderId::new("a").unwrap(),
+        execution_id: contracts::ExecutionId::new(execution).unwrap(),
+        quantity: "1".to_owned(),
+        price: "10".to_owned(),
+        executed_at_ns: at_ms * 1_000_000,
+    });
+    translated(envelope(&format!("fill-{execution}"), event))
+}
+
+/// What the connector publishes for one commission report.
+fn published_fee(fee: &str, execution: &str, amount: &str, at_ms: i64) -> Input {
+    published_fee_with(fee, execution, amount, "USD", at_ms, &format!("report-of-{fee}"))
+}
+
+fn published_fee_with(
+    fee: &str,
+    execution: &str,
+    amount: &str,
+    currency: &str,
+    at_ms: i64,
+    evidence: &str,
+) -> Input {
+    let event = contracts::Event::OrderFee(contracts::OrderFee {
+        venue: account().venue(),
+        account: account().account(),
+        execution_id: contracts::ExecutionId::new(execution).unwrap(),
+        fee_id: ids::FeeId::new(fee).unwrap(),
+        amount: amount.to_owned(),
+        currency: currency.to_owned(),
+        charged_at_ns: at_ms * 1_000_000,
+        evidence_id: ids::EvidenceId::new(evidence).unwrap(),
+    });
+    translated(envelope(&format!("fee-{fee}"), event))
+}
+
+/// The input of an event as the node receives it: from the envelope's bytes, decoded.
+fn translated(envelope: contracts::Envelope) -> Input {
+    let bytes = envelope.encode().unwrap();
+    let decoded = contracts::Envelope::decode(bytes.as_bytes()).unwrap();
+    // The publisher of the deliveries is the source the book binds for fees.
+    order_event_input(
+        harness::FEED,
+        &[account()],
+        harness::FEED,
+        &decoded,
+        &program_instruments(),
+        &[money::Currency::new("EUR", 2).unwrap()],
+    )
+    .unwrap()
+}
+
+/// The codes of the accounting inputs the book refused in `outputs`.
+fn booking_refusals(outputs: &[OutputData<CommandData>]) -> Vec<Code> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            OutputData::Fact(Fact::AccountingRefused(refused)) => Some(node::accounting_code(refused.reason)),
+            OutputData::Fact(_)
+            | OutputData::Command(_)
+            | OutputData::Notice(_)
+            | OutputData::HoldRequest(_) => None,
+        })
+        .collect()
+}
+
+/// The account's cash, its applied fees and its waiting fees.
+fn books(process: &Process) -> [Decimal; 3] {
+    process.runner.node().read(|state| {
+        let views = state.get().views();
+        let books = views.portfolio.get();
+        let book = books.book(&account()).unwrap();
+        [
+            book.cash().iter().map(|cash| cash.amount()).sum(),
+            book.applied_fees().iter().map(|fees| fees.amount()).sum(),
+            book.waiting_amount(chain::usd()).unwrap().amount(),
+        ]
+    })
+}
+
+/// An active node with order `a` working.
+fn buying() -> Process {
+    let mut process = Process::active();
+    assert_eq!(commands(&process.quote(200, BUY_NOW)), 1);
+    process
+}
+
+#[test]
+fn a_fill_and_its_fee_published_as_events_leave_the_book_with_the_fills_value_less_the_fee() {
+    let mut process = buying();
+    process.step(201, published_fill("exec-1", 201));
+    assert_eq!(
+        books(&process),
+        [Decimal::from(990), Decimal::ZERO, Decimal::ZERO]
+    );
+    process.step(202, published_fee("fee-1", "exec-1", "0.2500", 202));
+    // Exact, not rounded to the cent.
+    process.step(203, published_fee("fee-2", "exec-1", "0.000125", 203));
+    let booked = Decimal::new(989_749_875, 6);
+    assert_eq!(books(&process)[0], booked);
+    assert_eq!(books(&process)[1], Decimal::new(250_125, 6));
+}
+
+#[test]
+fn a_fee_published_before_its_fill_waits_and_is_applied_when_the_fill_comes() {
+    let mut process = buying();
+    process.step(201, published_fee("fee-1", "exec-1", "0.25", 201));
+    assert_eq!(
+        books(&process),
+        [Decimal::from(1_000), Decimal::ZERO, Decimal::new(25, 2)]
+    );
+    process.step(202, published_fill("exec-1", 202));
+    assert_eq!(
+        books(&process),
+        [Decimal::new(98_975, 2), Decimal::new(25, 2), Decimal::ZERO]
+    );
+}
+
+#[test]
+fn the_same_fee_published_twice_is_applied_once() {
+    let mut process = buying();
+    process.step(201, published_fill("exec-1", 201));
+    process.step(202, published_fee("fee-1", "exec-1", "0.25", 202));
+    process.step(203, published_fee("fee-1", "exec-1", "0.25", 202));
+    assert_eq!(
+        books(&process),
+        [Decimal::new(98_975, 2), Decimal::new(25, 2), Decimal::ZERO]
+    );
+}
+
+#[test]
+fn a_fee_in_the_books_cash_that_no_instrument_settles_in_is_applied() {
+    let setup = Setup {
+        euro_cash: true,
+        ..Setup::default()
+    };
+    let mut process = Process::activated(setup);
+    assert_eq!(commands(&process.quote(200, BUY_NOW)), 1);
+    process.step(201, published_fill("exec-1", 201));
+    let outputs = process.step(
+        202,
+        published_fee_with("fee-1", "exec-1", "1.50", "EUR", 202, "report-1"),
+    );
+    assert_eq!(booking_refusals(&outputs), []);
+    process.runner.node().read(|state| {
+        let views = state.get().views();
+        let book = views.portfolio.get().book(&account()).unwrap();
+        let eur: Vec<_> = book
+            .cash()
+            .iter()
+            .filter(|cash| cash.currency().code() == "EUR")
+            .map(|cash| cash.amount())
+            .collect();
+        assert_eq!(eur, [Decimal::new(49_850, 2)]);
+        assert_eq!(book.fee_count(), 1);
+    });
+}
+
+#[test]
+fn a_fee_dated_after_its_turn_is_refused_as_not_effective_and_not_retried() {
+    let mut process = buying();
+    process.step(201, published_fill("exec-1", 201));
+    let before = books(&process);
+    let outputs = process.step(202, published_fee("fee-1", "exec-1", "0.25", 500));
+    assert_eq!(booking_refusals(&outputs), [Code::AccountingNotEffective]);
+    // Nothing holds it: the commission is missing from the book, also when the clock passes it.
+    assert_eq!(books(&process), before);
+    process.step(600, published_fill("exec-2", 600));
+    assert_eq!(books(&process)[1], Decimal::ZERO);
+}
+
+#[test]
+fn the_same_fee_id_under_another_time_or_evidence_is_a_conflict() {
+    let mut process = buying();
+    process.step(201, published_fill("exec-1", 201));
+    process.step(202, published_fee("fee-1", "exec-1", "0.25", 202));
+    let applied = books(&process);
+    let outputs = process.step(203, published_fee("fee-1", "exec-1", "0.25", 203));
+    assert_eq!(booking_refusals(&outputs), [Code::AccountingConflict]);
+    let outputs = process.step(
+        204,
+        published_fee_with("fee-1", "exec-1", "0.25", "USD", 202, "another-report"),
+    );
+    assert_eq!(booking_refusals(&outputs), [Code::AccountingConflict]);
+    assert_eq!(books(&process), applied);
+}
+
+#[test]
+fn a_fee_written_with_trailing_zeros_replays_as_the_turn_applied_it() {
+    let mut process = buying();
+    process.step(201, published_fill("exec-1", 201));
+    process.step(202, published_fee("fee-1", "exec-1", "0.2500", 202));
+    process.runner.node().read(|state| {
+        let views = state.get().views();
+        let book = views.portfolio.get().book(&account()).unwrap();
+        let [applied] = book.applied_fees() else {
+            panic!("one currency of fees: {:?}", book.applied_fees())
+        };
+        assert_eq!(applied.amount().scale(), 2);
+    });
+}
+
+/// The node's report of its first account, asked for and answered by the shipped query client
+/// reading `connector`: the result of the book report the turns put out.
+fn reported(process: &mut Process, connector: &Connector) -> Vec<ReportResult> {
+    let asked = Process::operator(OperatorCommand::Reconcile { scope: account() }, "report-fee");
+    let outputs = process.step(300, asked);
+    let query = outputs
+        .iter()
+        .find_map(|output| match output {
+            OutputData::Fact(Fact::VenueQuery(query)) => Some(*query),
+            OutputData::Fact(_)
+            | OutputData::Command(_)
+            | OutputData::Notice(_)
+            | OutputData::HoldRequest(_) => None,
+        })
+        .expect("the node asks the venue");
+    let mut results = Vec::new();
+    for fact in connector.answer(query, clock::Timestamp::from_unix_nanos(300 * 1_000_000)) {
+        for output in process.step(300, Input::Venue(fact)) {
+            if let OutputData::Fact(Fact::BookReport(summary)) = output {
+                results.push(summary.result);
+            }
+        }
+    }
+    results
+}
+
+#[test]
+fn a_report_of_the_connector_whose_ledger_holds_the_cash_after_the_fee_agrees() {
+    let connector = Connector::start();
+    connector.ledger("A1", &[("USD", "989.75")]);
+    connector.position("A1", 1);
+    connector.execution("A1", "a", "exec-1", 1, "1970-01-01T00:00:00.201Z");
+
+    let mut process = buying();
+    process.step(201, published_fill("exec-1", 201));
+    process.step(202, published_fee("fee-1", "exec-1", "0.25", 202));
+    assert_eq!(reported(&mut process, &connector), [ReportResult::Agreed]);
+
+    // Without the fee the same report differs: the book's cash was above the account's.
+    let mut without = buying();
+    without.step(201, published_fill("exec-1", 201));
+    assert_eq!(reported(&mut without, &connector), [ReportResult::Differs]);
 }

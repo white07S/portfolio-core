@@ -33,7 +33,8 @@ The translation is a function you give, because which publisher is which and wha
 program reads are yours. For a connector's order events this repository ships it:
 [`connector_client::order_event_input`](../connector-client/README.md#order-events-as-facts)
 (version 2 of those events names its venue, account and, for a fill, instrument, side and
-currency, so it needs no table of orders). Return a `PoisonReason` for what you cannot translate:
+currency, so it needs no table of orders; its `order.fee` becomes an accounting input, which the
+book accepts only from a source bound to it for fees). Return a `PoisonReason` for what you cannot translate:
 it is parked, never dropped.
 
 ## Publishers

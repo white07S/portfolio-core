@@ -96,7 +96,7 @@ fn translate(from: SourceTag, envelope: &Envelope) -> Result<Input, PoisonReason
     if from != CONNECTOR {
         return approval_input(APPROVALS, from, envelope);
     }
-    order_event_input(CONNECTOR, &[order_scope()], from, envelope, &instruments())
+    order_event_input(CONNECTOR, &[order_scope()], from, envelope, &instruments(), &[])
 }
 
 /// The venue and account the connector speaks for.

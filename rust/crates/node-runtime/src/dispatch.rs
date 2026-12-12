@@ -64,6 +64,33 @@ pub enum Transport {
     /// [`LifecycleInput::DeliveryFailed`], which the production chain records as an unknown
     /// outcome: a question to the venue settles it.
     NotSent(Code),
+    /// A port that holds no transport withheld the command, as it does every placement: the
+    /// order is closed as never sent, no hold is raised and the account is not halted. Only
+    /// [`crate::ShadowOrders`] makes it, and each is for one record: under any other record it is
+    /// taken as a command of unknown outcome, never as withheld.
+    Withheld(Withheld),
+}
+
+/// The proof that a port withheld one command. Only this crate makes it, for the record of the
+/// [`Dispatch`] it answers; it says nothing of any other command.
+///
+/// ```compile_fail,E0451
+/// let forged = node_runtime::Withheld {
+///     record: journal::RecordSeq::FIRST,
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Withheld {
+    record: RecordSeq,
+}
+
+impl Withheld {
+    /// For the command of `dispatch`.
+    pub(crate) fn of<C>(dispatch: &Dispatch<C>) -> Self {
+        Self {
+            record: dispatch.record,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,6 +318,27 @@ where
                         taken: false,
                     });
                 }
+                Transport::Withheld(proof) if proof.record == record => {
+                    // The guard's hold-back, with a code of its own: the order closes as never
+                    // sent and nothing is asked of the venue.
+                    let withheld = LifecycleInput::DeliveryCheck {
+                        record,
+                        command_id: identity.command_id,
+                        client_order_id: identity.client_order_id,
+                        code: Code::ShadowWithheld,
+                    };
+                    self.give_back(record, withheld);
+                }
+                // The proof is for another command: nothing says this one was not sent.
+                Transport::Withheld(_) => {
+                    let unknown = LifecycleInput::DeliveryFailed {
+                        record,
+                        command_id: identity.command_id,
+                        client_order_id: identity.client_order_id,
+                        code: Code::DeliveryUnknown,
+                    };
+                    self.give_back(record, unknown);
+                }
                 Transport::NotSent(code) => {
                     let failed = LifecycleInput::DeliveryFailed {
                         record,
@@ -429,5 +477,87 @@ where
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test fails by panicking")]
+
+    use std::num::NonZeroUsize;
+    use std::task::{Context, Poll, Waker};
+
+    use ids::{ClientOrderId, CommandId};
+    use journal::{Destination, RecordSeq};
+    use node::{Code, Input, LifecycleInput, OutputData};
+
+    use super::{
+        CommandIdentity, Dispatch, Dispatcher, OrdersPort, Release, SendResult, Transport, Withheld,
+    };
+
+    struct Nothing;
+
+    impl Release<u32> for Nothing {
+        fn destination(&self, _: &OutputData<u32>) -> Option<Destination> {
+            None
+        }
+
+        fn release(&mut self, _: &node::DurableTurn<u32>) {}
+    }
+
+    /// A port that has one result to give.
+    struct Answering(Option<SendResult>);
+
+    impl OrdersPort<u32> for Answering {
+        fn identity(&self, _: &u32) -> CommandIdentity {
+            CommandIdentity {
+                command_id: CommandId::new("c").unwrap(),
+                client_order_id: ClientOrderId::new("a").unwrap(),
+            }
+        }
+
+        fn send(&mut self, _: Dispatch<u32>) {}
+
+        fn poll_result(&mut self, _: &mut Context<'_>) -> Poll<SendResult> {
+            self.0.take().map_or(Poll::Pending, Poll::Ready)
+        }
+    }
+
+    /// What the dispatcher turns a withheld result for `proof` into, for the command at record 2.
+    fn input_for(proof: u64) -> Input {
+        let record = RecordSeq::new(2).unwrap();
+        let result = SendResult {
+            record,
+            transport: Transport::Withheld(Withheld {
+                record: RecordSeq::new(proof).unwrap(),
+            }),
+        };
+        let mut dispatcher = Dispatcher::try_new(
+            Nothing,
+            Answering(Some(result)),
+            (),
+            Destination(1),
+            NonZeroUsize::new(1).unwrap(),
+        )
+        .unwrap();
+        let identity = dispatcher.port.identity(&0);
+        dispatcher.in_flight.push((record, identity));
+        let mut context = Context::from_waker(Waker::noop());
+        assert_eq!(dispatcher.poll_report(&mut context), Poll::Ready(()));
+        dispatcher.take_report().unwrap()
+    }
+
+    #[test]
+    fn a_withheld_result_is_taken_as_withheld_for_its_own_record_only() {
+        let Input::Lifecycle(LifecycleInput::DeliveryCheck { code, .. }) = input_for(2) else {
+            panic!("withheld is a delivery check");
+        };
+        assert_eq!(code, Code::ShadowWithheld);
+
+        // The proof made for record 1, attached to the result of record 2.
+        let Input::Lifecycle(LifecycleInput::DeliveryFailed { code, .. }) = input_for(1) else {
+            panic!("a proof for another command is an unknown outcome");
+        };
+        assert_eq!(code, Code::DeliveryUnknown);
     }
 }
