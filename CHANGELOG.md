@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- `connector-client`, `example-strategies`: a bar stream can fetch the daily bars it lacks. The
+  setting `data_client.streams[].history` (0 by default, at most 100; the new `MAX_HISTORY`) is how
+  many expected bars before its next one the client asks for in one range request, when it starts
+  and again before the next expected bar after a bar could not be delivered. All but the newest
+  enter as observations, the newest as a recovery of the next generation, which clears the
+  stream's lasting defects; a missing date or a bar a live bar would not pass sends nothing. The
+  moving-average crossover takes every admitted bar into its window and decides only on a current
+  one. `DataStreamSettings` has a new field `history` and `StartError` a new variant
+  `HistoryTooLong`. **Migration:** set `history: 0` where `DataStreamSettings` is built.
 - **Breaking:** `sim-venue`, `backtest`: one simulated venue trades several instruments, each with
   its own resting orders, last quote, grids and participation. `Config::with_markets` and `Market`
   are new and `Config::new` is unchanged; `InvalidConfig` gains `NoInstruments` and

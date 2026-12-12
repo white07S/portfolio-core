@@ -2024,7 +2024,10 @@ final barrier or at the dispatch guard.
 4. **Strategies.** Before each strategy call the pending holds are applied. There is no first
    controls check of session, calendar or approval; controls only arms its detectors' timers.
    A strategy receives accepted observations, fee and movement facts and its own timers, with the
-   permission of the node's and its own holds and current views. A held strategy may update its
+   permission of the node's and its own holds and current views. An accepted observation need not
+   be current: a stream that starts with history, or is repaired, hands the strategy earlier bars
+   with the freshness they have, and then a current one. A strategy that keeps a window takes
+   every admitted bar into it and decides on a current one. A held strategy may update its
    state, request holds and notices and cancel, but cannot obtain exposure by emitting an intent.
 5. **Intent chain:** intents are processed in emission order. Risk checks and reserves; controls
    refuses, creates an approval wait, or clears the order to execution for staging, with its limit
@@ -2579,6 +2582,16 @@ date, and turns the answer into a market-data observation under the configured s
 asks for no intraday bar, quote or trade, and refuses a schedule with two bars on one date. The
 broker's contract details are not trusted as instrument definitions: they are compared with the
 preloaded `InstrumentSet`, and a difference is reported as a fault, never applied.
+
+**History.** A stream with `history` above zero also fetches the expected bars it lacks, up to
+that many before its next one, when the client starts and again before the next expected bar after
+a bar could not be delivered. One request asks for the range of their dates. Every expected date
+must be in the answer and every bar must pass the checks of a live bar, or the whole catch-up is
+one fault and nothing is sent. The bars enter oldest first: all but the newest as ordinary
+observations with their expected open and close, the newest as a recovery of the stream's next
+generation, because only a recovery clears a stream's lasting defects and it must be the last and
+newest record. The hold a missed bar placed stays until an operator releases it. A restart in the
+middle of a catch-up asks only for what the node does not yet have.
 
 **Continuity.** The connector answers requests; it does not stream with sequence numbers. So the
 node's stream is configured `ingress_counter` and the client numbers the observations itself. A

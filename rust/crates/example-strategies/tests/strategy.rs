@@ -303,6 +303,34 @@ fn it_buys_on_the_cross_up_and_sells_what_it_holds_while_below() {
 }
 
 #[test]
+fn bars_that_are_not_current_fill_the_window_and_the_first_current_one_decides() {
+    let (mut state, data) = (state(), data());
+    let old = |time, close| Admitted {
+        freshness: Freshness::Stale,
+        ..bar(time, close)
+    };
+    // A fall to a low, then a rise: with every bar current, the last would be a cross up.
+    for (time, close) in [(10, "12"), (20, "9"), (30, "8"), (40, "20")] {
+        assert_eq!(
+            on(
+                &MovingAverageCrossover,
+                &mut state,
+                &data,
+                Views::default(),
+                &old(time, close)
+            ),
+            []
+        );
+    }
+    // The window is full and the relation known: the next current bar is one more above, not a
+    // cross, and a current bar after a fall and a rise is.
+    assert_eq!(on_bar(&mut state, &data, Views::default(), 50, "21"), []);
+    assert_eq!(on_bar(&mut state, &data, Views::default(), 60, "5"), []);
+    assert_eq!(on_bar(&mut state, &data, Views::default(), 70, "5"), []);
+    assert_eq!(on_bar(&mut state, &data, Views::default(), 80, "30").len(), 1);
+}
+
+#[test]
 fn an_open_order_or_an_old_bar_asks_for_nothing() {
     let (mut state, data) = (state(), data());
     for (time, close) in [(10, "10"), (20, "9"), (30, "8")] {

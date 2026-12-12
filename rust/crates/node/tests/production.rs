@@ -79,6 +79,8 @@ struct Script {
     told: Vec<OrderFact>,
     /// The attributed position it read at its last observation.
     attributed: Option<Decimal>,
+    /// Whether each bar it was handed was current, in order.
+    bars_seen: Vec<data_engine::Freshness>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -93,7 +95,10 @@ impl Strategy for Scripted {
     ) -> Result<(), StrategyFault> {
         let mut script = self.0.borrow_mut();
         match context.event {
-            strategy_engine::Event::Observation(_) => {
+            strategy_engine::Event::Observation(admitted) => {
+                if matches!(admitted.observation.value, data_engine::Value::Bar(..)) {
+                    script.bars_seen.push(admitted.freshness);
+                }
                 script.attributed = context.attribution.positions().map(|held| held.quantity).next();
             }
             strategy_engine::Event::Order(fact) => script.told.push(fact),
@@ -2812,6 +2817,111 @@ fn a_missed_bar_hold_outlasts_later_bars_a_recovery_and_a_close_until_an_operato
     };
     assert_eq!(command_by(&mut run, DESK, release, 3_100).1, None);
     assert_eq!(run.instrument_trading(), TradingState::Active);
+    run.assert_restarts_alike();
+}
+
+/// A bar of ACME that closed at `close` and reached the node at `received`, both in milliseconds.
+fn late_bar(
+    source: u16,
+    generation: u32,
+    sequence: u64,
+    close: i64,
+    received: i64,
+) -> data_engine::Observation {
+    let mut observation = bar(source, generation, sequence, close);
+    let data_engine::Value::Bar(held, interval) = observation.value else {
+        unreachable!("a bar");
+    };
+    let header = data::header(source, close * 1_000_000, received * 1_000_000);
+    observation.value = data_engine::Value::Bar(
+        market_data::Bar::new(
+            header,
+            held.open_time,
+            held.open,
+            held.high,
+            held.low,
+            held.close,
+            held.volume,
+        ),
+        interval,
+    );
+    observation
+}
+
+fn bars_setup() -> Setup {
+    Setup {
+        sessions: true,
+        bars: true,
+        ..Setup::default()
+    }
+}
+
+/// What a recovery cleared, from the facts of its turn.
+fn cleared(outputs: &Outputs) -> Vec<data_engine::Defects> {
+    facts(outputs)
+        .filter_map(|fact| {
+            if let Fact::Data(node::DataFact::Recovered(recovered)) = fact {
+                return Some(recovered.cleared);
+            }
+            None
+        })
+        .collect()
+}
+
+#[test]
+fn a_stream_that_starts_with_history_hands_the_strategy_bars_that_are_not_current_and_then_a_current_one() {
+    // The node starts after three expected bars have closed.
+    let mut run = Run::new(bars_setup());
+    run.start(1_600);
+    run.activate(1_610);
+    let held = run.holds();
+    let (source, now) = (chain::BARS[0], 1_700);
+    let at = SourceTag::new(source);
+
+    // What the client sends: the bars the stream lacks, oldest first, the newest as the
+    // recovery of the next generation, all received at the start; then the next bar when it is
+    // due, in that generation.
+    for (sequence, close) in [(1, 500), (2, 1_000)] {
+        let input = Input::Market(MarketData::Observation(late_bar(source, 1, sequence, close, now)));
+        run.step_from(at, now, input);
+    }
+    let recovery = Input::Market(MarketData::Recovery(late_bar(source, 2, 3, 1_500, now)));
+    let recovered = run.step_from(at, now, recovery);
+    let next = Input::Market(MarketData::Observation(late_bar(source, 2, 4, 2_000, 2_000)));
+    run.step_from(at, 2_000, next);
+
+    use data_engine::Freshness::{Current, Stale};
+    assert_eq!(run.script.0.borrow().bars_seen, [Stale, Stale, Current, Current]);
+    // The recovery cleared the missed bars; the hold they placed is the operator's to release.
+    assert_eq!(cleared(&recovered), [data_engine::Defects::MISSING_BAR]);
+    assert_eq!(run.instrument_trading(), TradingState::Halted);
+    assert_eq!(run.holds(), held);
+    run.assert_restarts_alike();
+}
+
+#[test]
+fn a_bar_repaired_before_the_next_one_clears_the_stream_and_leaves_the_hold() {
+    let mut run = Run::activated(bars_setup());
+    let (source, other) = (chain::BARS[0], chain::BARS[1]);
+    let at = SourceTag::new(source);
+    run.bar(source, 1, 500);
+    run.bar(other, 1, 500);
+    // The bar closing at 1000 is not delivered: the stream is defective and held.
+    run.bar(other, 2, 1_000);
+    run.silent_until(1_000 + chain::BAR_GRACE_MS);
+    assert_eq!(run.instrument_trading(), TradingState::Halted);
+    let held = run.holds();
+
+    // Before the bar of 1500 the client sends the missed one as the next generation's baseline,
+    // then the bar of 1500 in that generation.
+    let baseline = Input::Market(MarketData::Recovery(late_bar(source, 2, 2, 1_000, 1_550)));
+    let repaired = run.step_from(at, 1_550, baseline);
+    let next = Input::Market(MarketData::Observation(late_bar(source, 2, 3, 1_500, 1_600)));
+    run.step_from(at, 1_600, next);
+
+    assert_eq!(cleared(&repaired), [data_engine::Defects::MISSING_BAR]);
+    assert_eq!(run.holds(), held);
+    assert_eq!(run.instrument_trading(), TradingState::Halted);
     run.assert_restarts_alike();
 }
 

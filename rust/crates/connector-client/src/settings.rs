@@ -229,7 +229,17 @@ pub struct DataStreamSettings {
     /// the bar.
     #[serde(default)]
     pub date_offset_minutes: i32,
+    /// How many expected bars before its next one the client fetches when the node's stream
+    /// stands before them, at start and again after a bar could not be delivered. At most 100;
+    /// 0, the default, fetches none.
+    #[serde(default)]
+    #[cfg_attr(test, schemars(range(max = 100)))]
+    pub history: u16,
 }
+
+/// The most bars `history` may ask for, which keeps the answer of one range within the client's
+/// size limit.
+pub const MAX_HISTORY: u16 = 100;
 
 fn smart() -> String {
     "SMART".to_owned()

@@ -203,6 +203,14 @@
           "type": "string",
           "default": "SMART"
         },
+        "history": {
+          "description": "How many expected bars before its next one the client fetches when the node's stream\nstands before them, at start and again after a bar could not be delivered. At most 100;\n0, the default, fetches none.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 100,
+          "minimum": 0
+        },
         "instrument": {
           "description": "The node's id of the instrument.",
           "type": "string"

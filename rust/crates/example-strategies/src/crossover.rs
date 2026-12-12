@@ -1,7 +1,7 @@
 //! A moving-average crossover on closed bars, long or flat in one instrument.
 
 use contracts::OrderSide;
-use data_engine::Value;
+use data_engine::{Freshness, Value};
 use money::Quantity;
 use money::arithmetic::exact_mul;
 use rust_decimal::Decimal;
@@ -123,6 +123,11 @@ impl Strategy for MovingAverageCrossover {
         let [before] = field(state, RELATION)?;
         put(state, RELATION, &[if short > long { ABOVE } else { NOT_ABOVE }])?;
 
+        // Every admitted bar enters the window and moves the relation, so that the bars a stream
+        // starts with, or is repaired with, are history; only a current bar is decided on.
+        if admitted.freshness != Freshness::Current {
+            return Ok(());
+        }
         // One order at a time: nothing is decided while one is open.
         if has_open_order(context) {
             return Ok(());

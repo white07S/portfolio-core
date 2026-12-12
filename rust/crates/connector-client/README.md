@@ -184,8 +184,32 @@ observations itself.
   it has asked for every expected bar of its schedule, by a panic, or with its runtime. It is not
   started again. Dropping the client is not reported.
 - A bar whose time to be asked, its close plus `delay`, passed before the client started is
-  not asked for, nor is any bar at or before `last_close`. A bar that closed before the start
-  and is still within its delay is asked for.
+  not asked for on its own, nor is any bar at or before `last_close`. A bar that closed before
+  the start and is still within its delay is asked for.
+
+### History
+
+A stream's `history` (0 by default, at most `MAX_HISTORY`, 100) is how many expected bars before
+its next one the client fetches when the node's stream stands before them. A catch-up runs when
+the client starts and again before the next expected bar after a bar could not be delivered, by a
+live read or by an earlier catch-up. It checks the contract and the hours as for one bar, then
+asks `/v1/daily-bars` once for the range of the dates of the expected bars the stream lacks, as
+the calendar's schedule says: those after `last_close`, the newest `history` of them.
+
+- Every expected date must be in the answer, and every bar must be one a live bar would be:
+  otherwise the catch-up is one `DataFault`, with the close of the newest bar owed, and nothing is
+  sent. The next expected bar is then not asked for on its own; the catch-up is tried again before
+  it, and covers it.
+- The bars enter oldest first. All but the newest are observations with their expected open and
+  close, numbered after the stream's last sequence number in its generation. The newest is a
+  recovery (`MarketData::Recovery`) of the next generation, numbered after them, because only a
+  recovery clears a stream's lasting defects and it must be the last and newest record. The hold
+  a missed bar placed stays for an operator to release.
+- A restart in the middle of a catch-up sends nothing twice: the client starts from the position
+  the node gives it, and asks only for the bars after `last_close`.
+- The node admits the earlier bars as records that are not current, and then one current bar. A
+  strategy takes each admitted bar into its window and decides on a current one; see
+  `example-strategies`.
 
 Pass a clock that agrees with the runner's: it stamps each bar's receive time, and the data
 engine refuses a bar received after the turn's time. Only daily bars exist on the data

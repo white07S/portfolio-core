@@ -18,6 +18,9 @@ them with the mean of all of them, by cross-multiplying the sums, so nothing is 
 - Orders are limit orders at the close of the bar they answer, with a deadline `order_ttl` after
   it. While one of the strategy's orders is open it places no other.
 - A bar that closes no later than the last one it took, such as a correction, is ignored.
+- Every admitted bar enters the window and moves the comparison, but only a current bar is
+  decided on. A stream that starts with earlier bars, or is repaired with them, fills the window
+  from them and then trades on the bars that follow.
 
 ### Registration
 

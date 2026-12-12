@@ -23,7 +23,7 @@ use tokio::sync::mpsc::{self, OwnedPermit};
 use tokio::task::JoinSet;
 
 use crate::http::{LinkError, checked_endpoint, client, read_token};
-use crate::settings::{DataClientSettings, DataStreamSettings};
+use crate::settings::{DataClientSettings, DataStreamSettings, MAX_HISTORY};
 
 mod read;
 
@@ -115,6 +115,8 @@ pub enum StartError {
         "data_client.streams[{0}]: two bars of the schedule fall on one date; only daily bars can be asked for"
     )]
     NotDaily(usize),
+    #[error("data_client.streams[{0}]: history is above the most that one answer may hold")]
+    HistoryTooLong(usize),
     #[error("data_client.streams[{0}]: no position is given for the stream")]
     NoPosition(usize),
     #[error("the client must be started inside a Tokio runtime")]
@@ -137,7 +139,12 @@ impl From<LinkError> for StartError {
 /// The connector numbers nothing, so the streams are `IngressCounter`: the client numbers each
 /// observation before it queues it. A bar it cannot get takes no number; it is reported as one
 /// [`DataFault`] and not asked again. A bar whose time to be asked, its close plus the delay,
-/// passed before the client started is not asked for. A stream's task that ends, because it has
+/// passed before the client started is not asked for on its own. A stream with a `history` asks,
+/// when it starts and again before the next expected bar after a bar could not be delivered,
+/// for the expected bars it lacks in one request: all but the newest as ordinary observations,
+/// the newest as a recovery that starts the next generation, which clears the stream's lasting
+/// defects. Nothing of it is sent unless every date is answered and every bar passes the checks
+/// of a live bar. A stream's task that ends, because it has
 /// asked for every expected bar, by a panic or with its runtime, is reported as
 /// [`DataFaultKind::TaskEnded`] and not started again. Dropping the client stops the reads and is
 /// not reported.
@@ -246,8 +253,14 @@ struct Stream {
     sequence: u64,
     delay: Duration,
     expected: Expected,
-    /// The bars still to come, each with the connector's date of it.
+    /// Every bar of the schedule, each with the connector's date of it.
     bars: Vec<(Interval, Date)>,
+    /// The index of the first bar to ask for when it is due.
+    next: usize,
+    /// How many bars before the next one a catch-up asks for at most.
+    history: usize,
+    /// The close of the last bar the node has, if any.
+    last_close: Option<Timestamp>,
 }
 
 impl Stream {
@@ -283,16 +296,23 @@ impl Stream {
             }
             dated.push((*bar, date));
         }
+        if setting.history > MAX_HISTORY {
+            return Err(StartError::HistoryTooLong(index));
+        }
         let position = sources
             .positions
             .iter()
             .find(|position| position.stream == key)
             .ok_or(StartError::NoPosition(index))?;
         let delay = Duration::from_millis(setting.delay);
-        // A bar is skipped if the node has it, or if the time to ask for it has passed.
-        dated.retain(|(bar, _)| {
-            bar.end.plus(delay) > started && position.last_close.is_none_or(|close| bar.end > close)
-        });
+        // A bar is not asked for on its own if the node has it, or if the time to ask for it
+        // has passed.
+        let next = dated
+            .iter()
+            .position(|(bar, _)| {
+                bar.end.plus(delay) > started && position.last_close.is_none_or(|close| bar.end > close)
+            })
+            .unwrap_or(dated.len());
         Ok(Self {
             key,
             interval,
@@ -302,6 +322,9 @@ impl Stream {
             delay,
             expected: Expected::new(setting, spec),
             bars: dated,
+            next,
+            history: usize::from(setting.history),
+            last_close: position.last_close,
         })
     }
 }
@@ -343,34 +366,117 @@ struct Worker {
 
 impl Worker {
     async fn run(self, mut stream: Stream) {
-        let bars = std::mem::take(&mut stream.bars);
-        for (bar, date) in bars {
+        let mut repair = stream.history > 0;
+        if repair {
+            let first = stream.next;
+            match self.catch_up(&mut stream, first).await {
+                Ok(()) => repair = false,
+                Err(Stopped::Client) => return,
+                Err(Stopped::Fault) => {}
+            }
+        }
+        for index in stream.next..stream.bars.len() {
+            let Some(&(bar, date)) = stream.bars.get(index) else {
+                return;
+            };
             self.until(bar.end.plus(stream.delay)).await;
-            let read = self.link.daily_bar(&stream.expected, date);
+            if repair {
+                // The bars before this one, and so the one a fault left out. If it fails again,
+                // this bar is left for the next try rather than sent past the gap.
+                match self.catch_up(&mut stream, index).await {
+                    Ok(()) => repair = false,
+                    Err(Stopped::Client) => return,
+                    Err(Stopped::Fault) => continue,
+                }
+            }
+            let dates = [date];
+            let read = self.link.daily_bars(&stream.expected, &dates);
             let result = match tokio::time::timeout(self.deadline, read).await {
                 Ok(result) => result,
                 Err(_) => Err(DataFaultKind::Unavailable),
             };
             let received = self.clock.now();
-            match result.and_then(|daily| observe(&stream, bar, received, &daily)) {
+            let delivered = result.and_then(|bars| match bars.as_slice() {
+                [daily] => {
+                    let sequence = stream.sequence.checked_add(1).ok_or(DataFaultKind::BadRecord)?;
+                    let observation = observed(&stream, bar, received, daily, stream.generation, sequence)?;
+                    external(&stream, Input::Market(MarketData::Observation(observation)))
+                }
+                _ => Err(DataFaultKind::BadAnswer),
+            });
+            match delivered {
                 Ok(external) => {
                     if self.inputs.send(external).await.is_err() {
                         return;
                     }
                     stream.sequence = stream.sequence.saturating_add(1);
+                    stream.last_close = Some(bar.end);
                 }
                 Err(kind) => {
-                    let fault = DataFault {
-                        source: stream.key.source,
-                        instrument: stream.key.instrument,
-                        close: Some(bar.end),
-                        kind,
-                    };
-                    // Nobody listening is the caller's choice.
-                    let _ = self.faults.send(fault).await;
+                    self.report(&stream, bar, kind).await;
+                    repair = stream.history > 0;
                 }
             }
         }
+    }
+
+    /// Sends the up to `history` bars before `before` that the node lacks, oldest first: all but
+    /// the newest as observations, the newest as a recovery of the next generation. One request
+    /// asks for all of them, and nothing is sent unless every one of them is whole. A fault is
+    /// reported once, with the close of the newest bar owed.
+    async fn catch_up(&self, stream: &mut Stream, before: usize) -> Result<(), Stopped> {
+        let mut owed: Vec<(Interval, Date)> = stream
+            .bars
+            .iter()
+            .take(before)
+            .filter(|(bar, _)| stream.last_close.is_none_or(|close| bar.end > close))
+            .copied()
+            .collect();
+        owed.drain(..owed.len().saturating_sub(stream.history));
+        let owed = owed.as_slice();
+        let (Some(&(newest, _)), dates) = (
+            owed.last(),
+            owed.iter().map(|(_, date)| *date).collect::<Vec<_>>(),
+        ) else {
+            return Ok(());
+        };
+        let read = self.link.daily_bars(&stream.expected, &dates);
+        let result = match tokio::time::timeout(self.deadline, read).await {
+            Ok(result) => result,
+            Err(_) => Err(DataFaultKind::Unavailable),
+        };
+        let received = self.clock.now();
+        let built = result.and_then(|bars| catch_up_inputs(stream, owed, &bars, received));
+        match built {
+            Ok(inputs) => {
+                for input in inputs {
+                    if self.inputs.send(input).await.is_err() {
+                        return Err(Stopped::Client);
+                    }
+                }
+                stream.generation = stream.generation.saturating_add(1);
+                stream.sequence = stream
+                    .sequence
+                    .saturating_add(u64::try_from(owed.len()).unwrap_or(u64::MAX));
+                stream.last_close = Some(newest.end);
+                Ok(())
+            }
+            Err(kind) => {
+                self.report(stream, newest, kind).await;
+                Err(Stopped::Fault)
+            }
+        }
+    }
+
+    async fn report(&self, stream: &Stream, bar: Interval, kind: DataFaultKind) {
+        let fault = DataFault {
+            source: stream.key.source,
+            instrument: stream.key.instrument,
+            close: Some(bar.end),
+            kind,
+        };
+        // Nobody listening is the caller's choice.
+        let _ = self.faults.send(fault).await;
     }
 
     async fn until(&self, at: Timestamp) {
@@ -384,13 +490,53 @@ impl Worker {
     }
 }
 
-/// The observation of one answered bar, numbered after the stream's last.
-fn observe(
+/// Why a stream's work stopped: the client is gone, or a fault was reported.
+enum Stopped {
+    Client,
+    Fault,
+}
+
+/// The inputs of a catch-up: an observation for each of `owed` but the last, numbered after the
+/// stream's sequence, and then the last as the baseline of the next generation.
+fn catch_up_inputs(
+    stream: &Stream,
+    owed: &[(Interval, Date)],
+    bars: &[connector_wire::data::DailyBar],
+    received: Timestamp,
+) -> Result<Vec<External>, DataFaultKind> {
+    let next_generation = stream.generation.checked_add(1).ok_or(DataFaultKind::BadRecord)?;
+    let mut inputs = Vec::with_capacity(owed.len());
+    for (offset, ((interval, _), daily)) in (1u64..).zip(owed.iter().zip(bars)) {
+        let sequence = stream
+            .sequence
+            .checked_add(offset)
+            .ok_or(DataFaultKind::BadRecord)?;
+        let last = usize::try_from(offset) == Ok(owed.len());
+        let generation = if last { next_generation } else { stream.generation };
+        let observation = observed(stream, *interval, received, daily, generation, sequence)?;
+        let market = if last {
+            MarketData::Recovery(observation)
+        } else {
+            MarketData::Observation(observation)
+        };
+        inputs.push(external(stream, Input::Market(market))?);
+    }
+    Ok(inputs)
+}
+
+fn external(stream: &Stream, input: Input) -> Result<External, DataFaultKind> {
+    External::new(stream.key.source, None, input).ok_or(DataFaultKind::BadRecord)
+}
+
+/// The observation of one answered bar.
+fn observed(
     stream: &Stream,
     expected: Interval,
     received: Timestamp,
     daily: &connector_wire::data::DailyBar,
-) -> Result<External, DataFaultKind> {
+    generation: u32,
+    sequence: u64,
+) -> Result<Observation, DataFaultKind> {
     let bad = |_| DataFaultKind::BadRecord;
     let price = |value| Price::from_decimal(value).map_err(bad);
     let header = Header::new(stream.key.instrument, stream.key.source, expected.end, received);
@@ -403,13 +549,10 @@ fn observe(
         price(daily.close)?,
         Size::from_decimal(daily.volume).map_err(bad)?,
     );
-    let sequence = stream.sequence.checked_add(1).ok_or(DataFaultKind::BadRecord)?;
-    let observation = Observation {
+    Ok(Observation {
         value: Value::Bar(bar, stream.interval),
         revision: stream.revision,
-        generation: stream.generation,
+        generation,
         sequence,
-    };
-    let input = Input::Market(MarketData::Observation(observation));
-    External::new(stream.key.source, None, input).ok_or(DataFaultKind::BadRecord)
+    })
 }
