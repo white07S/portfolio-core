@@ -23,6 +23,6 @@ pub use orders_client::{ConnectError, OrdersClient};
 pub use query_client::{CashCode, QueryClient, QueryConnectError, QueryFault, QueryFaultKind, QueryLoad};
 pub use settings::{
     AccessSetting, Auth, BarsOfSetting, BehaviourSetting, ConnectorClientSettings, ContractSetting,
-    DataClientSettings, DataStreamSettings, DuplicateSendSetting, OrdersClientSettings, RetrySettings,
-    SessionSettings,
+    DataClientSettings, DataStreamSettings, DuplicateSendSetting, MAX_HISTORY, OrdersClientSettings,
+    RetrySettings, SessionSettings,
 };

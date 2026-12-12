@@ -45,7 +45,7 @@ bounds = { min_price = "1", max_price = "1000", max_quantity = "100000" }
 [[strategy.registrations]]
 tag = 1
 implementation = "moving_average_crossover"
-version = 1
+version = 2
 state_schema_version = 1
 accounts = [{ venue = "V1", account = "A1" }]
 instruments = ["ACME"]

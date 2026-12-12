@@ -38,7 +38,7 @@ const TAG: StrategyTag = StrategyTag(7);
 
 fn registration() -> RegistrationSettings {
     serde_json::from_value(json!({
-        "tag": 7, "implementation": "moving_average_crossover", "version": 1,
+        "tag": 7, "implementation": "moving_average_crossover", "version": 2,
         "state_schema_version": 1,
         "accounts": [{"venue": "V1", "account": "A1"}], "instruments": ["ACME"],
         "parameters": {
@@ -300,6 +300,29 @@ fn it_buys_on_the_cross_up_and_sells_what_it_holds_while_below() {
             (OrderSide::Sell, quantity("10"), price(close))
         );
     }
+}
+
+#[test]
+fn bars_that_are_not_current_fill_the_window_and_make_the_cross_the_first_current_bar_decides() {
+    let (mut state, data) = (state(), data());
+    let old = |time, close| Admitted {
+        freshness: Freshness::Stale,
+        ..bar(time, close)
+    };
+    // A fall, none of it current: the fast mean ends below the slow one, and nothing is decided.
+    for (time, close) in [(10, "12"), (20, "9"), (30, "8")] {
+        let asked = on(
+            &MovingAverageCrossover,
+            &mut state,
+            &data,
+            Views::default(),
+            &old(time, close),
+        );
+        assert_eq!(asked, []);
+    }
+    // A current bar that lifts the fast mean above the slow one is a cross up, from a window and
+    // a relation that only bars that were not current made.
+    assert_eq!(on_bar(&mut state, &data, Views::default(), 40, "20").len(), 1);
 }
 
 #[test]

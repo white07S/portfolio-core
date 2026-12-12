@@ -185,7 +185,7 @@
     "streams": [
       {"source": 1, "instrument": "ACME", "revision": 1, "bar_interval": 1, "bar_schedule": 1,
        "delay": 600000, "conid": 1001, "symbol": "ACME", "exchange": "SMART",
-       "bars_of": "trades", "date_offset_minutes": -300}
+       "bars_of": "trades", "date_offset_minutes": -300, "history": 5}
     ]
   },
   "session": {

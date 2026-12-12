@@ -18,11 +18,17 @@ them with the mean of all of them, by cross-multiplying the sums, so nothing is 
 - Orders are limit orders at the close of the bar they answer, with a deadline `order_ttl` after
   it. While one of the strategy's orders is open it places no other.
 - A bar that closes no later than the last one it took, such as a correction, is ignored.
+- Every admitted bar enters the window and moves the comparison, but only a current bar is
+  decided on. A stream that starts with earlier bars, or is repaired with them, fills the window
+  from them. A repaired bar and the live bar after it are both admitted current, and at a start
+  inside that span the two newest bars both are, so the strategy may decide on a bar that is a
+  day old and, with one order at a time, then skip the live bar. One that must act once for each
+  bar compares the bar's close with the one it expects.
 
 ### Registration
 
 A registration in the node's `strategy` settings names
-`"implementation": "moving_average_crossover"`, `"version": 1`, `"state_schema_version": 1`, the
+`"implementation": "moving_average_crossover"`, `"version": 2`, `"state_schema_version": 1`, the
 account and instrument, and a capacity with at least `24 + 16 * slow` `state_bytes` and one
 `emissions`. All of these `parameters` are required, as text:
 
