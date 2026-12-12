@@ -176,6 +176,20 @@ impl Settings {
         Ok(books)
     }
 
+    /// A new book of `venue` and `account` as the engine starts it: the same limits and opening
+    /// cash, nothing adopted. A reader of a file that must be taken whole tries it on this book,
+    /// so that the engine's own rules decide. `None` if no book has the venue and account.
+    ///
+    /// # Errors
+    /// The same as starting the engine with these settings.
+    pub fn fresh_book(&self, venue: &VenueId, account: &AccountId) -> Option<Result<Book, SettingsError>> {
+        let index = self
+            .books
+            .iter()
+            .position(|book| book.venue == *venue && book.account == *account)?;
+        self.books.get(index).map(|settings| self.book(index, settings))
+    }
+
     fn book(&self, index: usize, settings: &BookSettings) -> Result<Book, SettingsError> {
         let cash = |source| SettingsError::Cash { book: index, source };
         let mut opening = Vec::new();

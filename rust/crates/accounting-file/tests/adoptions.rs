@@ -16,6 +16,28 @@ use node_runtime::External;
 use portfolio::Adoption;
 use support::*;
 
+/// Every kind of fault, so that none is left out of the checks of its text.
+const KINDS: [Kind; 18] = [
+    Kind::Missing,
+    Kind::Unreadable,
+    Kind::TooLarge,
+    Kind::Changing,
+    Kind::Incomplete,
+    Kind::Malformed,
+    Kind::TooManyRows,
+    Kind::BadEvidence,
+    Kind::BadInstrument,
+    Kind::UnknownInstrument,
+    Kind::BadQuantity,
+    Kind::BadCost,
+    Kind::BadOwner,
+    Kind::MixedHolding,
+    Kind::ScatteredHolding,
+    Kind::TooManyLots,
+    Kind::TooManyInstruments,
+    Kind::NotAdoptable,
+];
+
 const HEADER: &str = "evidence,instrument,quantity,cost,owner\n";
 
 fn book(kinds: &[&str], lots: usize) -> portfolio_engine::Settings {
@@ -30,13 +52,23 @@ fn adoption_of(external: &External) -> Adoption {
 }
 
 fn start(content: &str) -> Result<Vec<Adoption>, AdoptionsStartError> {
+    start_in(content, &book(&["adoption"], 20))
+}
+
+fn start_in(
+    content: &str,
+    portfolio: &portfolio_engine::Settings,
+) -> Result<Vec<Adoption>, AdoptionsStartError> {
     let file = Written::new(content);
-    let mut source = AdoptionsSource::start(
-        &adoptions_settings(file.path()),
-        &book(&["adoption"], 20),
-        &instruments(),
-    )?;
+    let mut source = AdoptionsSource::start(&adoptions_settings(file.path()), portfolio, &instruments())?;
     Ok(ready(&mut source).iter().map(adoption_of).collect())
+}
+
+fn refused_in(content: &str, portfolio: &portfolio_engine::Settings) -> (Kind, Option<u64>) {
+    match start_in(content, portfolio) {
+        Err(AdoptionsStartError::Refused { kind, row }) => (kind, row),
+        other => panic!("{other:?}"),
+    }
 }
 
 fn refused(content: &str) -> (Kind, Option<u64>) {
@@ -73,6 +105,16 @@ fn a_holding_of_fifteen_lots_becomes_adoptions_of_seven_seven_and_one() {
         .flat_map(|adoption| adoption.lots().iter().map(|lot| lot.quantity.to_string()))
         .collect();
     assert_eq!(quantities, (1..=15).map(|n| n.to_string()).collect::<Vec<_>>());
+    let costs: Vec<_> = adoptions
+        .iter()
+        .flat_map(|adoption| {
+            adoption
+                .lots()
+                .iter()
+                .map(|lot| lot.cost.to_decimal().to_string())
+        })
+        .collect();
+    assert_eq!(costs, (1..=15).map(|n| (100 + n).to_string()).collect::<Vec<_>>());
     assert!(adoptions.iter().all(|adoption| {
         adoption.instrument().as_str() == "ACME"
             && adoption.owner() == Some(ids::StrategyTag(7))
@@ -105,6 +147,30 @@ fn holdings_are_adopted_in_order_with_their_own_instrument_owner_and_sign() {
         ]
     );
     assert!(adoptions[1].lots()[0].quantity.is_sign_negative());
+    let lots: Vec<_> = adoptions
+        .iter()
+        .flat_map(|adoption| {
+            adoption
+                .lots()
+                .iter()
+                .map(|lot| (lot.quantity, lot.cost.to_decimal()))
+        })
+        .map(|(quantity, cost)| (quantity.to_string(), cost.to_string()))
+        .collect();
+    assert_eq!(
+        lots,
+        [("5", "10.5"), ("3", "11"), ("-2", "20")].map(|(q, c)| (q.to_string(), c.to_string()))
+    );
+}
+
+#[test]
+fn text_that_is_not_normalized_is_adopted_as_its_value() {
+    let adoptions = start(&format!("{HEADER}h-1,ACME,5.00,10.500,\n")).unwrap();
+    let lot = adoptions[0].lots()[0];
+    assert_eq!(
+        (lot.quantity.to_string(), lot.cost.to_decimal().to_string()),
+        ("5".into(), "10.5".into())
+    );
 }
 
 #[test]
@@ -160,12 +226,12 @@ fn the_start_refuses_what_the_book_and_the_set_cannot_take() {
     let start =
         |portfolio: &portfolio_engine::Settings| AdoptionsSource::start(&settings, portfolio, &instruments());
 
-    // More lots than the book's position holds.
+    // More lots than the book's position holds, at the line of the holding.
     assert!(matches!(
         start(&book(&["adoption"], 4)),
         Err(AdoptionsStartError::Refused {
             kind: Kind::TooManyLots,
-            row: Some(6)
+            row: Some(2)
         })
     ));
     assert!(start(&book(&["adoption"], 5)).is_ok());
@@ -197,7 +263,10 @@ fn a_file_that_is_missing_unfinished_or_not_the_format_is_refused() {
     let many: String = (0..=ADOPTION_ROWS)
         .map(|n| format!("h-{n},ACME,1,1,\n"))
         .collect();
-    assert_eq!(refused(&format!("{HEADER}{many}")), (Kind::TooManyRows, None));
+    assert_eq!(
+        refused_in(&format!("{HEADER}{many}"), &book(&["adoption"], 64)),
+        (Kind::TooManyRows, None)
+    );
 }
 
 fn refused_file(path: &str) -> (Kind, Option<u64>) {
@@ -211,12 +280,213 @@ fn refused_file(path: &str) -> (Kind, Option<u64>) {
     }
 }
 
+/// `count` lots of one holding of `instrument`, written in the quantities from `first`.
+fn holding(evidence: &str, instrument: &str, owner: &str, first: usize, count: usize) -> String {
+    (first..first + count)
+        .map(|n| format!("{evidence},{instrument},{n},{},{owner}\n", 100 + n))
+        .collect()
+}
+
 #[test]
-fn a_fault_names_no_quantity_and_no_account() {
-    let error = start(&format!("{HEADER}h-1,ACME,123456,10,\nh-2,ACME,nonsense,10,\n")).unwrap_err();
-    let text = error.to_string();
-    assert!(
-        !text.contains("123456") && !text.contains("nonsense") && !text.contains("A1"),
-        "{text}"
+fn a_lot_the_book_refuses_refuses_the_file_whole_not_the_parts_before_it() {
+    // Ninth of fifteen: off the lot grid, and finer than a quantity holds.
+    for bad in ["9.5", "0.0000000000000000000000000001"] {
+        let mut rows = lots(15);
+        rows = rows.replace("holding-1,ACME,9,", &format!("holding-1,ACME,{bad},"));
+        assert_eq!(
+            refused(&format!("{HEADER}{rows}")),
+            (Kind::NotAdoptable, Some(2)),
+            "{bad}"
+        );
+    }
+    assert_eq!(start(&format!("{HEADER}{}", lots(15))).unwrap().len(), 3);
+}
+
+#[test]
+fn the_lots_of_one_instrument_are_counted_over_all_its_holdings() {
+    let content = format!(
+        "{HEADER}{}{}",
+        holding("a", "ACME", "", 1, 5),
+        holding("b", "ACME", "", 1, 8)
     );
+    // 5 and 8 lots, each within 8, are 13 lots of one position; the second holding is at line 7.
+    assert_eq!(
+        refused_in(&content, &book(&["adoption"], 8)),
+        (Kind::TooManyLots, Some(7))
+    );
+    assert_eq!(start_in(&content, &book(&["adoption"], 13)).unwrap().len(), 3);
+    // Another instrument has a position of its own.
+    let apart = format!(
+        "{HEADER}{}{}",
+        holding("a", "ACME", "", 1, 5),
+        holding("b", "OTHER", "", 1, 8)
+    );
+    assert_eq!(start_in(&apart, &book(&["adoption"], 8)).unwrap().len(), 3);
+}
+
+#[test]
+fn holdings_of_one_instrument_must_agree_in_sign_and_owner() {
+    let first = holding("a", "ACME", "", 1, 1);
+    for (other, name) in [
+        ("b,ACME,-1,10,\n", "sign"),
+        ("b,ACME,1,10,7\n", "owner"),
+        ("b,ACME,1,10,\n", "none: the same"),
+    ] {
+        let result = start(&format!("{HEADER}{first}{other}"));
+        if name.starts_with("none") {
+            assert_eq!(result.unwrap().len(), 2);
+        } else {
+            assert!(
+                matches!(
+                    result,
+                    Err(AdoptionsStartError::Refused {
+                        kind: Kind::NotAdoptable,
+                        row: Some(3)
+                    })
+                ),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn more_instruments_than_the_books_positions_are_refused() {
+    let content = format!(
+        "{HEADER}{}{}",
+        holding("a", "ACME", "", 1, 1),
+        holding("b", "OTHER", "", 1, 1)
+    );
+    assert_eq!(
+        refused_in(&content, &with_limits(&["adoption"], 1, 4)),
+        (Kind::TooManyInstruments, Some(3))
+    );
+    assert_eq!(
+        start_in(&content, &with_limits(&["adoption"], 2, 4))
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn holdings_of_seven_eight_and_fourteen_lots_are_cut_at_seven() {
+    for (count, parts) in [(7, vec![7]), (8, vec![7, 1]), (14, vec![7, 7])] {
+        let shape: Vec<_> = start(&format!("{HEADER}{}", lots(count)))
+            .unwrap()
+            .iter()
+            .map(|adoption| adoption.lots().len())
+            .collect();
+        assert_eq!(shape, parts, "{count} lots");
+    }
+}
+
+#[test]
+fn a_file_with_a_header_only_adopts_nothing() {
+    assert!(start(HEADER).unwrap().is_empty());
+}
+
+#[test]
+fn an_evidence_id_must_fit_every_part_name_and_the_tenth_is_one_digit_longer() {
+    let run = |evidence: &str, lots: usize| {
+        let file = Written::new(&format!("{HEADER}{}", holding(evidence, "ACME", "", 1, lots)));
+        let mut settings = adoptions_settings(file.path());
+        settings.max_rows = 100;
+        AdoptionsSource::start(&settings, &with_lots(&["adoption"], 64), &instruments()).map(|_| ())
+    };
+    // Parts 1 to 9 take one digit; the 64th lot is in the tenth part.
+    assert!(run(&"e".repeat(61), 64).is_ok());
+    assert!(matches!(
+        run(&"e".repeat(62), 64),
+        Err(AdoptionsStartError::Refused {
+            kind: Kind::BadEvidence,
+            row: Some(2)
+        })
+    ));
+    // Nine parts of 62 characters fit.
+    assert!(run(&"e".repeat(62), 63).is_ok());
+}
+
+#[test]
+fn an_owner_is_written_in_plain_digits() {
+    for owner in ["+7", "007", "-7"] {
+        assert_eq!(
+            refused(&format!("{HEADER}h-1,ACME,1,10,{owner}\n")),
+            (Kind::BadOwner, Some(2)),
+            "{owner:?}"
+        );
+    }
+    assert_eq!(
+        start(&format!("{HEADER}h-1,ACME,1,10,0\n")).unwrap()[0].owner(),
+        Some(ids::StrategyTag(0))
+    );
+}
+
+#[test]
+fn a_file_over_the_size_limit_and_a_zero_max_rows_are_refused() {
+    let big = format!("{HEADER}{}\n", "x".repeat(40_000));
+    assert_eq!(refused(&big), (Kind::TooLarge, None));
+    let file = Written::new(HEADER);
+    let mut settings = adoptions_settings(file.path());
+    settings.max_rows = 0;
+    assert!(matches!(
+        AdoptionsSource::start(&settings, &book(&["adoption"], 20), &instruments()),
+        Err(AdoptionsStartError::ZeroRows)
+    ));
+}
+
+#[test]
+fn formatting_the_source_shows_a_count_and_no_lot_or_account() {
+    let file = Written::new(&format!("{HEADER}h-1,ACME,123456,98765,7\n"));
+    let source = AdoptionsSource::start(
+        &adoptions_settings(file.path()),
+        &book(&["adoption"], 20),
+        &instruments(),
+    )
+    .unwrap();
+    let text = format!("{source:?}");
+    assert!(text.contains("waiting: 1"), "{text}");
+    for private in ["123456", "98765", "ACME", "A1", "V1"] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+}
+
+#[test]
+fn no_fault_or_start_error_names_a_quantity_an_account_or_a_path_in_display_or_debug() {
+    let mut errors = vec![
+        AdoptionsStartError::ZeroRows,
+        AdoptionsStartError::NoBook,
+        AdoptionsStartError::NotBound,
+    ];
+    for kind in KINDS {
+        assert_plain(&kind.to_string());
+        assert_plain(&format!("{kind:?}"));
+        errors.push(AdoptionsStartError::Refused { kind, row: None });
+        errors.push(AdoptionsStartError::Refused { kind, row: Some(3) });
+    }
+    for error in &errors {
+        assert_plain(&error.to_string());
+        assert_plain(&format!("{error:?}"));
+    }
+    // The line is in the text, and a file with none says nothing of one.
+    assert!(
+        AdoptionsStartError::Refused {
+            kind: Kind::BadCost,
+            row: Some(3)
+        }
+        .to_string()
+        .ends_with("(line 3)")
+    );
+    assert!(
+        !AdoptionsStartError::Refused {
+            kind: Kind::Missing,
+            row: None
+        }
+        .to_string()
+        .contains("line")
+    );
+    // A real refusal of a file with an amount and an account in it.
+    let error = start(&format!("{HEADER}h-1,ACME,123456,10,\nh-2,ACME,nonsense,10,\n")).unwrap_err();
+    assert_plain(&error.to_string());
+    assert_plain(&format!("{error:?}"));
 }

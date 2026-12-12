@@ -110,7 +110,7 @@ A **port** is an interface the node owns. An **adapter** implements it against s
 
 | Port | Interface | Direction | Adapters in this repository |
 |---|---|---|---|
-| inputs: market data, session status, cash movements | `Arrivals` | in | `connector-client` (bars, liveness), `closes-file`, `accounting-file` (cash movements, adoptions, classifications), `backtest`, the audit monitor of `projections-postgres` |
+| inputs: market data, session status, cash movements, adoptions, classifications | `Arrivals` | in | `connector-client` (bars, liveness), `closes-file`, `accounting-file` (cash movements, adoptions, classifications), `backtest`, the audit monitor of `projections-postgres` |
 | inbound deliveries: venue facts, approvals, operator commands | `Inbound` | in, acknowledged | `facts-nats`; `approval-http` and `operator-http` publish approvals and commands to the broker it reads |
 | orders | `OrdersPort` | out, answered with the send outcome | `connector-client`, `sim-venue` |
 | venue queries (read-only) | `VenueQueries` | out, with an answer | `connector-client`, `sim-venue`; your program drives it, the runner does not |
@@ -3025,9 +3025,12 @@ for the kind `adoption`, only in the opening of the stream, answers a repeat as 
 other contents as a conflict. The file is read once, when the source starts, whole or not at all:
 a holding is not adopted in part. At start the source refuses a file with a row that cannot be
 read (with its line), a holding whose rows are not together or differ in instrument, sign or
-owner, an evidence id that cannot take its part number, a holding of more lots than the book's
-`lots_per_position`, an instrument the node's instrument set does not have, and a book that does
-not bind the tag for `adoption`. A second start sends the adoptions again: in the opening the book
+owner, an evidence id that cannot take its part number, an instrument the node's instrument set
+does not have, and a book that does not bind the tag for `adoption`. It also refuses every file
+the book would not take whole, using the book's own rules: the adoptions are applied in order to a
+scratch book of the same limits and opening cash, so a lot the book refuses, an instrument over
+`lots_per_position` in all its holdings, holdings of one instrument that differ in sign or owner
+and more instruments than `limits.positions` are refused with the line of the holding. A second start sends the adoptions again: in the opening the book
 answers duplicates, after it refuses them as outside the opening, which changes nothing.
 
 **Configuration.** `adoptions.path`, `adoptions.source_tag`, `adoptions.venue`,

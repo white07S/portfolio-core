@@ -56,6 +56,11 @@ pub fn portfolio(kinds: &[&str]) -> portfolio_engine::Settings {
 
 /// [`portfolio`] whose positions hold up to `lots` lots.
 pub fn with_lots(kinds: &[&str], lots: usize) -> portfolio_engine::Settings {
+    with_limits(kinds, 2, lots)
+}
+
+/// [`portfolio`] whose book holds up to `positions` instruments of up to `lots` lots each.
+pub fn with_limits(kinds: &[&str], positions: usize, lots: usize) -> portfolio_engine::Settings {
     serde_json::from_value(serde_json::json!({
         "books": [{
             "venue": "V1", "account": "A1",
@@ -63,7 +68,7 @@ pub fn with_lots(kinds: &[&str], lots: usize) -> portfolio_engine::Settings {
                 {"currency": "USD", "scale": 2, "amount": "1000"},
                 {"currency": "JPY", "scale": 0, "amount": "0"}
             ],
-            "limits": {"positions": 2, "lots_per_position": lots, "currencies": 2},
+            "limits": {"positions": positions, "lots_per_position": lots, "currencies": 2},
             "accounting_sources": [{"source": 1, "kinds": kinds}]
         }],
         "accounting_capacity": 16,
@@ -224,6 +229,13 @@ impl Written {
 
     pub fn path(&self) -> &str {
         self.path.to_str().unwrap()
+    }
+}
+
+/// What no fault or error text of a source may carry: an account, a venue, a path, an amount.
+pub fn assert_plain(text: &str) {
+    for private in ["A1", "V1", "123456", "nonsense", ".csv", "/tmp", "file.csv"] {
+        assert!(!text.contains(private), "{private} in {text}");
     }
 }
 

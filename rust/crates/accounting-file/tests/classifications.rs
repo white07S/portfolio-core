@@ -130,5 +130,35 @@ async fn a_missing_file_is_a_fault_and_no_fault_carries_an_account() {
     std::fs::remove_file(&file.path).unwrap();
     let (_source, mut faults) = start(&file, &bound()).unwrap();
     assert_eq!(fault(&mut faults).await, (Kind::Missing, None));
-    assert!(!Kind::Missing.to_string().contains("A1"));
+}
+
+#[test]
+fn no_fault_or_start_error_names_an_account_or_a_path_in_display_or_debug() {
+    use ClassificationsStartError as Start;
+    for kind in [
+        Kind::Missing,
+        Kind::Unreadable,
+        Kind::TooLarge,
+        Kind::Incomplete,
+        Kind::Malformed,
+        Kind::TooManyRows,
+        Kind::UnknownClass,
+        Kind::BadId,
+        Kind::BadEvidence,
+        Kind::Conflict,
+        Kind::TaskEnded,
+    ] {
+        assert_plain(&kind.to_string());
+        assert_plain(&format!("{kind:?}"));
+    }
+    for error in [
+        Start::ZeroPollInterval,
+        Start::ZeroRows,
+        Start::NoBook,
+        Start::NotBound,
+        Start::NoRuntime,
+    ] {
+        assert_plain(&error.to_string());
+        assert_plain(&format!("{error:?}"));
+    }
 }

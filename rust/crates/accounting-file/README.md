@@ -128,7 +128,7 @@ holding-2,OTHER,-3,20,7
 
 | Column | Holds |
 |---|---|
-| `evidence` | the id of the record that shows the holding, at most 62 visible ASCII characters |
+| `evidence` | the id of the record that shows the holding: visible ASCII characters, such that the id, `#` and the number of the holding's last part together are an evidence id (at most 64 characters) |
 | `instrument` | an instrument of the set given to `start` |
 | `quantity` | exact decimal text, signed: negative for a short lot; never zero |
 | `cost` | the lot's unit cost, a price |
@@ -138,15 +138,20 @@ The rows of one `evidence` are one holding of one instrument: they must be toget
 instrument, one sign and one owner. The source cuts a holding into adoptions of at most seven
 lots, in order, and names them `<evidence>#<part>`, counting parts from 1: a holding of fifteen
 lots is adopted as `holding-1#1` and `holding-1#2` of seven lots each and `holding-1#3` of one,
-which the book appends to one position in that order. An evidence id too long to take `#<part>`
-is refused.
+which the book appends to one position in that order. Parts are named from 1, so an id of 62
+characters serves a holding of up to nine parts and one of 61 up to ninety-nine; a holding whose
+later part name would not be an evidence id refuses the whole file.
 
 The file is read once, when the source starts, whole or not at all: a row that cannot be read
 refuses the whole file, since a holding is not adopted in part. `AdoptionsSource::start` takes the
-settings, the portfolio settings and the node's `InstrumentSet`. It refuses, with the line at
-fault, a file with a row that cannot be read, a holding of more lots than the book's
-`lots_per_position` or an instrument the set does not have, and a book that does not bind
-`adoptions.source_tag` for `adoption`. It starts no task and needs no runtime; it is an `Arrivals`
+settings, the portfolio settings and the node's `InstrumentSet`. It refuses, with the line of the
+holding at fault, a file with a row that cannot be read, an instrument the set does not have, or
+that the book of these settings would not take whole: it applies every adoption, in order, to a
+scratch book with the book's limits and opening cash, so a lot the book refuses (off the
+instrument's lot grid, finer than a quantity holds, out of range), the lots of one instrument
+over all its holdings above `lots_per_position`, holdings of one instrument that differ in sign
+or owner, and more instruments than `limits.positions` are each refused. It also refuses a book
+that does not bind `adoptions.source_tag` for `adoption`. An owner is written in plain digits. It starts no task and needs no runtime; it is an `Arrivals`
 source that sends each adoption once, in the file's order.
 
 Adoptions are for the opening of a stream. A second start sends them again: while the stream is

@@ -3,9 +3,11 @@
 //! The file holds one row for each lot. The rows of one `evidence` are one holding of one
 //! instrument; the source cuts a holding into adoptions of at most [`MAX_ADOPTED_LOTS`] lots and
 //! names them `<evidence>#<part>`, counting parts from 1. The file is read when the source starts,
-//! whole or not at all: a holding is not adopted in part. The source decides nothing about the
-//! book: it takes an adoption only in the opening of a stream, answers a repeat as a duplicate
-//! and other contents as a conflict.
+//! whole or not at all: a holding is not adopted in part, and neither is the file. To keep that,
+//! the start applies every adoption, in order, to a scratch book of the settings' limits and
+//! opening cash, so that the book's own rules refuse what it would refuse. The source decides
+//! nothing else about the book: the book takes an adoption only in the opening of a stream,
+//! answers a repeat as a duplicate and other contents as a conflict.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
@@ -18,7 +20,7 @@ use money::Price;
 use node::{AccountingInput, Input, SourceTag};
 use node_runtime::{Arrivals, External};
 use orders::Scope;
-use portfolio::{AdoptedLot, Adoption, MAX_ADOPTED_LOTS};
+use portfolio::{AdoptedLot, Adoption, ApplyError, Capacity, MAX_ADOPTED_LOTS};
 use portfolio_engine::AccountingKind;
 use rust_decimal::Decimal;
 
@@ -43,7 +45,7 @@ pub enum AdoptionsFaultKind {
     Malformed,
     #[error("the file has more than max_rows rows")]
     TooManyRows,
-    #[error("the row's evidence is missing, or too long to take a part number")]
+    #[error("the row's evidence is missing, not an id, or too long to take a part number")]
     BadEvidence,
     #[error("the row's instrument is missing or not an instrument id")]
     BadInstrument,
@@ -59,8 +61,14 @@ pub enum AdoptionsFaultKind {
     MixedHolding,
     #[error("the rows of one evidence are not together")]
     ScatteredHolding,
-    #[error("the holding has more lots than the book's lots_per_position")]
+    #[error("the instrument would hold more lots than the book's lots_per_position")]
     TooManyLots,
+    #[error("the file holds more instruments than the book's limits.positions")]
+    TooManyInstruments,
+    #[error(
+        "the book would refuse the holding: a lot off the instrument's lot grid or out of range, or a sign or owner that differs from the instrument's other holdings"
+    )]
+    NotAdoptable,
 }
 
 impl AdoptionsFaultKind {
@@ -89,11 +97,15 @@ pub enum AdoptionsStartError {
     #[error("portfolio.books must bind adoptions.source_tag for an adoption of the book")]
     NotBound,
     /// The file is refused whole; `row` is the line at fault, if one line is.
-    #[error("the adoptions file is refused: {kind}")]
+    #[error("the adoptions file is refused: {kind}{}", at(.row))]
     Refused {
         kind: AdoptionsFaultKind,
         row: Option<u64>,
     },
+}
+
+fn at(row: &Option<u64>) -> String {
+    row.map_or_else(String::new, |line| format!(" (line {line})"))
 }
 
 /// An [`Arrivals`] source of adoptions read from a file once.
@@ -101,16 +113,24 @@ pub enum AdoptionsStartError {
 /// The adoptions are sent in the file's order. A second start sends them again: the book takes
 /// an adoption only in the opening of a stream, so after it they are refused as outside the
 /// opening, which changes nothing.
-#[derive(Debug)]
 pub struct AdoptionsSource {
     waiting: VecDeque<External>,
 }
 
+/// Only the count: the lots and the account are not for a log.
+impl std::fmt::Debug for AdoptionsSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdoptionsSource")
+            .field("waiting", &self.waiting.len())
+            .finish()
+    }
+}
+
 impl AdoptionsSource {
     /// Checks the settings against the portfolio's, which say which book the file is for, how
-    /// many lots a position may hold and the sources that may report its adoptions, and reads
-    /// the file against `instruments`, the set the node trades. Nothing is sent unless every
-    /// row is good.
+    /// many lots and instruments it may hold and the sources that may report its adoptions, and
+    /// reads the file against `instruments`, the set the node trades. Nothing is sent unless the
+    /// book of these settings would take the whole file.
     ///
     /// # Errors
     /// What cannot work, and the first row of the file that cannot be adopted.
@@ -123,7 +143,7 @@ impl AdoptionsSource {
         if settings.max_rows == 0 {
             return Err(Error::ZeroRows);
         }
-        let held = find_book(
+        find_book(
             portfolio,
             &settings.venue,
             &settings.account,
@@ -137,14 +157,18 @@ impl AdoptionsSource {
         // Both are valid ids already, so this fails for no book that could be found above.
         let scope =
             Scope::new(settings.venue.as_str(), settings.account.as_str()).map_err(|_| Error::NoBook)?;
-        let book = Book {
+        let ledger = portfolio
+            .fresh_book(&settings.venue, &settings.account)
+            .and_then(Result::ok)
+            .ok_or(Error::NoBook)?;
+        let mut book = Book {
             scope,
-            lots_per_position: held.limits.lots_per_position,
             max_rows: settings.max_rows,
             instruments,
+            ledger,
         };
         let source = SourceTag::new(settings.source_tag);
-        let adoptions = adoptions(Path::new(&settings.path), &book)
+        let adoptions = adoptions(Path::new(&settings.path), &mut book)
             .map_err(|(kind, row)| Error::Refused { kind, row })?;
         let waiting = adoptions
             .into_iter()
@@ -172,12 +196,13 @@ impl Arrivals for AdoptionsSource {
     }
 }
 
-/// What the file's rows are checked against.
+/// What the file's rows are checked against: the instruments, and a scratch book that takes
+/// every adoption as the real one will.
 struct Book<'a> {
     scope: Scope,
-    lots_per_position: usize,
     max_rows: u32,
     instruments: &'a InstrumentSet,
+    ledger: portfolio::Book,
 }
 
 type Refusal = (AdoptionsFaultKind, Option<u64>);
@@ -215,10 +240,8 @@ struct Holding {
 }
 
 /// Every adoption of the file, or the first fault.
-fn adoptions(path: &Path, book: &Book<'_>) -> Result<Vec<Adoption>, Refusal> {
-    let bytes = read(path, book.max_rows)
-        .map_err(|common| (AdoptionsFaultKind::read(common), None))?
-        .ok_or((AdoptionsFaultKind::Changing, None))?;
+fn adoptions(path: &Path, book: &mut Book<'_>) -> Result<Vec<Adoption>, Refusal> {
+    let bytes = fetched(read(path, book.max_rows))?;
     let malformed = |row| (AdoptionsFaultKind::Malformed, row);
     let mut reader = csv_reader(&bytes).map_err(|common| (AdoptionsFaultKind::read(common), None))?;
     let header = reader.headers().map_err(|error| malformed(line_of(&error)))?;
@@ -257,9 +280,6 @@ fn adoptions(path: &Path, book: &Book<'_>) -> Result<Vec<Adoption>, Refusal> {
                 if holding.instrument != instrument || holding.owner != owner || holding.short != short {
                     return Err(refuse(AdoptionsFaultKind::MixedHolding));
                 }
-                if holding.lots.len() >= book.lots_per_position {
-                    return Err(refuse(AdoptionsFaultKind::TooManyLots));
-                }
                 holding.lots.push(lot);
             }
             _ => {
@@ -268,10 +288,6 @@ fn adoptions(path: &Path, book: &Book<'_>) -> Result<Vec<Adoption>, Refusal> {
                 }
                 if done.contains(&evidence) {
                     return Err(refuse(AdoptionsFaultKind::ScatteredHolding));
-                }
-                // A holding of no more lots than a position holds is checked as it grows.
-                if book.lots_per_position == 0 {
-                    return Err(refuse(AdoptionsFaultKind::TooManyLots));
                 }
                 open = Some(Holding {
                     evidence,
@@ -290,18 +306,26 @@ fn adoptions(path: &Path, book: &Book<'_>) -> Result<Vec<Adoption>, Refusal> {
     Ok(found)
 }
 
-/// An empty cell is no owner; otherwise the strategy's number.
+/// The file's bytes, or why it is refused: a file written while it was read is not read at all.
+fn fetched(read: Result<Option<Vec<u8>>, Common>) -> Result<Vec<u8>, Refusal> {
+    read.map_err(|common| (AdoptionsFaultKind::read(common), None))?
+        .ok_or((AdoptionsFaultKind::Changing, None))
+}
+
+/// An empty cell is no owner; otherwise the strategy's number, in plain digits.
 fn owner(text: &str) -> Option<Option<StrategyTag>> {
     if text.is_empty() {
         return Some(None);
     }
-    text.parse().ok().map(|tag| Some(StrategyTag(tag)))
+    // Only the number as it is written back: not `+7` or `007`.
+    let tag: u16 = text.parse().ok()?;
+    (tag.to_string() == text).then_some(Some(StrategyTag(tag)))
 }
 
 /// Cut a finished holding into adoptions of at most seven lots, named by their part.
 fn finish(
     holding: Holding,
-    book: &Book<'_>,
+    book: &mut Book<'_>,
     done: &mut BTreeSet<EvidenceId>,
     found: &mut Vec<Adoption>,
 ) -> Result<(), Refusal> {
@@ -312,8 +336,50 @@ fn finish(
         let named = EvidenceId::new(format!("{}#{part}", holding.evidence))
             .map_err(|_| refuse(AdoptionsFaultKind::BadEvidence))?;
         let adoption = Adoption::new(book.scope, holding.instrument, named, holding.owner, lots)
-            .map_err(|_| refuse(AdoptionsFaultKind::MixedHolding))?;
+            .map_err(|_| refuse(AdoptionsFaultKind::NotAdoptable))?;
+        // The instrument was found in the set when the row was read.
+        let spec = book
+            .instruments
+            .get(&holding.instrument)
+            .map(|instrument| instrument.spec)
+            .ok_or_else(|| refuse(AdoptionsFaultKind::UnknownInstrument))?;
+        book.ledger.adopt(&adoption, &spec).map_err(|error| {
+            refuse(match error {
+                ApplyError::CapacityReached(Capacity::Positions) => AdoptionsFaultKind::TooManyInstruments,
+                ApplyError::CapacityReached(_) => AdoptionsFaultKind::TooManyLots,
+                // Whatever else the book says, it would not take the holding.
+                ApplyError::ScopeMismatch
+                | ApplyError::Arithmetic(_)
+                | ApplyError::DuplicateCurrency
+                | ApplyError::InvalidFee
+                | ApplyError::InvalidAdoption
+                | ApplyError::PositionHeld
+                | ApplyError::InvalidCashMovement
+                | ApplyError::NotEffective
+                | ApplyError::AccountingConflict
+                | ApplyError::AssociationMismatch
+                | ApplyError::WaitingFeesExceedIdentities
+                | ApplyError::BrokenState
+                | ApplyError::ZeroCapacity
+                | ApplyError::CapacityTooLarge => AdoptionsFaultKind::NotAdoptable,
+            })
+        })?;
         found.push(adoption);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_written_while_it_was_read_is_refused() {
+        assert_eq!(fetched(Ok(None)), Err((AdoptionsFaultKind::Changing, None)));
+        assert_eq!(fetched(Ok(Some(b"x".to_vec()))), Ok(b"x".to_vec()));
+        assert_eq!(
+            fetched(Err(Common::TooLarge)),
+            Err((AdoptionsFaultKind::TooLarge, None))
+        );
+    }
 }

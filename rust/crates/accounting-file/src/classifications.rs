@@ -75,7 +75,8 @@ pub struct ClassificationsSource(Polled);
 impl ClassificationsSource {
     /// Checks the settings against the portfolio's, which say which book the file is for and
     /// the sources that may report its foreign evidence, and starts reading. `clock` is the
-    /// runner's. The receiver yields the faults: take them, the source waits while the channel
+    /// runner's, and only the reader shared with the movements source takes it: a classification
+    /// has no time to wait for, so it changes nothing here. The receiver yields the faults: take them, the source waits while the channel
     /// is full; dropping the receiver discards them.
     pub fn start(
         settings: &ClassificationsSettings,

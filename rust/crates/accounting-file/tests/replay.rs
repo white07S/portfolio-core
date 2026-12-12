@@ -318,7 +318,8 @@ fn refused_as(outputs: &Outputs, code: Code) -> bool {
 /// Fifteen lots of ACME, one of each quantity from 1 to 15.
 fn fifteen_lots() -> String {
     let rows: String = (1..=15)
-        .map(|n| format!("holding-1,ACME,{n},{},\n", 100 + n))
+        // Written with trailing zeros: the book keeps the normal form, which a replay must see.
+        .map(|n| format!("holding-1,ACME,{n}.00,{}.50,\n", 100 + n))
         .collect();
     format!("evidence,instrument,quantity,cost,owner\n{rows}")
 }
@@ -400,7 +401,13 @@ fn release(process: &mut Process, at: i64) {
         scope: node::Scope::Node,
         reason: node::Reason::Startup,
     };
-    process.step(at + 2, Process::operator(release, "release-1"));
+    let outputs = process.step(at + 2, Process::operator(release, "release-1"));
+    assert!(
+        outputs
+            .iter()
+            .any(|output| matches!(output, OutputData::Fact(Fact::Hold(change)) if !change.placed)),
+        "the start-up hold was not released: {outputs:?}"
+    );
 }
 
 #[test]

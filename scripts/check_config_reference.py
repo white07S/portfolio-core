@@ -188,7 +188,9 @@ def differences(manifest, schemas):
 
 def load(paths):
     """{prefix: schema}. The schemas of the `SECTIONS` crates are one: their sections are all keys
-    of the manifest, so what they define must not differ."""
+    of the manifest, so their `properties`, `$defs` and `required` are merged and a definition
+    that differs between them raises. Every other keyword is the first schema's. Any other prefix
+    is the section of one crate: two schemas for it raise."""
     schemas = {}
     for path in paths:
         schema = json.loads(path.read_text())
@@ -196,6 +198,8 @@ def load(paths):
         if key not in schemas:
             schemas[key] = schema
             continue
+        if key != "":
+            raise ValueError(f"{path}: another crate has the section {key}")
         held = schemas[key]
         for part in ("properties", "$defs"):
             for name, value in schema.get(part, {}).items():

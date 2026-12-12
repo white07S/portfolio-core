@@ -12,11 +12,16 @@ no stable API: a minor version may change any public item, and the entry says ho
   `instrument`, `quantity`, `cost`, `owner`; one row for each lot) once, when it starts, whole or
   not at all, and sends them as adoptions of at most seven lots named `<evidence>#<part>`; its
   `start` takes the settings, the `portfolio` settings and the node's `InstrumentSet`, and refuses
-  the file with its line, a holding of more lots than the book's `lots_per_position`, an unknown
-  instrument or a book that does not bind the tag for `adoption`. `ClassificationsSource` reads
+  the file with the line at fault when the book of the settings would not take it whole (a lot the
+  book refuses, an instrument over `lots_per_position` in all its holdings, holdings of one
+  instrument that differ in sign or owner, more instruments than `limits.positions`), on an
+  unknown instrument or on a book that does not bind the tag for `adoption`. `Settings::fresh_book`
+  in `portfolio-engine` is new: a book as the engine starts it. `ClassificationsSource` reads
   decisions about foreign executions (`execution`, `class`, `evidence`) at every poll as
   `MovementsSource` reads its file, and refuses a book that does not bind the tag for
-  `foreign_evidence`. Adds the `adoptions` and `classifications` settings. `MovementsFault` is
+  `foreign_evidence`. Adds the `adoptions` and `classifications` settings: the crate's schema is now at
+  `rust/crates/accounting-file/config-schema.json` (it was `movements-file`'s) and its root has
+  three sections, `movements`, `adoptions` and `classifications`. `MovementsFault` is
   now `Fault<MovementsFaultKind>`, an alias, so code that names it is unchanged.
   **Migration:** depend on `accounting-file` and import `accounting_file::` in place of
   `movements_file::`; the `movements` settings and the type names are unchanged.
