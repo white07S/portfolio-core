@@ -22,6 +22,11 @@ and not at all if it was written while it was read or does not end with a line b
 | classifications | at every poll | `ClassificationsSource::start` | a receiver of `ClassificationsFault` |
 | adoptions | once, at start | `AdoptionsSource::start` | the error of `start` |
 
+A caller that delivers the rows itself, such as a run on recorded data
+([`backtest`](../backtest/README.md#accounting-files)), reads a file once with `read_movements` or
+`read_adoptions`: the same readers and checks, the rows returned in the file's order, and nothing
+if the file or any row of it is refused.
+
 A file read at every poll is replaced by writing a new one beside it and renaming it over the old
 one. A file that changed while it was read is dropped without a fault and the rows read before stay
 in use. Rows may be added; do not change a row that has been read: a book that has taken it

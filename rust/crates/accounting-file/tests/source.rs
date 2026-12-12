@@ -442,3 +442,29 @@ fn a_reading_task_that_ends_is_one_fault() {
     assert_eq!((fault.kind, fault.row), (Kind::TaskEnded, None));
     assert!(faults.try_recv().is_err());
 }
+
+#[test]
+fn read_movements_gives_every_row_in_the_files_order_or_none() {
+    let good = "id,kind,currency,amount,effective_at,evidence\n\
+                m-2,dividend,USD,4.5,2026-01-05T10:30:00Z,e#1\n\
+                m-1,deposit,USD,100,2026-01-01T00:00:00Z,e#2\n";
+    let file = Written::new(good);
+    let read = accounting_file::read_movements(&settings(file.path()), &every_cash_kind()).unwrap();
+    let ids: Vec<_> = read
+        .iter()
+        .map(|movement| movement.id().as_str().to_owned())
+        .collect();
+    assert_eq!(ids, ["m-2", "m-1"]);
+
+    // One refused row refuses the file: a run does not take it in part.
+    let bad = format!("{good}m-3,gift,USD,1,2026-01-06T00:00:00Z,e#3\n");
+    let file = Written::new(&bad);
+    let refused = accounting_file::read_movements(&settings(file.path()), &every_cash_kind()).unwrap_err();
+    assert_eq!(
+        refused,
+        accounting_file::ReadError::Refused {
+            kind: Kind::UnknownKind,
+            row: Some(4)
+        }
+    );
+}

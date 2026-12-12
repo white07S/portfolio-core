@@ -139,38 +139,8 @@ impl AdoptionsSource {
         portfolio: &portfolio_engine::Settings,
         instruments: &InstrumentSet,
     ) -> Result<Self, AdoptionsStartError> {
-        use AdoptionsStartError as Error;
-        if settings.max_rows == 0 {
-            return Err(Error::ZeroRows);
-        }
-        find_book(
-            portfolio,
-            &settings.venue,
-            &settings.account,
-            settings.source_tag,
-            &[AccountingKind::Adoption],
-        )
-        .map_err(|no| match no {
-            NoBook::Missing => Error::NoBook,
-            NoBook::NotBound => Error::NotBound,
-        })?;
-        // Both are valid ids already, so this fails for no book that could be found above.
-        let scope =
-            Scope::new(settings.venue.as_str(), settings.account.as_str()).map_err(|_| Error::NoBook)?;
-        let ledger = portfolio
-            .fresh_book(&settings.venue, &settings.account)
-            .and_then(Result::ok)
-            .ok_or(Error::NoBook)?;
-        let mut book = Book {
-            scope,
-            max_rows: settings.max_rows,
-            instruments,
-            ledger,
-        };
         let source = SourceTag::new(settings.source_tag);
-        let adoptions = adoptions(Path::new(&settings.path), &mut book)
-            .map_err(|(kind, row)| Error::Refused { kind, row })?;
-        let waiting = adoptions
+        let waiting = read_adoptions(settings, portfolio, instruments)?
             .into_iter()
             // An accounting input is always an external one.
             .filter_map(|adoption| {
@@ -183,6 +153,47 @@ impl AdoptionsSource {
             .collect();
         Ok(Self { waiting })
     }
+}
+
+/// The adoptions of the file, in its order, for a caller that delivers them itself, such as a
+/// run on recorded data. The checks are those of [`AdoptionsSource::start`]: nothing is returned
+/// unless the book of these settings would take the whole file.
+///
+/// # Errors
+/// What cannot work, and the first row of the file that cannot be adopted.
+pub fn read_adoptions(
+    settings: &AdoptionsSettings,
+    portfolio: &portfolio_engine::Settings,
+    instruments: &InstrumentSet,
+) -> Result<Vec<Adoption>, AdoptionsStartError> {
+    use AdoptionsStartError as Error;
+    if settings.max_rows == 0 {
+        return Err(Error::ZeroRows);
+    }
+    find_book(
+        portfolio,
+        &settings.venue,
+        &settings.account,
+        settings.source_tag,
+        &[AccountingKind::Adoption],
+    )
+    .map_err(|no| match no {
+        NoBook::Missing => Error::NoBook,
+        NoBook::NotBound => Error::NotBound,
+    })?;
+    // Both are valid ids already, so this fails for no book that could be found above.
+    let scope = Scope::new(settings.venue.as_str(), settings.account.as_str()).map_err(|_| Error::NoBook)?;
+    let ledger = portfolio
+        .fresh_book(&settings.venue, &settings.account)
+        .and_then(Result::ok)
+        .ok_or(Error::NoBook)?;
+    let mut book = Book {
+        scope,
+        max_rows: settings.max_rows,
+        instruments,
+        ledger,
+    };
+    adoptions(Path::new(&settings.path), &mut book).map_err(|(kind, row)| Error::Refused { kind, row })
 }
 
 impl Arrivals for AdoptionsSource {
