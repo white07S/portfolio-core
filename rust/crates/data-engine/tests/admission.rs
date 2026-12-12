@@ -154,6 +154,78 @@ fn shape_grid_and_bounds_are_refused_without_a_hold() {
 }
 
 #[test]
+fn a_bar_step_replaces_both_tick_checks_but_keeps_sign_and_bounds() {
+    let adjusted = bar(1, 0, 10, ["10.005", "10.015", "9.995", "10.005"]);
+    assert_eq!(
+        refusal(&feed(&mut state(), 2, 10, adjusted)),
+        (Refusal::InvalidShape, false)
+    );
+    let mut settings = settings();
+    settings.streams[2].bar_price_step = Some("0.005".to_owned().try_into().unwrap());
+    settings.streams[2].bounds.min_price = "-10".into();
+    let config = config_of(settings);
+    let mut bars = DataState::try_new(&config).unwrap();
+    for (prices, reason) in [
+        (["10.001", "11", "9", "10"], Refusal::InvalidShape),
+        (["10", "11.001", "9", "10"], Refusal::InvalidShape),
+        (["10", "11", "9.001", "10"], Refusal::InvalidShape),
+        (["10", "11", "9", "10.001"], Refusal::InvalidShape),
+        (["10", "11", "-1", "10"], Refusal::InvalidShape),
+        (["10", "100.005", "9", "10"], Refusal::DataBounds),
+    ] {
+        assert_eq!(
+            refusal(&feed(&mut bars, 2, 10, bar(1, 0, 10, prices))),
+            (reason, false)
+        );
+    }
+    assert_eq!(admitted(&feed(&mut bars, 2, 10, adjusted)).observation, adjusted);
+    let restore = |target: &mut DataState| {
+        target.restore(
+            bars.revisions(),
+            bars.streams().map(|s| (s.key, *s.entry)),
+            bars.armed(),
+        )
+    };
+    let mut restored = DataState::try_new(&config).unwrap();
+    restore(&mut restored).unwrap();
+    assert_eq!(
+        restored.stream(&adjusted.stream()).unwrap().entry.latest,
+        Some(adjusted)
+    );
+    assert!(restore(&mut state()).is_err());
+}
+
+#[test]
+fn only_non_reference_bars_can_declare_an_exact_positive_step() {
+    let mut document: serde_json::Value = serde_json::from_str(SETTINGS).unwrap();
+    for invalid in ["", "bad", "-0.01", "0", "0.0000000001", "9223372036.854775808"] {
+        document["streams"][2]["bar_price_step"] = invalid.into();
+        assert!(
+            serde_json::from_value::<data_engine::Settings>(document.clone()).is_err(),
+            "{invalid}"
+        );
+    }
+    document["streams"][2]["bar_price_step"] = "0.000000001".into();
+    let mut settings: data_engine::Settings = serde_json::from_value(document).unwrap();
+    DataState::try_new(&config_of(settings.clone())).unwrap();
+    for stream in [0, 1] {
+        let mut wrong_kind = settings.clone();
+        wrong_kind.streams[stream].bar_price_step = settings.streams[2].bar_price_step;
+        assert_eq!(
+            DataState::try_new(&config_of(wrong_kind)).unwrap_err(),
+            SettingsError::BarInterval { stream }
+        );
+    }
+    settings.references[0].source = 2;
+    settings.references[0].field = data_engine::FieldSetting::BarClose;
+    settings.references[0].bar_interval = Some(1);
+    assert_eq!(
+        DataState::try_new(&config_of(settings)).unwrap_err(),
+        SettingsError::UnknownReference { reference: 0 }
+    );
+}
+
+#[test]
 fn a_duplicate_changes_nothing_and_a_conflict_stays() {
     let mut state = state();
     let first = quote(101, 10, "10", "10.02");

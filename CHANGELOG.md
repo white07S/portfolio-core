@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Breaking:** `data-engine`, `backtest`: set `data.streams[].bar_price_step` to an exact
+  positive decimal string for adjusted bars. They reach strategies but cannot supply reference
+  prices or simulated fills. Cross-source comparisons require the same grid.
+  **Migration** Existing manifests, recordings and journals need no changes. In Rust literals
+  for `StreamSettings`, `Stream` and `SourceDeclaration`, add `bar_price_step: None` to keep the
+  instrument grid. Handle `Unfit::BarPriceStep` if a recording declares a different step.
 - Proposed [a library to run a node with the shipped adapters](docs/design/node-library.md),
   starting with a data-only example.
 

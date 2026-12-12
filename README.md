@@ -258,7 +258,9 @@ against the schemas.
 **data-engine** takes `DataConfig`: the [`data` settings](rust/crates/data-engine/config-schema.json),
 the instrument definitions of each revision and the resolved `timers::Calendar` whose
 sessions, listings and expected bars judge each stream's age
-([rules](rust/crates/data-engine/README.md)).
+([rules](rust/crates/data-engine/README.md)). For adjusted bars, set
+`data.streams[].bar_price_step` to a positive decimal string such as `"0.001"`.
+Omitting it keeps the instrument grid. Only streams on the instrument grid can supply a reference.
 
 **risk-engine** takes `Settings`: the [`risk` settings](rust/crates/risk-engine/config-schema.json);
 `Settings::config` builds the partition's capacities and `Settings::policies` the rules;

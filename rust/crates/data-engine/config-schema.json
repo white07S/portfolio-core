@@ -162,6 +162,13 @@
           "maximum": 65535,
           "minimum": 0
         },
+        "bar_price_step": {
+          "description": "Bars only. Positive price step as exact decimal text (up to nine decimal places).\nOmit to use the instrument grid. A stream with its own step cannot supply a reference.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "bar_schedule": {
           "description": "The calendar's expected-bar schedule of a bar stream; refused for quotes and trades.",
           "type": [

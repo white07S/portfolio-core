@@ -125,7 +125,9 @@
 //! grace: a distance above the threshold is [`SOURCE_DIVERGENCE`], a bar that is absent or
 //! defective is [`SOURCE_MISSING`]. A pair within the threshold clears both, unless a later close
 //! has already failed. Only the calendar's expected bars are owed, so a holiday raises nothing.
-//! The comparison needs both streams on one bar schedule; otherwise it fails the turn.
+//! The comparison needs one bar schedule and a common grid. Both streams must use the
+//! instrument grid or declare numerically equal `bar_price_step` values, or the turn fails.
+//! Choose series with the same adjustment basis, which the step alone cannot establish.
 //! Comparing starts with the first deadline not yet passed when the detector first runs. Its one
 //! timer is armed for the next deadline, so a deadline that passed while the node was down fires
 //! late and halts the node like any other late timer.

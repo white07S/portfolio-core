@@ -103,7 +103,8 @@ impl InstrumentSpec {
         self.price(round_to_step(raw, self.tick, mode)?)
     }
 
-    fn check_sign(&self, price: Decimal) -> Result<(), InstrumentError> {
+    /// Check just the instrument's sign rule, including for prices on a separate data grid.
+    pub fn check_sign(&self, price: Decimal) -> Result<(), InstrumentError> {
         match self.sign {
             PriceSign::Positive if price <= Decimal::ZERO => Err(InstrumentError::NonPositivePrice),
             PriceSign::Positive | PriceSign::Any => Ok(()),

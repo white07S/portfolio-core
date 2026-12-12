@@ -42,25 +42,17 @@ fn nanos(value: i64) -> Timestamp {
     Timestamp::from_unix_nanos(value)
 }
 
-/// The data partition with a second bar stream, of source 3, on `schedule`; source 2 has one on
-/// schedule 1, or on `schedule` too.
-fn data(schedule: u16) -> DataState {
-    let second = format!(
-        r#""streams": [
-    {{"source": 3, "instrument": "ACME", "revision": 1, "kind": "bar", "bar_interval": 1,
-     "continuity": "ingress_counter", "generation": 1, "baseline_sequence": 0,
-     "bar_schedule": {schedule}, "bar_grace": 2,
-     "bounds": {{"min_price": "1", "max_price": "100", "max_quantity": "1000"}}}},"#
-    );
-    let settings = data::SETTINGS.replacen(r#""streams": ["#, &second, 1).replace(
-        r#""bar_schedule": 1, "bar_grace": 2,
-     "bounds""#,
-        &format!(
-            r#""bar_schedule": {schedule}, "bar_grace": 2,
-     "bounds""#
-        ),
-    );
-    DataState::try_new(&data::config_of(serde_json::from_str(&settings).unwrap())).unwrap()
+/// Sources 2 and 3 supply bars of the same instrument and interval.
+fn data(schedule: u16, steps: [Option<&str>; 2]) -> DataState {
+    let mut settings = data::settings();
+    let mut second = settings.streams[2].clone();
+    second.source = 3;
+    settings.streams.push(second);
+    for (bar, step) in settings.streams[2..].iter_mut().zip(steps) {
+        bar.bar_schedule = Some(schedule.into());
+        bar.bar_price_step = step.map(|text| text.to_owned().try_into().unwrap());
+    }
+    DataState::try_new(&data::config_of(settings)).unwrap()
 }
 
 fn comparison(pending: usize) -> PriceComparison {
@@ -189,7 +181,7 @@ impl Run {
         let mut run = Self {
             config,
             state,
-            data: data(schedule),
+            data: data(schedule, [None; 2]),
             sink,
         };
         run.state
@@ -355,7 +347,9 @@ fn a_late_start_owes_only_deadlines_not_yet_passed() {
     let config = with(Trigger::OnFact, registration(ReleaseRule::Condition)).unwrap();
     let mut state = ControlsState::try_new(&config).unwrap();
     let mut sink = Sink::default();
-    state.arm_detectors(&data(1), nanos(36), &mut sink).unwrap();
+    state
+        .arm_detectors(&data(1, [None; 2]), nanos(36), &mut sink)
+        .unwrap();
     assert_eq!(sink.timers, [nanos(45)]);
 }
 
@@ -434,6 +428,19 @@ fn streams_that_do_not_share_expected_closes_fault() {
         state.arm_detectors(&only_one, nanos(1), &mut Sink::default()),
         Err(WatchError::Fault(ID))
     );
+}
+
+#[test]
+fn a_comparison_requires_the_same_price_grid_on_both_sources() {
+    let config = with(Trigger::OnFact, registration(ReleaseRule::Condition)).unwrap();
+    let arm = |steps| {
+        let mut state = ControlsState::try_new(&config).unwrap();
+        state.arm_detectors(&data(1, steps), nanos(1), &mut Sink::default())
+    };
+    arm([Some("0.001"), Some("0.0010")]).unwrap();
+    for steps in [[None, Some("0.01")], [Some("0.001"), Some("0.002")]] {
+        assert_eq!(arm(steps), Err(WatchError::Fault(ID)));
+    }
 }
 
 #[test]

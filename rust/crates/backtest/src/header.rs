@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use data_engine::ContinuitySetting;
+use data_engine::{BarPriceStep, ContinuitySetting};
 use ids::InstrumentId;
 use market_data::SourceTag;
 use serde::Deserialize;
@@ -26,6 +26,8 @@ pub struct SourceDeclaration {
     pub name: String,
     /// `native`: every event has a sequence number. `ingress_counter`: none has.
     pub continuity: ContinuitySetting,
+    /// If given, every recorded bar of this source must have this step in the node manifest.
+    pub bar_price_step: Option<BarPriceStep>,
 }
 
 impl SourceDeclaration {

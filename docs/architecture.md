@@ -1020,11 +1020,18 @@ observations: those operations would hide a feed defect and make live and replay
 | Check | Concrete disposition and reason |
 |---|---|
 | Source, stream, instrument, revision | Refuse `UnknownSource`, `WrongSource`, `UnknownStream`, `UnknownInstrument` or `UnknownRevision`; request a halt for the affected instruments, or the node if the scope cannot be established |
-| Representation and bounds | Reuse `InstrumentSpec`/`TickTable` price sign and grid rules; require valid quantities and configured inclusive price/size bounds. Refuse `DataBounds` or `InvalidShape`: bar open time must precede close, low ≤ open/close ≤ high, bid ≤ ask when both sides exist. Zero bar volume and absent quote sides are valid; an absent side carries `OneSided` |
+| Representation and bounds | Check the instrument's price sign and the stream's grid (by default `InstrumentSpec` and `TickTable`), valid quantities and configured inclusive price/size bounds. Refuse `DataBounds` or `InvalidShape` for violations. Bar open time must precede close, low ≤ open/close ≤ high, bid ≤ ask when both sides exist. Zero bar volume and absent quote sides are valid. An absent side carries `OneSided` |
 | Sequence and duplicates | Same generation/sequence and identical contents as the last accepted record is `DuplicateData`, with no cache update or strategy callback. Changed contents at that identity is `DuplicateConflict` and a halt. A lower sequence is `OutOfOrder`, refused with a continuity hold. A higher-than-next sequence is accepted with `Gap`, records the missing range and requests a hold |
 | Event-time order | Within a stream, event time cannot decrease even with an increasing sequence (`TimeRegression`, refused with a hold). Equal time with a new sequence is allowed, since trades can share a timestamp. Repeated bar close time is refused as `BarRevisionUnsupported`; corrections need a later explicit design |
 | Time bounds | Receive time cannot exceed `now`; event time beyond receive time plus configured skew is refused as `FutureData`. Both request a quality hold. Event time slightly ahead within the skew is accepted with `ClockSkew`, never used as a trusted reference |
 | Calendar freshness | During an open quote/trade session, event-time age **at or above** `max_age` is accepted with `Stale` and requests a freshness hold. Outside the session it is `Closed`, not stale; closure alone produces no hold or finding. Bars follow expected closes and grace deadlines below, not wall-time age |
+
+For a computed series such as dividend-adjusted bars, `data.streams[].bar_price_step` replaces
+both instrument tick checks with one constant step. Only bars may declare it. The step must
+be positive and fit a `Price` exactly, down to 10⁻⁹. Open, high, low and close must each be
+exact multiples, including for instruments that allow negative prices. Strategies receive these
+bars as usual. Configuration rejects them in `data.references` because the computed prices
+need not be tradable. Order prices and the connector's contract tick check are unchanged.
 
 Refused observations never advance the accepted cursor or overwrite the last accepted value.
 Duplicates also never refresh its timestamp. The last accepted contents are retained for exact
@@ -1352,7 +1359,10 @@ determinism, dependency review and contract tests as strategies apply; a trait i
 sandbox. Callback/state/output failure follows `NotApplied`, never a silently skipped control.
 
 The built-in **cross-source price comparison** detector binds two distinct configured sources
-for the same instrument, price field and calendar bar interval. It compares, for example,
+for the same instrument, price field and calendar bar interval. Both streams must use the
+instrument grid or both declare the same numeric step. Mixing grids faults the detector when
+armed, even if an explicit step equals the current instrument tick. Choose the same adjustment
+basis on both sources. The detector compares, for example,
 their bar closes at the same expected close time, not two unrelated latest values. On either
 arrival and at `expected_close + comparison_grace`, it evaluates the pair. Two usable values
 with absolute difference **greater than** the configured threshold produce `SourceDivergence`;
@@ -2433,7 +2443,10 @@ flowchart TB
 1. **Recorded data:** `read_recording` reads a directory with a header (`recording.json`) naming
    the instruments, the sources and a declared continuity mode per source (sequenced or not), as
    [Data](#data-one-admission-path) requires, and up to one CSV file each for quotes, trades and
-   bars with fixed, documented columns, read with the maintained `csv` crate. It may also hold
+   bars with fixed, documented columns, read with the maintained `csv` crate. An optional
+   `sources[].bar_price_step` must match the node manifest for each bar from that source.
+   The manifest governs admission and replay. Bars with their own step never reach the
+   simulated venue for matching. A recording may also hold
    `movements.csv` and `adoptions.csv`, in the formats of `accounting-file` and read by its
    readers, not by a second parser, against the node's book when the run starts, so a file
    changed after `read_recording` changes the run. Everything the

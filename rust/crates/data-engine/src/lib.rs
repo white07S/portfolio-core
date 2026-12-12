@@ -14,7 +14,7 @@ pub use record::{
 };
 pub use recover::recover;
 pub use settings::{
-    BoundsSettings, CapacitySettings, ContinuitySetting, DataConfig, FieldSetting, KindSetting,
-    ReferenceSettings, Revision, Settings, SettingsError, StreamSettings,
+    BarPriceStep, BoundsSettings, CapacitySettings, ContinuitySetting, DataConfig, FieldSetting,
+    InvalidBarPriceStep, KindSetting, ReferenceSettings, Revision, Settings, SettingsError, StreamSettings,
 };
 pub use state::{DataState, Entry, StateRefused, Stream, Unusable, reference_price};

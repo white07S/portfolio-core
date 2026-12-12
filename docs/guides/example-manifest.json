@@ -6,9 +6,16 @@
        "continuity": "native", "generation": 1, "baseline_sequence": 0,
        "max_clock_skew": 1000000, "venue": "XNAS", "max_age": 1000000000,
        "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}},
+      {"source": 1, "instrument": "ACME", "revision": 1, "kind": "bar", "bar_interval": 1,
+       "continuity": "ingress_counter", "generation": 1, "baseline_sequence": 0,
+       "bar_schedule": 1, "bar_grace": 2000000000, "bar_price_step": "0.001",
+       "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}},
       {"source": 2, "instrument": "ACME", "revision": 1, "kind": "bar", "bar_interval": 1,
        "continuity": "native", "generation": 1, "baseline_sequence": 0,
-       "bar_schedule": 1, "bar_grace": 2000000000,
+       "bar_schedule": 1, "bar_grace": 2000000000, "bar_price_step": "0.001",
+       "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}},
+      {"source": 2, "instrument": "ACME2", "revision": 1, "kind": "bar", "bar_interval": 1,
+       "continuity": "native", "generation": 1, "baseline_sequence": 0, "bar_schedule": 1,
        "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}}
     ],
     "references": [

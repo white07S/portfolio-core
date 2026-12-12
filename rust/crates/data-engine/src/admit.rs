@@ -444,10 +444,20 @@ pub(crate) fn skew(rule: &StreamRule, event: Timestamp, received: Timestamp) -> 
 pub(crate) fn represented(definition: &Instrument, rule: &StreamRule, value: &Value) -> Result<(), Refusal> {
     let price = |price: Price| {
         let raw = price.to_decimal();
-        definition.spec.price(raw).map_err(|_| Refusal::InvalidShape)?;
-        // The tiered grid covers positive prices; the sign rule above decides the others.
-        if raw.is_sign_positive() && !raw.is_zero() && !definition.tick_table.on_grid(raw) {
-            return Err(Refusal::InvalidShape);
+        if let Some(step) = rule.bar_price_step {
+            definition
+                .spec
+                .check_sign(raw)
+                .map_err(|_| Refusal::InvalidShape)?;
+            if !step.contains(raw) {
+                return Err(Refusal::InvalidShape);
+            }
+        } else {
+            definition.spec.price(raw).map_err(|_| Refusal::InvalidShape)?;
+            // The tiered grid covers positive prices; the sign rule above decides the others.
+            if raw.is_sign_positive() && !raw.is_zero() && !definition.tick_table.on_grid(raw) {
+                return Err(Refusal::InvalidShape);
+            }
         }
         if price < rule.min_price || price > rule.max_price {
             return Err(Refusal::DataBounds);

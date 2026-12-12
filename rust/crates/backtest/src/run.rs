@@ -479,8 +479,20 @@ where
         match observation.value {
             Value::Quote(quote) => self.venue().on_quote(now, &quote)?,
             Value::Bar(bar, _) => {
-                let closes = closing_session(&self.calendar, self.book.venue(), &bar.header);
-                self.venue().on_bar(now, &bar, closes)?;
+                // A computed series can inform a strategy, but cannot fill a resting order.
+                let tradable = self.runner.node().read(|state| {
+                    state
+                        .get()
+                        .views()
+                        .data
+                        .get()
+                        .stream(&observation.stream())
+                        .is_some_and(|stream| stream.bar_price_step.is_none())
+                });
+                if tradable {
+                    let closes = closing_session(&self.calendar, self.book.venue(), &bar.header);
+                    self.venue().on_bar(now, &bar, closes)?;
+                }
             }
             // Only quotes and bars fill.
             Value::Trade(_) => {}
