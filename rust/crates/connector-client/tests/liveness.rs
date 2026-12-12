@@ -4,9 +4,10 @@
 
 use std::convert::Infallible;
 use std::future::poll_fn;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
+use std::task::{Context, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use node_runtime::Arrivals as _;
 use session::{CompId, Config, HeartbeatRange, PeerSet, Role, Timeouts};
 use session_uds::{AppCodec, AppDecodeError, AppMsgType, Endpoint, TransportConfig, TransportError, accept};
 use tempfile::TempDir;
+use tokio::io::AsyncReadExt as _;
 use tokio::net::UnixListener;
 use tokio::runtime::Builder;
 use tokio::sync::{oneshot, watch};
@@ -180,6 +182,40 @@ async fn a_lost_and_restored_session_gives_one_fact_each() {
 }
 
 #[tokio::test]
+async fn the_selected_connector_user_logs_on() {
+    let (dir, socket) = directory();
+    let uid = dir.path().metadata().unwrap().uid();
+    let connector = Connector::start(&socket);
+    let mut client = LivenessClient::start_with_peer_uid(&settings(&socket), uid).unwrap();
+    // The first attempt may come before the connector listens.
+    while !next(&mut client).await {}
+    connector.stop().await;
+    assert!(!next(&mut client).await);
+}
+
+#[tokio::test]
+async fn a_wrong_user_gets_no_logon_even_on_reconnect() {
+    let (dir, socket) = directory();
+    let uid = dir.path().metadata().unwrap().uid();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let other_uid = if uid == 0 { 1 } else { 0 };
+    let mut client = LivenessClient::start_with_peer_uid(&settings(&socket), other_uid).unwrap();
+    assert!(!next(&mut client).await);
+
+    // Observe both connections close before the first byte of Logon.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+        }
+    })
+    .await
+    .unwrap();
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(client.poll_input(&mut context).is_pending());
+}
+
+#[tokio::test]
 async fn a_broken_stream_is_told_as_down() {
     let (_dir, socket) = directory();
     let connector = LosableConnector::start(&socket);
@@ -218,6 +254,10 @@ type Spoil = fn(&mut SessionSettings);
 async fn settings_that_cannot_work_are_refused() {
     use LivenessStartError::{BadEndpoint, BadHeartbeat, BadId, BadTimeout, BadVenue};
     let base = settings(Path::new("/srv/example/session.sock"));
+    assert_eq!(
+        LivenessClient::start_with_peer_uid(&base, u32::MAX).err(),
+        Some(LivenessStartError::BadPeerUid)
+    );
     let cases: [(Spoil, LivenessStartError); 6] = [
         (|s| s.endpoint.clear(), BadEndpoint),
         (|s| s.venue.clear(), BadVenue),
