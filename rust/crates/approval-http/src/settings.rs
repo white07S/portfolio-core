@@ -1,16 +1,13 @@
 //! The `approval` section of a node's manifest.
 
-use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt as _;
-
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use contracts::{Source, Subject};
-use risk_engine::{RiskScope, scope_of};
 use serde::Deserialize;
-
-/// Largest `max_age` and `validity`, so that times computed from them stay representable.
-const MAX_PERIOD_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+pub use signed_http::{BrokerSettings, ScopeName, ScopeSettings};
+use signed_http::{
+    Principal, SettingError, check_broker, check_listen, check_principals, check_publisher,
+    credential_name_ok, period, read_key,
+};
+use std::net::SocketAddr;
 
 /// A refused setting, named by its option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -19,7 +16,9 @@ pub enum ConfigError {
     BadListen,
     #[error("approval.listen must be a loopback address: the endpoint serves plain HTTP")]
     PlaintextNotLoopback,
-    #[error("approval.principals needs at least one credential, each with a distinct name and a scope")]
+    #[error(
+        "approval.principals needs at least one credential, each with a distinct name, a distinct key and a scope"
+    )]
     BadPrincipals,
     #[error("approval.principals: a scope is not valid for its kind")]
     BadScope,
@@ -72,19 +71,6 @@ pub struct Settings {
     pub publish_timeout: u64,
 }
 
-/// How to reach the message broker; for [`facts_nats::NatsPublisher::connect`].
-#[derive(Debug, Clone, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
-#[serde(deny_unknown_fields)]
-pub struct BrokerSettings {
-    /// The broker's addresses.
-    pub urls: Vec<String>,
-    /// The user name; without it the secret is used as a token.
-    pub user: Option<String>,
-    /// A file holding the password of `user`, or the token, readable by its owner only.
-    pub secret_file: Option<String>,
-}
-
 /// One signing key and what it stands for.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
@@ -100,33 +86,6 @@ pub struct Credential {
     pub scopes: Vec<ScopeSettings>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
-#[serde(rename_all = "snake_case")]
-pub enum ScopeName {
-    Node,
-    Account,
-    Strategy,
-    Instrument,
-}
-
-/// A scope, written as in `controls.principals`.
-#[derive(Debug, Clone, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
-#[serde(deny_unknown_fields)]
-pub struct ScopeSettings {
-    /// What the scope covers; it needs the fields named for it, and no others.
-    pub scope: ScopeName,
-    /// Venue id; for `account`.
-    pub venue: Option<String>,
-    /// Account id; for `account`.
-    pub account: Option<String>,
-    /// Strategy registration number; for `strategy`.
-    pub strategy: Option<u16>,
-    /// Instrument id; for `instrument`.
-    pub instrument: Option<String>,
-}
-
 fn default_max_age() -> u64 {
     60_000
 }
@@ -137,15 +96,6 @@ fn default_validity() -> u64 {
 
 fn default_publish_timeout() -> u64 {
     5_000
-}
-
-/// A credential after its checks.
-#[derive(Debug)]
-pub(crate) struct Principal {
-    pub(crate) name: String,
-    pub(crate) key: Vec<u8>,
-    pub(crate) tag: u16,
-    pub(crate) scopes: Vec<RiskScope>,
 }
 
 /// The settings after their checks.
@@ -163,31 +113,21 @@ impl Settings {
     /// Checks every setting and reads the key files. The broker's secret file is read when the
     /// publisher connects.
     pub(crate) fn check(&self) -> Result<Checked, ConfigError> {
-        let listen: SocketAddr = self.listen.parse().map_err(|_| ConfigError::BadListen)?;
-        if !listen.ip().is_loopback() {
-            return Err(ConfigError::PlaintextNotLoopback);
-        }
+        let listen = check_listen(&self.listen)?;
         if self.publish_timeout == 0 {
             return Err(ConfigError::BadDuration);
         }
         let max_age_ms = period(self.max_age)?;
         let validity_ms = period(self.validity)?;
-        let source = Source::new(self.publisher.as_str()).map_err(|_| ConfigError::BadPublisher)?;
-        let subject = Subject::new(self.subject.as_str()).map_err(|_| ConfigError::BadPublisher)?;
-        if subject.as_str().split('.').any(str::is_empty) {
-            return Err(ConfigError::BadPublisher);
-        }
-        facts_nats::requires_tls(&self.broker.urls).map_err(|_| ConfigError::BadBroker)?;
-        if self.broker.user.is_some() && self.broker.secret_file.is_none() {
-            return Err(ConfigError::BadBroker);
-        }
+        let (source, subject) = check_publisher(&self.publisher, &self.subject)?;
+        check_broker(
+            &self.broker.urls,
+            self.broker.user.as_deref(),
+            self.broker.secret_file.as_deref(),
+        )?;
         let mut principals: Vec<Principal> = Vec::with_capacity(self.principals.len());
         for credential in &self.principals {
-            if credential.name.is_empty()
-                || !credential.name.bytes().all(|byte| byte.is_ascii_graphic())
-                || credential.scopes.is_empty()
-                || principals.iter().any(|other| other.name == credential.name)
-            {
+            if !credential_name_ok(&credential.name) || credential.scopes.is_empty() {
                 return Err(ConfigError::BadPrincipals);
             }
             principals.push(Principal {
@@ -201,9 +141,7 @@ impl Settings {
                     .collect::<Result<_, _>>()?,
             });
         }
-        if principals.is_empty() {
-            return Err(ConfigError::BadPrincipals);
-        }
+        check_principals(&principals)?;
         Ok(Checked {
             listen,
             max_age_ms,
@@ -215,40 +153,18 @@ impl Settings {
     }
 }
 
-fn period(milliseconds: u64) -> Result<i64, ConfigError> {
-    i64::try_from(milliseconds)
-        .ok()
-        .filter(|_| (1..=MAX_PERIOD_MS).contains(&milliseconds))
-        .ok_or(ConfigError::BadDuration)
-}
-
-impl ScopeSettings {
-    fn checked(&self) -> Option<RiskScope> {
-        let kind = match self.scope {
-            ScopeName::Node => risk_engine::ScopeKind::Node,
-            ScopeName::Account => risk_engine::ScopeKind::Account,
-            ScopeName::Strategy => risk_engine::ScopeKind::Strategy,
-            ScopeName::Instrument => risk_engine::ScopeKind::Instrument,
-        };
-        scope_of(kind, &self.venue, &self.account, self.strategy, &self.instrument)
+impl From<SettingError> for ConfigError {
+    fn from(error: SettingError) -> Self {
+        match error {
+            SettingError::BadListen => Self::BadListen,
+            SettingError::PlaintextNotLoopback => Self::PlaintextNotLoopback,
+            SettingError::BadKey => Self::BadKey,
+            SettingError::BadPrincipals => Self::BadPrincipals,
+            SettingError::BadDuration => Self::BadDuration,
+            SettingError::BadPublisher => Self::BadPublisher,
+            SettingError::BadBroker => Self::BadBroker,
+        }
     }
-}
-
-fn read_key(path: &str) -> Result<Vec<u8>, ConfigError> {
-    // A public key is no secret, but whoever can write it can approve.
-    let mode = std::fs::metadata(path)
-        .map_err(|_| ConfigError::BadKey)?
-        .permissions()
-        .mode();
-    if mode & 0o022 != 0 {
-        return Err(ConfigError::BadKey);
-    }
-    let text = std::fs::read_to_string(path).map_err(|_| ConfigError::BadKey)?;
-    let key = STANDARD.decode(text.trim()).map_err(|_| ConfigError::BadKey)?;
-    if key.len() != 32 {
-        return Err(ConfigError::BadKey);
-    }
-    Ok(key)
 }
 
 #[cfg(test)]
@@ -282,8 +198,8 @@ mod tests {
     fn defaults_and_each_bad_setting() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("key");
-        // 32 zero bytes.
-        std::fs::write(&path, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n").unwrap();
+        // The first public key of RFC 8032, section 7.1.
+        std::fs::write(&path, "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n").unwrap();
         std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
         let key_file = path.to_str().unwrap();
         let good = settings(key_file);
@@ -354,6 +270,23 @@ mod tests {
         std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
         std::fs::write(&path, "AAAA").unwrap();
         assert_eq!(good.check().map(|_| ()), Err(ConfigError::BadKey));
+        // A key of small order verifies for some bodies without any secret: 32 zero bytes, the
+        // identity point.
+        for low_order in [
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        ] {
+            std::fs::write(&path, low_order).unwrap();
+            assert_eq!(good.check().map(|_| ()), Err(ConfigError::BadKey));
+        }
+        // One key under two names.
+        std::fs::write(&path, "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n").unwrap();
+        let mut twice = settings(key_file);
+        twice.principals.push(Credential {
+            name: "another".to_owned(),
+            ..twice.principals[0].clone()
+        });
+        assert_eq!(twice.check().map(|_| ()), Err(ConfigError::BadPrincipals));
     }
 
     // The committed schema is what the README's configuration reference is checked against.

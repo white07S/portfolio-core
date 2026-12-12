@@ -53,7 +53,8 @@ curl http://127.0.0.1:8471/approvals --data-binary @request.json \
 A request is good for one attempt. Signing a new one after `not published` is safe: if the first
 envelope did arrive, controls takes a repeated equal decision as one.
 
-Nonces are kept in memory. After a restart a request still young enough is accepted again; it
+Nonces are kept in memory, for each credential up to 4096 at a time: a credential at its limit is
+answered `busy`, and the others are not held back by it. After a restart a request still young enough is accepted again; it
 makes the same envelope with the same id, which the inbox admits once.
 
 ## Use
@@ -103,7 +104,9 @@ fn translate(from: SourceTag, envelope: &Envelope) -> Result<Input, PoisonReason
   approve: give the endpoint its own broker account, and no other account that right.
 - The endpoint serves plain HTTP and listens on loopback only: `serve` refuses any other
   listener. To reach it from elsewhere, put a TLS proxy in front.
-- It stores only public keys. A key file that others can write is refused.
+- It stores only public keys. A key file that others can write is refused, and so are a public key
+  of small order (the all-zero key among them) and one key under two credentials. A signed body
+  names no endpoint, so give each endpoint and each node its own keys.
 - The node's `controls.principals` still decides what a principal tag may do.
 
 Settings are in the root README's configuration reference (`approval.*`).

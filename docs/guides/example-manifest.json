@@ -222,6 +222,24 @@
                "secret_file": "/srv/example/approvals.secret"},
     "publish_timeout": 5000
   },
+  "operator": {
+    "listen": "127.0.0.1:8472",
+    "principals": [
+      {"name": "operator-a", "key_file": "/srv/example/operator-a.pub", "principal_tag": 1,
+       "scopes": [
+         {"scope": "node"},
+         {"scope": "account", "venue": "V1", "account": "A1"},
+         {"scope": "strategy", "strategy": 1},
+         {"scope": "instrument", "instrument": "ACME"}
+       ]}
+    ],
+    "max_age": 60000,
+    "publisher": "operators",
+    "subject": "facts.operators",
+    "broker": {"urls": ["nats://127.0.0.1:4222"], "user": "operators",
+               "secret_file": "/srv/example/operators.secret"},
+    "publish_timeout": 5000
+  },
   "facts": {
     "urls": ["nats://127.0.0.1:4222"],
     "stream": "FACTS",

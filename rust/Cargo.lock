@@ -32,6 +32,7 @@ dependencies = [
  "node",
  "node-runtime",
  "notify-http",
+ "operator-http",
  "orders",
  "outbox",
  "portfolio",
@@ -129,9 +130,6 @@ dependencies = [
  "clock",
  "contracts",
  "facts-nats",
- "http-body-util",
- "hyper",
- "hyper-util",
  "ids",
  "inbox",
  "node",
@@ -141,6 +139,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "signed-http",
  "tempfile",
  "thiserror",
  "tokio",
@@ -976,6 +975,7 @@ dependencies = [
  "money",
  "node",
  "node-runtime",
+ "operator-http",
  "orders",
  "rust_decimal",
  "schemars",
@@ -1897,6 +1897,29 @@ name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
+
+[[package]]
+name = "operator-http"
+version = "0.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "clock",
+ "contracts",
+ "facts-nats",
+ "ids",
+ "inbox",
+ "node",
+ "orders",
+ "ring",
+ "risk-engine",
+ "schemars",
+ "serde",
+ "serde_json",
+ "signed-http",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "orders"
@@ -2866,6 +2889,26 @@ checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
 dependencies = [
  "digest",
  "rand_core 0.6.4",
+]
+
+[[package]]
+name = "signed-http"
+version = "0.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "clock",
+ "contracts",
+ "facts-nats",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ring",
+ "risk-engine",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

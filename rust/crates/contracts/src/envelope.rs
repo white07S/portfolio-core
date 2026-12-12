@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{
-    APPROVAL_DECIDED, Event, GATEWAY_LOGIN_CHANGED, ORDER_ACKNOWLEDGED, ORDER_CANCEL, ORDER_CANCELLED,
-    ORDER_FILLED, ORDER_MODIFIED, ORDER_MODIFY, ORDER_PLACE, ORDER_REJECTED, SESSION_LOGON, SESSION_LOGOUT,
-    SESSION_PEER_DEAD, SESSION_PEER_STATUS_CHANGED,
+    APPROVAL_DECIDED, Event, GATEWAY_LOGIN_CHANGED, OPERATOR_COMMAND, ORDER_ACKNOWLEDGED, ORDER_CANCEL,
+    ORDER_CANCELLED, ORDER_FILLED, ORDER_MODIFIED, ORDER_MODIFY, ORDER_PLACE, ORDER_REJECTED, SESSION_LOGON,
+    SESSION_LOGOUT, SESSION_PEER_DEAD, SESSION_PEER_STATUS_CHANGED,
 };
 use crate::name::{EventId, InvalidName, Source, Subject};
 
@@ -88,6 +88,7 @@ impl Envelope {
         let (ty, version, data) = (wire.event_type.as_str(), wire.version, wire.data);
         let event = match ty {
             APPROVAL_DECIDED => Event::ApprovalDecided(data_v1(ty, version, data)?),
+            OPERATOR_COMMAND => Event::OperatorCommand(data_v1(ty, version, data)?),
             GATEWAY_LOGIN_CHANGED => Event::GatewayLoginChanged(data_v1(ty, version, data)?),
             SESSION_LOGON => Event::SessionLogon(data_v1(ty, version, data)?),
             SESSION_LOGOUT => Event::SessionLogout(data_v1(ty, version, data)?),

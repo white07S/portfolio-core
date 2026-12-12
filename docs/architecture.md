@@ -111,7 +111,7 @@ A **port** is an interface the node owns. An **adapter** implements it against s
 | Port | Interface | Direction | Adapters in this repository |
 |---|---|---|---|
 | inputs: market data, session status, cash movements | `Arrivals` | in | `connector-client` (bars, liveness), `closes-file`, `movements-file` (cash movements), `backtest`, the audit monitor of `projections-postgres` |
-| inbound deliveries: venue facts, approvals | `Inbound` | in, acknowledged | `facts-nats`; `approval-http` publishes approvals to the broker it reads |
+| inbound deliveries: venue facts, approvals, operator commands | `Inbound` | in, acknowledged | `facts-nats`; `approval-http` and `operator-http` publish approvals and commands to the broker it reads |
 | orders | `OrdersPort` | out, answered with the send outcome | `connector-client`, `sim-venue` |
 | venue queries (read-only) | `VenueQueries` | out, with an answer | `connector-client`, `sim-venue`; your program drives it, the runner does not |
 | storage | `Journal`, `Snapshots`, `Deliveries` | out and in | `journal-postgres`; an in-memory store in `journal` |
@@ -242,9 +242,9 @@ flowchart TB
   strictest --> halted["halted"]
 ```
 
-An operator releases a hold with `OperatorCommand::ReleaseHold`, an operator input. No adapter in
-this repository connects an operator to the node, so your program must produce that input; the
-start-up hold cannot be lifted without it. The approvals port only decides approval requests.
+An operator releases a hold with `OperatorCommand::ReleaseHold`, an operator input. The
+`operator-http` adapter connects an operator to the node: a signed request becomes that input,
+and the start-up hold is lifted through it. The approvals port only decides approval requests.
 
 Any part may ask for a hold. Only controls places and releases one, and its check before the send
 enforces it. The node starts halted. A lost venue session or an ingress gap halts it again until a
@@ -372,7 +372,7 @@ an arbitrary payload escape hatch. `node::Input` and `node::Output` hold:
 | Input: market data | `Observation` (a value with its revision and stream metadata) and `Recovery` (a complete baseline that starts a later generation of its stream); `InstrumentRevision` selects an already loaded definition by id and revision. The set also has bare `Bar`, `Quote` and `Trade` variants, which **the production chain rejects** as invalid input: they have no stream |
 | Input: venue facts | an order event (acknowledgement, rejection, cancellation or change), execution, reconciliation row and end, command not found, session status and command-delivery outcome; ids and coded reasons, not venue text |
 | Input: timer | `TimerFired { timer_id, generation, scheduled_at }` |
-| Input: operator | halt, kill, cancel, reconcile and release-hold, each with a command id and authenticated principal tag. No adapter in this repository produces them, so your program must |
+| Input: operator | halt, kill, cancel, reconcile and release-hold, each with a command id and authenticated principal tag. `operator-http` produces them: a signed request becomes an `operator.command` envelope that reaches the node as a delivery, and `operator_http::operator_input` reads it |
 | Input: approval | decision, request id, scope, principal tag and expiry; authentication happens at the port, validity against current state in controls |
 | Input: accounting | a fee or cash movement, accepted only from a source bound to its book |
 | Input: lifecycle/fault | `Start`, `Stop`, `IngressGap`, `InputFault`, `DeliveryCheck`, `DeliveryFailed`, `ReportContinue` and `SweepContinue`, which come from the runtime |
@@ -843,8 +843,11 @@ crates are free of I/O and async runtimes.
   movements-file       -> clock, ids, money, node, node-runtime, orders, portfolio,
                           portfolio-engine
   notify-http          -> ids, journal, node
-  approval-http        -> clock, contracts, facts-nats, ids, inbox, node, orders,
-                          risk-engine
+  signed-http          -> clock, contracts, facts-nats, risk-engine
+  approval-http        -> clock, contracts, ids, inbox, node, orders, risk-engine,
+                          signed-http
+  operator-http        -> clock, contracts, ids, inbox, node, orders, risk-engine,
+                          signed-http
   # proof
   venue-contract       -> clock, contracts, ids, money, orders
   sim-venue            -> clock, contracts, ids, instruments, journal, market-data, money,
@@ -2466,6 +2469,7 @@ Two rules shape everything below.
 | Postgres store | the journal ports; read-side projections | out and in | `journal-postgres`, `projections-postgres` |
 | Notifier | a destination of the journal's delivery projection | out | `notify-http` |
 | Approval | publishes signed approval decisions to the facts broker | in | `approval-http` |
+| Operator | publishes signed operator commands to the facts broker | in | `operator-http` |
 | Audit log | a projection of the journal; no port of its own | out | `projections-postgres` |
 | Closing-price source | `Arrivals` source of daily bar observations under its own source tag | in | `closes-file` |
 | Cash-movement source | `Arrivals` source of cash movements for one book under its own source tag | in | `movements-file` |
@@ -2479,7 +2483,7 @@ dependency-policy file classifies them as adapters.
 **What your program wires.** It merges the `Arrivals` sources into one; passes each venue
 question the node commits to `QueryClient` and its answers back as inputs; translates the
 broker's envelopes into node facts; reads pending notices, posts and settles them; runs the
-projector and the audit monitor; serves the approval endpoint; and runs the database migrations.
+projector and the audit monitor; serves the approval and operator endpoints; and runs the database migrations.
 `rust/tests/adapters.rs` composes several of these with a stand-in chain that marks the start-up
 prerequisites by hand, and without the data, liveness and closing-price sources and the
 current-state projector.
@@ -2742,19 +2746,48 @@ through the bridge:** a second input path with its own deduplication would be a 
 an approval could be applied twice. **Whoever can publish on the endpoint's subject can approve,**
 so give that right to its broker account alone.
 
+**Operator commands (in).** `operator-http` is built the same way, on the rules the two endpoints
+share in `signed-http`: the signature check, the age rule, the nonce memory, the loopback-only
+listener and the limits on body, connections and nonces. One request carries one of the five
+operator commands, written as the node's journal writes them (a reconcile names its account in a
+`scope`, as the journal does), and becomes an `operator.command`
+envelope (command id, principal tag, command) on its own subject under its own publisher name. The
+principal's tag comes from the credential's settings, never from the request. The endpoint holds no
+state of the node and decides nothing: the node's `controls.principals` gives or refuses the role,
+and a command without its role changes nothing and is journalled as `OperatorRefused`. A release of
+a hold, a halt, a kill or a reconciliation that names a scope the credential's scopes do not cover
+is refused at the endpoint. It is a second endpoint, not a second route of the first, so that the
+right to publish approvals and the right to publish commands are given apart. **Whoever can
+publish on its subject can halt, cancel and release holds,** so give that right to its broker
+account alone. `operator_http::operator_input` reads the envelope back into the node's operator
+input in your translation; a command from another publisher is refused. A public key of small
+order and one key under two credentials are refused at start, and each endpoint and each node needs
+keys of its own, since a signed body names no endpoint.
+
 **Replay of a request.** A request is accepted while it has not expired and its signing time is at
-most `approval.max_age` old and 5 seconds ahead. Nonces are kept in memory, so after a restart a
-young enough request is accepted again; it makes the same envelope, which the inbox admits once. A
-decision that states no validity is valid for `approval.validity` (300 s) after it was signed. The
-endpoint takes bodies up to 4096 bytes, 32 connections and 4096 remembered nonces.
+most `approval.max_age` (`operator.max_age` for commands) old and 5 seconds ahead. Nonces are kept
+in memory, so after a restart a young enough request is accepted again; it makes the same
+envelope, which the inbox admits once. A decision that states no validity is valid for
+`approval.validity` (300 s) after it was signed. Each endpoint takes bodies up to 4096 bytes, 32
+connections and 4096 remembered nonces for each credential, so one credential cannot keep another
+out. The envelope's id is a digest of the envelope, which holds the signing time but no nonce:
+for a command, the same request sent again is the same delivery, but a command signed again at
+another time (after a `not published`, say) is another delivery, and a command whose first envelope did arrive reaches the
+node twice. The node does not look a command up by its id, so it carries it out twice, and a
+command's expiry is checked by the endpoint only: one that the broker delivers late is carried out
+when it arrives. A follow-up change in the node closes both (a command carried out only while
+fresh, and a reconciliation or a release only once).
 
 **Failure.** An unreachable endpoint means approvals do not arrive and waiting orders expire
-by their own deadline; nothing is released by default. A request that cannot be published is
-answered with an error, never success.
+by their own deadline; nothing is released by default. With the operator endpoint or the broker
+down, no halt or kill can be given through it: an operator who needs one must have another way to
+the node. A request that cannot be published is answered with an error, never success.
 
 **Configuration.** The `notify` settings are in the
 [`notify-http`](../rust/crates/notify-http/config-schema.json) schema and the `approval`
-settings in the [`approval-http`](../rust/crates/approval-http/config-schema.json) schema. The
+settings in the [`approval-http`](../rust/crates/approval-http/config-schema.json) schema; the
+`operator` settings are in the [`operator-http`](../rust/crates/operator-http/config-schema.json)
+schema. The
 node's `controls.principals` still decides an approver's rights.
 
 ### Audit log
@@ -2885,13 +2918,14 @@ No fault carries an amount or an account.
 | Connector → message broker | a publisher identity per connector | broker credential from a file path | the connector's own concern |
 | Message broker → node | transport identity bound to a configured source tag | consumer credential from a file path | an unknown publisher is parked under a configured tag |
 | Operator → approval endpoint | a configured key; requests are signed and carry an expiry and a nonce | public verification keys from a file path | `unauthorised` for every refused request: no hint which part failed |
+| Operator → operator endpoint | as for approvals, with its own keys and its own broker account | public verification keys from a file path | `unauthorised` for every refused request: no hint which part failed |
 | Node → Postgres | the node's own database role, without schema rights | the connection your program opens | statement errors carry a code |
 | Node → notifier | whoever holds the destination's token | a token from a file path | a status code; payloads hold codes and ids only |
 
 Rules of the HTTP and message-broker links: `http` and `nats` are accepted only to loopback, any
 other address needs TLS, and a plaintext address elsewhere is refused at start-up. The connector's
-HTTP links take no Unix socket and no client certificate. The approval endpoint serves plain HTTP
-on loopback only; reach it from elsewhere through a TLS proxy. The liveness link's accepting side
+HTTP links take no Unix socket and no client certificate. The approval and operator endpoints serve plain HTTP
+on loopback only; reach them from elsewhere through a TLS proxy. The liveness link's accepting side
 checks that the socket's directory has mode 0700; the node's side does not.
 
 Two limits to know:
@@ -2952,6 +2986,7 @@ ignored by default.
 | Audit log | `projections-postgres` | Chained table, `audit-verify`, the monitor and its hold | `projections-postgres/tests/postgres.rs`, `projections-postgres/tests/audit_verify.rs` |
 | Notifier | `notify-http` | One post per notice, stable ids, allow-list payload | `notify-http/tests/post.rs`, `notify-http/tests/node_turn.rs` |
 | Approval endpoint | `approval-http` | Signed, expiring request to approval envelope | `approval-http/tests/endpoint.rs` |
+| Operator endpoint | `operator-http` | Signed, expiring request to operator-command envelope, and the node's input | `operator-http/tests/endpoint.rs`, `operator-http/tests/names.rs`, `rust/tests/production.rs` |
 | Closing prices | `closes-file` | File source and the divergence replay | `closes-file/tests/source.rs`, `closes-file/tests/replay.rs` |
 | Cash movements | `movements-file` | File source, cash following a dividend row, and replay | `movements-file/tests/source.rs`, `movements-file/tests/replay.rs` |
 | Acceptance | `rust/tests` | Send, unknown, query, fact, approval, notice and audit together | `rust/tests/adapters.rs`, `rust/tests/production.rs` |
@@ -3017,7 +3052,8 @@ The base types came first, then the node, the engines, the proof and the adapter
 
 ### What exists today
 
-Every crate below is part of v0.2.0 except `movements-file`, which is not released yet; `money`, `session` and `session-uds` were also in v0.1.0.
+Every crate below is part of v0.2.0 except `operator-http`, `signed-http` and `movements-file`, which are on main only;
+`money`, `session` and `session-uds` were also in v0.1.0.
 Each is in `rust/crates/<name>`, and the test paths are relative to
 `rust/crates`. `rust/tests` runs the adapters together, and `rust/benches` holds the
 decision-turn checks.
@@ -3081,6 +3117,8 @@ decision-turn checks.
 | `movements-file` | cash movements of a book from a file | `movements-file/tests/source.rs` |
 | `notify-http` | notices posted to a URL | `notify-http/tests/post.rs` |
 | `approval-http` | signed operator approvals over HTTP | `approval-http/tests/endpoint.rs` |
+| `operator-http` | signed operator commands over HTTP | `operator-http/tests/endpoint.rs` |
+| `signed-http` | what the two endpoints share | the tests of both |
 
 **Proof**
 
@@ -3376,7 +3414,6 @@ What this page names and main does not have:
 - **A lag metric for projections or notices.**
 - **Bringing in the broker's end-of-day statement.**
 - **An orders port for shadow running**, one that sends nothing.
-- **An operator adapter** that produces operator inputs, such as the release of a hold.
 - **State migration** between manifests, for a change of configuration, calendar, instruments,
   strategy or build.
 - **Retrying an input recorded as not applied**, or any other input that corrects the books apart
