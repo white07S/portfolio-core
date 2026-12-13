@@ -42,6 +42,8 @@ use super::publication::bar;
 use super::*;
 use crate::Implementation;
 
+#[path = "endpoints.rs"]
+mod endpoints;
 #[path = "facts_jetstream.rs"]
 mod jetstream;
 
@@ -245,7 +247,7 @@ impl Wire for Arc<Mutex<Stream>> {
 
 struct Node<W = Arc<Mutex<Stream>>> {
     db: Database,
-    _secrets: tempfile::TempDir,
+    secrets: tempfile::TempDir,
     document: Value,
     stream: W,
     clock: Arc<Manual>,
@@ -293,47 +295,11 @@ impl Node {
 impl<W: Wire> Node<W> {
     async fn on(mut stream: W) -> Self {
         let (db, secrets, data) = data_only().await;
-        let secret = |name: &str, value: &str| {
-            let path = secrets.path().join(name);
-            fs::write(&path, value).unwrap();
-            fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
-            path.to_str().unwrap().to_owned()
-        };
-        let mut document: Value = serde_json::from_str(include_str!("../examples/full.json")).unwrap();
-        for key in ["writer", "current", "audit"] {
-            document["node"][key] = data["node"][key].clone();
-        }
-        let token = secret("token", "example");
-        document["data_client"]["auth"]["token_file"] = json!(token);
-        document["orders_client"]["auth"]["token_file"] = json!(token);
-        document["facts"]["secret_file"] = json!(token);
-        for (endpoint, key) in [
-            ("approval", "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="),
-            ("operator", "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="),
-        ] {
-            document[endpoint]["broker"]["secret_file"] = json!(secret(endpoint, "example"));
-            document[endpoint]["principals"][0]["key_file"] = json!(secret(&format!("{endpoint}.pub"), key));
-        }
-        let object = document.as_object_mut().unwrap();
-        for section in [
-            "publication",
-            "notify",
-            "movements",
-            "adoptions",
-            "classifications",
-            "closes",
-        ] {
-            object.remove(section);
-        }
-        document["data"]["streams"].as_array_mut().unwrap().truncate(1);
-        document["portfolio"]["books"][0]["accounting_sources"] =
-            json!([{"source": CONNECTOR, "kinds": ["fee"]}]);
-        // One slot, so that every source has to take its turn.
-        document["node"]["ingress"] = json!(1);
+        let mut document = full_profile(&data, secrets.path());
         stream.join(&mut document, &db.schema).await;
         Self {
             db,
-            _secrets: secrets,
+            secrets,
             document,
             stream,
             clock: Arc::new(Manual(AtomicI64::new(NOW))),
@@ -379,7 +345,35 @@ impl<W: Wire> Node<W> {
     ///
     /// The turn that commits the command is driven without its dispatch. Shadow delivery would
     /// record the order as never sent, and no venue could then fill it.
-    async fn trading_on(&self, mut driver: Full<W::Broker>) -> Full<W::Broker> {
+    async fn trading_on(&self, driver: Full<W::Broker>) -> Full<W::Broker> {
+        let (mut driver, request) = self.awaiting_approval(driver).await;
+        let account = contracts::AccountScope {
+            venue: VenueId::new("XNAS").unwrap(),
+            account: AccountId::new("main").unwrap(),
+        };
+        let decision = Event::ApprovalDecided(ApprovalDecided {
+            request_id: request.request_id,
+            approved: true,
+            scope: match request.scope {
+                node::Scope::Node => ApprovalScope::Node {},
+                node::Scope::Account(_) => ApprovalScope::Account {
+                    venue: account.venue,
+                    account: account.account,
+                },
+                node::Scope::Strategy(tag) => ApprovalScope::Strategy { strategy: tag.0 },
+                node::Scope::Instrument(instrument) => ApprovalScope::Instrument { instrument },
+            },
+            principal: 2,
+            expires_at_ns: NOW + 60_000_000_000,
+        });
+        let decision = envelope("approval-1", "approvals", decision);
+        self.stream.admit(&mut driver, "facts.approvals", decision).await;
+        assert_eq!(order_status(&driver), Some(orders::Status::PendingNew));
+        driver
+    }
+
+    /// The same node before the decision: its order waits for an approval.
+    async fn awaiting_approval(&self, mut driver: Full<W::Broker>) -> (Full<W::Broker>, node::ApprovalFact) {
         let scope = orders::Scope::new("XNAS", "main").unwrap();
         let account = contracts::AccountScope {
             venue: VenueId::new("XNAS").unwrap(),
@@ -462,30 +456,7 @@ impl<W: Wire> Node<W> {
                 _ => None,
             })
             .expect("an approval request");
-        let decision = Event::ApprovalDecided(ApprovalDecided {
-            request_id: request.request_id,
-            approved: true,
-            scope: match request.scope {
-                node::Scope::Node => ApprovalScope::Node {},
-                node::Scope::Account(_) => ApprovalScope::Account {
-                    venue: account.venue,
-                    account: account.account,
-                },
-                node::Scope::Strategy(tag) => ApprovalScope::Strategy { strategy: tag.0 },
-                node::Scope::Instrument(instrument) => ApprovalScope::Instrument { instrument },
-            },
-            principal: 2,
-            expires_at_ns: NOW + 60_000_000_000,
-        });
-        let decision = envelope("approval-1", "approvals", decision);
-        self.stream.admit(&mut driver, "facts.approvals", decision).await;
-        let status = driver.runner.node().read(|state| {
-            let execution = state.get().views().execution;
-            let order = execution.get().order(&ClientOrderId::new("order-1").unwrap());
-            order.map(|tracked| tracked.order().status())
-        });
-        assert_eq!(status, Some(orders::Status::PendingNew));
-        driver
+        (driver, request)
     }
 
     /// Record how many turns the journal holds as each parked input is resolved.
@@ -518,6 +489,59 @@ impl<W: Wire> Node<W> {
             .await
             .unwrap()
     }
+}
+
+/// The full profile's example, with the database of `data` and made-up secrets in `secrets`.
+/// The endpoints listen on two loopback addresses, each on a port of its own choosing.
+fn full_profile(data: &Value, secrets: &std::path::Path) -> Value {
+    let secret = |name: &str, value: &str| {
+        let path = secrets.join(name);
+        fs::write(&path, value).unwrap();
+        fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let mut document: Value = serde_json::from_str(include_str!("../examples/full.json")).unwrap();
+    for key in ["writer", "current", "audit"] {
+        document["node"][key] = data["node"][key].clone();
+    }
+    let token = secret("token", "example");
+    document["data_client"]["auth"]["token_file"] = json!(token);
+    document["orders_client"]["auth"]["token_file"] = json!(token);
+    document["facts"]["secret_file"] = json!(token);
+    for (endpoint, listen, seed) in [
+        ("approval", "127.0.0.1:0", endpoints::APPROVER),
+        ("operator", "127.0.0.2:0", endpoints::OPERATOR),
+    ] {
+        document[endpoint]["listen"] = json!(listen);
+        document[endpoint]["broker"]["secret_file"] = json!(secret(endpoint, "example"));
+        let key = secret(&format!("{endpoint}.pub"), &endpoints::public_key(seed));
+        document[endpoint]["principals"][0]["key_file"] = json!(key);
+    }
+    let object = document.as_object_mut().unwrap();
+    for section in [
+        "publication",
+        "notify",
+        "movements",
+        "adoptions",
+        "classifications",
+        "closes",
+    ] {
+        object.remove(section);
+    }
+    document["data"]["streams"].as_array_mut().unwrap().truncate(1);
+    document["portfolio"]["books"][0]["accounting_sources"] =
+        json!([{"source": CONNECTOR, "kinds": ["fee"]}]);
+    // One slot, so that every source has to take its turn.
+    document["node"]["ingress"] = json!(1);
+    document
+}
+
+fn order_status<B: Broker>(driver: &Full<B>) -> Option<orders::Status> {
+    driver.runner.node().read(|state| {
+        let execution = state.get().views().execution;
+        let order = execution.get().order(&ClientOrderId::new("order-1").unwrap());
+        order.map(|tracked| tracked.order().status())
+    })
 }
 
 async fn run<B: Broker>(driver: &mut Full<B>, sources: &mut Sources) {

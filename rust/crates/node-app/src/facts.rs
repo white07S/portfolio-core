@@ -21,19 +21,35 @@ use crate::{ConfigError, Error, relay};
 /// Connect the broker that carries the publishers' deliveries, with its durable consumer. The
 /// errors name the setting at fault and carry neither an address nor a secret.
 pub(crate) async fn connect(settings: &facts_nats::Settings) -> Result<NatsBroker, Error> {
-    // The secret is held to the rules of every other secret. The broker reads it.
-    if let Some(path) = &settings.secret_file {
-        check_file(path, "facts.secret_file")?;
+    reach(
+        settings.secret_file.as_deref(),
+        "facts.secret_file",
+        "facts.urls",
+        NatsBroker::connect(settings),
+    )
+    .await
+}
+
+/// One connection to the message broker, within its time. `secret` and `urls` name the settings
+/// `connecting` reads them from.
+pub(crate) async fn reach<T>(
+    secret_file: Option<&str>,
+    secret: &'static str,
+    urls: &'static str,
+    connecting: impl Future<Output = Result<T, ConnectError>>,
+) -> Result<T, Error> {
+    // The secret is held to the rules of every other secret. The connection reads it.
+    if let Some(path) = secret_file {
+        check_file(path, secret)?;
     }
-    let connected = timeout(relay::CONNECT, NatsBroker::connect(settings))
+    let connected = timeout(relay::CONNECT, connecting)
         .await
-        .map_err(|_| Error::Connection("facts.urls"))?;
+        .map_err(|_| Error::Connection(urls))?;
     connected.map_err(|error| match error {
-        ConnectError::Config(facts_nats::ConfigError::BadSecret) => {
-            ConfigError::Secret("facts.secret_file").into()
-        }
-        ConnectError::Config(error) => ConfigError::Document(error.to_string()).into(),
-        ConnectError::Connect(_) => Error::Connection("facts.urls"),
+        ConnectError::Config(facts_nats::ConfigError::BadSecret) => ConfigError::Secret(secret).into(),
+        ConnectError::Config(_) => ConfigError::Invalid(urls).into(),
+        ConnectError::Connect(_) => Error::Connection(urls),
+        // Only the consumer of `facts` opens these two.
         ConnectError::Stream(_) => Error::Connection("facts.stream"),
         ConnectError::Consumer(_) => Error::Connection("facts.consumer"),
     })

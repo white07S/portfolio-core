@@ -10,8 +10,16 @@ no stable API: a minor version may change any public item, and the entry says ho
   inbox store is retried. Code that builds a `Status` from all its fields must add it.
 - **Additive:** `node-app` can [admit venue facts and signed messages](rust/crates/node-app/README.md#venue-facts-and-signed-messages)
   from the JetStream consumer of its `facts` settings. Startup still refuses the full profile.
-- `node-app` now refuses a full-profile configuration whose `facts` shares a secret file or user
-  name with `approval.broker` or `operator.broker`.
+- **BREAKING:** `node-app` now refuses a full-profile configuration whose `facts` shares a secret
+  file or user name with `approval.broker` or `operator.broker`.
+- **BREAKING:** `node-app` now refuses a configuration whose `publication.credential` is the same
+  secret as that of `facts`, `approval.broker` or `operator.broker`. Give publication a token of
+  its own.
+- **BREAKING:** `node-app`'s `Error` has a new variant, `Listen`, for a listener that cannot be
+  bound. Add an arm to exhaustive matches.
+- **Additive:** `node-app` builds, serves and supervises the full profile's
+  [signed endpoints](rust/crates/node-app/README.md#signed-endpoints). Startup still refuses the
+  full profile.
 
 ## [0.6.0]
 

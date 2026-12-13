@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::runner::{self, Driver, SharedClock, Sources};
 use crate::{
     Config, ConfigError, Implementation, NoStrategy, NoticePoster, PublicationStall, audit, data, deliveries,
-    facts, notices, relay, store,
+    endpoints, facts, notices, relay, store,
 };
 
 /// Latest observations, without documents, connection strings or credentials.
@@ -106,6 +106,9 @@ pub enum Error {
     Delivery(#[from] notices::Error),
     #[error("cannot connect to {0}")]
     Connection(&'static str),
+    /// The address of this setting could not be bound.
+    #[error("cannot listen on {0}")]
+    Listen(&'static str),
     #[error(transparent)]
     Publication(#[from] relay::Error),
     #[error("supervised task ended unexpectedly")]
@@ -184,6 +187,12 @@ async fn assemble<P: NoticePoster>(
         Some(settings) => Some(facts::connect(settings).await?),
         None => None,
     };
+    let signed = match config.signed() {
+        Some((approval, operator)) => {
+            Some(endpoints::Bound::connect(approval, operator, clock.clone()).await?)
+        }
+        None => None,
+    };
     let driver = Driver::restore_on(writer, &config, clock.clone(), strategies, broker).await?;
     let projections = audit::start(
         &settings.runtime,
@@ -207,8 +216,11 @@ async fn assemble<P: NoticePoster>(
         driver.status.clone(),
     );
     let relay = relay::Task::start(publication, driver.status.clone());
+    // Served once nothing else can fail the startup.
+    let endpoints = signed.map(endpoints::Bound::serve).unwrap_or_default();
     Ok(Running {
         relay,
+        endpoints,
         sources: Sources::new(inputs, projections.monitor),
         drains,
         tasks: projections.tasks,
@@ -232,6 +244,7 @@ pub struct Running<P: NoticePoster> {
     shutdown: Duration,
     notices: notices::Notices<P>,
     relay: relay::Task,
+    pub(crate) endpoints: endpoints::Tasks,
     driver: Driver,
 }
 
@@ -249,6 +262,7 @@ impl<P: NoticePoster> Running<P> {
             biased;
             error = supervise(&mut self.tasks, &mut self.drains, &mut self.broken_at, &mut self.lag, &status) => Err(error),
             error = self.relay.failed() => Err(error.into()),
+            error = self.endpoints.failed() => Err(error),
             () = shutdown => Ok(()),
             result = drive(&mut self.driver, &mut self.sources, &mut self.notices) => result,
         };
@@ -258,9 +272,11 @@ impl<P: NoticePoster> Running<P> {
                 s.broken_at = Some(*position);
             }
         });
-        // The relay finishes its cycle while the writer stops, on the same budget.
+        // The relay finishes its cycle and the endpoints their open requests while the writer
+        // stops, on the same budget.
         let mut deadline = std::pin::pin!(sleep(self.shutdown));
         self.relay.stop();
+        self.endpoints.stop();
         // A stopped runner or a lost writer can only be restored. Do not
         // relaunch a failed poster during drain. Its record stays pending.
         let stopped = if matches!(result, Err(Error::Runner(_))) {
@@ -273,7 +289,8 @@ impl<P: NoticePoster> Running<P> {
             };
             stop(&mut self.driver, drain, deadline.as_mut()).await
         };
-        self.relay.join(deadline).await;
+        self.relay.join(deadline.as_mut()).await;
+        self.endpoints.join(deadline).await;
         self.notices.stop().await;
         self.drains.shutdown().await;
         self.tasks.shutdown().await;

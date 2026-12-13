@@ -12,21 +12,20 @@ use tokio::time::{Instant, timeout, timeout_at};
 use super::*;
 
 #[path = "support/link.rs"]
-#[allow(dead_code, reason = "these tests cut the link and never deafen it")]
-mod link;
+pub(super) mod link;
 use link::Link;
 
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// A stream of this test's own, and what passes through the node's brokers.
-struct Jet {
-    server: String,
+pub(super) struct Jet {
+    pub(super) server: String,
     js: JetStream,
     /// The stream's name and the root of its subjects.
     name: String,
     ack_wait: u64,
     /// Acknowledgements still to fail without reaching the server.
-    refused: Arc<AtomicU32>,
+    pub(super) refused: Arc<AtomicU32>,
     attempts: Arc<AtomicU32>,
     /// Keep every delivery from the node.
     held: Arc<AtomicBool>,
@@ -35,7 +34,7 @@ struct Jet {
 }
 
 /// The node's broker, with a hand on its deliveries and acknowledgements.
-struct Tapped {
+pub(super) struct Tapped {
     nats: NatsBroker,
     refused: Arc<AtomicU32>,
     attempts: Arc<AtomicU32>,
@@ -121,6 +120,7 @@ impl Wire for Jet {
             publisher["subject"] = json!(self.subject(publisher["subject"].as_str().unwrap()));
         }
         for endpoint in ["approval", "operator"] {
+            document[endpoint]["broker"]["urls"] = json!([self.server]);
             document[endpoint]["subject"] =
                 json!(self.subject(document[endpoint]["subject"].as_str().unwrap()));
         }
@@ -156,7 +156,7 @@ impl Wire for Jet {
 }
 
 impl Node<Jet> {
-    async fn jetstream(ack_wait: u64) -> Self {
+    pub(super) async fn jetstream(ack_wait: u64) -> Self {
         Self::on(Jet::new(ack_wait).await).await
     }
 
@@ -171,19 +171,19 @@ impl Node<Jet> {
     }
 
     /// Restore a node on a broker connected as the node connects it.
-    async fn start(&self) -> Full<Tapped> {
+    pub(super) async fn start(&self) -> Full<Tapped> {
         let config = self.config();
         let nats = crate::facts::connect(config.inbound().unwrap()).await.unwrap();
         self.restore(self.tapped(nats)).await
     }
 
-    async fn trading(&self) -> Full<Tapped> {
+    pub(super) async fn trading(&self) -> Full<Tapped> {
         let driver = self.start().await;
         self.trading_on(driver).await
     }
 
     /// Deliveries the server still waits for an acknowledgement of, and the last it has one of.
-    async fn consumer(&self) -> (usize, u64) {
+    pub(super) async fn consumer(&self) -> (usize, u64) {
         let stream = self.stream.js.get_stream(&self.stream.name).await.unwrap();
         let name = self.config().inbound().unwrap().consumer.clone();
         let mut consumer: PullConsumer = stream.get_consumer(&name).await.unwrap();
@@ -203,14 +203,14 @@ impl Node<Jet> {
         .unwrap()
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.stream.js.delete_stream(&self.stream.name).await.unwrap();
         self.db.close().await;
     }
 }
 
 /// Run the node until it has tried to acknowledge `count` deliveries in all.
-async fn settle<B: Broker>(driver: &mut Full<B>, count: usize) {
+pub(super) async fn settle<B: Broker>(driver: &mut Full<B>, count: usize) {
     let mut sources = Sources::default();
     timeout(LIMIT, async {
         while outcomes(driver).len() < count {

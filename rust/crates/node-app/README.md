@@ -384,9 +384,80 @@ successful connection says nothing about it. What it does check:
 - the configuration is refused when publisher names repeat, one publisher's subject contains
   another's, or two of `facts`, `approval.broker` and `operator.broker` share a secret file or
   user name;
+- it is refused when `publication.credential` is the secret of one of those three accounts,
+  compared by content, so a copy of the file or a variable that holds the same value counts.
+  It cannot tell that two different secrets or user names open one account at the broker, nor
+  see a secret that is changed after the configuration was loaded;
 - a delivery's `source` must be the name of its subject's publisher. This catches a
   misdirected message, not an account that may publish on another's subject;
 - with `publication`, startup refuses a destination stream that takes a publisher's subject.
+
+## Signed endpoints
+
+A node of the full profile serves [`approval-http`](../approval-http/README.md) at
+`POST /approvals` on `approval.listen` and [`operator-http`](../operator-http/README.md) at
+`POST /commands` on `operator.listen`, both on loopback and in plain HTTP. **Startup does not
+reach them yet**: `start` and `start_with_poster` refuse the full profile, so no run binds a
+listener. Tests drive them over HTTP, JetStream and PostgreSQL.
+
+- Each endpoint publishes with a connection and broker account of its own, from its `broker`
+  settings. Its `secret_file` is held to the same rules as the other secret files. A broker
+  that cannot be connected fails startup with `cannot connect to approval.broker.urls` (or
+  `operator.`), and a listener that cannot be bound with `cannot listen on approval.listen`
+  (or `operator.listen`). The node never runs without one of them.
+- The node's clock judges the age of a request.
+- HTTP success means **only that the broker confirmed storage**. The node admits the envelope
+  [from the broker](#venue-facts-and-signed-messages), and only its controls judge roles,
+  expiry and current state. No success does not prove that nothing was stored. Nothing of an
+  HTTP exchange is journalled.
+- An endpoint that ends while the node runs is a supervision failure: the run returns
+  `Error::TaskEnded`, readiness is withdrawn and the node shuts down. At shutdown both stop
+  taking connections as the node stops accepting arrivals, and their open requests are
+  finished within `node.shutdown_secs`.
+
+### What waits for approval
+
+The [audit projection](../projections-postgres/README.md#audit-log) holds each request for
+approval and what became of it, as rows of `kind` `approval_disposition`. A request is pending
+while the latest row with its `request_id` says `pending`. Run this as the audit role, on the
+node's schema, with `$1` as the sixteen bytes of `node.stream`:
+
+```sql
+SELECT request_id,
+    CASE
+        WHEN scope ? 'account' THEN '{"scope": "account"}'::jsonb || (scope -> 'account')
+        WHEN scope ? 'strategy' THEN '{"scope": "strategy"}'::jsonb || scope
+        WHEN scope ? 'instrument' THEN '{"scope": "instrument"}'::jsonb || scope
+        ELSE jsonb_build_object('scope', scope)
+    END AS scope,
+    terms,
+    expires_at_ns
+FROM (
+    SELECT DISTINCT ON (approval ->> 'request_id')
+        position,
+        approval ->> 'request_id' AS request_id,
+        approval -> 'scope' AS scope,
+        approval -> 'order' AS terms,
+        approval ->> 'status' AS status,
+        (approval ->> 'expires_at')::bigint AS expires_at_ns
+    FROM (
+        SELECT position, detail::jsonb -> 'fact' -> 'approval' AS approval
+        FROM projection_audit
+        WHERE stream_id = $1 AND kind = 'approval_disposition'
+    ) AS dispositions
+    -- A failed recheck is a disposition that names no request.
+    WHERE approval IS NOT NULL
+    ORDER BY approval ->> 'request_id', position DESC
+) AS latest
+WHERE status = 'pending'
+ORDER BY position;
+```
+
+A decision names `request_id` and `scope`, both as the query gives them, with `approved` and
+the fields of the [signed request](../approval-http/README.md). `terms` are the order's
+client id, account, instrument, side, quantity, limit and phase, and are `null` for an
+activation. The node takes no decision from `expires_at_ns` on (Unix nanoseconds). The log
+follows the journal, so a request just made or decided can be a moment behind.
 
 ## Market data and session inputs
 
@@ -451,6 +522,7 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | Relay outage, restart, parking and startup checks (also set `OUTBOX_TEST_NATS_URL` to a JetStream `host:port`) | `cargo test --locked -p node-app --test relay -- --ignored --test-threads=1` |
 | A copy of the database is refused (needs `CREATE DATABASE`); the destination stream takes no inbound subject (JetStream) | `cargo test --locked -p node-app --lib relay:: -- --ignored` |
 | Restart and price comparison | `cargo test --locked -p node-app --lib data:: -- --include-ignored` |
+| Signed endpoints (also set `FACTS_TEST_NATS_URL`) | `cargo test --locked -p node-app --lib endpoints:: -- --include-ignored --test-threads=1` |
 | Venue facts and signed messages (also set `FACTS_TEST_NATS_URL` to a JetStream `nats://` URL) | `cargo test --locked -p node-app --lib facts:: -- --include-ignored --test-threads=1` |
 | Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |

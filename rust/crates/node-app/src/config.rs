@@ -189,6 +189,14 @@ impl Config {
         self.document.facts.as_ref()
     }
 
+    /// The full profile's signed endpoints. A data-only node has none.
+    pub(crate) fn signed(&self) -> Option<(&approval_http::Settings, &operator_http::Settings)> {
+        self.document
+            .approval
+            .as_ref()
+            .zip(self.document.operator.as_ref())
+    }
+
     pub(crate) fn notify(&self) -> Option<&notify_http::Settings> {
         self.document.notify.as_ref()
     }
@@ -684,7 +692,7 @@ impl Document {
         let publication = self
             .publication
             .as_ref()
-            .map(|p| p.validate(self.facts.as_ref()))
+            .map(|p| p.validate(self.facts.as_ref(), self.broker_secrets()))
             .transpose()?;
         n.writer.check("node.writer")?;
         n.current.check("node.current")?;
@@ -699,6 +707,21 @@ impl Document {
             risk,
             controls,
         })
+    }
+
+    /// The secret files of the accounts the full profile connects to a broker with.
+    fn broker_secrets(&self) -> impl Iterator<Item = &str> {
+        [
+            self.facts.as_ref().and_then(|f| f.secret_file.as_deref()),
+            self.approval
+                .as_ref()
+                .and_then(|a| a.broker.secret_file.as_deref()),
+            self.operator
+                .as_ref()
+                .and_then(|o| o.broker.secret_file.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     fn validate_engines(&self, venue: VenueId) -> Result<(risk_engine::Config, controls_engine::Config)> {
@@ -1030,9 +1053,10 @@ impl Publication {
         })
     }
 
-    fn validate(
+    fn validate<'a>(
         &self,
         facts: Option<&facts_nats::Settings>,
+        broker_secrets: impl Iterator<Item = &'a str>,
     ) -> Result<(contracts::Source, contracts::Subject)> {
         let route = signed_http::check_publisher(&self.publisher, &self.subject)
             .map_err(|_| Invalid("publication.publisher/subject"))?;
@@ -1053,7 +1077,13 @@ impl Publication {
             "publication.urls/credential",
         )?;
         if let Some(secret) = &self.credential {
-            secret.check("publication.credential")?;
+            let token = secret.resolve("publication.credential")?;
+            // By content, so another reference to the same secret is refused too.
+            for path in broker_secrets {
+                if read_file(path, "publication.credential")?.trim() == token.trim() {
+                    return Err(Invalid("publication.credential"));
+                }
+            }
         }
         self.relay.check("publication.relay")?;
         Ok(route)
@@ -1349,6 +1379,30 @@ mod tests {
         );
         change(full, "/movements/source_tag", json!(12), "source_tag");
         change(full, "/publication/urls", json!(["nats://example.com"]), "urls");
+        // The secret of another account: by its file, a copy of it or a variable that holds it.
+        for account in ["facts", "approval", "operator"] {
+            let file = format!("secrets/{account}");
+            change(
+                full,
+                "/publication/credential",
+                json!({ "file": file }),
+                "publication.credential",
+            );
+            fs::write("secrets/copy", format!("  private-value-{account}")).unwrap();
+            fs::set_permissions("secrets/copy", fs::Permissions::from_mode(0o600)).unwrap();
+            change(
+                full,
+                "/publication/credential",
+                json!({"file": "secrets/copy"}),
+                "publication.credential",
+            );
+        }
+        let mut same = full.clone();
+        same["publication"]["credential"] = json!({"env": "JOURNAL_URL"});
+        fs::write("secrets/facts", "private-value\n").unwrap();
+        rejected(&serde_json::to_vec(&same).unwrap(), "publication.credential");
+        fs::write("secrets/facts", "private-value-facts\n").unwrap();
+        Config::from_document(&serde_json::to_vec(&same).unwrap()).unwrap();
         change(
             full,
             "/publication/subject",
