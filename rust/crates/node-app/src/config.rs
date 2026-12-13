@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use cache::State;
 use clock::Timestamp;
-use ids::{InstrumentId, SessionId, VenueId};
+use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, VenueId};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
 use rust_decimal::Decimal;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use timers::{BarIntervals, BarScheduleId, Calendar, Interval, Listing, SessionIntervals};
+use timers::{BarIntervals, BarScheduleId, Calendar, Interval, Listing, PhaseIntervals, SessionIntervals};
 use zeroize::Zeroizing;
 
 use crate::opening::Opening;
@@ -641,6 +641,27 @@ struct Schedule {
     instruments: Vec<InstrumentId>,
     /// Expected daily bars in time order, each spanning one open session.
     bars: Vec<Span>,
+    /// Execution phases of these sessions. An order clears only in a phase listed here.
+    #[serde(default)]
+    phases: Vec<Phase>,
+}
+
+/// One phase of one occurrence of a session.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, Debug, PartialEq))]
+#[serde(deny_unknown_fields)]
+struct Phase {
+    /// The number a strategy names, such as a trading date. A later occurrence has a higher one.
+    occurrence: u64,
+    /// `continuous` or `closing_auction`.
+    #[cfg_attr(test, schemars(with = "String"))]
+    phase: ExecutionPhase,
+    /// When orders of this phase may execute.
+    execution: Span,
+    /// When the venue takes orders for it.
+    entry: Span,
+    /// No order is submitted at or after this time, UTC in Unix nanoseconds.
+    cut_off: i64,
 }
 
 // Both bar adapters address a close by its date. Two bars on one date
@@ -671,6 +692,7 @@ impl CalendarSettings {
         let mut sessions = Vec::new();
         let mut listings = Vec::new();
         let mut bars = Vec::new();
+        let mut phases = Vec::new();
         for schedule in &self.schedules {
             let session = SessionId::new(schedule.id);
             if schedule.instruments.is_empty() || schedule.bars.is_empty() {
@@ -691,6 +713,16 @@ impl CalendarSettings {
                 id: session,
                 intervals: intervals.clone(),
             });
+            phases.extend(schedule.phases.iter().map(|phase| PhaseIntervals {
+                id: PhaseId {
+                    session,
+                    occurrence: phase.occurrence,
+                    phase: phase.phase,
+                },
+                execution: phase.execution.interval(),
+                entry: phase.entry.interval(),
+                cut_off: Timestamp::from_unix_nanos(phase.cut_off),
+            }));
             bars.push(BarIntervals {
                 id: BarScheduleId::new(schedule.id),
                 session,
@@ -699,7 +731,9 @@ impl CalendarSettings {
         }
         Calendar::new(self.version, self.coverage.interval(), sessions, listings)
             .and_then(|calendar| calendar.with_bars(bars))
-            .map_err(|_| Invalid("node.calendars.coverage/schedules"))
+            .map_err(|_| Invalid("node.calendars.coverage/schedules"))?
+            .with_phases(phases)
+            .map_err(|_| Invalid("node.calendars.schedules.phases"))
     }
 }
 

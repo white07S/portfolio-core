@@ -286,6 +286,43 @@
         "send"
       ]
     },
+    "Phase": {
+      "description": "One phase of one occurrence of a session.",
+      "type": "object",
+      "properties": {
+        "cut_off": {
+          "description": "No order is submitted at or after this time, UTC in Unix nanoseconds.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "entry": {
+          "description": "When the venue takes orders for it.",
+          "$ref": "#/$defs/Span"
+        },
+        "execution": {
+          "description": "When orders of this phase may execute.",
+          "$ref": "#/$defs/Span"
+        },
+        "occurrence": {
+          "description": "The number a strategy names, such as a trading date. A later occurrence has a higher one.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "phase": {
+          "description": "`continuous` or `closing_auction`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "occurrence",
+        "phase",
+        "execution",
+        "entry",
+        "cut_off"
+      ]
+    },
     "Publication": {
       "description": "Publish committed data facts. Omit to keep them local.",
       "type": "object",
@@ -373,6 +410,13 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "phases": {
+          "description": "Execution phases of these sessions. An order clears only in a phase listed here.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Phase"
           }
         }
       },
