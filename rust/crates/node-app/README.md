@@ -459,6 +459,35 @@ client id, account, instrument, side, quantity, limit and phase, and are `null` 
 activation. The node takes no decision from `expires_at_ns` on (Unix nanoseconds). The log
 follows the journal, so a request just made or decided can be a moment behind.
 
+## Venue queries
+
+A node of the full profile asks the venue what its committed turns want to know, for example when
+a command's outcome is unknown or an operator asks for a reconciliation. **Startup does not reach
+this yet**: `start` and `start_with_poster` refuse the full profile, so no run asks a venue. Tests
+drive it over PostgreSQL, against the simulated venue and a fake connector.
+
+The client is [`connector_client::QueryClient`](../connector-client/README.md), which only reads.
+It takes the `orders_client` settings, the configured contracts, the instruments the data streams
+select, the currencies of the books' opening cash and the node's clock. A client that cannot
+start is `Error::Queries`, which names the setting.
+
+- **Every question is asked**, taken from the turn that committed it, also while the node is
+  halted. At most `orders_client.query_limit` are at the venue and the others wait, however
+  many. No question of a run is dropped or asked twice.
+- **An answer is a venue input** under `node.query_source`, with the ids it carries and, where
+  the fact has one, the time the venue looked. Its parts take their turn beside the broker's
+  deliveries and the other local sources. The engines record what it means.
+- **A fault is never an answer.** A timeout, a part of a report that had to be left out and a
+  failed lookup establish nothing about the venue, and the node journals no fact for them.
+  "Not found" is a fact only if `orders_client.behaviour.absence_is_final` is set, and one
+  observed before the command's outcome became unknown settles nothing.
+- `Status::query_load` has the questions waiting, how often the limit was reached and the faults
+  lost. Watchers are told when one of the last two rises. `Status::last_query_fault` is the code
+  of the latest fault, without the question, an address or a credential. Both are drained while
+  the node waits, and neither affects readiness.
+
+A question that a crash or a shutdown leaves unanswered is not asked again yet.
+
 ## Market data and session inputs
 
 The data client resumes from each restored stream's generation, sequence and last

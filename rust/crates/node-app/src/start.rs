@@ -3,6 +3,7 @@
 
 use std::{num::NonZeroU64, pin::Pin, sync::Arc, time::Duration};
 
+use connector_client::{QueryConnectError, QueryFaultKind, QueryLoad};
 use journal::{Codec, Disposition, StoreError};
 use node::{CommandData, DurableTurn, Input, LifecycleInput, SourceTag, VenueFact};
 use node_runtime::{RunError, ShutdownError, Turned};
@@ -13,6 +14,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Sleep, sleep, timeout};
 use zeroize::Zeroizing;
 
+use crate::queries::Queries;
 use crate::runner::{self, Driver, SharedClock, Sources};
 use crate::{
     Config, ConfigError, Implementation, NoStrategy, NoticePoster, PublicationStall, audit, data, deliveries,
@@ -41,6 +43,12 @@ pub struct Status {
     /// Publication is behind: its oldest unsent event is overdue or parked. The node keeps
     /// committing and stays ready. Always `None` without publication.
     pub publication_stall: Option<PublicationStall>,
+    /// How the venue queries of the full profile keep up with what is asked. Watchers are told
+    /// when `limit_reached` or `faults_lost` rises. All zero in a data-only node.
+    pub query_load: QueryLoad,
+    /// The code of the latest fault of a venue query. It does not say which question failed,
+    /// and a later answer does not clear it.
+    pub last_query_fault: Option<QueryFaultKind>,
 }
 
 impl Status {
@@ -81,6 +89,14 @@ impl Status {
         }
     }
 
+    /// Keep the query client's load, and say whether watchers are to be told of it.
+    pub(crate) fn queried(&mut self, load: QueryLoad) -> bool {
+        let told = load.limit_reached > self.query_load.limit_reached
+            || load.faults_lost > self.query_load.faults_lost;
+        self.query_load = load;
+        told
+    }
+
     fn fault(&mut self, fault: data::Fault) {
         self.source_ended |= match fault {
             data::Fault::Bars(f) => f.kind == connector_client::DataFaultKind::TaskEnded,
@@ -102,6 +118,9 @@ pub enum Error {
     Projection(#[from] audit::Error),
     #[error(transparent)]
     Input(#[from] data::Error),
+    /// The client of the venue queries could not start.
+    #[error(transparent)]
+    Queries(#[from] QueryConnectError),
     #[error(transparent)]
     Delivery(#[from] notices::Error),
     #[error("cannot connect to {0}")]
@@ -206,9 +225,13 @@ async fn assemble<P: NoticePoster>(
     .await?;
     let status = driver.status.clone();
     status.send_modify(|s| s.broken_at = *projections.broken_at.borrow());
-    let (inputs, drains) = data::start(settings.inputs, driver.runner.node(), &clock, move |fault| {
+    let (inputs, mut drains) = data::start(settings.inputs, driver.runner.node(), &clock, move |fault| {
         status.send_modify(|s| s.fault(fault));
     })?;
+    let queries = config
+        .queries()?
+        .map(|bindings| Queries::start(bindings, clock.0.clone(), &driver.status, &mut drains))
+        .transpose()?;
     let notices = deliveries::start(
         Codec::new(settings.runtime.limits),
         driver.commits.clone(),
@@ -221,7 +244,7 @@ async fn assemble<P: NoticePoster>(
     Ok(Running {
         relay,
         endpoints,
-        sources: Sources::new(inputs, projections.monitor),
+        sources: Sources::new(inputs, projections.monitor, queries),
         drains,
         tasks: projections.tasks,
         broken_at: projections.broken_at,

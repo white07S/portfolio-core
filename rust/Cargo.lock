@@ -2013,6 +2013,7 @@ dependencies = [
  "session",
  "session-uds",
  "signed-http",
+ "sim-venue",
  "sqlx",
  "strategy-engine",
  "tempfile",
@@ -2020,6 +2021,7 @@ dependencies = [
  "timers",
  "tokio",
  "url",
+ "venue-access",
  "zeroize",
 ]
 

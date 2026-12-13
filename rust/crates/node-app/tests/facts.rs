@@ -46,6 +46,8 @@ use crate::Implementation;
 mod endpoints;
 #[path = "facts_jetstream.rs"]
 mod jetstream;
+#[path = "queries.rs"]
+mod queries;
 
 const CONNECTOR: u16 = 20;
 const OPERATORS: u16 = 21;

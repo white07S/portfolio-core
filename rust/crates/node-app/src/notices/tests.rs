@@ -202,6 +202,7 @@ async fn contract<R: AsyncFnOnce(u16)>(
     let mut writer = open(&url, &schema).await;
     let (wake, commits) = watch::channel(RecordSeq::BEFORE_FIRST);
     let mut release = Committed {
+        queries: Vec::new(),
         wake,
         status: watch::Sender::new(crate::Status::default()),
         publish_data: false,

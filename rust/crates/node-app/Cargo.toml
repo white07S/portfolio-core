@@ -61,6 +61,8 @@ ring = "0.17"
 connector-client = { path = "../connector-client", features = ["test-support"] }
 connector-wire.workspace = true
 session-uds = { path = "../session-uds" }
+sim-venue = { path = "../sim-venue" }
+venue-access = { path = "../venue-access" }
 schemars = "1"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "test-util"] }

@@ -46,6 +46,7 @@ fn record(config: &Config, inputs: &[node::ReceivedInput]) -> Run {
     let (mut node, mut engines) = config.compose::<NoStrategy>(vec![]).unwrap();
     let mut recorder = Recorder::try_new(&node, runtime.stream, runtime.manifest, runtime.source).unwrap();
     let release = Committed {
+        queries: Vec::new(),
         wake: watch::Sender::new(RecordSeq::BEFORE_FIRST),
         status: watch::Sender::new(crate::Status::default()),
         publish_data: config.publication.is_some(),

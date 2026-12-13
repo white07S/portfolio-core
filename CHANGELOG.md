@@ -18,6 +18,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 - **Additive:** `node-app` builds, serves and supervises the full profile's
   [signed endpoints](rust/crates/node-app/README.md#signed-endpoints). Startup still refuses the
   full profile.
+- **Additive:** `node-app` [asks the venue's read-only queries](rust/crates/node-app/README.md#venue-queries)
+  of the full profile and gives each answer back to the node. It exports `QueryLoad`,
+  `QueryFaultKind` and `QueryConnectError`. Startup still refuses the full profile.
+- **BREAKING:** `node-app`'s `Status` has new fields, `query_load` and `last_query_fault`. Code
+  that builds a `Status` from all its fields must add them.
+- **BREAKING:** `node-app`'s `Error` has a new variant, `Queries`, for a query client that cannot
+  start. Add an arm to exhaustive matches.
+- **Fixed:** loading a `node-app` configuration reads `publication.credential` once instead of
+  twice.
 
 ## [0.6.0]
 

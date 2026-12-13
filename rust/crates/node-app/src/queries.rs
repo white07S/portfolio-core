@@ -1,8 +1,99 @@
-//! Settings shared by the connector links and the full profile's query bindings.
+//! The settings shared by the connector links, and the full profile's venue queries: their
+//! validation, and the client that asks them and gives the answers back to the node.
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use clock::Clock;
+use instruments::InstrumentSet;
+use money::Currency;
+use node::{Input, Query, SourceTag};
+use node_runtime::{Arrivals, External, VenueQueries};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use crate::config::{ConfigError::Invalid, Orders, Result, check_file};
-use connector_client::{AccessSetting, DataClientSettings, OrdersClientSettings, RetrySettings};
+use connector_client::{
+    AccessSetting, DataClientSettings, OrdersClientSettings, QueryClient, QueryConnectError, RetrySettings,
+};
+
+/// What the query client is started from, out of a validated full profile.
+pub(crate) struct Bindings<'a> {
+    pub(crate) client: &'a OrdersClientSettings,
+    pub(crate) instruments: InstrumentSet,
+    /// The currencies of the books' opening cash.
+    pub(crate) cash: Vec<Currency>,
+    pub(crate) source: SourceTag,
+}
+
+/// The venue's read-only questions, as one of the node's local sources. Committed turns say
+/// what to ask, and each part of an answer is a venue input. A question that fails gives none.
+pub(crate) struct Queries {
+    port: Box<dyn VenueQueries + Send>,
+    source: SourceTag,
+}
+
+impl Queries {
+    pub(crate) fn new(port: impl VenueQueries + Send + 'static, source: SourceTag) -> Self {
+        Self {
+            port: Box::new(port),
+            source,
+        }
+    }
+
+    /// Start the connector's client on the node's clock. `drains` takes the tasks that show its
+    /// load and faults in `status`, also while the node waits. They end with the client.
+    pub(crate) fn start(
+        bindings: Bindings<'_>,
+        clock: Arc<dyn Clock + Send + Sync>,
+        status: &watch::Sender<crate::Status>,
+        drains: &mut JoinSet<()>,
+    ) -> std::result::Result<Self, QueryConnectError> {
+        let (client, mut faults) = QueryClient::start(
+            bindings.client,
+            Arc::new(bindings.instruments),
+            &bindings.cash,
+            clock,
+        )?;
+        let mut load = client.load();
+        let shown = status.clone();
+        drains.spawn(async move {
+            while load.changed().await.is_ok() {
+                let now = *load.borrow_and_update();
+                shown.send_if_modified(|s| s.queried(now));
+            }
+        });
+        let shown = status.clone();
+        drains.spawn(async move {
+            while let Some(fault) = faults.recv().await {
+                shown.send_modify(|s| s.last_query_fault = Some(fault.kind));
+            }
+        });
+        Ok(Self::new(client, bindings.source))
+    }
+
+    /// Take one question of a committed turn. It does not block.
+    pub(crate) fn ask(&mut self, query: Query) {
+        self.port.ask(query);
+    }
+}
+
+impl Arrivals for Queries {
+    fn poll_input(&mut self, context: &mut Context<'_>) -> Poll<External> {
+        match self.port.poll_answer(context) {
+            // A venue fact is always an external input.
+            Poll::Ready(part) => {
+                External::new(self.source, None, Input::Venue(part.fact)).map_or(Poll::Pending, Poll::Ready)
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    // A question that is lost ends in a fault. There is no stream to have a gap in.
+    fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
+        Poll::Pending
+    }
+}
 
 pub(crate) fn loopback(url: &url::Url) -> bool {
     match url.host() {

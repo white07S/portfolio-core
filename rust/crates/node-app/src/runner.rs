@@ -8,7 +8,7 @@ use clock::{Clock, Timestamp};
 use facts_nats::{Broker, NatsBroker};
 use journal::{Codec, Journal, RecordSeq, StoreError};
 use journal_postgres::PostgresJournal;
-use node::{CommandData, Production, ProductionChain, ProductionGuard, SourceTag};
+use node::{CommandData, Production, ProductionChain, ProductionGuard, Query, SourceTag};
 use node_runtime::{
     Arrivals, Bridge, BridgeError, Dispatched, Dispatcher, External, Inbound, RestoreFrom, RunError, Runner,
     ShadowOrders, Turned,
@@ -18,6 +18,7 @@ use strategy_engine::Strategy;
 use tokio::sync::watch;
 use tokio::time::sleep;
 
+use crate::queries::Queries;
 use crate::{Config, ConfigError, audit, config::chain::NoStrategy, data, facts::Facts, notices, store};
 
 #[derive(Debug, thiserror::Error)]
@@ -56,53 +57,72 @@ type Source = Box<dyn Arrivals + Send>;
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Sources {
     sources: Vec<Source>,
+    /// The full profile's venue queries. Their answers take the turn after the other sources.
+    pub(crate) queries: Option<Queries>,
     input: usize,
     gap: usize,
 }
 
 impl Sources {
-    pub(crate) fn new(data: data::Inputs, monitor: audit::AuditMonitor) -> Self {
+    pub(crate) fn new(data: data::Inputs, monitor: audit::AuditMonitor, queries: Option<Queries>) -> Self {
         let mut sources: Vec<Source> = vec![Box::new(data.bars), Box::new(data.session), Box::new(monitor)];
         if let Some(closes) = data.closes {
             sources.push(Box::new(closes));
         }
         Self {
             sources,
+            queries,
             input: 0,
             gap: 0,
         }
     }
 
+    fn ask(&mut self, query: Query) {
+        if let Some(queries) = &mut self.queries {
+            queries.ask(query);
+        }
+    }
+
     // Independent rotations: polling for loss must never skip a source's input turn.
     fn next<T>(
-        sources: &mut [Source],
-        cursor: &mut usize,
-        mut poll: impl FnMut(&mut Source) -> Poll<T>,
-    ) -> Poll<T> {
-        let count = sources.len();
+        &mut self,
+        mut cursor: usize,
+        mut poll: impl FnMut(&mut dyn Arrivals) -> Poll<T>,
+    ) -> (usize, Poll<T>) {
+        let count = self
+            .sources
+            .len()
+            .saturating_add(usize::from(self.queries.is_some()));
         for _ in 0..count {
-            let Some(source) = sources.get_mut(*cursor) else {
-                return Poll::Pending;
-            };
-            *cursor = cursor.saturating_add(1);
-            if *cursor == count {
-                *cursor = 0;
+            let at = cursor;
+            cursor = cursor.saturating_add(1);
+            if cursor >= count {
+                cursor = 0;
             }
-            if let Poll::Ready(value) = poll(source) {
-                return Poll::Ready(value);
+            let value = match (self.sources.get_mut(at), &mut self.queries) {
+                (Some(source), _) => poll(source.as_mut()),
+                (None, Some(queries)) => poll(queries),
+                (None, None) => Poll::Pending,
+            };
+            if value.is_ready() {
+                return (cursor, value);
             }
         }
-        Poll::Pending
+        (cursor, Poll::Pending)
     }
 }
 
 impl Arrivals for Sources {
     fn poll_input(&mut self, cx: &mut Context<'_>) -> Poll<External> {
-        Self::next(&mut self.sources, &mut self.input, |s| s.poll_input(cx))
+        let (cursor, input) = self.next(self.input, |s| s.poll_input(cx));
+        self.input = cursor;
+        input
     }
 
     fn poll_gap(&mut self, cx: &mut Context<'_>) -> Poll<SourceTag> {
-        Self::next(&mut self.sources, &mut self.gap, |s| s.poll_gap(cx))
+        let (cursor, gap) = self.next(self.gap, |s| s.poll_gap(cx));
+        self.gap = cursor;
+        gap
     }
 
     fn source_ended(&self) -> bool {
@@ -186,6 +206,7 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
                 wake,
                 status: status.clone(),
                 publish_data: config.publication.is_some(),
+                queries: Vec::new(),
             },
             ShadowOrders::try_new(capacity)?,
             engines.dispatch_guard(),
@@ -226,6 +247,11 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
                 Err(BridgeError::Acknowledge(_)) => break Turned::Idle,
             }
         };
+        // Taken from the released turns themselves, halted or not: a watch of the latest
+        // position can skip one.
+        for query in self.runner.release_mut().inner_mut().queries.drain(..) {
+            sources.ask(query);
+        }
         if self.status.borrow().inbox_retry.is_some() {
             self.status.send_modify(|s| s.inbox_retry = None);
         }

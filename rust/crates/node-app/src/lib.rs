@@ -28,6 +28,7 @@ pub use config::{
     chain::{Implementation, NoStrategy},
     reader::{JournalReader, ReaderError},
 };
+pub use connector_client::{QueryConnectError, QueryFaultKind, QueryLoad};
 pub use data::{Error as InputError, Fault as InputFault};
 pub use migrate::{MigrationError, Roles, migrate};
 pub use notices::{Error as DeliveryError, NoticePoster};

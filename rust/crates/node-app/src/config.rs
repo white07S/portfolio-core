@@ -127,6 +127,20 @@ impl Config {
             .map(|book| orders::Scope::new(book.venue.as_str(), book.account.as_str()))
             .collect::<std::result::Result<_, _>>()
             .map_err(|_| Invalid("portfolio.books"))?;
+        let (instruments, cash) = self.market()?;
+        Ok(facts::Admitted {
+            connector,
+            approvals,
+            operators,
+            scopes,
+            instruments,
+            cash,
+        })
+    }
+
+    /// What the connector's records are read against: the instruments and the currencies of
+    /// the books' opening cash.
+    fn market(&self) -> Result<(InstrumentSet, Vec<money::Currency>)> {
         // Each instrument as the data state selects it, the definition orders are judged by.
         // Nothing in this program selects another revision while it runs.
         let data = data_engine::DataState::try_new(&self.data).map_err(|_| Invalid("data"))?;
@@ -144,7 +158,8 @@ impl Config {
             .collect::<Result<_>>()?;
         let instruments =
             InstrumentSet::new(instruments).map_err(|_| Invalid("node.instruments.definitions.id"))?;
-        let cash = d
+        let cash = self
+            .document
             .portfolio
             .books
             .iter()
@@ -154,14 +169,22 @@ impl Config {
                     .map_err(|_| Invalid("portfolio.books.opening_cash"))
             })
             .collect::<Result<_>>()?;
-        Ok(facts::Admitted {
-            connector,
-            approvals,
-            operators,
-            scopes,
+        Ok((instruments, cash))
+    }
+
+    /// What the full profile's venue queries are started from. A data-only node asks none.
+    pub(crate) fn queries(&self) -> Result<Option<queries::Bindings<'_>>> {
+        let d = &self.document;
+        let Some((client, source)) = d.orders_client.as_ref().zip(d.node.query_source) else {
+            return Ok(None);
+        };
+        let (instruments, cash) = self.market()?;
+        Ok(Some(queries::Bindings {
+            client,
             instruments,
             cash,
-        })
+            source: node::SourceTag::new(source),
+        }))
     }
 
     /// The full profile's inbound over `broker`, and the failed attempts that park a delivery.
@@ -1109,9 +1132,7 @@ impl Publication {
             self.credential.is_some(),
             "publication.urls/credential",
         )?;
-        if let Some(secret) = &self.credential {
-            secret.check("publication.credential")?;
-        }
+        // `credential` is read once, with the other broker accounts.
         self.relay.check("publication.relay")?;
         Ok(route)
     }
