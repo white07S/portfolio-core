@@ -363,14 +363,7 @@ async fn release_startup(node: &Node, driver: &mut Full, id: &str) -> Vec<Decisi
     };
     node.publish("facts.operators", current(id, release));
     run(driver, &mut Sources::default()).await;
-    journal(node, driver).await[before..]
-        .iter()
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Fact(Fact::Evidence(evidence)) => Some(evidence.decision),
-            _ => None,
-        })
-        .collect()
+    decisions(&journal(node, driver).await[before..])
 }
 
 /// The venue's whole report of the account: its simulator's rows, and the cash and the

@@ -26,7 +26,8 @@ use ids::{
 use inbox::PoisonHandler;
 use money::{Currency, Price, Quantity};
 use node::{
-    CommandData, DurableTurn, Fact, LifecycleInput, MarketData, OutputData, ReconciliationRow, decode_turn,
+    CommandData, DecisionCode, DurableTurn, Fact, LifecycleInput, MarketData, OutputData, ReconciliationRow,
+    decode_turn,
 };
 use node_runtime::Acknowledgement;
 use orders::{ExecutionPhase, PhaseId};
@@ -551,6 +552,18 @@ fn report_answer(
         .map(|input| External::new(answer.tag, None, input).unwrap())
         .collect();
     Box::new(answer)
+}
+
+/// The decisions these turns record.
+fn decisions<'a>(turns: impl IntoIterator<Item = &'a DurableTurn<CommandData>>) -> Vec<DecisionCode> {
+    turns
+        .into_iter()
+        .flat_map(|turn| turn.outputs())
+        .filter_map(|output| match output.payload() {
+            OutputData::Fact(Fact::Evidence(evidence)) => Some(evidence.decision),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The operator's release of the start-up hold.

@@ -78,7 +78,8 @@ fn position(quantity: i64) -> ReconciliationRow {
     })
 }
 
-/// An open order that the node never placed. The books compare no orders.
+/// An open order that the node never placed, for execution's comparison. The books compare no
+/// orders.
 fn strange_order() -> ReconciliationRow {
     ReconciliationRow::Order {
         client_order_id: ClientOrderId::new("strange-1").unwrap(),
@@ -240,7 +241,7 @@ impl Stored {
         journal(&self.node, &mut self.driver).await
     }
 
-    /// How the books' comparison and the orders' comparison of a report ended.
+    /// How the books' comparison of a report and execution's of its order report ended.
     async fn results(&mut self, request: CommandId) -> (Option<BooksResult>, Option<OrdersResult>) {
         let (mut books, mut orders) = (None, None);
         for turn in self.turns().await {
@@ -291,10 +292,17 @@ impl Stored {
         );
     }
 
-    /// No place command since this process started, and none reached the connector.
+    /// The commands this process gave its orders port.
+    fn given(&mut self) -> Vec<CommandId> {
+        self.driver.runner.release_mut().port_mut().given.clone()
+    }
+
+    /// Since this process started no place command is committed, its port was given nothing and
+    /// the connector counted none.
     async fn assert_nothing_cleared(&mut self) {
         let turns = self.turns().await;
         assert_eq!(issued(&turns[self.since..]), []);
+        assert_eq!(self.given(), []);
         nothing_written(&self.connector).await;
     }
 
@@ -314,6 +322,7 @@ impl Stored {
         let turns = self.turns().await;
         let placed = issued(&turns[self.since..]);
         assert_eq!(placed.len(), 1, "{:?}", super::held(&self.driver));
+        assert_eq!(self.given(), placed);
         let [withheld, _] = returned(&turns[self.since..]);
         assert_eq!(withheld, [(placed[0], node::Code::ShadowWithheld)]);
         assert_eq!(never_sent(&turns, placed[0]).len(), 1);
@@ -380,16 +389,6 @@ impl Stored {
         self.driver.runner.into_journal().close().await.unwrap();
         self.node.close().await;
     }
-}
-
-fn decisions<'a>(turns: impl Iterator<Item = &'a DurableTurn<CommandData>>) -> Vec<DecisionCode> {
-    turns
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Fact(Fact::Evidence(evidence)) => Some(evidence.decision),
-            _ => None,
-        })
-        .collect()
 }
 
 fn approval_requests(turns: &[DurableTurn<CommandData>]) -> impl Iterator<Item = node::ApprovalFact> {
@@ -481,6 +480,28 @@ async fn no_release_on_a_report_that_is_not_complete() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
+async fn no_release_on_a_report_that_lacks_a_row_its_end_names() {
+    let mut stored = Stored::new().await;
+    stored.ready().await;
+    let request = stored.ask("main").await;
+    let cutoff = Timestamp::from_unix_nanos(stored.now());
+    let rows = vec![cash(10_000), strange_order()];
+    let mut answer = report_answer(request, of_account("main"), rows, cutoff, node::Completeness::ALL);
+    // The end names two rows, and the order's row never comes.
+    answer.inputs.remove(1);
+    stored.feed(answer).await;
+    assert_eq!(
+        stored.results(request).await,
+        (Some(BooksResult::Incomplete), Some(OrdersResult::Incomplete))
+    );
+    stored.refused(DecisionCode::ReleaseStartupNotReconciled).await;
+
+    stored.report("main").await;
+    stored.passes().await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn no_release_on_a_report_whose_position_differs() {
     let mut stored = Stored::new().await;
     stored.ready().await;
@@ -498,7 +519,7 @@ async fn no_release_on_a_report_whose_position_differs() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
-async fn no_release_on_a_comparison_of_executions_that_does_not_match() {
+async fn no_release_on_a_comparison_of_the_order_report_that_does_not_match() {
     let mut stored = Stored::new().await;
     stored.ready().await;
     let rows = vec![cash(10_000), strange_order()];
@@ -548,7 +569,7 @@ async fn fill_in_parts(stored: &mut Stored, parts: &[i64]) -> Vec<Reconciliation
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
-async fn no_release_while_the_comparison_of_executions_is_pending() {
+async fn no_release_while_the_comparison_of_the_order_report_is_pending() {
     // One row or order to a turn.
     let mut stored =
         Stored::with(|document| document["execution"]["capacity"]["report_step"] = json!(1)).await;
@@ -589,18 +610,18 @@ async fn no_release_while_the_comparison_of_executions_is_pending() {
     })
     .await
     .expect("the comparison never began");
-    // The release is with the node before its next turn, and takes turns with the comparison.
+    // The node holds the release before its next turn, and takes turns with the comparison.
     let release = operator_until(
         "release-pending",
         release_startup(),
         stored.now() / 1_000_000 + 1_000,
     );
     let before = outcomes(&mut stored.driver).len();
-    stored.node.stream.publish("facts.operators", release).await;
+    stored
+        .node
+        .hand_over(&mut stored.driver, &mut sources, "facts.operators", release)
+        .await;
     tokio::time::timeout(limit, async {
-        while stored.node.consumer().await.0 == 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
         while outcomes(&mut stored.driver).len() == before {
             stored.driver.step(&mut sources).await.unwrap();
         }
@@ -657,7 +678,10 @@ async fn no_release_with_an_order_of_unknown_outcome() {
     let mut stored = stored.restart().await;
     stored.ready().await;
     let request = stored.report("main").await;
-    assert_eq!(stored.results(request).await.0, Some(BooksResult::Agreed));
+    assert_eq!(
+        stored.results(request).await,
+        (Some(BooksResult::Agreed), Some(OrdersResult::Differs))
+    );
     stored.refused(DecisionCode::ReleaseStartupNotReconciled).await;
 
     let rejected = Event::OrderRejected(contracts::OrderRejected {
@@ -670,6 +694,9 @@ async fn no_release_with_an_order_of_unknown_outcome() {
     let delivery = envelope("rejected-1", "connector", rejected);
     stored.node.stream.publish("facts.connector", delivery).await;
     settle(&mut stored.driver, before + 1).await;
+    // The outcome is settled, and the orders still differed in the last report.
+    stored.refused(DecisionCode::ReleaseOrderReportNotAgreed).await;
+
     stored.report("main").await;
     stored.passes().await;
 }
@@ -854,7 +881,7 @@ async fn an_audit_reading_that_turns_unhealthy_after_the_release_holds_the_node(
     let turns = stored.turns().await;
     // The reading places the hold, which withdraws the request; the approval then finds it gone.
     assert_eq!(
-        decisions(turns[before..].iter()),
+        decisions(&turns[before..]),
         [
             DecisionCode::FindingRaised,
             DecisionCode::ApprovalStale,

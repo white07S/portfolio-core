@@ -195,6 +195,28 @@ impl Node<Jet> {
         self.trading_on(driver).await
     }
 
+    /// Publishes, and returns once the node's inbound holds the delivery. No turn runs on the
+    /// way, so the turns that follow admit it however long the broker took.
+    pub(super) async fn hand_over<S: Strategy>(
+        &self,
+        driver: &mut Driver<S, Tapped>,
+        sources: &mut Sources,
+        subject: &'static str,
+        payload: Vec<u8>,
+    ) {
+        let before = self.stream.received.load(Ordering::SeqCst);
+        self.stream.publish(subject, payload).await;
+        timeout(LIMIT, async {
+            while self.stream.received.load(Ordering::SeqCst) == before {
+                let bridge = driver.inbound.as_mut().unwrap();
+                bridge.wait_with(&mut driver.runner, sources).await;
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the delivery did not arrive");
+    }
+
     /// Deliveries the server still waits for an acknowledgement of, and the last it has one of.
     pub(super) async fn consumer(&self) -> (usize, u64) {
         let stream = self.stream.js.get_stream(&self.stream.name).await.unwrap();
