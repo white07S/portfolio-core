@@ -1221,13 +1221,10 @@ async fn a_broken_second_range_sends_nothing_of_the_first() {
     let days = many_days(102);
     let days: Vec<&str> = days.iter().map(String::as_str).collect();
     let raw = |body: String| DataScript::Raw { status: 200, body };
-    let first = connector_wire::data::DailyBars {
-        conid: CONID,
-        bars: days[..100]
-            .iter()
-            .map(|date| daily(date, &close_of(date)))
-            .collect(),
-    };
+    let first: Vec<DailyBar> = days[..100]
+        .iter()
+        .map(|date| daily(date, &close_of(date)))
+        .collect();
     for (second, expected) in [
         // The second range's one date is missing from the connector.
         (None, DataFaultKind::NoBar),
@@ -1237,15 +1234,7 @@ async fn a_broken_second_range_sends_nothing_of_the_first() {
     ] {
         let connector = daily_connector(&days[..100]).await;
         if let Some(second) = second {
-            connector
-                .script(raw(serde_json::to_string(&[details()]).unwrap()))
-                .await;
-            connector
-                .script(raw(serde_json::to_string(&hours(&[])).unwrap()))
-                .await;
-            connector
-                .script(raw(serde_json::to_string(&first).unwrap()))
-                .await;
+            answer_bars(&connector, first.clone()).await;
             connector.script(second).await;
         }
         let dir = TempDir::new().unwrap();
@@ -1262,4 +1251,28 @@ async fn a_broken_second_range_sends_nothing_of_the_first() {
         let sent = tokio::time::timeout(Duration::from_millis(300), next(&mut client)).await;
         assert!(sent.is_err(), "{expected:?}");
     }
+}
+
+#[tokio::test]
+async fn one_deadline_bounds_all_the_ranges_together() {
+    let days = many_days(102);
+    let days: Vec<&str> = days.iter().map(String::as_str).collect();
+    let first: Vec<DailyBar> = days[..100]
+        .iter()
+        .map(|date| daily(date, &close_of(date)))
+        .collect();
+    let connector = daily_connector(&days).await;
+    // Two waits, one before the first range and one before the second. Each fits in the
+    // deadline alone, but not beside the other.
+    connector.script(DataScript::Busy(1_200)).await;
+    answer_bars(&connector, first).await;
+    connector.script(DataScript::Busy(1_200)).await;
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(&connector, &dir);
+    history(&mut settings, 101);
+    settings.deadline = 2_000;
+    let (mut client, mut faults) = start_long(&days, &settings);
+    assert_eq!(fault(&mut faults).await.kind, DataFaultKind::Unavailable);
+    let sent = tokio::time::timeout(Duration::from_millis(300), next(&mut client)).await;
+    assert!(sent.is_err());
 }

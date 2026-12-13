@@ -218,6 +218,29 @@ calendar's schedule says: those after `last_close`, the newest `history` of them
 contract and the hours once, as for one bar, then asks `/v1/daily-bars` for their dates in
 disjoint ranges of at most 100 expected bars each, oldest first.
 
+A window of 201 bars, such as one for an average over 200 closes and the close before them,
+takes five requests: the contract, the hours and three ranges. These `data_client` settings
+give one stream such a window:
+
+```json
+{"data_client": {
+  "endpoint": "http://127.0.0.1:9001",
+  "auth": {"token_file": "/srv/example/connector.token"},
+  "request_timeout": 5000,
+  "deadline": 300000,
+  "retry": {"max_attempts": 3, "min_backoff": 1000, "max_backoff": 30000},
+  "streams": [
+    {"source": 1, "instrument": "ACME", "revision": 1, "bar_interval": 1, "bar_schedule": 1,
+     "delay": 600000, "conid": 1001, "symbol": "ACME", "exchange": "SMART",
+     "bars_of": "trades", "date_offset_minutes": -300, "history": 201}
+  ]
+}}
+```
+
+Here a request that times out on all three attempts takes at most 21 s, the two backoffs
+included, so five such requests take 105 s. The rest of the 300 s `deadline` is for `busy`
+waits.
+
 - Every expected date must be in its answer, and every bar must be one a live bar would be:
   otherwise the whole catch-up is one `DataFault`, with the close of the newest bar owed, and
   nothing of any range is sent. An answer is refused too if its bars are out of order, hold a
