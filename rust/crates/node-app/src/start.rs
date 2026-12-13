@@ -136,10 +136,10 @@ pub enum Error {
     #[error("cannot start the venue query client of orders_client: {0}")]
     Queries(#[from] QueryConnectError),
     /// The reader of the movements file could not start.
-    #[error(transparent)]
+    #[error("cannot start the movements file reader: {0}")]
     Movements(#[from] MovementsStartError),
     /// The reader of the classifications file could not start.
-    #[error(transparent)]
+    #[error("cannot start the classifications file reader: {0}")]
     Classifications(#[from] ClassificationsStartError),
     #[error(transparent)]
     Delivery(#[from] notices::Error),
@@ -441,6 +441,40 @@ pub(crate) async fn stop<S: Strategy, B: Broker>(
                     .ok_or(Error::SnapshotDeadline)?
                     .map_err(Error::Snapshot);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reader_that_cannot_start_names_its_file_and_keeps_its_reason() {
+        for reason in [
+            MovementsStartError::ZeroPollInterval,
+            MovementsStartError::ZeroRows,
+            MovementsStartError::NoBook,
+            MovementsStartError::NoCurrency,
+            MovementsStartError::NotBound,
+            MovementsStartError::NoRuntime,
+        ] {
+            assert_eq!(
+                Error::from(reason.clone()).to_string(),
+                format!("cannot start the movements file reader: {reason}")
+            );
+        }
+        for reason in [
+            ClassificationsStartError::ZeroPollInterval,
+            ClassificationsStartError::ZeroRows,
+            ClassificationsStartError::NoBook,
+            ClassificationsStartError::NotBound,
+            ClassificationsStartError::NoRuntime,
+        ] {
+            assert_eq!(
+                Error::from(reason.clone()).to_string(),
+                format!("cannot start the classifications file reader: {reason}")
+            );
         }
     }
 }
