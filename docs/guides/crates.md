@@ -1,7 +1,7 @@
 # The crates
 
 A **crate** is one Rust library or program of this project. All of those below are part of
-v0.5.1. [How it works](how-it-works.md) shows how they fit together.
+v0.6.0. [How it works](how-it-works.md) shows how they fit together.
 
 ## Trading words used here
 
@@ -34,7 +34,7 @@ The values and rules the rest is built from.
 - `market-data`: fixed-size bar, quote and trade events with a common typed header
   ([API and examples](../../rust/crates/market-data/README.md));
 - `contracts`: the event envelope, its version rule and the first events, including the order
-  commands and execution events;
+  commands, execution events and the data facts a node publishes;
 - `orders`: typed order commands and a deterministic order lifecycle with no I/O, including the
   local states of an order that waits for approval or was never sent;
 - `portfolio`: exact FIFO fill accounting, execution deduplication and explicit venue
@@ -55,7 +55,9 @@ decided).
   after a last check; replays recorded inputs and compares outputs and state ([API and examples](../../rust/crates/node-runtime/README.md));
 - [`node-app`](../../rust/crates/node-app/README.md) runs a data-only node with the shipped
   adapters. It validates configuration, migrates PostgreSQL schemas and supervises inputs,
-  projections, audit checks and notices. Use the validated configuration to
+  projections, audit checks and notices, and can
+  [publish the data facts](../../rust/crates/node-app/README.md#data-publication). Use the
+  validated configuration to
   [read a stopped node's journal](../../rust/crates/node-app/README.md#read-a-stopped-nodes-journal).
   Try the [data-only example](data-only.md).
 - `journal`: versioned durable records, turn framing, manifests and snapshots with a bounded

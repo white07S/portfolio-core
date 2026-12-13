@@ -6,22 +6,22 @@ include configuration, PostgreSQL migrations, restore, inputs, projections, audi
 notice delivery, supervised shutdown and a [runnable example](../guides/data-only.md).
 
 **In v0.5.1** [`Config::open_reader`](../../rust/crates/node-app/README.md#read-a-stopped-nodes-journal)
-also reads a stopped node's committed turns. The library validates both profiles and the
-optional publication settings. Startup still accepts only data-only configurations without
-publication.
+also reads a stopped node's committed turns.
 
-**Built and not yet released:** the [replay guard (R)](#r-check-replay-rules-before-restore)
+**Released in v0.6.0:** the [replay guard (R)](#r-check-replay-rules-before-restore)
 refuses a stream written under different or unknown replay rules before loading a snapshot.
 A [longer daily history (H)](#h-fetch-a-longer-daily-window) lets a stream ask for up to 500
 expected bars. [P1](#p1-define-the-data-event) defines `node.data` version 1 and
 [P2a](#p2a-commit-the-publication-with-the-turn) stores each selected event with its turn.
 [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) accepts `publication` on data-only
-startup and runs the relay.
+startup and runs the relay. [F1](#f1-merge-local-and-broker-inputs) lets `node-runtime` take
+local arrivals beside broker deliveries. The library validates both profiles, and startup
+still accepts only data-only configurations.
 
 The [plan](#optional-publication-and-the-full-profile) covers one item in
 [Not built yet](../architecture.md#not-built-yet).
 
-- **The full profile in `node-app` (F1–F6).** Merge broker and local inputs, wire venue facts
+- **The full profile in `node-app` (F2–F6).** Wire venue facts
   and signed endpoints, drive queries and accounting files, then run strategies in shadow
   before enabling live order delivery.
 
@@ -72,7 +72,7 @@ no strategy instances. No setting can switch it to the full profile while it run
   independently. Start with `shadow` and read-only queries. Require **both**
   `"orders": "send"` in `node` and `orders_client.access` set to `read_write` to send.
   Reject incomplete combinations, write access in shadow, and sending without a strategy.
-  In v0.5.1 validation covers this profile and startup refuses it.
+  In v0.6.0 validation covers this profile and startup refuses it.
 
 ### Configuration contract
 
@@ -308,14 +308,15 @@ on the schema and apply these rules before commit.
 
 ## Lifecycle
 
-The following sequence applies to data-only runs in v0.5.1.
+The following sequence applies to data-only runs in v0.6.0.
 
 1. **Check the schema.** Run migrations separately before startup. The running process
    verifies the expected versions and needs no owner credentials or DDL rights.
-2. **Restore.** Validate settings, bindings and strategy identities. Open the journal without
-   publication on a dedicated Postgres session, acquiring its single writer lock.
+2. **Restore.** Validate settings, bindings and strategy identities. With publication, first
+   [check the roles, database and destination](#p2b-run-the-relay-and-define-what-a-reader-sees).
+   Open the journal on a dedicated Postgres session, acquiring its single writer lock.
    The open compares the stored manifest, including the
-   [replay revision](#r-check-replay-rules-before-restore) (unreleased), byte for byte
+   [replay revision](#r-check-replay-rules-before-restore), byte for byte
    immediately before it takes that lock. A mismatch is refused without taking it.
    Construct the node and engines from the manifest with fresh emitters. Use
    [`node_runtime::restore`](../../rust/crates/node-runtime/README.md#lifecycle) with the
@@ -374,11 +375,11 @@ ids across retries with PostgreSQL and JetStream.
 
 ## Maintainer decisions
 
-| Decision | v0.5.1 | Reason |
+| Decision | v0.6.0 | Reason |
 |---|---|---|
 | Crate | `node-app` | One place above the adapters keeps their dependencies out of the engines and reusable runtime. |
 | Migrations | Explicit `migrate` library call, also offered as `node-migrate` | Callers can supply the owner connection. The writer never needs the owner's privileges. |
-| Publication | Omit `publication` | Bar collection and quality checks need no broker. |
+| Publication | Optional. Omit `publication` to keep data local | Bar collection and quality checks need no broker. |
 | Notice destination | `notify-http` via `NoticePoster` | A caller can change the document or transport without owning delivery progress. |
 | Health route | None. Expose a status receiver. | The embedding application can choose how to serve it without opening another listener. |
 
@@ -411,7 +412,7 @@ covers the resulting API and test commands.
 
 ### Optional publication and the full profile
 
-**R, H, P1, P2a and P2b are built and await release.** The remaining rows are proposed.
+**R, H, P1, P2a, P2b and F1 shipped in v0.6.0.** The remaining rows are proposed.
 Each row is a separately testable change. Rows with the same prerequisites can proceed
 together. Publication and trading are independent.
 A full node always needs JetStream for incoming facts, even if it publishes nothing.
@@ -424,7 +425,7 @@ See the [release plan](#release-plan) for which changes can ship together.
 | [P1](#p1-define-the-data-event) | D12 | Built `contracts::Event::NodeData` version 1 | — |
 | [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | Built the transactional outbox write inside the writer | PG |
 | [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) | P2a | Built: accept `publication` at startup and report stalled delivery | PG, JS |
-| [F1](#f1-merge-local-and-broker-inputs) | D12 | Add local arrivals to `Bridge` polling and waiting | — |
+| [F1](#f1-merge-local-and-broker-inputs) | D12 | Released: local arrivals in `Bridge` polling and waiting | — |
 | [F2](#f2-admit-venue-facts-and-signed-messages) | F1 | Report inbound failure through `Status` | PG, JS |
 | [F3](#f3-serve-both-signed-endpoints) | F2 | Serve the configured approval and operator routes | PG, JS |
 | [F4a](#f4a-drive-read-only-queries) | D12 | Report query load and faults | PG |
@@ -453,7 +454,7 @@ local sources or injected inputs. Run F2–F5 together over PG and JS in F6a.
 
 ### R. Check replay rules before restore
 
-**Built, not yet released.** The caller chooses `node.build`. In v0.4 and v0.5 the same
+**Released in v0.6.0.** The caller chooses `node.build`. In v0.4 and v0.5 the same
 document can produce the same manifest under two different libraries. For example,
 [v0.5.0 added hold notices](../../CHANGELOG.md#050). Replaying a v0.4.0 turn then yields
 extra outputs. With a snapshot at the committed end there is no turn to compare, so an
@@ -487,7 +488,7 @@ migration remains separate.
 
 ### H. Fetch a longer daily window
 
-**Built.** The [data client](../../rust/crates/connector-client/README.md#history) allows
+**Released in v0.6.0.** The [data client](../../rust/crates/connector-client/README.md#history) allows
 `MAX_HISTORY = 500` expected bars per stream. The standalone default is zero and `node-app`
 requires at least one. Both validators use `MAX_HISTORY`. A strategy keeps its own
 observations. For example, a crossover with `slow = 200` needs 200 closes to establish the
@@ -511,7 +512,7 @@ intraday source is required.
 
 ### P1. Define the data event
 
-**Built and awaiting release.** [`contracts`](../../rust/crates/contracts/README.md) encodes
+**Released in v0.6.0.** [`contracts`](../../rust/crates/contracts/README.md) encodes
 and decodes `Event::NodeData(NodeData)` as `node.data` version 1 with a closed `data.kind`.
 The wire types are independent of `node` and the engines. A stream key names
 the market source tag, instrument and kind, including the interval id for bars.
@@ -537,7 +538,7 @@ Consumers matching `Event` exhaustively need a new arm.
 
 ### P2a. Commit the publication with the turn
 
-**Built and awaiting release.** With publication configured, `store::Committed` selects
+**Released in v0.6.0.** With publication configured, `store::Committed` selects
 the four outputs above for destination 3. Commands keep destination 1 and notices 2.
 Inputs, revision selections, bare-value rejections and other facts stay on their
 existing paths. Each selected output gets its own row, including a quality change
@@ -561,7 +562,7 @@ replay fixture. P2b delivers the rows.
 
 ### P2b. Run the relay and define what a reader sees
 
-**Built and awaiting release** for the data-only profile. The
+**Released in v0.6.0** for the data-only profile. The
 [crate guide](../../rust/crates/node-app/README.md#data-publication) covers its use.
 
 Enable the existing `publication` section on both data-only entry points. Require the
@@ -604,11 +605,13 @@ No input publication, backfill of old streams or automatic hold is part of P2.
 
 ## What the full profile adds
 
-The adapters and production chain exist today. F1–F6 will connect them in `node-app`.
+The adapters and production chain exist today. F2–F6 will connect them in `node-app`.
 One owner still drives the runner and writer. The engines decide what an input means.
 The adapters can supply inputs and carry committed outputs, never grant permission.
 
 ### F1. Merge local and broker inputs
+
+**Released in v0.6.0** in `node-runtime`. `node-app` does not use it yet.
 
 Add `Bridge::turn_with` and `Bridge::wait_with` taking the runner and a mutable local
 `Arrivals`. Keep `turn` and `wait` for broker-only callers. Rotate between ready local
@@ -722,7 +725,7 @@ For configured `adoptions`, use `accounting_file::read_adoptions`, the reader be
 the selected instruments. Check each owner against its registered account and
 instrument. Bind the ordered terms to the stream by including a SHA-256 digest of
 the canonical adoption inputs in the full manifest.
-Unlike v0.5.1, loading a configuration with `adoptions` will read the file.
+Unlike v0.6.0, loading a configuration with `adoptions` will read the file.
 Compute the digest there and retain those same rows for admission. Keep the opening
 file with the configuration for reopening and offline reading. A changed opening
 requires a new stream.
@@ -880,16 +883,16 @@ can safely use this first full profile.
 
 ### Release plan
 
-These are proposed release boundaries. Publish a journal compatibility statement for
+v0.6.0 is released. The later rows are proposed release boundaries. Publish a journal compatibility statement for
 **every** release, including patches. Name the replay revision, which earlier streams
 can be read and resumed, schema steps and snapshot compatibility, any changes to
 record counts or limits and the upgrade and rollback procedure. Verify those claims
 with the R fixtures before tagging.
 
-| Proposed release | Slices | Existing journals |
+| Release | Slices | Existing journals |
 |---|---|---|
-| v0.6.0 | R, H, P1, P2a–P2b. Data-only with optional publication | First stamped revision. Refuse all unstamped v0.4 and v0.5 streams, even at a snapshot head. Keep their matching binaries. Document the new event variant and relay grants. |
-| v0.7.0 | F1–F5 including both query and accounting steps, then F6a. Full shadow | Preserve v0.6 data-only replay if revision and manifest match. Full shadow starts a new stream. |
+| v0.6.0, released | R, H, P1, P2a–P2b, F1. Data-only with optional publication | First stamped revision. Refuse all unstamped v0.4 and v0.5 streams, even at a snapshot head. Keep their matching binaries. Document the new event variant and relay grants. |
+| v0.7.0 | F2–F5 including both query and accounting steps, then F6a. Full shadow | Preserve v0.6 data-only replay if revision and manifest match. Full shadow starts a new stream. |
 | v0.8.0 | F6b. Explicit live delivery | Preserve compatible data-only and shadow streams in their original modes. Send always starts a separate stream. |
 
 If replay changes, bump the revision and require a new stream even where this table

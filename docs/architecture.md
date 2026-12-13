@@ -50,9 +50,9 @@ Adapters and Base types are the contracts in full, and the other four are short.
 | [The venue link in the slow profile](#the-venue-link-in-the-slow-profile) | the three paths between the node and a connector |
 | [Order of work](#order-of-work) | the order the crates were built in, and the tests that hold each |
 | [Base types](#base-types) | ids, prices and quantities, time, instruments, market-data events and orders |
-| [Not built yet](#not-built-yet) | what is missing in v0.5.1 |
+| [Not built yet](#not-built-yet) | what is missing in v0.6.0 |
 
-This page describes [v0.5.1](../CHANGELOG.md#051). See [Not built yet](#not-built-yet)
+This page describes [v0.6.0](../CHANGELOG.md#060). See [Not built yet](#not-built-yet)
 for the remaining work, including the full profile in `node-app`.
 The original design is in [#6](https://github.com/white07S/portfolio-core/issues/6).
 
@@ -283,7 +283,7 @@ the fault hold and emits its own critical fault notice without a `hold_placed` n
 
 ## Node
 
-This section is the kernel contract: what v0.5.1 does, and where its limits are. It builds on the
+This section is the kernel contract: what v0.6.0 does, and where its limits are. It builds on the
 [Base types](#base-types). The node favours
 one owner and explicit commit boundaries; a faster queue or store must preserve the same
 observable behaviour.
@@ -408,7 +408,7 @@ an arbitrary payload escape hatch. `node::Input` and `node::Output` hold:
 Reconciliation is a sequence of bounded rows plus an end marker, not a vector in one message.
 Definitions and their revisions are loaded at start-up, and
 [none can be added while the node runs](#not-built-yet); an unknown revision is refused with a hold
-request. Large tick tables never enter the bus. This is v0.5.1's answer to the instrument-update
+request. Large tick tables never enter the bus. This is v0.6.0's answer to the instrument-update
 question listed under Base types.
 
 **Budget:** each complete in-memory input, output or internal bus envelope, including its tag
@@ -532,7 +532,7 @@ decisions. `restore` accepts only the manifest the journal stream was started wi
 changed settings is refused on resume, and [no migration exists](#not-built-yet).
 `node-app` also puts a library-owned replay revision in that manifest, so a library whose replay
 differs refuses the stream before loading a snapshot
-([replay revision](../rust/crates/node-app/README.md#replay-revision); not yet released).
+([replay revision](../rust/crates/node-app/README.md#replay-revision)).
 
 ### Journal format, storage and delivery
 
@@ -919,8 +919,8 @@ depends on `node` or `inbox`. They do not cover everything:
   nothing stops a kernel crate from depending on them. None does: they keep their transport,
   liveness and access roles.
 
-For changes since v0.4.0, see the changelog entries for [v0.5.0](../CHANGELOG.md#050)
-and [v0.5.1](../CHANGELOG.md#051).
+For changes since v0.4.0, see the changelog entries for [v0.5.0](../CHANGELOG.md#050),
+[v0.5.1](../CHANGELOG.md#051) and [v0.6.0](../CHANGELOG.md#060).
 A later break in a public interface requires its own migration note.
 
 ### Open kernel questions
@@ -932,7 +932,7 @@ The choices above are what this release does. These stay open:
   measures one state copy by itself (`STATE_COPY` in `rust/benches/baseline.rs`), for the test
   engines; engines remain unaware of the rollback mechanism.
 - Could a fast profile record the input durably first and then run the turn against one state?
-  This alternative needs a separate recovery and output-commit contract before adoption; v0.5.1
+  This alternative needs a separate recovery and output-commit contract before adoption; v0.6.0
   retains atomic complete-turn append and private state banks.
 - What binary encoding and local-disk store, if any, improve the measured bottleneck? The port
   contract is fixed; a custom file format needs a separate crash-recovery design.
@@ -3414,7 +3414,7 @@ The base types came first, then the node, the engines, the proof and the adapter
 
 ### What exists today
 
-Every crate below is part of v0.5.1. `node-app` first shipped in v0.4.0.
+Every crate below is part of v0.6.0. `node-app` first shipped in v0.4.0.
 `money`, `session` and `session-uds` first shipped in v0.1.0, and `operator-http`,
 `signed-http` and `accounting-file` in v0.3.0. All other crates below first shipped in v0.2.0.
 Each is in `rust/crates/<name>`, and the test paths are relative to
@@ -3759,17 +3759,17 @@ since moved to version 2 (see [the translation](#the-venue-link-in-the-slow-prof
 - **Compact ids on the order path.** Whether instrument, account and client order ids become
   small integer handles (assigned at start-up, with the text kept in a table and in the journal)
   is decided when the first benchmark shows what the inline text form costs.
-- **Release numbers** after v0.5.1 are not assigned.
+- **Release numbers** after v0.6.0 are proposed in the
+  [release plan](design/node-library.md#release-plan), not fixed.
 
 ## Not built yet
 
-The following work is outside v0.5.1. The [node library design](design/node-library.md#optional-publication-and-the-full-profile)
+The following work is outside v0.6.0. The [node library design](design/node-library.md#optional-publication-and-the-full-profile)
 gives the proposed order, tests and release plan. Startup still refuses the full profile.
-[Publication of data facts](../rust/crates/node-app/README.md#data-publication) from a
-data-only node is built and awaits release. See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
+See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
 for how the remaining limits affect the first full profile.
 
-- **The full profile in `node-app` (F1–F6).** Merge broker and local inputs, wire venue facts
+- **The full profile in `node-app` (F2–F6).** Wire venue facts
   and signed endpoints, drive queries and accounting files, then run strategies in shadow
   before enabling live order delivery.
 - **Attribution for each account.** A strategy's attributed position is kept for the strategy and
