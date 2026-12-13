@@ -53,8 +53,13 @@ with up to 500 daily bars.
   ([#395](https://github.com/white07S/portfolio-core/issues/395)). An open miss stays open and
   is left out of `Recovered::cleared`; a miss not yet recorded is recorded in the recovery's turn
   with its hold request. Where the calendar cannot judge at the recovery's time, as after its
-  coverage has ended, an open miss stays open and no new one is recorded. The replay revision is
-  now 2, so a stream written by an unreleased build with revision 1 is refused; start a new stream, as above.
+  coverage has ended, an open miss stays open and no new one is recorded.
+- **BREAKING:** **Fixed:** a record or a recovery of one stream no longer replaces a data timer
+  that is due before its check has run, so another stream's missing bar is recorded at that check
+  ([#401](https://github.com/white07S/portfolio-core/issues/401)). A recovery given to
+  [`data-engine`](rust/crates/data-engine/README.md#quality-over-time) after an overdue timer
+  first records what its own stream missed. The replay revision is now 3, so a stream written by
+  an unreleased build with revision 1 or 2 is refused; start a new stream, as above.
 
 ## [0.5.1]
 

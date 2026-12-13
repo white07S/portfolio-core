@@ -38,7 +38,8 @@ pub trait Output {
     fn recovered(&mut self, recovered: Recovered) -> Result<(), Self::Error>;
 
     /// Arm the engine's one timer at `deadline`, replacing an earlier one, or cancel it for
-    /// `None`. It is asked only when the deadline changes; see [`check`].
+    /// `None`. It is asked only when the deadline changes, and a deadline that has been reached
+    /// is not replaced before [`check`] has run.
     fn timer(&mut self, deadline: Option<Timestamp>) -> Result<(), Self::Error>;
 }
 
@@ -66,12 +67,7 @@ pub fn admit<O: Output>(
     let instrument = observation.value.header().instrument;
     match validate(state, bound, now, observation) {
         Ok(verdict) => {
-            // Time has passed since the last judgement. Record what it did first, so that a bar
-            // owed before this record stays missed however late the record is.
-            // At a deadline itself the order of the inputs decides, and this record came first,
-            // so only what happened strictly before `now` counts.
-            let before = Timestamp::from_unix_nanos(now.unix_nanos().saturating_sub(1));
-            refresh(state, verdict.stream, before, out)?;
+            catch_up(state, verdict.stream, now, out)?;
             let (Some(rule), Some(entry)) = (
                 state.tables.streams.get(verdict.stream),
                 state.entries.get_mut(verdict.stream),
@@ -150,7 +146,8 @@ pub fn admit<O: Output>(
 ///
 /// Call it for every timer input, and once at start, so that silence past expiry, a missed bar,
 /// a session boundary or the end of coverage is noticed even when no data arrives. A late timer
-/// is harmless: the verdict is computed from `now`.
+/// is harmless: the verdict is computed from `now`. Give the engine a due timer before any input
+/// of a later time; at the same time either may go first.
 pub fn check<O: Output>(
     mut state: Write<'_, DataState>,
     now: Timestamp,
@@ -160,7 +157,8 @@ pub fn check<O: Output>(
     for index in 0..state.entries.len() {
         refresh(state, index, now, out)?;
     }
-    rearm(state, now, out)
+    // Every stream is judged up to `now`, so a reached deadline can be moved past.
+    arm(state, now, out)
 }
 
 /// The engine's timer, suspended by a failed turn, is armed again at `deadline`. Its firing is
@@ -179,14 +177,40 @@ pub(crate) fn freshness_cause(freshness: Freshness, age_rule: bool) -> Option<Ca
     }
 }
 
-/// Ask for the timer the entries now need, if it is not the one already asked for.
+/// Ask for the timer the entries need after a turn that judged one stream. A timer that is due
+/// stays: only [`check`] judges the streams it was asked for.
+///
+/// One due at the next instant stays too. No deadline after `now` is earlier, and the caller may
+/// have armed it again there for a check that failed.
 pub(crate) fn rearm<O: Output>(state: &mut DataState, now: Timestamp, out: &mut O) -> Result<(), O::Error> {
+    let next_instant = now.plus(Duration::from_nanos(1));
+    if state.armed.is_some_and(|armed| armed <= next_instant) {
+        return Ok(());
+    }
+    arm(state, now, out)
+}
+
+/// Ask for the timer the entries now need, if it is not the one already asked for.
+fn arm<O: Output>(state: &mut DataState, now: Timestamp, out: &mut O) -> Result<(), O::Error> {
     let next = state.next_deadline(now);
     if next == state.armed {
         return Ok(());
     }
     state.armed = next;
     out.timer(next)
+}
+
+/// Record what time did to one stream before an input of it at `now`, so that a bar owed before
+/// the input stays missed however late the input is. At a deadline itself the order of the inputs
+/// decides, and this input came first, so only what happened strictly before `now` counts.
+pub(crate) fn catch_up<O: Output>(
+    state: &mut DataState,
+    index: usize,
+    now: Timestamp,
+    out: &mut O,
+) -> Result<(), O::Error> {
+    let before = Timestamp::from_unix_nanos(now.unix_nanos().saturating_sub(1));
+    refresh(state, index, before, out)
 }
 
 /// Record what time did to one stream since it was last judged.

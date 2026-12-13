@@ -592,10 +592,13 @@ fn a_recovery_does_not_clear_an_open_miss_while_a_due_bar_is_missing() {
         let outputs = heal(&mut state, 2, now, &baseline(2, 10, 20));
         assert_eq!(cleared(&outputs), Defects::NONE);
         assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
-        assert_eq!(timer(&outputs), Some(Some(at(42))));
+        // The timer due at 32 has not been served: it stays, and its check asks for the next.
+        assert_eq!(timer(&outputs), None);
         // The miss is still the open one: no second hold, now or at a check.
         assert_eq!(missing_bar_holds(&outputs), 0);
-        assert_eq!(missing_bar_holds(&tick(&mut state, now)), 0);
+        let fired = tick(&mut state, now);
+        assert_eq!(missing_bar_holds(&fired), 0);
+        assert_eq!(timer(&fired), Some(Some(at(42))));
     }
 }
 
@@ -605,14 +608,18 @@ fn a_recovery_records_a_miss_that_no_check_has_seen() {
     feed(&mut state, 2, 10, &bar(1, 0, 10, PRICES));
     // `[20, 30]` is due at 32, and the baseline ends with `[10, 20]`.
     let outputs = heal(&mut state, 2, 32, &baseline(2, 10, 20));
-    let Some(Out::Admitted(admitted)) = outputs.first() else {
-        panic!("{outputs:?}")
-    };
-    assert_eq!(admitted.defects, Defects::MISSING_BAR);
+    assert!(
+        outputs.iter().any(|out| {
+            matches!(out, Out::Admitted(admitted) if admitted.defects == Defects::MISSING_BAR)
+        })
+    );
     assert_eq!(missing_bar_holds(&outputs), 1);
     assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
-    assert_eq!(timer(&outputs), Some(Some(at(42))));
-    assert_eq!(missing_bar_holds(&tick(&mut state, 32)), 0);
+    // The timer asked for at 12 is overdue and stays until its check.
+    assert_eq!(timer(&outputs), None);
+    let fired = tick(&mut state, 32);
+    assert_eq!(missing_bar_holds(&fired), 0);
+    assert_eq!(timer(&fired), Some(Some(at(42))));
 }
 
 #[test]
@@ -730,4 +737,99 @@ fn a_missing_freshness_rule_is_the_last_refusal() {
     );
     assert_eq!(judge(None, Defects::ONE_SIDED), Err(Unusable::OneSided));
     assert_eq!(judge(side, Defects::NONE), Err(Unusable::NotConfigured));
+}
+
+/// The bar stream has its first bar; `[10, 20]` is missing and falls due at 22, where the timer
+/// is armed and not yet served.
+fn a_miss_due_at_22() -> DataState {
+    let mut state = state();
+    feed(&mut state, 2, 10, &bar(1, 0, 10, PRICES));
+    tick(&mut state, 12);
+    assert_eq!(state.armed(), Some(at(22)));
+    state
+}
+
+/// A record and a recovery of the quote stream at `now`.
+fn inputs_of_another_stream(now: i64) -> [(&'static str, DataState, Vec<Out>); 2] {
+    let mut fed = a_miss_due_at_22();
+    let record = feed(&mut fed, 1, now, &quote(101, now, "10", "10.02"));
+    let mut healed = a_miss_due_at_22();
+    let mut baseline = quote(1, now, "10", "10.02");
+    baseline.generation = 8;
+    let recovery = heal(&mut healed, 1, now, &baseline);
+    [("record", fed, record), ("recovery", healed, recovery)]
+}
+
+fn missing_bar_baseline() -> Observation {
+    let mut baseline = bar(1, 10, 20, PRICES);
+    baseline.generation = 2;
+    baseline
+}
+
+fn cleared_a_miss(outputs: &[Out]) -> bool {
+    outputs.iter().any(
+        |out| matches!(out, Out::Recovered(recovered) if recovered.cleared.contains(Defects::MISSING_BAR)),
+    )
+}
+
+#[test]
+fn another_streams_input_does_not_move_a_due_timer() {
+    for now in [22, 25, 32, 40] {
+        for (input, mut state, outputs) in inputs_of_another_stream(now) {
+            assert_eq!(timer(&outputs), None, "{input} at {now}");
+            assert_eq!(state.armed(), Some(at(22)), "{input} at {now}");
+            assert_eq!(bar_entry(&state).defects, Defects::NONE);
+
+            let fired = tick(&mut state, now);
+            // At the deadline itself the newest due bar is the missing one.
+            assert!(
+                fired.contains(&Out::Hold(Some(acme()), Cause::MissingBar)),
+                "{input} at {now}: {fired:?}"
+            );
+            assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
+            assert!(timer(&fired).flatten().is_some_and(|next| next > at(now)));
+
+            let healed = heal(&mut state, 2, now, &missing_bar_baseline());
+            // At 32 and later `[20, 30]` is due as well, which this baseline does not bring.
+            assert_eq!(cleared_a_miss(&healed), now < 32, "{input} at {now}: {healed:?}");
+        }
+    }
+}
+
+#[test]
+fn a_recovery_before_the_late_timer_finds_the_miss_on_record() {
+    for (input, mut state, _) in inputs_of_another_stream(25) {
+        let healed = heal(&mut state, 2, 25, &missing_bar_baseline());
+        assert!(
+            healed.contains(&Out::Hold(Some(acme()), Cause::MissingBar)),
+            "{input}: {healed:?}"
+        );
+        assert!(cleared_a_miss(&healed), "{input}: {healed:?}");
+        assert_eq!(timer(&healed), None, "{input}");
+        // The check the timer was asked for still runs, and asks for the next one.
+        assert_eq!(timer(&tick(&mut state, 25)), Some(Some(at(32))), "{input}");
+    }
+}
+
+#[test]
+fn a_recovery_at_the_deadline_before_the_timer_brings_the_bar_in_time() {
+    let mut state = a_miss_due_at_22();
+    let healed = heal(&mut state, 2, 22, &missing_bar_baseline());
+    assert!(
+        !healed.iter().any(|out| matches!(out, Out::Hold(..))),
+        "{healed:?}"
+    );
+    assert_eq!(bar_entry(&state).defects, Defects::NONE);
+    assert_eq!(state.armed(), Some(at(22)));
+}
+
+#[test]
+fn a_timer_armed_again_at_the_next_instant_is_not_moved_later() {
+    let mut state = a_miss_due_at_22();
+    // The check at 22 failed, and the caller armed its timer again after 25.
+    data_engine::timer_rearmed(Write::new(&mut state), at(26));
+    let outputs = feed(&mut state, 1, 25, &quote(101, 25, "10", "10.02"));
+    assert_eq!(timer(&outputs), None);
+    assert_eq!(state.armed(), Some(at(26)));
+    assert!(tick(&mut state, 26).contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
 }

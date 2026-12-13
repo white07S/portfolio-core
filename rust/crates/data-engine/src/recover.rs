@@ -4,7 +4,7 @@ use cache::Write;
 use clock::Timestamp;
 use market_data::SourceTag;
 
-use crate::admit::{event_order, freshness_cause, locate, rearm, refuse, time_bounds};
+use crate::admit::{catch_up, event_order, freshness_cause, locate, rearm, refuse, time_bounds};
 use crate::fresh::{bar_missed, evaluate};
 use crate::settings::FreshnessRule;
 use crate::state::UNRESOLVED;
@@ -16,6 +16,9 @@ use crate::{Admitted, Cause, DataState, Defects, Freshness, Observation, Output,
 /// it; a good record never does. The baseline passes the same checks as any record except for
 /// its sequence: it must name a later generation than the stream's, and its event time must not
 /// go back. It becomes the latest observation and the cursor moves to its sequence number.
+///
+/// If the timer is overdue, what time did to the stream before `now` is recorded first, as
+/// [`admit`](crate::admit) does, so a baseline cannot bring a bar before its miss is on record.
 ///
 /// The one defect a baseline can leave is `MISSING_BAR`: a bar stream is judged for overdue
 /// closes at `now`, as [`check`](crate::check) judges it. If the newest close whose grace
@@ -56,6 +59,9 @@ pub fn recover<O: Output>(
             return refuse(state, reason, bound, instrument, position, out);
         }
     };
+    if state.armed.is_some_and(|armed| armed < now) {
+        catch_up(state, index, now, out)?;
+    }
     let (Some(rule), Some(entry)) = (state.tables.streams.get(index), state.entries.get_mut(index)) else {
         return Ok(());
     };
@@ -64,7 +70,7 @@ pub fn recover<O: Output>(
     entry.sequence = baseline.sequence;
     entry.latest = Some(*baseline);
     entry.overtaken = None;
-    // The timer is armed past every deadline up to `now`, so a close due by now is judged here.
+    // A close that falls due at `now` itself is judged against the baseline.
     let missed = bar_missed(rule, &state.tables.calendar, entry, now);
     let freshness = evaluate(rule, &state.tables.calendar, entry, now);
     // Only a calendar that can judge the stream shows that an open miss has ended.
