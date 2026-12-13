@@ -15,13 +15,12 @@ refuses a stream written under different or unknown replay rules before loading 
 A [longer daily history (H)](#h-fetch-a-longer-daily-window) lets a stream ask for up to 500
 expected bars. [P1](#p1-define-the-data-event) defines `node.data` version 1 and
 [P2a](#p2a-commit-the-publication-with-the-turn) stores each selected event with its turn.
-Both start methods still reject `publication` and nothing is sent.
+[P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) accepts `publication` on data-only
+startup and runs the relay.
 
-The [plan](#optional-publication-and-the-full-profile) covers two items in
+The [plan](#optional-publication-and-the-full-profile) covers one item in
 [Not built yet](../architecture.md#not-built-yet).
 
-- **Data delivery in `node-app` (P2b).** Accept `publication` at startup, run the JetStream
-  relay and report stalled delivery.
 - **The full profile in `node-app` (F1–F6).** Merge broker and local inputs, wire venue facts
   and signed endpoints, drive queries and accounting files, then run strategies in shadow
   before enabling live order delivery.
@@ -110,8 +109,8 @@ settings. See the [minimal](../../rust/crates/node-app/examples/minimal.json) an
   require a relay database reference, JetStream server URLs (a nonempty list, e.g.
   `["nats://127.0.0.1:4222"]`), publisher name and subject (strings, e.g. `example` and
   `data.example`). A broker credential reference is optional for anonymous loopback.
-  Apply the broker transport checks of `facts-nats`. Use the relay's existing retry and
-  parking defaults in the planned relay loop. Startup rejects this section until P2b.
+  Apply the broker transport checks of `facts-nats`. The relay uses its default retry and
+  parking settings. Startup of the full profile is not built yet.
 - **Notices.** Require exactly one destination even with no strategies. Use the existing
   `notify` section for `start`. Omit it for `start_with_poster`, where the caller supplies
   a configured destination. Reject a missing or double binding before opening the journal.
@@ -347,7 +346,7 @@ Keep draining fault channels while the runner waits. Report codes without creden
 payloads. Distinguish an adapter's own reconnect or read retry from replacing a dead task.
 Never restart a dead source inside the same runner. The broker reader, query and send
 calls, accounting files and signed endpoints apply to the planned full profile only.
-The relay is planned for P2b.
+A relay task that ends is a supervision failure.
 
 | Source | What the program observes and does |
 |---|---|
@@ -370,7 +369,8 @@ The [acceptance test](../../rust/tests/data_only.rs) runs with PostgreSQL alone.
 It checks history, the missed bar and recovery, the startup hold, both projections,
 the audit chain, an empty outbox and zero command requests. After restart the connector
 resumes after the last stored close and the receiver deduplicates a retried notice.
-P2b calls for a separate JetStream test of publication and event ids across retries.
+The [relay tests](../../rust/crates/node-app/tests/relay.rs) cover publication and event
+ids across retries with PostgreSQL and JetStream.
 
 ## Maintainer decisions
 
@@ -411,7 +411,7 @@ covers the resulting API and test commands.
 
 ### Optional publication and the full profile
 
-**R, H, P1 and P2a are built and await release.** The remaining rows are proposed.
+**R, H, P1, P2a and P2b are built and await release.** The remaining rows are proposed.
 Each row is a separately testable change. Rows with the same prerequisites can proceed
 together. Publication and trading are independent.
 A full node always needs JetStream for incoming facts, even if it publishes nothing.
@@ -423,7 +423,7 @@ See the [release plan](#release-plan) for which changes can ship together.
 | [H](#h-fetch-a-longer-daily-window) | D12 | Built: raise `data_client.streams[].history` maximum | PG |
 | [P1](#p1-define-the-data-event) | D12 | Built `contracts::Event::NodeData` version 1 | — |
 | [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | Built the transactional outbox write inside the writer | PG |
-| [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) | P2a | Accept `publication` at startup and report stalled delivery | PG, JS |
+| [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) | P2a | Built: accept `publication` at startup and report stalled delivery | PG, JS |
 | [F1](#f1-merge-local-and-broker-inputs) | D12 | Add local arrivals to `Bridge` polling and waiting | — |
 | [F2](#f2-admit-venue-facts-and-signed-messages) | F1 | Report inbound failure through `Status` | PG, JS |
 | [F3](#f3-serve-both-signed-endpoints) | F2 | Serve the configured approval and operator routes | PG, JS |
@@ -436,7 +436,7 @@ See the [release plan](#release-plan) for which changes can ship together.
 
 Keep the full startup refusal through F5. Exercise the parts through private assembly
 until F6a. H is needed only for a longer warm-up. Test optional publication in both
-full modes once P2b is available.
+full modes when they are built.
 
 **Test setup.** Extend the [production tests](../../rust/tests/production.rs) with a
 controlled clock and [`SimVenue`](../../rust/crates/sim-venue/README.md). Drive orders and
@@ -557,9 +557,12 @@ the outbox with the journal for history, a refusal, a missed bar and recovery. T
 force a bad mapping after a valid one, verify rollback of every write, resolve a lost
 commit reply and retry without a second row. Reopening refuses enabling, disabling or
 rerouting publication. The unpublished path keeps its empty outbox and unchanged
-replay fixture. P2b starts delivery.
+replay fixture. P2b delivers the rows.
 
 ### P2b. Run the relay and define what a reader sees
+
+**Built and awaiting release** for the data-only profile. The
+[crate guide](../../rust/crates/node-app/README.md#data-publication) covers its use.
 
 Enable the existing `publication` section on both data-only entry points. Require the
 relay grants, a separate relay pool on the same schema and a JetStream stream that
@@ -582,12 +585,15 @@ the shutdown budget or leave uncommitted marks for recovery.
   row with capped backoff. In a full run, loss of the inbound connection separately
   triggers the F2 gap path. At the default 20 failures the row parks and blocks all later
   rows in that outbox, including other streams. Expose coded overdue and parked
-  indications via `Status` from the relay's budget alert, without broker error text.
+  indications via `Status`, without broker error text. They come from `Relay::stall`, which
+  reads the oldest unsent row against the relay's budget and attempts. The alert hook alone
+  is called once per row, so it would miss a row that parks later or before a restart.
   Repair the destination and [reset the parked row](../../rust/crates/outbox/README.md#how-it-works)
   to resume. Restart alone preserves attempts. Backlog places no trading hold.
   A relay task exit remains a supervision failure.
 
-**Proof.** On PG and JS stop the broker mid-run, commit two more observations, restore
+**Proof.** The [relay tests](../../rust/crates/node-app/tests/relay.rs), on PG and JS stop
+the broker mid-run, commit two more observations, restore
 the link and compare delivered ids and order to the journal. Lose an acknowledgement
 and restart after publish but before settlement. Force a retry outside the duplicate
 window and count one consumer effect. Exercise parking, alert, restart and reset.

@@ -2,7 +2,8 @@
 
 Validate a node configuration, prepare the PostgreSQL schema, run a data-only node on Tokio
 and read a stopped node's journal offline.
-Startup refuses publication and the full profile. There is no order transport.
+A data-only node can also [publish its data facts](#data-publication) to NATS JetStream.
+Startup refuses the full profile. There is no order transport.
 
 ## Configuration
 
@@ -70,19 +71,71 @@ deadlines even while the startup and audit holds are in force.
 
 ### Data publication
 
-Both `start` and `start_with_poster` still reject `publication`. No events are sent.
-Without this section, data facts stay in the journal and leave the outbox empty.
+Add `publication` to send data facts to a JetStream stream. Without it they stay in the
+journal and the outbox stays empty.
 
-With a validated route, the internal writer stores one [`node.data` version 1](../contracts/README.md)
-event per admitted observation, refusal, quality change or recovery. For example, a recovery
-that admits a baseline and clears a missed bar writes two events in record order. The
-envelope names `publication.publisher`, uses `publication.subject` and records processing
-time in Unix milliseconds. The stream and record sequence determine its id.
+```json
+"publication": {
+  "relay": {"env": "RELAY_URL"},
+  "urls": ["nats://127.0.0.1:4222"],
+  "publisher": "example-node",
+  "subject": "data.example"
+}
+```
 
-The turn, committed end, any inbox receipt, delivery obligations and outbox rows share
-one PostgreSQL transaction. A mapping error rolls it all back. The journal marks these
-obligations projected so only a relay can advance delivery. Enabling, disabling or
-rerouting publication requires a new stream.
+`relay` refers to the PostgreSQL URL of the relay role, on the schema the writer uses.
+`credential` refers to a broker token, required when a URL is not loopback, where TLS is
+required too. Create the stream before starting the node, for example with the NATS CLI
+`nats stream add NODE_DATA --subjects data.example --dupe-window 1h --defaults`, and
+[migrate](#migrations) with a relay role.
+
+Both `start` and `start_with_poster` check this before they open the journal:
+
+- the writer can insert into the outbox, and the relay can read and update the same table;
+- the broker accepts the connection and a stream captures `publication.subject`;
+- that stream takes no inbound message.
+
+A failed check fails startup. The node never runs local-only instead.
+
+The writer stores one [`node.data` version 1](../contracts/README.md) event per admitted
+observation, refusal, quality change or recovery. For example, a recovery that admits a
+baseline and clears a missed bar writes two events in record order. The envelope names
+`publication.publisher`, uses `publication.subject` and records processing time in Unix
+milliseconds. The turn, committed end, any inbox receipt, delivery obligations and outbox
+rows share one PostgreSQL transaction. A mapping error rolls it all back. Enabling,
+disabling or rerouting publication requires a new stream, and nothing is backfilled.
+
+After `Start`, an [`outbox::Relay`](../outbox/README.md) sends the rows, also those an
+earlier run left unsent.
+
+**What a reader may rely on:**
+
+- For one stream the events arrive in journal order. Positions can skip, because only
+  selected outputs are sent. There is no order across streams.
+- A quality change or a refusal carries no price. Read the admission to get the bar.
+- Delivery is **at least once**. The envelope id and `Nats-Msg-Id` are both
+  `journal_postgres::event_id(stream, seq)`: 32 hex digits, a hyphen and the journal
+  position. A lost reply or a crash before a row is marked sent can repeat events.
+  **Deduplicate by id in the transaction that applies each effect**, also beyond the
+  broker's duplicate window.
+
+**When the broker is away** the writer keeps committing. The relay retries the oldest
+unsent row with capped backoff. After 20 failures the row is parked: it and every row
+behind it wait. `Status::publication_stall` is `Overdue` once the oldest unsent row is
+300 seconds old and `Parked` once its attempts are used up. It carries no broker error
+text, does not affect readiness and places no hold. To resume a parked row, repair the
+destination and reset it as the relay role or an operator with the same rights:
+
+```sql
+BEGIN;
+SET LOCAL outbox.relay = 'on';
+UPDATE outbox SET attempts = 0, next_attempt_at = now() WHERE sent_at IS NULL;
+COMMIT;
+```
+
+A restart alone keeps the attempts. The broker's error for a row is in
+`outbox.last_error`. A relay that ends, for example because it cannot read the outbox,
+ends the run with `Error::Publication`.
 
 ### Replay revision
 
@@ -211,11 +264,13 @@ inspect the store error and check writer grants, availability or capacity. For
 `ClockBehind`, compare the reported clock and journal times. The runner keeps retrying
 the retained turn and clears the indication on progress. Projection lag, the first
 broken audit position, the latest input fault and the latest post error are separate
-fields. A failed projector, verifier or posting task ends the run with an error.
+fields. A failed projector, verifier, relay or posting task ends the run with an error.
 
 Resolve the shutdown future to stop admission and dispatch. The runner finishes any
 pending turn, records a waiting gap, commits `Stop`, drains notices and saves a snapshot
 within one `node.shutdown_secs` budget. A deadline or snapshot failure returns an error.
+The relay finishes its current cycle within the same budget. Otherwise its marks stay
+uncommitted and the next run sends those rows again.
 After cancellation, timeout or writer loss, start again with the same manifest to recover.
 Unacknowledged notices remain pending.
 
@@ -319,6 +374,8 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | Replay fixture (no database) | `cargo test --locked -p node-app --lib replay_tests::` |
 | Restore, replay revision, writer ownership, gaps and timers | `cargo test --locked -p node-app --lib runner:: -- --include-ignored` |
 | Data outbox, rollback, retry and route changes | `cargo test --locked -p node-app --lib runner::tests::publication -- --ignored` |
+| Relay outage, restart, parking and startup checks (also set `OUTBOX_TEST_NATS_URL` to a JetStream `host:port`) | `cargo test --locked -p node-app --test relay -- --ignored --test-threads=1` |
+| The destination stream takes no inbound subject (JetStream only) | `cargo test --locked -p node-app --lib relay:: -- --ignored` |
 | Restart and price comparison | `cargo test --locked -p node-app --lib data:: -- --include-ignored` |
 | Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |

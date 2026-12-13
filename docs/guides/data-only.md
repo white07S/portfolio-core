@@ -3,7 +3,8 @@
 The [Cargo example](../../rust/crates/node-app/examples/data_only.rs) collects made-up ACME
 bars, misses a close, then restarts on the same journal to recover it. The connector,
 Unix socket peer and notice receiver run in the example process. PostgreSQL is the only
-service. There is no broker account, market session, NATS server or publication step.
+service. There is no broker account, market session or NATS server. To send the data facts
+to a broker, see [publish the data facts](#publish-the-data-facts).
 
 ## Prepare a disposable database
 
@@ -136,6 +137,42 @@ this cluster, use the same shell.
 JOURNAL_TEST_DATABASE_URL="postgres://postgres@localhost:5432/postgres?host=$work" \
     cargo test --locked -p adapter-acceptance --test data_only -- --ignored
 ```
+
+## Publish the data facts
+
+A data-only node can send each committed data fact to a NATS JetStream stream. The example
+program does not do this. For a program of your own:
+
+1. Create a relay role and name it last when you migrate the schema:
+
+   ```sh
+   psql -X -h "$work" -p 5432 -U postgres -d postgres -c 'CREATE ROLE node_relay LOGIN'
+   OWNER_URL="postgres://node_owner@$db" cargo run --locked -p node-app --bin node-migrate -- \
+       OWNER_URL node_writer node_current node_audit node_relay
+   export RELAY_URL="postgres://node_relay@$db"
+   ```
+
+2. Start a JetStream server and create a stream for the subject:
+
+   ```sh
+   nats-server -js -a 127.0.0.1 &
+   nats stream add NODE_DATA --subjects data.example --dupe-window 1h --defaults
+   ```
+
+3. Add the section to the node's configuration, before the stream is first opened:
+
+   ```json
+   "publication": {
+     "relay": {"env": "RELAY_URL"},
+     "urls": ["nats://127.0.0.1:4222"],
+     "publisher": "example-node",
+     "subject": "data.example"
+   }
+   ```
+
+4. Start the node. `nats stream view NODE_DATA` shows the events. The node's README says
+   [what a reader may rely on](../../rust/crates/node-app/README.md#data-publication) and
+   how to resume a parked row.
 
 ## Clean up
 

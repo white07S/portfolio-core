@@ -31,7 +31,13 @@ with up to 500 daily bars.
   `Event` exhaustively need a new `Event::NodeData(_)` arm. Existing wire formats are unchanged.
 - The [`node-app` writer](rust/crates/node-app/README.md#data-publication) now stores one
   `node.data` outbox row per selected output in the transaction that commits the turn.
-  Startup still refuses `publication` and nothing is sent.
+- Both `node-app` entry points accept [`publication`](rust/crates/node-app/README.md#data-publication)
+  on a data-only node and send the data facts to JetStream, at least once and in journal
+  order for a stream. It needs a relay role in the migration and a stream for the subject.
+- **Breaking:** `node_app::Status` has a new `publication_stall` field and
+  `node_app::Error` a new `Publication` variant.
+- **Additive:** `outbox::Relay::stall` reports whether the oldest unsent row is overdue or
+  parked, and `facts_nats::connect_with_token` connects with a token held in memory.
 - **Additive:** `data_client.streams[].history` may be up to 500, from 100 (`MAX_HISTORY`). The
   [data client](rust/crates/connector-client/README.md#history) asks for them in ranges of at most
   100 expected bars, under one `deadline` for the whole catch-up, and sends nothing unless every
