@@ -2,8 +2,11 @@
 //! again, once, and nothing is sent.
 
 use std::sync::atomic::AtomicUsize;
+use std::task::Waker;
 
+use node::{Completeness, DecisionCode};
 use node_runtime::{QueryAnswer, VenueQueries};
+use portfolio::ReportedPosition;
 
 use super::*;
 
@@ -80,23 +83,58 @@ async fn end(mut driver: Full, snapshot: bool) {
 }
 
 /// One turn of a delivery or a local source, with no dispatch after it.
-async fn turn_only(driver: &mut Full, mut sources: Sources) {
+async fn turn_only(driver: &mut Full, sources: &mut Sources) {
     driver
         .inbound
         .as_mut()
         .unwrap()
-        .turn_with(&mut driver.runner, &mut sources)
+        .turn_with(&mut driver.runner, sources)
         .await
         .unwrap();
 }
 
-/// The commands the whole journal holds: the node's order and, after a cancel, that.
-fn commands(turns: &[DurableTurn<CommandData>]) -> usize {
+/// Such turns, until `done` holds for what is committed.
+async fn turns_only(
+    node: &Node,
+    driver: &mut Full,
+    sources: &mut Sources,
+    done: impl Fn(&[DurableTurn<CommandData>]) -> bool,
+) -> Vec<DurableTurn<CommandData>> {
+    for _ in 0..20 {
+        turn_only(driver, sources).await;
+        let turns = journal(node, driver).await;
+        if done(&turns) {
+            return turns;
+        }
+    }
+    panic!("the node never committed it");
+}
+
+/// The ids of the commands the whole journal holds: the node's order, then any cancel.
+fn issued(turns: &[DurableTurn<CommandData>]) -> Vec<CommandId> {
     turns
         .iter()
         .flat_map(|turn| turn.outputs())
-        .filter(|output| matches!(output.payload(), OutputData::Command(_)))
-        .count()
+        .filter_map(|output| match output.payload() {
+            OutputData::Command(command) => {
+                let command: orders::Command = command.clone().into();
+                Some(*command.command_id())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The commands this process gave its orders port.
+fn given(driver: &mut Full) -> Vec<CommandId> {
+    driver.runner.release_mut().port_mut().given.clone()
+}
+
+fn cancel(node: &Node, id: &str) {
+    let command = OperatorCommand::Cancel {
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
+    };
+    node.publish("facts.operators", current(id, command));
 }
 
 /// An operator's command that is still current after a restart.
@@ -127,6 +165,15 @@ enum Ended {
 #[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
 async fn a_restored_node_asks_each_unanswered_place_once() {
     use Ended::{AfterAsking, BeforeAsking, Owed, Unacknowledged};
+    // A process that goes on to send its order gives the port that command.
+    let node = Node::new().await;
+    let mut driver = node.trading().await;
+    run(&mut driver, &mut Sources::default()).await;
+    assert_eq!(given(&mut driver), issued(&journal(&node, &mut driver).await));
+    assert_eq!(given(&mut driver).len(), 1);
+    end(driver, false).await;
+    node.db.close().await;
+
     for ended in [Owed, BeforeAsking, AfterAsking, Unacknowledged] {
         for snapshot in [false, true] {
             let case = format!("{ended:?}, snapshot {snapshot}");
@@ -152,7 +199,7 @@ async fn a_restored_node_asks_each_unanswered_place_once() {
                     });
                     let mut sources = Sources::default();
                     sources.sources.push(local(CONNECTOR, [delivered]));
-                    turn_only(&mut driver, sources).await;
+                    turn_only(&mut driver, &mut sources).await;
                     end(driver, snapshot).await;
                 }
                 BeforeAsking | AfterAsking => {
@@ -163,6 +210,7 @@ async fn a_restored_node_asks_each_unanswered_place_once() {
                         sources = Sources::default();
                     }
                     run(&mut driver, &mut sources).await;
+                    assert_eq!(given(&mut driver), [], "{case}");
                     let asked = if ended == AfterAsking {
                         vec![expected]
                     } else {
@@ -188,7 +236,8 @@ async fn a_restored_node_asks_each_unanswered_place_once() {
                 Some(orders::Status::PartiallyFilled),
                 "{case}"
             );
-            assert_eq!(commands(&turns), 1, "{case}");
+            assert_eq!(issued(&turns).len(), 1, "{case}");
+            assert_eq!(given(&mut driver), [], "{case}");
             end(driver, snapshot).await;
 
             // An answered lookup is not asked again.
@@ -196,7 +245,7 @@ async fn a_restored_node_asks_each_unanswered_place_once() {
             let (mut sources, venue) = watched(None, usize::MAX);
             run(&mut driver, &mut sources).await;
             assert_eq!(venue.asked(), [], "{case}");
-            assert_eq!(commands(&journal(&node, &mut driver).await), 1, "{case}");
+            assert_eq!(given(&mut driver), [], "{case}");
             end(driver, false).await;
             node.db.close().await;
         }
@@ -213,25 +262,11 @@ async fn a_restored_node_asks_for_an_unknown_cancel_and_its_place() {
         // The place becomes unknown, and its cancel is committed and still owed.
         let mut driver = node.start().await;
         run(&mut driver, &mut Sources::default()).await;
-        let cancel = OperatorCommand::Cancel {
-            client_order_id: ClientOrderId::new("order-1").unwrap(),
-        };
-        node.publish("facts.operators", current("cancel-1", cancel));
-        turn_only(&mut driver, Sources::default()).await;
+        cancel(&node, "cancel-1");
+        turn_only(&mut driver, &mut Sources::default()).await;
         let turns = journal(&node, &mut driver).await;
-        let issued: Vec<CommandId> = turns
-            .iter()
-            .flat_map(|turn| turn.outputs())
-            .filter_map(|output| match output.payload() {
-                OutputData::Command(command) => {
-                    let command: orders::Command = command.clone().into();
-                    Some(*command.command_id())
-                }
-                _ => None,
-            })
-            .collect();
-        let [place, cancel] = issued[..] else {
-            panic!("a place and a cancel: {issued:?}");
+        let [place, cancel] = issued(&turns)[..] else {
+            panic!("a place and a cancel: {turns:?}");
         };
         end(driver, snapshot).await;
 
@@ -244,15 +279,98 @@ async fn a_restored_node_asks_for_an_unknown_cancel_and_its_place() {
             assert_eq!(asked.len(), 2, "{asked:?}");
             assert!(asked.contains(&lookup(&place)), "{asked:?}");
             assert!(asked.contains(&lookup(&cancel)), "{asked:?}");
-            assert_eq!(commands(&journal(&node, &mut driver).await), 2);
+            assert_eq!(given(&mut driver), []);
             end(driver, snapshot).await;
         }
         node.db.close().await;
     }
 }
 
-/// Ask the node, as its operator, to release its startup hold.
-async fn release_startup(node: &Node, driver: &mut Full, id: &str) {
+/// How the venue settled a cancel that a later one had replaced.
+#[derive(Debug, Clone, Copy)]
+enum Settled {
+    Refused,
+    NotFound,
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn a_restored_node_does_not_ask_about_a_replaced_cancel_the_venue_answered() {
+    for settled in [Settled::Refused, Settled::NotFound] {
+        for snapshot in [false, true] {
+            let case = format!("{settled:?}, snapshot {snapshot}");
+            let mut node = Node::new().await;
+            final_absence(&mut node);
+            let driver = node.trading().await;
+            end(driver, false).await;
+            let mut driver = node.start().await;
+            run(&mut driver, &mut Sources::default()).await;
+
+            // A cancel, past its deadline and replaced by another.
+            cancel(&node, "cancel-1");
+            turns_only(&node, &mut driver, &mut Sources::default(), |turns| {
+                issued(turns).len() == 2
+            })
+            .await;
+            node.clock.0.fetch_add(10_000_000_000, Ordering::SeqCst);
+            cancel(&node, "cancel-2");
+            let turns = turns_only(&node, &mut driver, &mut Sources::default(), |turns| {
+                issued(turns).len() == 3
+            })
+            .await;
+            let [place, replaced, current] = issued(&turns)[..] else {
+                panic!("a place and two cancels: {turns:?}");
+            };
+
+            // The first one's outcome is heard late, as unknown, and then the venue settles it.
+            let client_order_id = ClientOrderId::new("order-1").unwrap();
+            let unknown = Input::Venue(VenueFact::CommandDelivery {
+                command_id: replaced,
+                client_order_id,
+                outcome: orders::CommandOutcome::Unknown,
+            });
+            let settlement = Input::Venue(match settled {
+                Settled::Refused => VenueFact::CommandDelivery {
+                    command_id: replaced,
+                    client_order_id,
+                    outcome: orders::CommandOutcome::Refused {
+                        code: orders::RejectCode::Other,
+                    },
+                },
+                Settled::NotFound => VenueFact::CommandNotFound {
+                    scope: orders::Scope::new("XNAS", "main").unwrap(),
+                    command_id: replaced,
+                    client_order_id,
+                    observed_at: node.clock.now(),
+                },
+            });
+            let mut sources = Sources::default();
+            sources
+                .sources
+                .push(local(CONNECTOR, [unknown, settlement.clone()]));
+            turns_only(&node, &mut driver, &mut sources, |turns| {
+                external(turns).iter().any(|(_, input)| **input == settlement)
+            })
+            .await;
+            end(driver, snapshot).await;
+
+            let mut driver = node.start().await;
+            let (mut sources, venue) = watched(None, 0);
+            run(&mut driver, &mut sources).await;
+            let asked = venue.asked();
+            assert_eq!(asked.len(), 2, "{case}: {asked:?}");
+            assert!(asked.contains(&lookup(&place)), "{case}: {asked:?}");
+            assert!(asked.contains(&lookup(&current)), "{case}: {asked:?}");
+            assert_eq!(given(&mut driver), [], "{case}");
+            end(driver, false).await;
+            node.db.close().await;
+        }
+    }
+}
+
+/// Ask the node, as its operator, to release its startup hold. Returns what was decided.
+async fn release_startup(node: &Node, driver: &mut Full, id: &str) -> Vec<DecisionCode> {
+    let before = journal(node, driver).await.len();
     let release = OperatorCommand::ReleaseHold {
         source: HoldSource::Kernel,
         scope: OperatorScope::Node,
@@ -260,13 +378,67 @@ async fn release_startup(node: &Node, driver: &mut Full, id: &str) {
     };
     node.publish("facts.operators", current(id, release));
     run(driver, &mut Sources::default()).await;
+    journal(node, driver).await[before..]
+        .iter()
+        .flat_map(|turn| turn.outputs())
+        .filter_map(|output| match output.payload() {
+            OutputData::Fact(Fact::Evidence(evidence)) => Some(evidence.decision),
+            _ => None,
+        })
+        .collect()
 }
 
-fn account() -> contracts::AccountScope {
-    contracts::AccountScope {
-        venue: VenueId::new("XNAS").unwrap(),
-        account: AccountId::new("main").unwrap(),
+/// The venue's whole report of the account: its simulator's rows, and the cash and the
+/// position that the simulator does not tell.
+fn report(received: Option<orders::Command>, request_id: CommandId, cutoff: Timestamp) -> Box<Feed> {
+    let scope = orders::Scope::new("XNAS", "main").unwrap();
+    let filled = received.is_some();
+    let mut venue = simulated(received);
+    venue.ask(Query::Report {
+        scope,
+        request_id,
+        since: Timestamp::from_unix_nanos(0),
+    });
+    let mut context = Context::from_waker(Waker::noop());
+    let mut rows = Vec::new();
+    while let Poll::Ready(answer) = venue.poll_answer(&mut context) {
+        if let VenueFact::ReconciliationRow { .. } = answer.fact {
+            rows.push(answer.fact);
+        }
     }
+    let row = |row| VenueFact::ReconciliationRow {
+        request_id,
+        scope,
+        row,
+    };
+    let usd = Currency::new("USD", 2).unwrap();
+    // Four bought at ten, where the venue holds the order.
+    let cash = if filled { 9_960 } else { 10_000 };
+    rows.push(row(ReconciliationRow::Cash(Balance::new(
+        Decimal::from(cash),
+        usd,
+    ))));
+    if filled {
+        rows.push(row(ReconciliationRow::Position(ReportedPosition {
+            instrument: InstrumentId::new("ACME").unwrap(),
+            quantity: Decimal::from(4),
+            currency: usd,
+        })));
+    }
+    let end = VenueFact::ReconciliationEnd {
+        request_id,
+        scope,
+        rows: rows.len().try_into().unwrap(),
+        cutoff,
+        complete: Completeness::ALL,
+    };
+    let mut feed = Feed::new(12);
+    feed.inputs = rows
+        .into_iter()
+        .chain([end])
+        .map(|fact| External::new(feed.tag, None, Input::Venue(fact)).unwrap())
+        .collect();
+    Box::new(feed)
 }
 
 #[tokio::test]
@@ -304,51 +476,37 @@ async fn a_report_from_before_the_restart_is_not_continued_and_releases_nothing(
             node.clock.0.store(ASKED + 1_000_000_000, Ordering::SeqCst);
             let mut driver = node.start().await;
             let before = journal(&node, &mut driver).await.len();
-            let (mut sources, venue) = watched(received, usize::MAX);
+            let (mut sources, venue) = watched(received.clone(), usize::MAX);
             run(&mut driver, &mut sources).await;
-            release_startup(&node, &mut driver, "release-3").await;
-            assert!(holds(&driver, Reason::Startup), "{case}");
             assert_eq!(venue.asked(), [], "{case}");
+            assert_eq!(given(&mut driver), [], "{case}");
             let turns = journal(&node, &mut driver).await;
             assert_eq!(answers(&turns[before..]), Vec::<&VenueFact>::new(), "{case}");
 
+            // The restored run has heard from neither session: with both, only a report of
+            // this run is missing.
+            let mut sources = Sources::default();
+            sources.sources.push(local(4, [session("XNAS")]));
+            sources.sources.push(local(11, [session("audit-log")]));
+            run(&mut driver, &mut sources).await;
+            // The reconciliation has to be later than the start-up hold.
+            node.clock.0.fetch_add(1_000_000, Ordering::SeqCst);
+            let decided = release_startup(&node, &mut driver, "release-3").await;
+            assert_eq!(decided, [DecisionCode::ReleaseStartupNotReconciled], "{case}");
+            assert!(holds(&driver, Reason::Startup), "{case}");
+
             // A report asked for after the restart does release it.
-            if !midway {
-                // The restored run has heard from neither session.
-                let mut sources = Sources::default();
-                sources.sources.push(local(4, [session("XNAS")]));
-                sources.sources.push(local(11, [session("audit-log")]));
-                run(&mut driver, &mut sources).await;
-                // The reconciliation has to be later than the start-up hold.
-                node.clock.0.fetch_add(1_000_000, Ordering::SeqCst);
-                let scope = orders::Scope::new("XNAS", "main").unwrap();
-                node.publish(
-                    "facts.operators",
-                    current("report-3", OperatorCommand::Reconcile { scope: account() }),
-                );
-                run(&mut driver, &mut Sources::default()).await;
-                let request_id = CommandId::new("report-3").unwrap();
-                let cash = Balance::new(Decimal::from(10_000), Currency::new("USD", 2).unwrap());
-                let report = [
-                    Input::Venue(VenueFact::ReconciliationRow {
-                        request_id,
-                        scope,
-                        row: ReconciliationRow::Cash(cash),
-                    }),
-                    Input::Venue(VenueFact::ReconciliationEnd {
-                        request_id,
-                        scope,
-                        rows: 1,
-                        cutoff: node.clock.now(),
-                        complete: node::Completeness::ALL,
-                    }),
-                ];
-                let mut sources = Sources::default();
-                sources.sources.push(local(12, report));
-                run(&mut driver, &mut sources).await;
-                release_startup(&node, &mut driver, "release-4").await;
-                assert!(!holds(&driver, Reason::Startup), "{case}");
-            }
+            reconcile(&node, "report-3");
+            run(&mut driver, &mut Sources::default()).await;
+            let mut sources = Sources::default();
+            let request_id = CommandId::new("report-3").unwrap();
+            sources
+                .sources
+                .push(report(received, request_id, node.clock.now()));
+            run(&mut driver, &mut sources).await;
+            release_startup(&node, &mut driver, "release-4").await;
+            assert!(!holds(&driver, Reason::Startup), "{case}");
+            assert_eq!(given(&mut driver), [], "{case}");
             end(driver, false).await;
             node.db.close().await;
         }

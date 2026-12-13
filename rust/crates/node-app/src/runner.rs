@@ -10,8 +10,8 @@ use journal::{Codec, Journal, RecordSeq, StoreError};
 use journal_postgres::PostgresJournal;
 use node::{CommandData, Production, ProductionChain, ProductionGuard, Query, SourceTag};
 use node_runtime::{
-    Arrivals, Bridge, BridgeError, Dispatched, Dispatcher, External, Inbound, RestoreFrom, RunError, Runner,
-    ShadowOrders, Turned,
+    Arrivals, Bridge, BridgeError, CommandIdentity, Dispatch, Dispatched, Dispatcher, External, Inbound,
+    OrdersPort, RestoreFrom, RunError, Runner, SendResult, ShadowOrders, Turned,
 };
 use sqlx::PgConnection;
 use strategy_engine::Strategy;
@@ -142,7 +142,36 @@ impl Clock for SharedClock {
 // Until another attempt at what the journal's store did not do.
 const RETRY: Duration = Duration::from_millis(100);
 
-type Sending = Dispatcher<CommandData, store::Committed, ShadowOrders, ProductionGuard>;
+type Sending = Dispatcher<CommandData, store::Committed, Port, ProductionGuard>;
+
+/// The orders port of a run: the shadow port, which a test watches.
+pub(crate) struct Port {
+    shadow: ShadowOrders,
+    /// The commands this process gave the port.
+    #[cfg(test)]
+    pub(crate) given: Vec<ids::CommandId>,
+}
+
+impl<C> OrdersPort<C> for Port
+where
+    ShadowOrders: OrdersPort<C>,
+{
+    fn identity(&self, command: &C) -> CommandIdentity {
+        self.shadow.identity(command)
+    }
+
+    fn send(&mut self, dispatch: Dispatch<C>) {
+        #[cfg(test)]
+        self.given
+            .push(self.shadow.identity(dispatch.command()).command_id);
+        self.shadow.send(dispatch);
+    }
+
+    fn poll_result(&mut self, context: &mut Context<'_>) -> Poll<SendResult> {
+        <ShadowOrders as OrdersPort<C>>::poll_result(&mut self.shadow, context)
+    }
+}
+
 type Live<S> = Runner<ProductionChain, Production<S>, PostgresJournal, SharedClock, Sending>;
 
 /// A data-only node has no broker, and the public startup accepts no other profile.
@@ -211,7 +240,11 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
                 publish_data: config.publication.is_some(),
                 queries: Vec::new(),
             },
-            ShadowOrders::try_new(capacity)?,
+            Port {
+                shadow: ShadowOrders::try_new(capacity)?,
+                #[cfg(test)]
+                given: Vec::new(),
+            },
             engines.dispatch_guard(),
             store::COMMANDS,
             capacity,

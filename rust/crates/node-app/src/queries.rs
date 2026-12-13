@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use clock::Clock;
-use execution_engine::{ExecutionState, SendState};
+use execution_engine::{ExecutionState, Issued, SendState};
 use ids::CommandId;
 use instruments::InstrumentSet;
 use money::Currency;
@@ -129,7 +129,7 @@ impl Arrivals for Queries {
 /// asked once, by the returned turn that asks for it or else from here. A report is never asked
 /// again: its rows would be of another cutoff.
 pub(crate) struct Recovery {
-    commands: Vec<CommandId>,
+    commands: BTreeSet<CommandId>,
 }
 
 impl Recovery {
@@ -142,7 +142,7 @@ impl Recovery {
     /// A committed turn asks `query` itself.
     pub(crate) fn asked(&mut self, query: &Query) {
         if let Query::Command { command_id, .. } = query {
-            self.commands.retain(|held| held != command_id);
+            self.commands.remove(command_id);
         }
     }
 
@@ -162,28 +162,27 @@ impl Recovery {
 /// A place that waits for the venue's acknowledgement, one of unknown outcome included, and a
 /// cancel of unknown outcome. A place that is still owed is one of them: the turn that returns it
 /// asks the same question.
+///
+/// A replaced cancel counts only while the order holds it unresolved: the venue's refusal of one
+/// takes it off that list and leaves its send state unknown.
 fn unanswered(execution: &ExecutionState) -> impl Iterator<Item = (CommandId, Query)> {
     execution.orders().flat_map(|tracked| {
         let order = tracked.order();
         let place = tracked.place().filter(|_| order.status() == Status::PendingNew);
-        let cancels = [tracked.cancel(), tracked.former_cancel()].map(|cancel| {
-            cancel.filter(|cancel| {
-                matches!(cancel.send, SendState::Unknown { .. })
-                    || order.unresolved().any(|held| held == cancel.command_id)
-            })
-        });
+        let held = |cancel: &Issued| order.unresolved().any(|held| held == cancel.command_id);
+        let current = tracked
+            .cancel()
+            .filter(|cancel| matches!(cancel.send, SendState::Unknown { .. }) || held(cancel));
+        let former = tracked.former_cancel().filter(held);
         let (scope, client_order_id) = (order.scope(), *order.client_order_id());
-        std::iter::once(place)
-            .chain(cancels)
-            .flatten()
-            .map(move |issued| {
-                let query = Query::Command {
-                    scope,
-                    command_id: issued.command_id,
-                    client_order_id,
-                };
-                (issued.command_id, query)
-            })
+        [place, current, former].into_iter().flatten().map(move |issued| {
+            let query = Query::Command {
+                scope,
+                command_id: issued.command_id,
+                client_order_id,
+            };
+            (issued.command_id, query)
+        })
     })
 }
 
