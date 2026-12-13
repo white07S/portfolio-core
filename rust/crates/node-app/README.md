@@ -142,9 +142,11 @@ What a later report differs from the books in is journalled with the report.
 - **After a restart** the readers start again from their files and send every row again. The
   restored book decides: the same row is refused as `duplicate` and changes nothing, and other
   content under a used id is refused as `conflict`, with its evidence id, and halts the account.
-  While the node runs, a changed row that the reader has already sent is refused by the reader
-  instead, as `Conflict` in the status. A row it has not sent yet, such as a movement that is not
-  yet effective, is sent as the file then has it.
+  While the node runs, the reader itself refuses a row that it has sent and that is still in the
+  file when it comes back with other content, as `Conflict` in the status. It does not refuse a
+  changed row that it has not sent yet, such as a movement that is not yet effective: that one is
+  taken in its new form. Nor does it refuse an id that left the file and returns: it is sent
+  again, and the book decides.
 
 A wrong row that the books have taken is not undone by editing or removing it. **These two files
 are no general correction input**, and the node imports no statement.

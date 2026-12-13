@@ -37,10 +37,12 @@ impl<W: Wire> Node<W> {
         bound.push(json!({"source": CLASSIFICATIONS, "kinds": ["foreign_evidence"]}));
     }
 
-    /// Replace the movements file.
+    /// Replace the movements file in one step, so that a running reader never sees a part of it.
     fn movements(&self, rows: &str) {
         let path = self.secrets.path().join("movements.csv");
-        fs::write(path, format!("{HEADER}{rows}")).unwrap();
+        let written = path.with_extension("new");
+        fs::write(&written, format!("{HEADER}{rows}")).unwrap();
+        fs::rename(written, path).unwrap();
     }
 
     fn classifications(&self, rows: &str) {
@@ -208,7 +210,6 @@ async fn a_restart_reads_the_files_again_and_the_book_refuses_what_it_holds() {
     assert_eq!((conversions(&turns), cash(&driver)), (1, converted.clone()));
     // Changed while the node runs: the reader refuses the row, which the journal never sees.
     node.movements(&row(-120, "e#2"));
-    // A read during the rewrite can find the file cut short, so wait for the conflict itself.
     shown(&driver, |status| {
         status
             .last_movements_fault
