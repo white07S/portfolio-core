@@ -8,8 +8,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - **Additive:** a `node-app` node of the full profile
   [adopts its opening positions](rust/crates/node-app/README.md#how-the-books-open) after
-  `Start`, before anything else, until the first release of the start-up hold. Startup still
-  refuses the full profile.
+  `Start`, before any arrival from outside, until the first release of the start-up hold.
+  Startup still refuses the full profile.
 - **BREAKING:** `node-app`'s `Status` has a new field, `opening_stopped`, the code of what stopped
   the opening. Code that builds a `Status` from all its fields must add it.
 - **BREAKING:** loading a `node-app` configuration with `adoptions` now

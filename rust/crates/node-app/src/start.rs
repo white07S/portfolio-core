@@ -52,8 +52,8 @@ pub struct Status {
     /// and a later answer does not clear it. Watchers are told of every new fault.
     pub last_query_fault: Option<QueryFaultCode>,
     /// Why the full profile stopped adopting its opening positions, without a lot or an account.
-    /// The node then admits nothing more and keeps its start-up hold. Always `None` in a
-    /// data-only node.
+    /// The node then takes no further arrival from outside and keeps its start-up hold. Always
+    /// `None` in a data-only node.
     pub opening_stopped: Option<Code>,
 }
 
