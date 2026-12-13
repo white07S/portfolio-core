@@ -93,7 +93,32 @@ fn authority(
     Ok(())
 }
 
-/// The remaining publisher, after binding the two signed endpoints, carries venue events.
+/// The tags of the connector, the approval endpoint and the operator endpoint. The publisher
+/// that neither signed endpoint names carries venue events.
+pub(crate) fn publishers(
+    facts: &facts_nats::Settings,
+    a: &approval_http::Settings,
+    o: &operator_http::Settings,
+) -> Result<[u16; 3]> {
+    let tag = |name: &str| {
+        facts
+            .publishers
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.source_tag)
+            .ok_or(Invalid("facts.publishers"))
+    };
+    let mut other = facts
+        .publishers
+        .iter()
+        .filter(|p| p.name != a.publisher && p.name != o.publisher);
+    let connector = other.next().ok_or(Invalid("facts.publishers"))?;
+    if other.next().is_some() {
+        return Err(Invalid("facts.publishers"));
+    }
+    Ok([connector.source_tag, tag(&a.publisher)?, tag(&o.publisher)?])
+}
+
 pub(crate) fn validate(
     facts: &facts_nats::Settings,
     a: &approval_http::Settings,
@@ -144,14 +169,7 @@ pub(crate) fn validate(
     {
         return Err(Invalid("approval.broker/operator.broker"));
     }
-    let mut other = facts
-        .publishers
-        .iter()
-        .filter(|p| p.name != a.publisher && p.name != o.publisher);
-    let connector = other.next().ok_or(Invalid("facts.publishers"))?;
-    if other.next().is_some() {
-        return Err(Invalid("facts.publishers"));
-    }
+    let [connector, ..] = publishers(facts, a, o)?;
     let akey = "approval.principals.key_file/principal_tag/scopes";
     let okey = "operator.principals.key_file/principal_tag/scopes";
     let approvers = a
@@ -202,5 +220,5 @@ pub(crate) fn validate(
         &operator_roles,
         okey,
     )?;
-    Ok(connector.source_tag)
+    Ok(connector)
 }

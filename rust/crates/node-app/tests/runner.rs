@@ -187,7 +187,7 @@ fn applied(turn: Turned, tag: u16) -> RecordSeq {
     end
 }
 
-fn holds(driver: &Driver, reason: Reason) -> bool {
+fn holds<S: Strategy, B: Broker>(driver: &Driver<S, B>, reason: Reason) -> bool {
     driver.runner.node().read(|s| {
         s.get()
             .views()
@@ -488,5 +488,7 @@ async fn another_replay_revision_is_refused_while_a_writer_holds_the_stream() {
     db.close().await;
 }
 
+#[path = "facts.rs"]
+mod facts;
 #[path = "publication.rs"]
 mod publication;

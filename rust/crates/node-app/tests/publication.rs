@@ -15,7 +15,13 @@ async fn publishing() -> (Database, tempfile::TempDir, Value) {
     (db, secrets, doc)
 }
 
-fn bar(open: i64, close: i64, received: i64, generation: u32, sequence: u64) -> data_engine::Observation {
+pub(super) fn bar(
+    open: i64,
+    close: i64,
+    received: i64,
+    generation: u32,
+    sequence: u64,
+) -> data_engine::Observation {
     let InputData(Input::Market(MarketData::Observation(observation))) = serde_json::from_value(json!({
         "market": {"observation": {
             "value": {"bar": [{

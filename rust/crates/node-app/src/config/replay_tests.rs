@@ -49,6 +49,7 @@ fn record(config: &Config, inputs: &[node::ReceivedInput]) -> Run {
         wake: watch::Sender::new(RecordSeq::BEFORE_FIRST),
         status: watch::Sender::new(crate::Status::default()),
         publish_data: config.publication.is_some(),
+        gaps: watch::Sender::new(None),
     };
     let mut bytes = vec![0; config.limits.turn_bytes()];
     let mut turns = Vec::new();

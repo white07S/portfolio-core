@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use journal::{Codec, Destination, RecordSeq, StoreError};
 use journal_postgres::{Error as OpenError, PostgresJournal, Publication};
-use node::{CommandData, DurableTurn, OutputData};
+use node::{CommandData, DurableTurn, Input, LifecycleInput, OutputData, SourceTag};
 use node_runtime::Release;
 use sqlx::{Connection, PgConnection};
 use tokio::sync::watch;
@@ -59,6 +59,8 @@ pub(crate) struct Committed {
     pub(crate) wake: watch::Sender<RecordSeq>,
     pub(crate) status: watch::Sender<crate::Status>,
     pub(crate) publish_data: bool,
+    /// The source of the last committed gap turn.
+    pub(crate) gaps: watch::Sender<Option<SourceTag>>,
 }
 
 impl Release<CommandData> for Committed {
@@ -70,6 +72,9 @@ impl Release<CommandData> for Committed {
     }
 
     fn release(&mut self, turn: &DurableTurn<CommandData>) {
+        if let Input::Lifecycle(LifecycleInput::IngressGap { source }) = turn.input().payload().0 {
+            self.gaps.send_replace(Some(source));
+        }
         self.status.send_modify(|status| status.committed(turn));
         self.wake.send_replace(turn.footer().end);
     }

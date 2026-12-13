@@ -205,6 +205,7 @@ async fn contract<R: AsyncFnOnce(u16)>(
         wake,
         status: watch::Sender::new(crate::Status::default()),
         publish_data: false,
+        gaps: watch::Sender::new(None),
     };
     let (faults, mut fault) = mpsc::channel(1);
     let report = move |e| faults.try_send(e).unwrap();

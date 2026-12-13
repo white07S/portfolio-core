@@ -1998,6 +1998,7 @@ dependencies = [
  "operator-http",
  "orders",
  "outbox",
+ "portfolio",
  "portfolio-engine",
  "projections-postgres",
  "risk-engine",

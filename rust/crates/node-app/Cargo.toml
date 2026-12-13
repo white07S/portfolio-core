@@ -54,6 +54,7 @@ url = "2"
 zeroize = "1"
 
 [dev-dependencies]
+portfolio = { path = "../portfolio" }
 connector-client = { path = "../connector-client", features = ["test-support"] }
 connector-wire.workspace = true
 session-uds = { path = "../session-uds" }

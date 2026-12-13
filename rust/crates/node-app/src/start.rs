@@ -35,6 +35,9 @@ pub struct Status {
     pub last_post_error: Option<PostError>,
     /// The runner is backing off. A commit clears this indication.
     pub retry: Option<RunError>,
+    /// The inbox store failed on a broker's delivery and the node is backing off. Nothing was
+    /// acknowledged. A later success clears this indication.
+    pub inbox_retry: Option<StoreError>,
     /// Publication is behind: its oldest unsent event is overdue or parked. The node keeps
     /// committing and stays ready. Always `None` without publication.
     pub publication_stall: Option<PublicationStall>,
@@ -51,6 +54,7 @@ impl Status {
             && self.broken_at.is_none()
             && !self.source_ended
             && self.retry.is_none()
+            && self.inbox_retry.is_none()
     }
 
     // Only the release handler sees these readings, after installation. A
@@ -175,7 +179,7 @@ async fn assemble<P: NoticePoster>(
         None => (store::connect(&config).await?, None),
     };
     let clock = SharedClock(Arc::new(clock::RealClock::new()));
-    let driver = Driver::restore_on(writer, &config, clock.clone(), strategies).await?;
+    let driver = Driver::restore_on(writer, &config, clock.clone(), strategies, None).await?;
     let projections = audit::start(
         &settings.runtime,
         settings.projections,

@@ -263,7 +263,7 @@ applied start, connected session and healthy audit readings from this run. Losin
 reading, a broken chain, a permanent source failure or shutdown withdraws readiness.
 A ready node still holds the startup halt.
 
-`Status::retry` withdraws readiness on the first failed attempt. For `NotCommitted`,
+`Status::retry` and `Status::inbox_retry` withdraw readiness on the first failed attempt. For `NotCommitted`,
 inspect the store error and check writer grants, availability or capacity. For
 `ClockBehind`, compare the reported clock and journal times. The runner keeps retrying
 the retained turn and clears the indication on progress. Projection lag, the first
@@ -317,6 +317,35 @@ differs from the configuration's manifest, including its
 [replay revision](#replay-revision). `Decode` reports a turn that fails decoding
 and `ReaderError::Store` covers any other journal or connection failure.
 A failed page leaves the cursor unchanged.
+
+## Venue facts and signed messages
+
+A node of the full profile admits deliveries from the three publishers in `facts`, one at a
+time, through [`node_runtime::Bridge`](../node-runtime/README.md#inbox-admission). **Startup
+does not reach this yet**: `start` and `start_with_poster` refuse the full profile and nothing
+connects to a broker. Tests drive it over a broker in memory.
+
+The publisher is the one whose subject tree the delivery arrived on, and the envelope's
+`source` must be its name. Its `source_tag` then chooses what is admitted:
+
+| Publisher | Admitted |
+|---|---|
+| The connector (the one neither signed endpoint names) | Version 2 order events and `order.fee` for a configured book's venue and account. A fill's instrument must be configured and its currency the one it settles in. A fee's currency is one an instrument settles in or one of a book's opening cash. |
+| The approval endpoint | Approval decisions |
+| The operator endpoint | Operator commands |
+
+Fees are taken from the connector alone, the source every book authorizes for them. Everything
+else is parked: bad bytes, unsupported versions, unknown or wrong publishers, session and
+login events. The node commits an input fault with its halt and notice before it resolves the
+parked delivery and acknowledges it. A recorded delivery id with other bytes ends the run with
+`RunnerError` naming `ReceiptConflict`. It is parked unacknowledged and the next start commits
+its fault.
+
+A lost broker link is a journalled gap for each publisher. A reader that has ended for good
+sets `Status::source_ended`, and no order is placed until the node is started again. A failed
+inbox store backs off and retries, and shows as `Status::inbox_retry`. A failed
+acknowledgement leaves the committed turn in place: the broker delivers again and the node
+acknowledges without applying it twice.
 
 ## Market data and session inputs
 

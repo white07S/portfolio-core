@@ -5,6 +5,7 @@ mod audit;
 mod config;
 mod data;
 mod deliveries;
+mod facts;
 mod inbound;
 mod migrate;
 mod notices;

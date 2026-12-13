@@ -17,7 +17,7 @@ use serde::{Deserialize, Deserializer};
 use timers::{BarIntervals, BarScheduleId, Calendar, Interval, Listing, SessionIntervals};
 use zeroize::Zeroizing;
 
-use crate::{accounting, inbound, queries, relay};
+use crate::{accounting, facts, inbound, queries, relay};
 
 pub(crate) mod chain;
 pub(crate) mod reader;
@@ -84,8 +84,17 @@ impl Config {
         document.validate(bytes)
     }
 
+    /// The runner's settings for a profile that startup accepts.
     pub(crate) fn runtime(&self) -> Result<(node_runtime::Config, NonZeroUsize)> {
-        if !self.registrations().is_empty() || self.document.node.orders != Orders::Shadow {
+        if !self.registrations().is_empty() {
+            return Err(Invalid("strategy.registrations/node.orders"));
+        }
+        self.drive()
+    }
+
+    /// The runner's settings for either profile. There is no order transport: shadow only.
+    pub(crate) fn drive(&self) -> Result<(node_runtime::Config, NonZeroUsize)> {
+        if self.document.node.orders != Orders::Shadow {
             return Err(Invalid("strategy.registrations/node.orders"));
         }
         let n = &self.document.node;
@@ -100,6 +109,68 @@ impl Config {
             runtime,
             n.dispatch.try_into().map_err(|_| Invalid("node.dispatch"))?,
         ))
+    }
+
+    /// The full profile's inbound over `broker`, and the failed attempts that park a delivery.
+    pub(crate) fn facts<B: facts_nats::Broker>(
+        &self,
+        broker: B,
+    ) -> Result<(facts_nats::FactsInbound<B, facts::Translate>, NonZeroU32)> {
+        let d = &self.document;
+        let settings = d.facts.as_ref().ok_or(Invalid("facts"))?;
+        let [connector, approvals, operators] = inbound::publishers(
+            settings,
+            d.approval.as_ref().ok_or(Invalid("approval"))?,
+            d.operator.as_ref().ok_or(Invalid("operator"))?,
+        )?
+        .map(node::SourceTag::new);
+        let scopes = d
+            .portfolio
+            .books
+            .iter()
+            .map(|book| orders::Scope::new(book.venue.as_str(), book.account.as_str()))
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|_| Invalid("portfolio.books"))?;
+        // Every configured instrument, as its latest revision defines it.
+        let mut instruments = BTreeMap::new();
+        let mut revisions: Vec<_> = self.data.revisions.iter().collect();
+        revisions.sort_by_key(|revision| revision.revision);
+        for revision in revisions {
+            for instrument in revision.instruments.iter() {
+                instruments.insert(instrument.id, instrument.clone());
+            }
+        }
+        let instruments = InstrumentSet::new(instruments.into_values().collect())
+            .map_err(|_| Invalid("node.instruments.definitions.id"))?;
+        let cash = d
+            .portfolio
+            .books
+            .iter()
+            .flat_map(|book| &book.opening_cash)
+            .map(|cash| {
+                money::Currency::new(&cash.currency, cash.scale)
+                    .map_err(|_| Invalid("portfolio.books.opening_cash"))
+            })
+            .collect::<Result<_>>()?;
+        let admitted = facts::Admitted {
+            connector,
+            approvals,
+            operators,
+            scopes,
+            instruments,
+            cash,
+        };
+        let inbound = facts_nats::FactsInbound::new(
+            settings,
+            broker,
+            Box::new(move |from, envelope: &contracts::Envelope| admitted.translate(from, envelope))
+                as facts::Translate,
+        )
+        .map_err(|e| ConfigError::Document(e.to_string()))?;
+        let attempts = settings
+            .max_deliveries()
+            .map_err(|e| ConfigError::Document(e.to_string()))?;
+        Ok((inbound, attempts))
     }
 
     pub(crate) fn notify(&self) -> Option<&notify_http::Settings> {
@@ -134,6 +205,32 @@ impl Config {
             audit: n.audit.resolve("node.audit")?,
             publication,
         })
+    }
+
+    /// The calendar settings carry no execution phases, without which controls clears no
+    /// order. Give each session one continuous phase, its whole time, for a test that trades.
+    #[cfg(test)]
+    pub(crate) fn add_continuous_phases(&mut self) {
+        let sessions = self.document.node.calendars.last().unwrap().schedules.iter();
+        let phases = sessions
+            .flat_map(|schedule| {
+                schedule.bars.iter().zip(1..).map(|(bar, occurrence)| {
+                    let span = bar.interval();
+                    timers::PhaseIntervals {
+                        id: orders::PhaseId {
+                            session: SessionId::new(schedule.id),
+                            occurrence,
+                            phase: orders::ExecutionPhase::Continuous,
+                        },
+                        execution: span,
+                        entry: span,
+                        cut_off: span.end,
+                    }
+                })
+            })
+            .collect();
+        let calendar = self.data.calendar.as_ref().clone().with_phases(phases).unwrap();
+        self.data.calendar = calendar.into();
     }
 
     pub(crate) fn writer_url(&self) -> Result<Zeroizing<String>> {

@@ -1,0 +1,981 @@
+//! Venue facts and signed messages through the private driver, over a broker in memory, while
+//! public startup still refuses the full profile.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::wildcard_enum_match_arm,
+    reason = "a test fails by panicking and shares its broker with the node"
+)]
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex};
+
+use clock::Timestamp;
+use contracts::{
+    ApprovalDecided, ApprovalScope, Envelope, Event, EventId, GatewayLoginChanged, HoldReason, HoldSource,
+    LoginState, OperatorCommand, OperatorCommanded, OperatorScope, OrderFee, OrderFilled, OrderSide,
+    SequenceNumbers, SessionLogon, Source, Subject,
+};
+use facts_nats::Received;
+use ids::{
+    AccountId, ClientOrderId, CommandId, EvidenceId, ExecutionId, FeeId, InstrumentId, SessionId, VenueId,
+};
+use inbox::PoisonHandler;
+use money::{Currency, Price, Quantity};
+use node::{
+    CommandData, DurableTurn, Fact, LifecycleInput, MarketData, OutputData, ReconciliationRow, decode_turn,
+};
+use orders::{ExecutionPhase, PhaseId};
+use portfolio::Balance;
+use rust_decimal::Decimal;
+use serde_json::Value;
+use sqlx::Row;
+use strategy_engine::{
+    Context as StrategyContext, Emitter, Event as StrategyEvent, Output, Proposal, StrategyFault,
+};
+
+use super::publication::bar;
+use super::*;
+use crate::Implementation;
+
+const CONNECTOR: u16 = 20;
+const OPERATORS: u16 = 21;
+const APPROVALS: u16 = 22;
+const UNKNOWN: u16 = 0;
+// In the second session, after the first bar's close.
+const NOW: i64 = 120_000_000_000_000;
+
+/// Buys ten, one second after the first bar it sees.
+pub(super) struct BuyOnce;
+
+impl Strategy for BuyOnce {
+    fn on_event<O: Output>(
+        &self,
+        context: &StrategyContext<'_>,
+        state: &mut [u8],
+        out: &mut Emitter<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        if matches!(context.event, StrategyEvent::Observation(_)) {
+            let at = context.now.unix_nanos() + 1_000_000_000;
+            out.schedule_timer(0, Timestamp::from_unix_nanos(at))?;
+        }
+        if matches!(context.event, StrategyEvent::Timer { .. }) && std::mem::replace(&mut state[0], 1) == 0 {
+            out.place(Proposal {
+                client_order_id: ClientOrderId::new("order-1").unwrap(),
+                account: orders::Scope::new("XNAS", "main").unwrap(),
+                instrument: InstrumentId::new("ACME").unwrap(),
+                side: OrderSide::Buy,
+                quantity: Quantity::from_decimal(Decimal::from(10)).unwrap(),
+                limit: Price::from_decimal(Decimal::from(10)).unwrap(),
+                phase: PhaseId {
+                    session: SessionId::new(1),
+                    occurrence: 2,
+                    phase: ExecutionPhase::Continuous,
+                },
+                deadline: Timestamp::from_unix_nanos(NOW + 3_000_000_000_000),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+type Full = Driver<BuyOnce, Memory>;
+
+#[derive(Debug, Clone)]
+struct Message {
+    sequence: u64,
+    subject: &'static str,
+    payload: Vec<u8>,
+    delivered: u64,
+}
+
+/// What the broker holds, kept across the nodes that read it.
+#[derive(Default)]
+struct Stream {
+    pending: VecDeque<Message>,
+    outstanding: Option<Message>,
+    published: u64,
+    acknowledged: Vec<u64>,
+    /// Acknowledgements still to fail. Each gives the message again.
+    refused: u32,
+    lost: u32,
+    ended: bool,
+}
+
+/// One node's consumer: one delivery at a time, in stream order.
+pub(super) struct Memory {
+    stream: Arc<Mutex<Stream>>,
+    /// Reads the database as each acknowledgement arrives.
+    observer: Option<Observer>,
+}
+
+struct Observer {
+    db: PgConnection,
+    /// Committed turns and unresolved parked inputs at each acknowledgement.
+    seen: Arc<Mutex<Vec<(i64, i64)>>>,
+}
+
+#[derive(Debug)]
+pub(super) struct Refused;
+
+impl Broker for Memory {
+    type Handle = u64;
+    type Error = Refused;
+
+    fn poll_delivery(&mut self, _: &mut Context<'_>) -> Poll<Received<u64>> {
+        let mut stream = self.stream.lock().unwrap();
+        if stream.outstanding.is_some() {
+            return Poll::Pending;
+        }
+        let Some(mut message) = stream.pending.pop_front() else {
+            return Poll::Pending;
+        };
+        message.delivered += 1;
+        let received = Received {
+            subject: message.subject.to_owned(),
+            payload: message.payload.clone(),
+            sequence: message.sequence,
+            published_ns: message.sequence,
+            delivered: message.delivered,
+            handle: message.sequence,
+        };
+        stream.outstanding = Some(message);
+        Poll::Ready(received)
+    }
+
+    fn poll_lost(&mut self, _: &mut Context<'_>) -> Poll<()> {
+        let mut stream = self.stream.lock().unwrap();
+        if stream.lost == 0 {
+            return Poll::Pending;
+        }
+        stream.lost -= 1;
+        Poll::Ready(())
+    }
+
+    fn has_ended(&self) -> bool {
+        self.stream.lock().unwrap().ended
+    }
+
+    fn acknowledge(&mut self, handle: u64) -> impl Future<Output = Result<(), Refused>> {
+        let mut stream = self.stream.lock().unwrap();
+        let message = stream.outstanding.take().unwrap();
+        assert_eq!(message.sequence, handle);
+        let result = if stream.refused > 0 {
+            stream.refused -= 1;
+            stream.pending.push_front(message);
+            Err(Refused)
+        } else {
+            stream.acknowledged.push(handle);
+            Ok(())
+        };
+        drop(stream);
+        let observer = self.observer.as_mut();
+        async move {
+            if let Some(observer) = observer {
+                let row = sqlx::query(
+                    "SELECT (SELECT count(*) FROM journal_turn), \
+                     (SELECT count(*) FROM inbox_poison WHERE alerted_at IS NULL)",
+                )
+                .fetch_one(&mut observer.db)
+                .await
+                .unwrap();
+                observer.seen.lock().unwrap().push((row.get(0), row.get(1)));
+            }
+            result
+        }
+    }
+}
+
+struct Node {
+    db: Database,
+    _secrets: tempfile::TempDir,
+    document: Value,
+    stream: Arc<Mutex<Stream>>,
+    clock: Arc<Manual>,
+}
+
+impl Node {
+    async fn new() -> Self {
+        let (db, secrets, data) = data_only().await;
+        let secret = |name: &str, value: &str| {
+            let path = secrets.path().join(name);
+            fs::write(&path, value).unwrap();
+            fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let mut document: Value = serde_json::from_str(include_str!("../examples/full.json")).unwrap();
+        for key in ["writer", "current", "audit"] {
+            document["node"][key] = data["node"][key].clone();
+        }
+        let token = secret("token", "example");
+        document["data_client"]["auth"]["token_file"] = json!(token);
+        document["orders_client"]["auth"]["token_file"] = json!(token);
+        document["facts"]["secret_file"] = json!(token);
+        for (endpoint, key) in [
+            ("approval", "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="),
+            ("operator", "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="),
+        ] {
+            document[endpoint]["broker"]["secret_file"] = json!(secret(endpoint, "example"));
+            document[endpoint]["principals"][0]["key_file"] = json!(secret(&format!("{endpoint}.pub"), key));
+        }
+        let object = document.as_object_mut().unwrap();
+        for section in [
+            "publication",
+            "notify",
+            "movements",
+            "adoptions",
+            "classifications",
+            "closes",
+        ] {
+            object.remove(section);
+        }
+        document["data"]["streams"].as_array_mut().unwrap().truncate(1);
+        document["portfolio"]["books"][0]["accounting_sources"] =
+            json!([{"source": CONNECTOR, "kinds": ["fee"]}]);
+        // One slot, so that every source has to take its turn.
+        document["node"]["ingress"] = json!(1);
+        Self {
+            db,
+            _secrets: secrets,
+            document,
+            stream: Arc::default(),
+            clock: Arc::new(Manual(AtomicI64::new(NOW))),
+        }
+    }
+
+    fn config(&self) -> Config {
+        let mut config = load(&self.document);
+        config.add_continuous_phases();
+        config
+    }
+
+    fn publish(&self, subject: &'static str, payload: Vec<u8>) {
+        let mut stream = self.stream.lock().unwrap();
+        stream.published += 1;
+        let sequence = stream.published;
+        stream.pending.push_back(Message {
+            sequence,
+            subject,
+            payload,
+            delivered: 0,
+        });
+    }
+
+    async fn start(&self) -> Full {
+        self.start_observed(None).await
+    }
+
+    /// Restore a node on the stream, with a new consumer that gets again what is outstanding.
+    async fn start_observed(&self, observer: Option<Observer>) -> Full {
+        {
+            let mut stream = self.stream.lock().unwrap();
+            if let Some(message) = stream.outstanding.take() {
+                stream.pending.push_front(message);
+            }
+            (stream.lost, stream.ended) = (0, false);
+        }
+        let config = self.config();
+        let writer = store::connect(&config).await.unwrap();
+        let strategy = Implementation {
+            tag: 1,
+            implementation: "mean-reversion".into(),
+            version: 1,
+            state_schema_version: 1,
+            strategy: BuyOnce,
+        };
+        let memory = Memory {
+            stream: self.stream.clone(),
+            observer,
+        };
+        let clock = SharedClock(self.clock.clone());
+        Driver::restore_on(writer, &config, clock, vec![strategy], Some(memory))
+            .await
+            .unwrap()
+    }
+
+    async fn observer(&self, seen: &Arc<Mutex<Vec<(i64, i64)>>>) -> Observer {
+        let mut db = PgConnection::connect(self.db.url("writer").as_str())
+            .await
+            .unwrap();
+        // Row security would hide the committed rows from any other writer session.
+        db.execute("SET ROLE NONE").await.unwrap();
+        Observer {
+            db,
+            seen: seen.clone(),
+        }
+    }
+
+    /// A node with its strategy's order committed: reconciled, released by the operator and
+    /// approved, each over the broker as the operator's and the approver's endpoints publish.
+    ///
+    /// The turn that commits the command is driven without its dispatch. Shadow delivery would
+    /// record the order as never sent, and no venue could then fill it.
+    async fn trading(&self) -> Full {
+        let mut driver = self.start().await;
+        let scope = orders::Scope::new("XNAS", "main").unwrap();
+        let account = contracts::AccountScope {
+            venue: VenueId::new("XNAS").unwrap(),
+            account: AccountId::new("main").unwrap(),
+        };
+        // The newest closed bar, as the data client gives it: a new generation.
+        let observation = Input::Market(MarketData::Recovery(bar(
+            32_400_000_000_000,
+            57_600_000_000_000,
+            NOW,
+            2,
+            1,
+        )));
+        let mut sources = Sources::default();
+        sources.sources.push(local(4, [session("XNAS")]));
+        sources.sources.push(local(11, [session("audit-log")]));
+        run(&mut driver, &mut sources).await;
+        // The first bar. The strategy sets its timer and start-up may be released on the data.
+        let mut sources = Sources::default();
+        sources.sources.push(local(1, [observation]));
+        run(&mut driver, &mut sources).await;
+        // The reconciliation has to be later than the start-up hold.
+        self.clock.0.store(NOW + 1_000_000, Ordering::SeqCst);
+        // The connector's answer to the reconciliation the operator asks for.
+        self.publish(
+            "facts.operators",
+            operator("report-1", OperatorCommand::Reconcile { scope: account }),
+        );
+        run(&mut driver, &mut Sources::default()).await;
+        let request_id = CommandId::new("report-1").unwrap();
+        let cash = Balance::new(Decimal::from(10_000), Currency::new("USD", 2).unwrap());
+        let answer = [
+            Input::Venue(VenueFact::ReconciliationRow {
+                request_id,
+                scope,
+                row: ReconciliationRow::Cash(cash),
+            }),
+            Input::Venue(VenueFact::ReconciliationEnd {
+                request_id,
+                scope,
+                rows: 1,
+                cutoff: Timestamp::from_unix_nanos(NOW + 1_000_000),
+                complete: node::Completeness::ALL,
+            }),
+        ];
+        let mut sources = Sources::default();
+        sources.sources.push(local(12, answer));
+        run(&mut driver, &mut sources).await;
+        let release = OperatorCommand::ReleaseHold {
+            source: HoldSource::Kernel,
+            scope: OperatorScope::Node,
+            reason: HoldReason::Startup,
+        };
+        self.publish("facts.operators", operator("release-1", release));
+        run(&mut driver, &mut Sources::default()).await;
+        // The instrument is still held for the bar that was missed before the recovery.
+        let release = OperatorCommand::ReleaseHold {
+            source: HoldSource::Controls,
+            scope: OperatorScope::Instrument(InstrumentId::new("ACME").unwrap()),
+            reason: HoldReason::Finding {
+                control: 4,
+                number: Some(3),
+            },
+        };
+        self.publish("facts.operators", operator("release-2", release));
+        run(&mut driver, &mut Sources::default()).await;
+        // The strategy's timer is due, and it orders.
+        self.clock.0.store(NOW + 2_000_000_000, Ordering::SeqCst);
+        run(&mut driver, &mut Sources::default()).await;
+        let turns = journal(self, &mut driver).await;
+        let request = turns
+            .iter()
+            .flat_map(|turn| turn.outputs())
+            .find_map(|output| match output.payload() {
+                OutputData::Fact(Fact::Approval(request)) => Some(*request),
+                _ => None,
+            })
+            .expect("an approval request");
+        let decision = Event::ApprovalDecided(ApprovalDecided {
+            request_id: request.request_id,
+            approved: true,
+            scope: match request.scope {
+                node::Scope::Node => ApprovalScope::Node {},
+                node::Scope::Account(_) => ApprovalScope::Account {
+                    venue: account.venue,
+                    account: account.account,
+                },
+                node::Scope::Strategy(tag) => ApprovalScope::Strategy { strategy: tag.0 },
+                node::Scope::Instrument(instrument) => ApprovalScope::Instrument { instrument },
+            },
+            principal: 2,
+            expires_at_ns: NOW + 60_000_000_000,
+        });
+        self.publish("facts.approvals", envelope("approval-1", "approvals", decision));
+        let bridge = driver.inbound.as_mut().unwrap();
+        bridge
+            .turn_with(&mut driver.runner, &mut Sources::default())
+            .await
+            .unwrap();
+        let status = driver.runner.node().read(|state| {
+            let execution = state.get().views().execution;
+            let order = execution.get().order(&ClientOrderId::new("order-1").unwrap());
+            order.map(|tracked| tracked.order().status())
+        });
+        assert_eq!(status, Some(orders::Status::PendingNew));
+        driver
+    }
+
+    fn acknowledged(&self) -> Vec<u64> {
+        self.stream.lock().unwrap().acknowledged.clone()
+    }
+
+    async fn count(&mut self, rows: &str) -> i64 {
+        sqlx::query_scalar(&format!("SELECT count(*) FROM {rows}"))
+            .fetch_one(&mut self.db.owner)
+            .await
+            .unwrap()
+    }
+}
+
+async fn run(driver: &mut Full, sources: &mut Sources) {
+    for _ in 0..100 {
+        if driver.step(sources).await.unwrap() == Turned::Idle {
+            return;
+        }
+    }
+    panic!("the node never ran out of work");
+}
+
+/// Every committed turn.
+async fn journal(node: &Node, driver: &mut Full) -> Vec<DurableTurn<CommandData>> {
+    let codec = Codec::new(node.config().drive().unwrap().0.limits);
+    let (mut bytes, mut scratch) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    let mut frames = [journal::Frame::default(); 8];
+    let mut after = RecordSeq::BEFORE_FIRST;
+    let mut turns = Vec::new();
+    loop {
+        let page = driver
+            .runner
+            .journal_mut()
+            .read(after, &mut bytes, &mut frames)
+            .await
+            .unwrap();
+        if page.turns == 0 {
+            return turns;
+        }
+        let mut offset = 0;
+        for frame in &frames[..page.turns] {
+            let turn: DurableTurn<CommandData> =
+                decode_turn(codec, &bytes[offset..offset + frame.len], &mut scratch).unwrap();
+            offset += frame.len;
+            after = turn.footer().end;
+            turns.push(turn);
+        }
+    }
+}
+
+/// The source and input of every turn that a delivery or a local source gave, in order.
+fn external(turns: &[DurableTurn<CommandData>]) -> Vec<(u16, &Input)> {
+    turns
+        .iter()
+        .map(|turn| (turn.input().source().get(), &turn.input().payload().0))
+        .filter(|(_, input)| !matches!(input, Input::Lifecycle(_) | Input::Timer(_)))
+        .collect()
+}
+
+fn lifecycle(turns: &[DurableTurn<CommandData>]) -> impl Iterator<Item = LifecycleInput> {
+    turns.iter().filter_map(|turn| match turn.input().payload().0 {
+        Input::Lifecycle(input) => Some(input),
+        _ => None,
+    })
+}
+
+fn notices(turn: &DurableTurn<CommandData>) -> usize {
+    turn.outputs()
+        .iter()
+        .filter(|output| matches!(output.payload(), OutputData::Notice(_)))
+        .count()
+}
+
+/// Whether an input fault holds the node.
+fn faulted(driver: &Full) -> bool {
+    driver.runner.node().read(|state| {
+        let controls = state.get().views().controls;
+        controls
+            .get()
+            .holds()
+            .any(|hold| matches!(hold.key.reason(), Reason::Fault(_)))
+    })
+}
+
+/// Cash, the position in ACME and the number of fees booked.
+fn book(driver: &Full) -> (Decimal, Decimal, usize) {
+    let scope = orders::Scope::new("XNAS", "main").unwrap();
+    driver.runner.node().read(|state| {
+        let views = state.get().views();
+        let book = views.portfolio.get().book(&scope).unwrap();
+        let held = book
+            .position(&InstrumentId::new("ACME").unwrap())
+            .map_or(Decimal::ZERO, |position| position.quantity());
+        (book.cash()[0].amount(), held, book.fee_count())
+    })
+}
+
+fn envelope(id: &str, source: &str, event: Event) -> Vec<u8> {
+    Envelope {
+        id: EventId::new(id).unwrap(),
+        occurred_at_ms: 1,
+        source: Source::new(source).unwrap(),
+        subject: Subject::new("orders.main").unwrap(),
+        event,
+    }
+    .encode()
+    .unwrap()
+    .into_bytes()
+}
+
+fn fill(currency: &str) -> Event {
+    Event::OrderFilled(OrderFilled {
+        venue: VenueId::new("XNAS").unwrap(),
+        account: AccountId::new("main").unwrap(),
+        instrument: InstrumentId::new("ACME").unwrap(),
+        side: OrderSide::Buy,
+        currency: currency.into(),
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        execution_id: ExecutionId::new("exec-1").unwrap(),
+        quantity: "10".into(),
+        price: "10".into(),
+        executed_at_ns: NOW,
+    })
+}
+
+fn fee() -> Event {
+    Event::OrderFee(OrderFee {
+        venue: VenueId::new("XNAS").unwrap(),
+        account: AccountId::new("main").unwrap(),
+        execution_id: ExecutionId::new("exec-1").unwrap(),
+        fee_id: FeeId::new("fee-1").unwrap(),
+        amount: "1".into(),
+        currency: "USD".into(),
+        charged_at_ns: NOW,
+        evidence_id: EvidenceId::new("evidence-1").unwrap(),
+    })
+}
+
+fn acknowledged_order(id: &str) -> Vec<u8> {
+    envelope(
+        id,
+        "connector",
+        Event::OrderAcknowledged(contracts::OrderAcknowledged {
+            venue: VenueId::new("XNAS").unwrap(),
+            account: AccountId::new("main").unwrap(),
+            client_order_id: ClientOrderId::new(id).unwrap(),
+        }),
+    )
+}
+
+fn operator(id: &str, command: OperatorCommand) -> Vec<u8> {
+    let event = Event::OperatorCommand(OperatorCommanded {
+        command_id: CommandId::new(id).unwrap(),
+        principal: 1,
+        expires_at_ms: NOW / 1_000_000 + 1_000,
+        command,
+    });
+    envelope(id, "operators", event)
+}
+
+fn session(venue: &str) -> Input {
+    Input::Venue(VenueFact::SessionStatus {
+        venue: VenueId::new(venue).unwrap(),
+        connected: true,
+    })
+}
+
+fn local<const N: usize>(tag: u16, inputs: [Input; N]) -> Box<Feed> {
+    let mut feed = Feed::new(tag);
+    feed.inputs = inputs
+        .into_iter()
+        .map(|input| External::new(feed.tag, None, input).unwrap())
+        .collect();
+    Box::new(feed)
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn a_fill_and_its_fee_are_booked_once_and_only_from_the_connector() {
+    let mut node = Node::new().await;
+    let mut driver = node.trading().await;
+    let (before, receipts) = (
+        journal(&node, &mut driver).await.len(),
+        node.count("inbox_receipt").await,
+    );
+    let acknowledged = node.acknowledged().len();
+    node.publish("facts.connector", envelope("fill-1", "connector", fill("USD")));
+    node.publish("facts.connector.fees", envelope("fee-a", "connector", fee()));
+    node.publish("facts.connector", envelope("fee-b", "connector", fee()));
+    node.publish("facts.approvals", envelope("fee-c", "approvals", fee()));
+    run(&mut driver, &mut Sources::default()).await;
+
+    assert_eq!(node.acknowledged().len(), acknowledged + 4);
+    assert_eq!(book(&driver), (Decimal::from(9899), Decimal::from(10), 1));
+    let turns = journal(&node, &mut driver).await;
+    let added = &turns[before..];
+    let admitted: Vec<_> = external(added)
+        .into_iter()
+        .map(|(source, input)| match input {
+            Input::Venue(VenueFact::Execution(_)) => (source, "fill"),
+            Input::Accounting(_) => (source, "fee"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        admitted,
+        [(CONNECTOR, "fill"), (CONNECTOR, "fee"), (CONNECTOR, "fee")]
+    );
+    // The other publisher's fee is parked, and its fault committed.
+    assert!(lifecycle(added).any(|input| matches!(
+        input,
+        LifecycleInput::InputFault { source, .. } if source.get() == APPROVALS
+    )));
+    assert!(faulted(&driver));
+    assert_eq!(node.count("inbox_receipt").await, receipts + 3);
+    assert_eq!(
+        node.count("inbox_poison WHERE reason = 'unknown_type' AND alerted_at IS NOT NULL")
+            .await,
+        1
+    );
+    driver.runner.into_journal().close().await.unwrap();
+    node.db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn a_delivery_that_was_not_acknowledged_is_not_booked_again() {
+    let mut node = Node::new().await;
+    let mut driver = node.trading().await;
+    let receipts = node.count("inbox_receipt").await;
+    let acknowledged = node.acknowledged();
+    node.publish("facts.connector", envelope("fill-1", "connector", fill("USD")));
+    node.stream.lock().unwrap().refused = 1;
+    let turns = node.count("journal_turn").await;
+    // The turn is committed and the acknowledgement fails: no retry of the turn is reported.
+    assert_eq!(driver.step(&mut Sources::default()).await.unwrap(), Turned::Idle);
+    assert!(driver.status.borrow().retry.is_none());
+    assert_eq!(node.acknowledged(), acknowledged);
+    assert_eq!(node.count("journal_turn").await, turns + 1);
+    assert_eq!(node.count("inbox_receipt").await, receipts + 1);
+    driver.runner.into_journal().close().await.unwrap();
+
+    // The process ends here. The next one gets the delivery again.
+    let mut driver = node.start().await;
+    let before = journal(&node, &mut driver).await.len();
+    run(&mut driver, &mut Sources::default()).await;
+    assert_eq!(node.acknowledged().len(), acknowledged.len() + 1);
+    assert_eq!(book(&driver), (Decimal::from(9900), Decimal::from(10), 0));
+    let history = journal(&node, &mut driver).await;
+    assert!(external(&history[before..]).is_empty());
+    assert_eq!(node.count("inbox_receipt").await, receipts + 1);
+
+    // Without a restart the same node gets it again and acknowledges it.
+    node.publish("facts.connector", envelope("fee-a", "connector", fee()));
+    node.stream.lock().unwrap().refused = 1;
+    run(&mut driver, &mut Sources::default()).await;
+    run(&mut driver, &mut Sources::default()).await;
+    assert_eq!(node.acknowledged().len(), acknowledged.len() + 2);
+    assert_eq!(book(&driver), (Decimal::from(9899), Decimal::from(10), 1));
+    assert_eq!(node.count("inbox_receipt").await, receipts + 2);
+    driver.runner.into_journal().close().await.unwrap();
+    node.db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn what_is_not_admitted_is_parked_and_faulted_before_it_is_acknowledged() {
+    let logon = Event::SessionLogon(SessionLogon {
+        peer: "peer".into(),
+        sequence: SequenceNumbers {
+            last_sent: 1,
+            last_received: 1,
+        },
+    });
+    let login = Event::GatewayLoginChanged(GatewayLoginChanged {
+        state: LoginState::LoggedOut,
+    });
+    let mut newer: Value = serde_json::from_slice(&acknowledged_order("newer")).unwrap();
+    newer["version"] = json!(99);
+    let cases = [
+        // A wrong subject: the connector's envelope where approvals are published.
+        ("facts.approvals", acknowledged_order("wrong-subject"), APPROVALS),
+        ("facts.nobody", acknowledged_order("unknown"), UNKNOWN),
+        (
+            "facts.connector",
+            envelope("logon", "connector", logon),
+            CONNECTOR,
+        ),
+        (
+            "facts.connector",
+            envelope("login", "connector", login),
+            CONNECTOR,
+        ),
+        ("facts.connector", serde_json::to_vec(&newer).unwrap(), CONNECTOR),
+        ("facts.connector", b"no envelope".to_vec(), CONNECTOR),
+        (
+            "facts.connector",
+            envelope("currency", "connector", fill("EUR")),
+            CONNECTOR,
+        ),
+    ];
+    let mut node = Node::new().await;
+    let seen = Arc::default();
+    let observer = node.observer(&seen).await;
+    let mut driver = node.start_observed(Some(observer)).await;
+    run(&mut driver, &mut Sources::default()).await;
+    for (subject, payload, source) in cases {
+        let before = journal(&node, &mut driver).await.len();
+        node.publish(subject, payload);
+        run(&mut driver, &mut Sources::default()).await;
+        let turns = journal(&node, &mut driver).await;
+        let added = &turns[before..];
+        assert_eq!(added.len(), 1, "{subject} {source}");
+        assert!(matches!(
+            added[0].input().payload().0,
+            Input::Lifecycle(LifecycleInput::InputFault { source: from, .. }) if from.get() == source
+        ));
+        assert!(notices(&added[0]) > 0);
+        assert!(faulted(&driver));
+        // At the acknowledgement the fault was committed and nothing was left unresolved.
+        let observed = seen.lock().unwrap().last().copied().unwrap();
+        assert_eq!(observed, (i64::try_from(turns.len()).unwrap(), 0));
+    }
+    assert_eq!(node.acknowledged(), [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(node.count("inbox_poison WHERE alerted_at IS NOT NULL").await, 7);
+    assert_eq!(node.count("inbox_receipt").await, 0);
+    assert_eq!(book(&driver), (Decimal::from(10_000), Decimal::ZERO, 0));
+    driver.runner.into_journal().close().await.unwrap();
+    node.db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn a_recorded_id_with_other_bytes_stops_the_run_until_the_next_start() {
+    let mut node = Node::new().await;
+    node.publish("facts.connector", acknowledged_order("order-7"));
+    let mut other: Value = serde_json::from_slice(&acknowledged_order("order-7")).unwrap();
+    other["occurred_at_ms"] = json!(2);
+    node.publish("facts.connector", serde_json::to_vec(&other).unwrap());
+    let mut driver = node.start().await;
+    let mut sources = Sources::default();
+    let error = loop {
+        match driver.step(&mut sources).await {
+            Ok(turned) => assert_ne!(turned, Turned::Idle),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error.to_string(), "the runner stopped: ReceiptConflict");
+    assert_eq!(node.acknowledged(), [1]);
+    assert_eq!(
+        node.count("inbox_poison WHERE reason = 'conflicting_duplicate' AND alerted_at IS NULL")
+            .await,
+        1
+    );
+    let turns = node.count("journal_turn").await;
+    driver.runner.into_journal().close().await.unwrap();
+
+    let mut driver = node.start().await;
+    run(&mut driver, &mut Sources::default()).await;
+    assert_eq!(node.acknowledged(), [1, 2]);
+    assert!(faulted(&driver));
+    assert_eq!(node.count("inbox_poison WHERE alerted_at IS NULL").await, 0);
+    // The new run's Start and the fault.
+    assert_eq!(node.count("journal_turn").await, turns + 2);
+    assert_eq!(node.count("inbox_receipt").await, 1);
+    driver.runner.into_journal().close().await.unwrap();
+    node.db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn parking_left_unresolved_is_recovered_at_the_next_start() {
+    let mut node = Node::new().await;
+    let payload = b"no envelope".to_vec();
+    node.publish("facts.connector", payload.clone());
+    let mut driver = node.start().await;
+    // What a process leaves that ends between parking and the fault's commit.
+    driver
+        .runner
+        .journal_mut()
+        .park(inbox::Poison {
+            delivery: inbox::Delivery {
+                source: &Source::new("connector").unwrap(),
+                delivery_id: &EventId::new("stream:1:1").unwrap(),
+                payload: &payload,
+            },
+            reason: inbox::PoisonReason::Undecodable,
+        })
+        .await
+        .unwrap();
+    driver.runner.into_journal().close().await.unwrap();
+
+    let mut driver = node.start().await;
+    run(&mut driver, &mut Sources::default()).await;
+    let turns = journal(&node, &mut driver).await;
+    let faults = lifecycle(&turns)
+        .filter(|input| matches!(input, LifecycleInput::InputFault { .. }))
+        .count();
+    assert_eq!(faults, 1);
+    assert!(faulted(&driver));
+    assert_eq!(node.acknowledged(), [1]);
+    assert_eq!(node.count("inbox_poison WHERE alerted_at IS NOT NULL").await, 1);
+    driver.runner.into_journal().close().await.unwrap();
+    node.db.close().await;
+}
+
+fn gaps(turns: &[DurableTurn<CommandData>]) -> Vec<u16> {
+    let mut gaps: Vec<_> = lifecycle(turns)
+        .filter_map(|input| match input {
+            LifecycleInput::IngressGap { source } => Some(source.get()),
+            _ => None,
+        })
+        .collect();
+    gaps.sort_unstable();
+    gaps
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn a_dropped_link_is_a_gap_of_each_publisher_and_a_lost_reader_blocks_until_a_restart() {
+    let node = Node::new().await;
+    let mut driver = node.start().await;
+    let mut sources = Sources::default();
+    run(&mut driver, &mut sources).await;
+    assert!(!driver.runner.sending_blocked());
+
+    node.stream.lock().unwrap().lost = 1;
+    driver.wait(&mut sources).await.unwrap();
+    run(&mut driver, &mut sources).await;
+    let turns = journal(&node, &mut driver).await;
+    assert_eq!(gaps(&turns), [CONNECTOR, OPERATORS, APPROVALS]);
+    assert!(holds(&driver, Reason::IngressGap));
+    assert!(!driver.status.borrow().source_ended);
+    assert!(!driver.runner.sending_blocked());
+
+    {
+        let mut stream = node.stream.lock().unwrap();
+        (stream.lost, stream.ended) = (1, true);
+    }
+    driver.wait(&mut sources).await.unwrap();
+    run(&mut driver, &mut sources).await;
+    let turns = journal(&node, &mut driver).await;
+    assert_eq!(
+        gaps(&turns),
+        [CONNECTOR, CONNECTOR, OPERATORS, OPERATORS, APPROVALS, APPROVALS]
+    );
+    assert!(driver.status.borrow().source_ended);
+    assert!(driver.runner.sending_blocked());
+    driver.runner.into_journal().close().await.unwrap();
+
+    let mut driver = node.start().await;
+    run(&mut driver, &mut Sources::default()).await;
+    assert!(!driver.status.borrow().source_ended);
+    assert!(!driver.runner.sending_blocked());
+    driver.runner.into_journal().close().await.unwrap();
+    node.db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn local_sources_and_deliveries_both_keep_their_turns() {
+    let node = Node::new().await;
+    for id in ["order-1", "order-2", "order-3"] {
+        node.publish("facts.connector", acknowledged_order(id));
+    }
+    let mut driver = node.start().await;
+    let observation = |sequence| {
+        Input::Market(MarketData::Observation(bar(
+            32_400_000_000_000,
+            NOW,
+            NOW,
+            1,
+            sequence,
+        )))
+    };
+    let mut sources = Sources::default();
+    sources.sources.push(local(1, [1, 2, 3].map(observation)));
+    sources.sources.push(local(4, [(); 3].map(|()| session("XNAS"))));
+    sources
+        .sources
+        .push(local(11, [(); 3].map(|()| session("audit-log"))));
+    run(&mut driver, &mut sources).await;
+
+    let turns = journal(&node, &mut driver).await;
+    let order: Vec<_> = external(&turns).iter().map(|(source, _)| *source).collect();
+    assert_eq!(order.len(), 12);
+    for tag in [1, 4, 11, CONNECTOR] {
+        assert_eq!(order.iter().filter(|&&source| source == tag).count(), 3);
+    }
+    // Neither side waits for the other to run out.
+    let last_delivery = order.iter().rposition(|&source| source == CONNECTOR).unwrap();
+    let first_delivery = order.iter().position(|&source| source == CONNECTOR).unwrap();
+    assert!(first_delivery <= 1, "{order:?}");
+    assert!(last_delivery <= 7, "{order:?}");
+    assert_eq!(node.acknowledged(), [1, 2, 3]);
+    driver.runner.into_journal().close().await.unwrap();
+    node.db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn a_failed_inbox_store_backs_off_shows_and_recovers() {
+    let mut node = Node::new().await;
+    node.publish("facts.connector", envelope("fill-1", "connector", fill("USD")));
+    let mut driver = node.start().await;
+    applied(driver.step(&mut Sources::default()).await.unwrap(), 10);
+    let writer = format!("{}_writer", node.db.schema);
+    node.db
+        .owner
+        .execute(format!("REVOKE SELECT ON inbox_receipt FROM {writer}").as_str())
+        .await
+        .unwrap();
+
+    let mut status = driver.status.subscribe();
+    let mut idle = Sources::default();
+    let (turned, ()) = tokio::join!(driver.step(&mut idle), async {
+        let seen = status.wait_for(|s| s.inbox_retry.is_some()).await.unwrap();
+        assert!(!seen.ready());
+        assert!(seen.retry.is_none());
+        drop(seen);
+        assert!(node.acknowledged().is_empty());
+        node.db
+            .owner
+            .execute(format!("GRANT SELECT ON inbox_receipt TO {writer}").as_str())
+            .await
+            .unwrap();
+    });
+    applied(turned.unwrap(), CONNECTOR);
+    assert!(driver.status.borrow().inbox_retry.is_none());
+    assert_eq!(node.acknowledged(), [1]);
+    driver.runner.into_journal().close().await.unwrap();
+    node.db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn startup_still_refuses_the_full_profile() {
+    let node = Node::new().await;
+    let refused = |error| {
+        matches!(
+            error,
+            Some(crate::Error::Config(ConfigError::Invalid(
+                "strategy.registrations/node.orders"
+            )))
+        )
+    };
+    assert!(refused(
+        crate::start_with_poster(node.config(), vec![], Accept)
+            .await
+            .err()
+    ));
+    let mut notified = node.document.clone();
+    notified["notify"] = json!({"url": "http://127.0.0.1:8080/notices", "timeout": 5000,
+        "min_severity": "warning"});
+    assert!(refused(crate::start(load(&notified), vec![]).await.err()));
+    node.db.close().await;
+}

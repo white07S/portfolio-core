@@ -5,17 +5,20 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use clock::{Clock, Timestamp};
+use facts_nats::{Broker, NatsBroker};
 use journal::{Codec, Journal, RecordSeq, StoreError};
 use journal_postgres::PostgresJournal;
 use node::{CommandData, Production, ProductionChain, ProductionGuard, SourceTag};
 use node_runtime::{
-    Arrivals, Dispatched, Dispatcher, External, RestoreFrom, RunError, Runner, ShadowOrders, Turned,
+    Arrivals, Bridge, BridgeError, Dispatched, Dispatcher, External, Inbound, RestoreFrom, RunError, Runner,
+    ShadowOrders, Turned,
 };
 use sqlx::PgConnection;
+use strategy_engine::Strategy;
 use tokio::sync::watch;
 use tokio::time::sleep;
 
-use crate::{Config, ConfigError, audit, config::chain::NoStrategy, data, notices, store};
+use crate::{Config, ConfigError, audit, config::chain::NoStrategy, data, facts::Facts, notices, store};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -116,35 +119,51 @@ impl Clock for SharedClock {
     }
 }
 
-type Sending = Dispatcher<CommandData, store::Committed, ShadowOrders, ProductionGuard>;
-type Live = Runner<ProductionChain, Production<NoStrategy>, PostgresJournal, SharedClock, Sending>;
+// Until another attempt at what the journal's store did not do.
+const RETRY: Duration = Duration::from_millis(100);
 
-pub(crate) struct Driver {
-    pub(crate) runner: Live,
+type Sending = Dispatcher<CommandData, store::Committed, ShadowOrders, ProductionGuard>;
+type Live<S> = Runner<ProductionChain, Production<S>, PostgresJournal, SharedClock, Sending>;
+
+/// A data-only node has no broker and the public startup accepts no other, so `B` is unused
+/// outside tests.
+pub(crate) struct Driver<S: Strategy = NoStrategy, B: Broker = NatsBroker> {
+    pub(crate) runner: Live<S>,
+    /// Present in the full profile. It alone then drives turns.
+    pub(crate) inbound: Option<Bridge<Facts<B>>>,
     clock: SharedClock,
     pub(crate) status: watch::Sender<crate::Status>,
     pub(crate) commits: notices::Commits,
 }
 
+#[cfg(test)]
 impl Driver {
-    #[cfg(test)]
     pub(crate) async fn restore(
         config: &Config,
         clock: SharedClock,
         strategies: Vec<crate::Implementation<NoStrategy>>,
     ) -> Result<Self, Error> {
         let writer = store::connect(config).await?;
-        Self::restore_on(writer, config, clock, strategies).await
+        Self::restore_on(writer, config, clock, strategies, None).await
     }
+}
 
-    /// Restore with a writer session the caller has connected.
+impl<S: Strategy, B: Broker> Driver<S, B> {
+    /// Restore with a writer session the caller has connected. The full profile takes the
+    /// broker its publishers' deliveries come from, and a data-only node takes none.
     pub(crate) async fn restore_on(
         writer: PgConnection,
         config: &Config,
         clock: SharedClock,
-        strategies: Vec<crate::Implementation<NoStrategy>>,
+        strategies: Vec<crate::Implementation<S>>,
+        broker: Option<B>,
     ) -> Result<Self, Error> {
-        let (settings, capacity) = config.runtime()?;
+        let (settings, capacity) = config.drive()?;
+        let facts = match (config.registrations().is_empty(), broker) {
+            (true, None) => None,
+            (false, Some(broker)) => Some(config.facts(broker)?),
+            (true, Some(_)) | (false, None) => return Err(ConfigError::Invalid("facts").into()),
+        };
         let (node, engines) = config.compose(strategies)?;
         let mut writer = store::open(writer, config, Codec::new(settings.limits)).await?;
         let (node, engines) = node_runtime::restore(
@@ -160,8 +179,11 @@ impl Driver {
         let position = node.read(|state| state.get().views().kernel.get().position);
         let (wake, commits) = watch::channel(position);
         let status = watch::Sender::new(crate::Status::default());
+        let (gaps, journalled) = watch::channel(None);
+        let inbound = facts.map(|(inbound, attempts)| Bridge::new(Facts::new(inbound, journalled), attempts));
         let dispatcher = Dispatcher::try_new(
             store::Committed {
+                gaps,
                 wake,
                 status: status.clone(),
                 publish_data: config.publication.is_some(),
@@ -174,6 +196,7 @@ impl Driver {
         let runner = Runner::try_new(node, engines, writer, clock.clone(), dispatcher, settings)?;
         Ok(Self {
             runner,
+            inbound,
             clock,
             commits,
             status,
@@ -184,11 +207,29 @@ impl Driver {
     /// service supervisor work even when inputs never run dry.
     pub(crate) async fn step(&mut self, sources: &mut Sources) -> Result<Turned, Error> {
         let turned = loop {
-            match self.runner.turn(sources).await {
+            let result = match &mut self.inbound {
+                None => self.runner.turn(sources).await.map_err(BridgeError::Run),
+                Some(bridge) => {
+                    let result = bridge.turn_with(&mut self.runner, sources).await;
+                    if bridge.inbound_mut().source_ended() {
+                        self.status
+                            .send_if_modified(|s| !std::mem::replace(&mut s.source_ended, true));
+                    }
+                    result
+                }
+            };
+            match result {
                 Ok(turned) => break turned,
-                Err(error) => self.backoff(error).await?,
+                Err(BridgeError::Run(error)) => self.backoff(error).await?,
+                Err(BridgeError::Store(error)) => self.inbox_backoff(error.into()).await?,
+                // The journal already holds what the delivery caused and the broker gives it
+                // again: there is nothing to undo or to wait out. Go on to dispatch.
+                Err(BridgeError::Acknowledge(_)) => break Turned::Idle,
             }
         };
+        if self.status.borrow().inbox_retry.is_some() {
+            self.status.send_modify(|s| s.inbox_retry = None);
+        }
         if turned == Turned::Idle && self.status.borrow().retry.is_some() {
             self.status.send_modify(|s| s.retry = None);
         }
@@ -206,10 +247,7 @@ impl Driver {
     /// during Start and Stop, before waiting on a potentially broken writer.
     pub(crate) async fn backoff(&mut self, error: RunError) -> Result<(), Error> {
         let (delay, check) = match &error {
-            RunError::NotCommitted(cause) => (
-                Duration::from_millis(100),
-                matches!(cause, StoreError::Unavailable),
-            ),
+            RunError::NotCommitted(cause) => (RETRY, matches!(cause, StoreError::Unavailable)),
             RunError::ClockBehind { now, last } => {
                 let behind = last.since(*now);
                 (behind.min(WRITER_CHECK), behind >= WRITER_CHECK)
@@ -217,6 +255,17 @@ impl Driver {
             RunError::Stopped { .. } => return Err(error.into()),
         };
         self.status.send_modify(|s| s.retry = Some(error));
+        self.pause(delay, check).await
+    }
+
+    /// The bridge keeps the delivery, unacknowledged, and the next call goes on with it.
+    async fn inbox_backoff(&mut self, error: StoreError) -> Result<(), Error> {
+        let check = matches!(error, StoreError::Unavailable);
+        self.status.send_modify(|s| s.inbox_retry = Some(error));
+        self.pause(RETRY, check).await
+    }
+
+    async fn pause(&mut self, delay: Duration, check: bool) -> Result<(), Error> {
         if check {
             self.check_writer().await?;
         }
@@ -239,7 +288,12 @@ impl Driver {
             .node()
             .read(|state| state.get().views().kernel.get().timers.next_deadline());
         tokio::select! {
-            () = self.runner.wait(sources) => {}
+            () = async {
+                match &mut self.inbound {
+                    None => self.runner.wait(sources).await,
+                    Some(bridge) => bridge.wait_with(&mut self.runner, sources).await,
+                }
+            } => {}
             () = async {
                 if let Some(at) = deadline {
                     sleep(at.since(self.clock.now())).await;

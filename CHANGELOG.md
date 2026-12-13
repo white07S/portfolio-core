@@ -9,6 +9,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 A node no longer resumes a stream written under other replay rules, and a bar stream can warm up
 with up to 500 daily bars.
 
+- **BREAKING:** `node-app`'s `Status` has a new field, `inbox_retry`, set while a failed
+  inbox store is retried. Code that builds a `Status` from all its fields must add it.
+- **Additive:** `node-app` can [admit venue facts and signed messages](rust/crates/node-app/README.md#venue-facts-and-signed-messages)
+  from a broker. Startup still refuses the full profile.
 - **BREAKING:** `node-app` writes a [replay revision](rust/crates/node-app/README.md#replay-revision)
   into each stream's manifest. **Every stream written by v0.4 and v0.5 is refused, also
   one with a snapshot at its committed end.** Keep the program and configuration that wrote
