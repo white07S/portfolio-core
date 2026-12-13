@@ -857,7 +857,10 @@ can safely use this first full profile.
   instrument across accounts. Today risk attributes by strategy and instrument.
   For F6a and F6b reject registrations spanning multiple accounts and test that
   refusal, including an attempted reduction against another book's adopted lots.
-  Separate single-account registrations can share a node.
+  Separate single-account registrations can share a node. A risk rule binds the scope it
+  is written for: a long-only rule of the node counts the node's whole position in an
+  instrument, so with several accounts on a node it does not keep one account from selling
+  what only another account holds. Give each account, or each strategy, its own rule.
 - **A broker connector and gateway** must exist for real delivery. A user can supply
   one behind the shipped contracts. Require compatible client order ids, the liveness
   link, complete account reads and publication of missed executions and fees after

@@ -395,6 +395,11 @@ reservation until an answer settles it.
 the instrument, not to an account, so a strategy of two accounts could reduce on one against
 lots held on the other. Startup refuses it. Registrations of one account each may share a node.
 
+**A risk rule binds the scope it is written for.** A long-only rule of the node counts the
+node's whole position in an instrument, so with several accounts on a node it does not keep one
+account from selling what only another account holds. Give each account, or each strategy, its
+own rule.
+
 **Startup refuses**, naming the setting, before it opens the journal: a configuration without
 registrations (`strategy.registrations`), an implementation that is missing or does not match
 its registration (`strategy.registrations`), a registration of several accounts
