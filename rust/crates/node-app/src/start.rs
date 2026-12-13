@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::runner::{self, Driver, SharedClock, Sources};
 use crate::{
     Config, ConfigError, Implementation, NoStrategy, NoticePoster, PublicationStall, audit, data, deliveries,
-    notices, relay,
+    notices, relay, store,
 };
 
 /// Latest observations, without documents, connection strings or credentials.
@@ -165,12 +165,17 @@ async fn assemble<P: NoticePoster>(
 ) -> Result<Running<P>, Error> {
     let settings = config.startup()?;
     // Before the journal is opened: a stream's first open fixes whether it publishes.
-    let publication = match settings.publication {
-        Some(publication) => Some(relay::connect(publication, &config.writer_url()?).await?),
-        None => None,
+    let (writer, publication) = match settings.publication {
+        Some(publication) => {
+            let pool = relay::pool(&publication.database).await?;
+            let mut writer = store::connect(&config).await?;
+            let relay = relay::connect(publication, pool, &mut writer).await?;
+            (writer, Some(relay))
+        }
+        None => (store::connect(&config).await?, None),
     };
     let clock = SharedClock(Arc::new(clock::RealClock::new()));
-    let driver = Driver::restore(&config, clock.clone(), strategies).await?;
+    let driver = Driver::restore_on(writer, &config, clock.clone(), strategies).await?;
     let projections = audit::start(
         &settings.runtime,
         settings.projections,

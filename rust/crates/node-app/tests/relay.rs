@@ -458,7 +458,7 @@ async fn a_parked_row_shows_survives_restart_and_resumes_after_a_reset() {
             .owner
             .execute(
                 "BEGIN; SET LOCAL outbox.relay = 'on';
-                 UPDATE outbox SET attempts = 0, next_attempt_at = now() WHERE sent_at IS NULL; COMMIT",
+                 UPDATE outbox SET attempts = 0, next_attempt_at = now() WHERE sent_at IS NULL AND attempts >= 20; COMMIT",
             )
             .await
             .unwrap();
@@ -481,6 +481,9 @@ async fn a_writer_cut_during_commit_keeps_the_turn_and_its_rows_together() {
         let database = Link::to(upstream).await;
         writer.set_host(Some("127.0.0.1")).unwrap();
         writer.set_port(Some(database.port)).unwrap();
+        // Names this run's writer among the sessions of a shared server.
+        let name = world.db.schema.clone();
+        writer.query_pairs_mut().append_pair("application_name", &name);
         world.doc["node"]["writer"] = json!({"file": secret(&world.dir, writer.as_str())});
 
         let running = world.start().await.unwrap();
@@ -503,10 +506,11 @@ async fn a_writer_cut_during_commit_keeps_the_turn_and_its_rows_together() {
                 .await
                 .unwrap();
             world.observe(0).await;
-            let held =
-                "SELECT pid FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND query ILIKE 'commit%'";
+            let held = "SELECT pid FROM pg_stat_activity
+                 WHERE wait_event = 'PgSleep' AND query ILIKE 'commit%' AND application_name = $1";
             let pid: i32 = loop {
                 if let Some(pid) = sqlx::query_scalar(held)
+                    .bind(&name)
                     .fetch_optional(&mut world.db.owner)
                     .await
                     .unwrap()

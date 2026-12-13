@@ -568,7 +568,10 @@ Enable the existing `publication` section on both data-only entry points. Requir
 relay grants, a separate relay pool on the same schema and a JetStream stream that
 captures the destination and excludes **all** inbound subjects. Check the converse too.
 The full profile's durable consumer reads its entire stream. Validate credentials and
-connections at startup, failing startup on connection failure. Never fall back to
+connections at startup, failing startup on connection failure. Prove that the relay
+reaches the writer's database on the same running server: on the writer session that then
+opens the journal, take an advisory lock and require the relay to find it taken. Names
+and ids are also those of a copy. Never fall back to
 local-only mode. Start [`outbox::Relay`](../../rust/crates/outbox/README.md) after
 `Start`, including for rows owed before this run. Finish the current cycle within
 the shutdown budget or leave uncommitted marks for recovery.

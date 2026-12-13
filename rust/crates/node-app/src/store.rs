@@ -16,13 +16,22 @@ use crate::{Config, notices::NOTICES, runner::Error};
 pub(crate) const COMMANDS: Destination = Destination(1);
 const DATA: Destination = Destination(3);
 
-pub(crate) async fn open(config: &Config, codec: Codec) -> Result<PostgresJournal, Error> {
+/// The writer's session, which the journal then keeps.
+pub(crate) async fn connect(config: &Config) -> Result<PgConnection, Error> {
     let url = config.writer_url()?;
     // Neither URL parsing errors nor database diagnostics are safe to forward.
     let writer = tokio::time::timeout(Duration::from_secs(30), PgConnection::connect(url.trim()))
         .await
         .map_err(|_| Error::ConnectTimeout)?
         .map_err(|_| Error::Connect)?;
+    Ok(writer)
+}
+
+pub(crate) async fn open(
+    writer: PgConnection,
+    config: &Config,
+    codec: Codec,
+) -> Result<PostgresJournal, Error> {
     match &config.publication {
         None => PostgresJournal::open(writer, codec, &config.manifest).await,
         Some((source, subject)) => {

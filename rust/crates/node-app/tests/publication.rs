@@ -236,7 +236,9 @@ async fn bad_mapping_rolls_back_even_a_previous_row_and_retry_after_lost_reply_i
     let (mut db, _secrets, doc) = publishing().await;
     let config = load(&doc);
     let codec = Codec::new(config.runtime().unwrap().0.limits);
-    let mut writer = store::open(&config, codec).await.unwrap();
+    let mut writer = store::open(store::connect(&config).await.unwrap(), &config, codec)
+        .await
+        .unwrap();
     let receipts = [journal_postgres::InputReceipt {
         index: 0,
         reference: inbox::ReceiptRef([7; 16]),
@@ -314,7 +316,9 @@ async fn bad_mapping_rolls_back_even_a_previous_row_and_retry_after_lost_reply_i
     // Discard the commit reply. Resolve the outcome from the durable record on a fresh session.
     let _ = writer.append_with_receipts(append(), &receipts).await;
     writer.close().await.unwrap();
-    let mut writer = store::open(&config, codec).await.unwrap();
+    let mut writer = store::open(store::connect(&config).await.unwrap(), &config, codec)
+        .await
+        .unwrap();
     let document = writer.turn_for_output(end).await.unwrap();
     assert_eq!(
         node::decode_turn::<CommandData>(codec, &document, &mut vec![0; document.len()]).unwrap(),

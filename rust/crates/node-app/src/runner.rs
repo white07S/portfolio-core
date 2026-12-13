@@ -11,6 +11,7 @@ use node::{CommandData, Production, ProductionChain, ProductionGuard, SourceTag}
 use node_runtime::{
     Arrivals, Dispatched, Dispatcher, External, RestoreFrom, RunError, Runner, ShadowOrders, Turned,
 };
+use sqlx::PgConnection;
 use tokio::sync::watch;
 use tokio::time::sleep;
 
@@ -126,14 +127,26 @@ pub(crate) struct Driver {
 }
 
 impl Driver {
+    #[cfg(test)]
     pub(crate) async fn restore(
+        config: &Config,
+        clock: SharedClock,
+        strategies: Vec<crate::Implementation<NoStrategy>>,
+    ) -> Result<Self, Error> {
+        let writer = store::connect(config).await?;
+        Self::restore_on(writer, config, clock, strategies).await
+    }
+
+    /// Restore with a writer session the caller has connected.
+    pub(crate) async fn restore_on(
+        writer: PgConnection,
         config: &Config,
         clock: SharedClock,
         strategies: Vec<crate::Implementation<NoStrategy>>,
     ) -> Result<Self, Error> {
         let (settings, capacity) = config.runtime()?;
         let (node, engines) = config.compose(strategies)?;
-        let mut writer = store::open(config, Codec::new(settings.limits)).await?;
+        let mut writer = store::open(writer, config, Codec::new(settings.limits)).await?;
         let (node, engines) = node_runtime::restore(
             node,
             engines,

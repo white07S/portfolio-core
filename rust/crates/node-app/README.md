@@ -92,6 +92,8 @@ required too. Create the stream before starting the node, for example with the N
 Both `start` and `start_with_poster` check this before they open the journal:
 
 - the writer can insert into the outbox, and the relay can read and update the same table;
+- the relay reaches the writer's database on the same running server, which it shows by seeing
+  an advisory lock of the writer's session, so another server or a copy is refused;
 - the broker accepts the connection and a stream captures `publication.subject`;
 - that stream takes no inbound message.
 
@@ -129,7 +131,7 @@ destination and reset it as the relay role or an operator with the same rights:
 ```sql
 BEGIN;
 SET LOCAL outbox.relay = 'on';
-UPDATE outbox SET attempts = 0, next_attempt_at = now() WHERE sent_at IS NULL;
+UPDATE outbox SET attempts = 0, next_attempt_at = now() WHERE sent_at IS NULL AND attempts >= 20;
 COMMIT;
 ```
 
@@ -375,7 +377,7 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | Restore, replay revision, writer ownership, gaps and timers | `cargo test --locked -p node-app --lib runner:: -- --include-ignored` |
 | Data outbox, rollback, retry and route changes | `cargo test --locked -p node-app --lib runner::tests::publication -- --ignored` |
 | Relay outage, restart, parking and startup checks (also set `OUTBOX_TEST_NATS_URL` to a JetStream `host:port`) | `cargo test --locked -p node-app --test relay -- --ignored --test-threads=1` |
-| The destination stream takes no inbound subject (JetStream only) | `cargo test --locked -p node-app --lib relay:: -- --ignored` |
+| A copy of the database is refused (needs `CREATE DATABASE`); the destination stream takes no inbound subject (JetStream) | `cargo test --locked -p node-app --lib relay:: -- --ignored` |
 | Restart and price comparison | `cargo test --locked -p node-app --lib data:: -- --include-ignored` |
 | Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |
