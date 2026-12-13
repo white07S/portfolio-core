@@ -3767,13 +3767,13 @@ since moved to version 2 (see [the translation](#the-venue-link-in-the-slow-prof
 ## Not built yet
 
 The following work is outside v0.6.0. The [node library design](design/node-library.md#optional-publication-and-the-full-profile)
-gives the proposed order, tests and release plan. `node-app` starts the full profile in shadow
-only.
+gives the proposed order, tests and release plan. Built since v0.6.0 and not yet released:
+`node-app` starts the full profile, in shadow only.
 See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
 for how the remaining limits affect the first full profile.
 
-- **Live order delivery in `node-app` (F6b).** The full profile runs in shadow and sends no
-  order command.
+- **Live order delivery in `node-app` (F6b).** The shadow run of the full profile, built since
+  v0.6.0 and not yet released, sends no order command.
 - **Attribution for each account.** A strategy's attributed position is kept for the strategy and
   the instrument, over all its accounts, so a strategy's order can be a proven reduction on an
   account whose holding the strategy never built or adopted.
