@@ -159,6 +159,8 @@ pub struct DataSnapshot {
     /// The deadline of the data timer the engine last asked for.
     armed: Option<Changed>,
     /// Whether that timer was armed again after a failed check that has not run since.
+    /// Left out unless it was, and absent in a snapshot made before it was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rearmed: bool,
 }
 

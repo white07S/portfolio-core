@@ -60,7 +60,8 @@ with up to 500 daily bars.
   armed again after a failed check. A recovery in
   [`data-engine`](rust/crates/data-engine/README.md#recovery) first records what its own stream
   missed before the recovery's time. `DataState::restore` also takes `DataState::rearmed`, which a
-  data snapshot now holds. The replay revision is now 3, so a stream written by an unreleased
+  data snapshot now holds. A data snapshot written before this change has no such field and loads
+  with it unset. The replay revision is now 3, so a stream written by an unreleased
   build with revision 1 or 2 is refused; start a new stream, as above.
 
 ## [0.5.1]
