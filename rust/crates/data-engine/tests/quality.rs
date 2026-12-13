@@ -54,6 +54,18 @@ fn heal(state: &mut DataState, bound: u16, now: i64, baseline: &Observation) -> 
     sink.0
 }
 
+/// `into`, restored from what `from` saves.
+fn restored(mut into: DataState, from: &DataState) -> DataState {
+    into.restore(
+        from.revisions(),
+        from.streams().map(|stream| (stream.key, *stream.entry)),
+        from.armed(),
+        from.rearmed(),
+    )
+    .unwrap();
+    into
+}
+
 /// Only the quote and trade streams, for tests of age: a configured bar stream owes its bars.
 fn age_state() -> DataState {
     let mut settings = settings();
@@ -207,6 +219,25 @@ fn a_time_outside_the_calendar_is_unknown_and_holds() {
 }
 
 #[test]
+fn an_input_at_the_first_instant_of_the_coverage_is_not_judged_before_it() {
+    let unavailable = Out::Hold(Some(acme()), Cause::CalendarUnavailable);
+    let mut recorded = age_state();
+    tick(&mut recorded, 0);
+    let mut recovered = age_state();
+    tick(&mut recovered, 0);
+    let mut next = quote(1, 0, "10", "10.02");
+    next.generation = 8;
+
+    let admitted = feed(&mut recorded, 1, 0, &quote(101, 0, "10", "10.02"));
+    let healed = heal(&mut recovered, 1, 0, &next);
+    assert_eq!(cleared(&healed), Defects::NONE);
+    for outputs in [admitted, healed] {
+        assert_eq!(freshness(&outputs), Freshness::Current);
+        assert!(!outputs.contains(&unavailable), "{outputs:?}");
+    }
+}
+
+#[test]
 fn expected_bars_have_a_grace_deadline() {
     let mut state = state();
     let first = bar(1, 0, 10, ["10", "10.01", "10", "10.01"]);
@@ -346,19 +377,7 @@ fn an_overtaken_bar_is_missed_at_its_deadline_not_before() {
 
     let mut copy = long_grace();
     copy.copy_from(&state);
-    let mut restored = long_grace();
-    restored
-        .restore(
-            state.revisions(),
-            state
-                .streams()
-                .map(|stream| (stream.key, *stream.entry))
-                .collect::<Vec<_>>()
-                .into_iter(),
-            state.armed(),
-            state.rearmed(),
-        )
-        .unwrap();
+    let restored = restored(long_grace(), &state);
     assert_eq!(bar_entry(&restored), bar_entry(&state));
     let missed = tick(&mut copy, 25);
     assert!(missed.contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
@@ -828,19 +847,7 @@ fn a_timer_armed_again_at_the_next_instant_is_not_moved_later() {
     // A copy and a restored state remember that too.
     let mut copy = self::state();
     copy.copy_from(&state);
-    let mut restored = self::state();
-    restored
-        .restore(
-            state.revisions(),
-            state
-                .streams()
-                .map(|stream| (stream.key, *stream.entry))
-                .collect::<Vec<_>>()
-                .into_iter(),
-            state.armed(),
-            state.rearmed(),
-        )
-        .unwrap();
+    let restored = restored(self::state(), &state);
     for mut state in [state, copy, restored] {
         let outputs = feed(&mut state, 1, 25, &quote(101, 25, "10", "10.02"));
         assert_eq!(timer(&outputs), None);

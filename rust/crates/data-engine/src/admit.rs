@@ -202,7 +202,8 @@ fn arm<O: Output>(state: &mut DataState, now: Timestamp, out: &mut O) -> Result<
 
 /// Record what time did to one stream before an input of it at `now`, so that a bar owed before
 /// the input stays missed however late the input is. At a deadline itself the order of the inputs
-/// decides, and this input came first, so only what happened strictly before `now` counts.
+/// decides, and this input came first, so only what happened strictly before `now` counts. At the
+/// first instant of the calendar's coverage nothing lies before it that could be judged.
 pub(crate) fn catch_up<O: Output>(
     state: &mut DataState,
     index: usize,
@@ -210,6 +211,9 @@ pub(crate) fn catch_up<O: Output>(
     out: &mut O,
 ) -> Result<(), O::Error> {
     let before = Timestamp::from_unix_nanos(now.unix_nanos().saturating_sub(1));
+    if before < state.tables.calendar.coverage().start {
+        return Ok(());
+    }
     refresh(state, index, before, out)
 }
 
