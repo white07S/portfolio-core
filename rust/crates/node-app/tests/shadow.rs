@@ -7,6 +7,8 @@ use clock::{Clock as _, RealClock};
 use connector_client::fake::{FakeConnector, FakeDataConnector};
 use connector_wire::data::DailyBar;
 use connector_wire::execution::{AccountLedger, CurrencyLedger};
+use ids::StrategyTag;
+use risk_engine::{Check, RiskScope};
 use strategy_engine::Trading;
 use tokio::net::UnixListener;
 use venue_access::Access;
@@ -17,6 +19,35 @@ use crate::logon;
 
 const LIMIT: Duration = Duration::from_secs(60);
 const TOKEN: &str = "example";
+
+/// A connector that would take and count a command request. The fake does either only with write
+/// access, which the node is never configured with; its venue queries ask for none.
+async fn writable() -> FakeConnector {
+    FakeConnector::start(Access::ReadWrite, TOKEN).await.unwrap()
+}
+
+async fn nothing_written(connector: &FakeConnector) {
+    assert_eq!(connector.writes().await, 0);
+    assert_eq!(connector.accepted().await, []);
+}
+
+/// The control of `nothing_written`: the same connector sees a command request that is sent.
+#[tokio::test]
+async fn the_connector_counts_and_accepts_a_command_request() {
+    let connector = writable().await;
+    let cancel = json!({"type": "cancel", "command_id": "command-1",
+        "client_order_id": "order-1", "deadline_ms": 1_000_000});
+    let answer = reqwest::Client::new()
+        .post(format!("{}/v1/commands", connector.endpoint()))
+        .bearer_auth(TOKEN)
+        .body(cancel.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), 200);
+    assert_eq!(connector.writes().await, 1);
+    assert_eq!(connector.accepted().await.len(), 1);
+}
 
 /// Proposes one order for one account, once its timer fires while it is not halted.
 struct Proposer {
@@ -47,7 +78,7 @@ impl Strategy for Proposer {
                     account: orders::Scope::new("XNAS", self.account).unwrap(),
                     instrument: InstrumentId::new("ACME").unwrap(),
                     side: self.side,
-                    quantity: Quantity::from_decimal(Decimal::from(10)).unwrap(),
+                    quantity: Quantity::from_decimal(Decimal::from(4)).unwrap(),
                     limit: Price::from_decimal(Decimal::from(10)).unwrap(),
                     phase: PhaseId {
                         session: SessionId::new(1),
@@ -227,6 +258,27 @@ async fn next_delivery(driver: &mut Driver<Proposer, super::jetstream::Tapped>) 
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn separate_registrations_share_a_node_and_neither_reduces_the_others_lots() {
+    // Both sales of four fit the node's long-only rule over the ten adopted lots. A long-only
+    // rule of the second registration's own, on its account or on its strategy, therefore
+    // decides whether it may sell lots that only the first one holds.
+    let second = orders::Scope::new("XNAS", "second").unwrap();
+    let narrow_rules = [
+        (
+            json!({"scope": "account", "venue": "XNAS", "account": "second"}),
+            RiskScope::Account(second),
+        ),
+        (
+            json!({"scope": "strategy", "strategy": 2}),
+            RiskScope::Strategy(StrategyTag(2)),
+        ),
+    ];
+    for (keys, narrow) in narrow_rules {
+        neither_sells_the_others_lots(&keys, narrow).await;
+    }
+}
+
+/// `keys` are the scope keys of the long-only rule `narrow`, as the document writes them.
+async fn neither_sells_the_others_lots(keys: &Value, narrow: RiskScope) {
     let mut node = Node::jetstream(30_000).await;
     node.adoptions("opening-1,ACME,10,12.50,1\n");
     second_book(&mut node.document);
@@ -237,6 +289,31 @@ async fn separate_registrations_share_a_node_and_neither_reduces_the_others_lots
         .as_array_mut()
         .unwrap()
         .push(other);
+    let mut rule = node.document["risk"]["policies"][0].clone();
+    let mut window = json!({"retention": 60_000_000_000_i64, "entries": 32});
+    rule["rule"] = json!(2);
+    for (key, value) in keys.as_object().unwrap() {
+        rule[key] = value.clone();
+        window[key] = value.clone();
+    }
+    node.document["risk"]["policies"]
+        .as_array_mut()
+        .unwrap()
+        .push(rule);
+    node.document["risk"]["capacity"]["windows"]
+        .as_array_mut()
+        .unwrap()
+        .push(window);
+    // Every risk rule has its entry in the controls register.
+    let register = node.document["controls"]["register"].as_array_mut().unwrap();
+    let mut control = register
+        .iter()
+        .find(|control| control["risk_rule"] == json!(1))
+        .unwrap()
+        .clone();
+    control["id"] = json!(11);
+    control["risk_rule"] = json!(2);
+    register.push(control);
 
     let config = node.config();
     config.full().unwrap();
@@ -377,11 +454,21 @@ async fn separate_registrations_share_a_node_and_neither_reduces_the_others_lots
         })
         .collect();
     assert_eq!(requests.len(), 1, "{requests:?}");
-    // The other strategy holds none of them: risk refuses its sale.
-    assert!(
-        outputs().any(|output| matches!(output, OutputData::Fact(Fact::RiskRefused { .. }))),
-        "{:?}",
-        outputs().collect::<Vec<_>>()
+    // The other strategy holds none of them: its own rule refuses its sale.
+    let refused: Vec<_> = outputs()
+        .filter_map(|output| match output {
+            OutputData::Fact(Fact::RiskRefused {
+                strategy,
+                client_order_id,
+                refusal,
+            }) => Some((*strategy, *client_order_id, refusal.check, refusal.scope)),
+            _ => None,
+        })
+        .collect();
+    let order = ClientOrderId::new("order-second").unwrap();
+    assert_eq!(
+        refused,
+        [(StrategyTag(2), order, Check::PositionRule, Some(narrow))]
     );
     let reserved: Vec<_> = driver.runner.node().read(|state| {
         let risk = state.get().views().risk;
@@ -391,21 +478,6 @@ async fn separate_registrations_share_a_node_and_neither_reduces_the_others_lots
     assert!(!outputs().any(|output| matches!(output, OutputData::Command(_))));
     driver.runner.into_journal().close().await.unwrap();
     node.close().await;
-}
-
-/// The commands of the journal, by their ids.
-fn commands(turns: &[DurableTurn<CommandData>]) -> Vec<CommandId> {
-    turns
-        .iter()
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Command(command) => {
-                let command: orders::Command = command.clone().into();
-                Some(*command.command_id())
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 fn reservations<B: Broker>(driver: &Full<B>) -> usize {
@@ -437,6 +509,31 @@ fn returned(turns: &[DurableTurn<CommandData>]) -> [Vec<(CommandId, node::Code)>
     found
 }
 
+/// The orders that the journal closes as never sent in the turn that says `command_id` was
+/// withheld.
+fn never_sent(turns: &[DurableTurn<CommandData>], command_id: CommandId) -> Vec<ClientOrderId> {
+    turns
+        .iter()
+        .filter(|turn| {
+            matches!(
+                turn.input().payload().0,
+                Input::Lifecycle(LifecycleInput::DeliveryCheck {
+                    command_id: checked,
+                    code: node::Code::ShadowWithheld,
+                    ..
+                }) if checked == command_id
+            )
+        })
+        .flat_map(|turn| turn.outputs())
+        .filter_map(|output| match output.payload() {
+            OutputData::Fact(Fact::Order(change)) if change.status == orders::Status::NeverSent => {
+                Some(change.client_order_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// A node whose orders client is `connector`, with its order committed and not yet dispatched.
 async fn cleared(connector: &FakeConnector) -> (Node<Jet>, Full<super::jetstream::Tapped>) {
     let mut node = Node::jetstream(30_000).await;
@@ -450,7 +547,7 @@ async fn cleared(connector: &FakeConnector) -> (Node<Jet>, Full<super::jetstream
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn a_cleared_place_is_withheld_closed_as_never_sent_and_freed() {
     for cancelled in [false, true] {
-        let connector = FakeConnector::start(Access::ReadOnly, TOKEN).await.unwrap();
+        let connector = writable().await;
         let (node, mut driver) = cleared(&connector).await;
         assert_eq!(reservations(&driver), 1);
         if cancelled {
@@ -473,16 +570,18 @@ async fn a_cleared_place_is_withheld_closed_as_never_sent_and_freed() {
         }
 
         let turns = journal(&node, &mut driver).await;
-        let issued = commands(&turns);
+        let issued = issued(&turns);
         assert_eq!(issued.len(), 1 + usize::from(cancelled));
         let [withheld, unknown] = returned(&turns);
         assert_eq!(withheld, [(issued[0], node::Code::ShadowWithheld)]);
+        let closed = never_sent(&turns, issued[0]);
+        assert_eq!(closed, [ClientOrderId::new("order-1").unwrap()]);
         let cancels: Vec<_> = unknown.iter().map(|(command, _)| *command).collect();
         assert_eq!(cancels, issued[1..]);
         assert_eq!(order_status(&driver), Some(orders::Status::NeverSent));
         assert_eq!(reservations(&driver), 0);
         assert_eq!(driver.runner.release_mut().port_mut().given, issued);
-        assert_eq!(connector.writes().await, 0);
+        nothing_written(&connector).await;
         driver.runner.into_journal().close().await.unwrap();
         node.close().await;
     }
@@ -491,7 +590,7 @@ async fn a_cleared_place_is_withheld_closed_as_never_sent_and_freed() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn a_place_owed_when_the_process_ends_returns_as_unknown() {
-    let connector = FakeConnector::start(Access::ReadOnly, TOKEN).await.unwrap();
+    let connector = writable().await;
     let (node, driver) = cleared(&connector).await;
     driver.runner.into_journal().close().await.unwrap();
     drop(driver.inbound);
@@ -499,7 +598,7 @@ async fn a_place_owed_when_the_process_ends_returns_as_unknown() {
     let mut driver = node.start().await;
     run(&mut driver, &mut Sources::default()).await;
     let turns = journal(&node, &mut driver).await;
-    let issued = commands(&turns);
+    let issued = issued(&turns);
     let [withheld, unknown] = returned(&turns);
     assert_eq!(withheld, []);
     assert_eq!(unknown, [(issued[0], node::Code::DeliveryUnknown)]);
@@ -507,7 +606,7 @@ async fn a_place_owed_when_the_process_ends_returns_as_unknown() {
     assert_eq!(order_status(&driver), Some(orders::Status::PendingNew));
     assert_eq!(reservations(&driver), 1);
     assert_eq!(driver.runner.release_mut().port_mut().given, []);
-    assert_eq!(connector.writes().await, 0);
+    nothing_written(&connector).await;
     driver.runner.into_journal().close().await.unwrap();
     node.close().await;
 }
@@ -613,7 +712,7 @@ async fn present(node: &mut Node<Jet>, data: &FakeDataConnector, orders: &FakeCo
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn a_started_full_node_runs_its_strategy_and_sends_nothing() {
     let data = FakeDataConnector::start(TOKEN).await.unwrap();
-    let orders = FakeConnector::start(Access::ReadOnly, TOKEN).await.unwrap();
+    let orders = writable().await;
     let mut node = Node::jetstream(30_000).await;
     present(&mut node, &data, &orders).await;
     let socket = tempfile::tempdir_in("/tmp").unwrap();
@@ -712,7 +811,12 @@ async fn a_started_full_node_runs_its_strategy_and_sends_nothing() {
             expires_at_ns: RealClock::new().now().unix_nanos() + 60_000_000_000,
         });
         publish("approval-1", decision).await;
-        wait_until(&mut db, "the withholding", |turns| !returned(turns)[0].is_empty()).await;
+        wait_until(&mut db, "the withholding", |turns| {
+            issued(turns)
+                .first()
+                .is_some_and(|place| returned(turns)[0].contains(&(*place, node::Code::ShadowWithheld)))
+        })
+        .await;
     };
     tokio::time::timeout(LIMIT, running.run_until(trade))
         .await
@@ -720,13 +824,15 @@ async fn a_started_full_node_runs_its_strategy_and_sends_nothing() {
         .unwrap();
 
     let turns = committed(&mut db).await;
-    let issued = commands(&turns);
+    let issued = issued(&turns);
     assert_eq!(issued.len(), 1);
     let [withheld, unknown] = returned(&turns);
     assert_eq!(withheld, [(issued[0], node::Code::ShadowWithheld)]);
     assert_eq!(unknown, []);
+    let closed = never_sent(&turns, issued[0]);
+    assert_eq!(closed, [ClientOrderId::new("order-main").unwrap()]);
     // The venue was asked over the read path, and no command reached it.
     assert!(!orders.reads().await.is_empty());
-    assert_eq!(orders.writes().await, 0);
+    nothing_written(&orders).await;
     node.close().await;
 }

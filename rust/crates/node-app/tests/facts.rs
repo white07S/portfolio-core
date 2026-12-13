@@ -687,6 +687,21 @@ fn outcomes<S: Strategy, B: Broker>(driver: &mut Driver<S, B>) -> Vec<Acknowledg
     bridge.inbound_mut().acknowledged.clone()
 }
 
+/// The ids of the commands the whole journal holds: the node's order, then any cancel.
+fn issued(turns: &[DurableTurn<CommandData>]) -> Vec<CommandId> {
+    turns
+        .iter()
+        .flat_map(|turn| turn.outputs())
+        .filter_map(|output| match output.payload() {
+            OutputData::Command(command) => {
+                let command: orders::Command = command.clone().into();
+                Some(*command.command_id())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The source and input of every turn that a delivery or a local source gave, in order.
 fn external(turns: &[DurableTurn<CommandData>]) -> Vec<(u16, &Input)> {
     turns

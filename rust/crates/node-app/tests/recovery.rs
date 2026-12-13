@@ -110,21 +110,6 @@ async fn turns_only(
     panic!("the node never committed it");
 }
 
-/// The ids of the commands the whole journal holds: the node's order, then any cancel.
-fn issued(turns: &[DurableTurn<CommandData>]) -> Vec<CommandId> {
-    turns
-        .iter()
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Command(command) => {
-                let command: orders::Command = command.clone().into();
-                Some(*command.command_id())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 /// The commands this process gave its orders port.
 fn given(driver: &mut Full) -> Vec<CommandId> {
     driver.runner.release_mut().port_mut().given.clone()
