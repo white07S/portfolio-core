@@ -125,7 +125,9 @@ impl Engines<Test> for Counting {
     }
     fn data(&mut self, received: &ReceivedInput, _: Event<'_>, mut state: Write<'_, Count>, _: DataViews<'_, Test>,
         mut out: DataEmitter<'_, Test>) -> Result<(), TurnError> {
-        if SWEEP_FAILS.get() && received.input == Input::Lifecycle(LifecycleInput::SweepContinue) {
+        if (SWEEP_FAILS.get() && received.input == Input::Lifecycle(LifecycleInput::SweepContinue))
+            || matches!(&received.input, Input::Operator(op) if op.command_id.as_str() == "refuse")
+        {
             return Err(TurnError {
                 code: Code::CapacityReached,
                 scope: Scope::Node,
@@ -259,6 +261,7 @@ impl Release<u32> for Released {
 struct Feed {
     inputs: VecDeque<External>,
     gaps: VecDeque<SourceTag>,
+    ended: bool,
     /// The polls before a gap is reported.
     gap_delay: u32,
 }
@@ -273,9 +276,12 @@ impl Arrivals for Feed {
         }
         self.gaps.pop_front().map_or(Poll::Pending, Poll::Ready)
     }
+    fn source_ended(&self) -> bool {
+        self.ended
+    }
 }
 
-type Subject = Runner<Test, Counting, Store, Wound, Released>;
+type Subject<R = Released> = Runner<Test, Counting, Store, Wound, R>;
 
 fn limits(outputs: usize) -> Limits {
     Limits::new(outputs, 1024, 4096).unwrap()
@@ -363,6 +369,10 @@ fn wound() -> (Subject, Wound) {
 }
 
 fn unstarted() -> (Subject, Wound) {
+    unstarted_with(Released(Vec::with_capacity(16)), config(OUTPUTS))
+}
+
+fn unstarted_with<R: Release<u32>>(release: R, settings: Config) -> (Subject<R>, Wound) {
     let clock = Wound(Rc::new(Cell::new(100)));
     let store = Store {
         inner: memory(),
@@ -371,15 +381,7 @@ fn unstarted() -> (Subject, Wound) {
         pause_after_commit: false,
         inbox: Default::default(),
     };
-    let runner = Runner::try_new(
-        node(),
-        Counting,
-        store,
-        clock.clone(),
-        Released(Vec::with_capacity(16)),
-        config(OUTPUTS),
-    )
-    .unwrap();
+    let runner = Runner::try_new(node(), Counting, store, clock.clone(), release, settings).unwrap();
     (runner, clock)
 }
 
@@ -450,7 +452,7 @@ fn stopped(result: Result<Turned, RunError>) -> Stop {
 }
 
 /// The input of each stored turn.
-fn history(runner: &mut Subject) -> Vec<Record<InputData>> {
+fn history(runner: &mut Subject<impl Release<u32>>) -> Vec<Record<InputData>> {
     history_turns(runner.journal_mut())
         .into_iter()
         .map(|turn| turn.input().clone())

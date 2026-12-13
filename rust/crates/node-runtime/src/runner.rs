@@ -183,8 +183,8 @@ async fn before<F: Future>(mut deadline: Pin<&mut impl Future<Output = ()>>, wor
     .await
 }
 
-/// The type of the arrivals that a shutdown does not have.
-struct NoArrivals;
+/// An empty source for shutdown and broker-only bridges.
+pub(crate) struct NoArrivals;
 
 impl Arrivals for NoArrivals {
     fn poll_input(&mut self, _: &mut Context<'_>) -> Poll<External> {
@@ -391,6 +391,12 @@ where
     /// Whether the next turn may take an external input.
     pub(crate) fn admits(&self) -> bool {
         self.phase == Phase::Live && self.stopped.is_none()
+    }
+
+    /// Identify the input whose append failed, so the bridge parks only its own conflicts.
+    pub(crate) fn pending_receipt(&self) -> Option<(SourceTag, SourceKey)> {
+        let input = self.pending.as_ref()?;
+        Some((input.source, input.source_key?))
     }
 
     /// Stop because a delivery holds other bytes than its receipt.

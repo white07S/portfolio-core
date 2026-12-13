@@ -8,12 +8,14 @@
 //! Every event: its golden JSON (the wire format, fixed), its round trip, and the version rule.
 
 use contracts::{
-    AccountId, AccountScope, ApprovalDecided, ApprovalScope, ClientOrderId, CommandId, DecodeError, Envelope,
-    Event, EventId, EvidenceId, ExecutionId, ExecutionPhase, FeeId, GatewayLoginChanged, HoldReason,
-    HoldSource, InstrumentId, LoginState, LogoutReason, OperatorCommand, OperatorCommanded, OperatorScope,
-    OrderAcknowledged, OrderCancel, OrderCancelled, OrderFee, OrderFilled, OrderModified, OrderModify,
-    OrderPlace, OrderRejected, OrderSide, RejectCode, SequenceNumbers, SessionLogon, SessionLogout,
-    SessionPeerDead, SessionPeerStatusChanged, Source, Subject, VenueId,
+    AccountId, AccountScope, Aggressor, ApprovalDecided, ApprovalScope, ClientOrderId, CommandId, Continuity,
+    DataDefect, DataRefusal, DataStream, DecodeError, Envelope, Event, EventId, EvidenceId, ExecutionId,
+    ExecutionPhase, FeeId, Freshness, GatewayLoginChanged, HoldReason, HoldSource, InstrumentId, LoginState,
+    LogoutReason, MismatchedObservation, MissingRange, NodeData, Observation, OperatorCommand,
+    OperatorCommanded, OperatorScope, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFee, OrderFilled,
+    OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide, QuoteLevel, RejectCode,
+    SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged, Source,
+    StreamKind, StreamObservation, StreamPosition, Subject, VenueId,
 };
 
 fn cmd(raw: &str) -> CommandId {
@@ -64,7 +66,7 @@ fn operator(command: OperatorCommand) -> Event {
 }
 
 fn cases() -> Vec<(Event, String)> {
-    vec![
+    let mut cases = vec![
         (
             operator(OperatorCommand::Halt {
                 scope: OperatorScope::Node,
@@ -354,7 +356,279 @@ fn cases() -> Vec<(Event, String)> {
                 r#"{"venue":"example-venue","account":"ACC-0001","execution_id":"exec-1","fee_id":"fee-1","amount":"0.0100","currency":"USD","charged_at_ns":1700000000000000002,"evidence_id":"rpt-1"}"#,
             ),
         ),
+    ];
+    cases.extend(node_data_cases());
+    cases
+}
+
+fn node_data_cases() -> Vec<(Event, String)> {
+    let instrument = InstrumentId::new("EXAMPLE").unwrap();
+    let bar = DataStream {
+        source: 7,
+        instrument,
+        kind: StreamKind::Bar { interval: 3 },
+    };
+    let missing = Some(MissingRange { first: 5, last: 6 });
+    vec![
+        (
+            Event::NodeData(NodeData::Admitted {
+                sample: StreamObservation::new(
+                    bar,
+                    Observation::Bar {
+                        open_time_ns: 1_699_976_600_000_000_000,
+                        open: "25.01".into(),
+                        high: "26".into(),
+                        low: "24".into(),
+                        close: "25.123456789".into(),
+                        volume: "100.50".into(),
+                    },
+                )
+                .unwrap(),
+                revision: 1,
+                generation: 2,
+                sequence: 7,
+                event_time_ns: 1_700_000_000_000_000_000,
+                receive_time_ns: 1_700_000_000_000_000_001,
+                continuity: Continuity::Native,
+                freshness: Freshness::Current,
+                defects: vec![DataDefect::Gap],
+                missing,
+            }),
+            golden(
+                "node.data",
+                concat!(
+                    r#"{"kind":"admitted","stream":{"source":7,"instrument":"EXAMPLE","kind":{"bar":{"interval":3}}},"#,
+                    r#""observation":{"bar":{"open_time_ns":1699976600000000000,"open":"25.01","high":"26","low":"24","close":"25.123456789","volume":"100.50"}},"#,
+                    r#""revision":1,"generation":2,"sequence":7,"event_time_ns":1700000000000000000,"receive_time_ns":1700000000000000001,"#,
+                    r#""continuity":"native","freshness":"current","defects":["gap"],"missing":{"first":5,"last":6}}"#,
+                ),
+            ),
+        ),
+        (
+            Event::NodeData(NodeData::Admitted {
+                sample: StreamObservation::new(
+                    DataStream {
+                        source: 0,
+                        instrument,
+                        kind: StreamKind::Quote,
+                    },
+                    Observation::Quote {
+                        bid: Some(QuoteLevel {
+                            price: "25.0100".into(),
+                            quantity: "1.5".into(),
+                        }),
+                        ask: None,
+                    },
+                )
+                .unwrap(),
+                revision: 1,
+                generation: 2,
+                sequence: 8,
+                event_time_ns: 10,
+                receive_time_ns: 11,
+                continuity: Continuity::IngressCounter,
+                freshness: Freshness::Closed,
+                defects: vec![DataDefect::OneSided],
+                missing: None,
+            }),
+            golden(
+                "node.data",
+                concat!(
+                    r#"{"kind":"admitted","stream":{"source":0,"instrument":"EXAMPLE","kind":"quote"},"#,
+                    r#""observation":{"quote":{"bid":{"price":"25.0100","quantity":"1.5"},"ask":null}},"#,
+                    r#""revision":1,"generation":2,"sequence":8,"event_time_ns":10,"receive_time_ns":11,"#,
+                    r#""continuity":"ingress_counter","freshness":"closed","defects":["one_sided"],"missing":null}"#,
+                ),
+            ),
+        ),
+        (
+            Event::NodeData(NodeData::Admitted {
+                sample: StreamObservation::new(
+                    DataStream {
+                        source: 7,
+                        instrument,
+                        kind: StreamKind::Trade,
+                    },
+                    Observation::Trade {
+                        price: "10.5".into(),
+                        quantity: "1".into(),
+                        aggressor: Aggressor::Sell,
+                    },
+                )
+                .unwrap(),
+                revision: 1,
+                generation: 2,
+                sequence: 9,
+                event_time_ns: 12,
+                receive_time_ns: 13,
+                continuity: Continuity::Native,
+                freshness: Freshness::Current,
+                defects: vec![],
+                missing: None,
+            }),
+            golden(
+                "node.data",
+                concat!(
+                    r#"{"kind":"admitted","stream":{"source":7,"instrument":"EXAMPLE","kind":"trade"},"#,
+                    r#""observation":{"trade":{"price":"10.5","quantity":"1","aggressor":"sell"}},"#,
+                    r#""revision":1,"generation":2,"sequence":9,"event_time_ns":12,"receive_time_ns":13,"#,
+                    r#""continuity":"native","freshness":"current","defects":[],"missing":null}"#,
+                ),
+            ),
+        ),
+        (
+            Event::NodeData(NodeData::Refused {
+                source: 7,
+                instrument,
+                known_instrument: false,
+                position: None,
+                reason: DataRefusal::UnknownInstrument,
+            }),
+            golden(
+                "node.data",
+                r#"{"kind":"refused","source":7,"instrument":"EXAMPLE","known_instrument":false,"position":null,"reason":"unknown_instrument"}"#,
+            ),
+        ),
+        (
+            Event::NodeData(NodeData::Refused {
+                source: 8,
+                instrument,
+                known_instrument: true,
+                position: Some(StreamPosition {
+                    generation: 2,
+                    sequence: 9,
+                }),
+                reason: DataRefusal::WrongSource,
+            }),
+            golden(
+                "node.data",
+                r#"{"kind":"refused","source":8,"instrument":"EXAMPLE","known_instrument":true,"position":{"generation":2,"sequence":9},"reason":"wrong_source"}"#,
+            ),
+        ),
+        (
+            Event::NodeData(NodeData::Quality {
+                stream: bar,
+                freshness: Freshness::Stale,
+                defects: vec![DataDefect::Gap, DataDefect::MissingBar],
+                missing,
+            }),
+            golden(
+                "node.data",
+                r#"{"kind":"quality","stream":{"source":7,"instrument":"EXAMPLE","kind":{"bar":{"interval":3}}},"freshness":"stale","defects":["gap","missing_bar"],"missing":{"first":5,"last":6}}"#,
+            ),
+        ),
+        (
+            Event::NodeData(NodeData::Recovered {
+                stream: bar,
+                generation: 3,
+                sequence: 10,
+                cleared: vec![DataDefect::Gap, DataDefect::MissingBar],
+            }),
+            golden(
+                "node.data",
+                r#"{"kind":"recovered","stream":{"source":7,"instrument":"EXAMPLE","kind":{"bar":{"interval":3}}},"generation":3,"sequence":10,"cleared":["gap","missing_bar"]}"#,
+            ),
+        ),
     ]
+}
+
+#[test]
+fn a_quote_stream_cannot_carry_a_trade() {
+    let (sample, json) = node_data_cases()
+        .into_iter()
+        .find_map(|(event, json)| {
+            let Event::NodeData(NodeData::Admitted { sample, .. }) = event else {
+                return None;
+            };
+            (sample.stream().kind == StreamKind::Trade).then_some((sample, json))
+        })
+        .unwrap();
+    let quote = DataStream {
+        kind: StreamKind::Quote,
+        ..sample.stream()
+    };
+    assert_eq!(
+        StreamObservation::new(quote, sample.observation().clone()),
+        Err(MismatchedObservation)
+    );
+
+    let mut wire: serde_json::Value = serde_json::from_str(&json).unwrap();
+    *wire.pointer_mut("/data/stream").unwrap() = serde_json::to_value(quote).unwrap();
+    assert!(matches!(
+        Envelope::decode(&serde_json::to_vec(&wire).unwrap()),
+        Err(DecodeError::InvalidData { event_type, .. }) if event_type == "node.data"
+    ));
+}
+
+#[test]
+fn node_data_refuses_an_unknown_version_before_reading_the_payload() {
+    let json = golden_v2("node.data", "{}");
+    assert!(matches!(
+        Envelope::decode(json.as_bytes()),
+        Err(DecodeError::UnsupportedVersion { event_type, version: 2, supported: 1 })
+            if event_type == "node.data"
+    ));
+}
+
+#[test]
+fn node_data_requires_each_non_optional_field() {
+    for (_, json) in node_data_cases() {
+        let wire: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let data = wire.get("data").unwrap().as_object().unwrap();
+        for field in data.keys() {
+            let mut without = data.clone();
+            without.remove(field);
+            let changed = golden("node.data", &serde_json::to_string(&without).unwrap());
+            let result = Envelope::decode(changed.as_bytes());
+            if matches!(field.as_str(), "missing" | "position") {
+                assert!(result.is_ok(), "{field}: {result:?}");
+            } else {
+                assert!(
+                    matches!(result, Err(DecodeError::InvalidData { .. })),
+                    "{field}: {json}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn node_data_refuses_unknown_kinds_and_codes_partial_pairs_and_numeric_amounts() {
+    use serde_json::{Value, json};
+
+    let fixtures: Vec<Value> = node_data_cases()
+        .into_iter()
+        .map(|(_, json)| serde_json::from_str(&json).unwrap())
+        .collect();
+    for (path, invalid) in [
+        ("/data/kind", json!("other")),
+        ("/data/stream/kind", json!("other")),
+        ("/data/observation", json!({"other": {}})),
+        ("/data/stream/kind/bar/interval", Value::Null),
+        ("/data/observation/bar/close", json!(1)),
+        ("/data/observation/bar/volume", json!(1)),
+        ("/data/observation/quote/bid", json!({"price": "25"})),
+        ("/data/observation/trade/price", json!(1)),
+        ("/data/observation/trade/aggressor", json!("other")),
+        ("/data/position", json!({"sequence": 9})),
+        ("/data/reason", json!("other")),
+        ("/data/cleared", json!(["other"])),
+        ("/data/missing", json!({"first": 5})),
+    ] {
+        let mut wire = fixtures
+            .iter()
+            .find(|wire| wire.pointer(path).is_some())
+            .unwrap()
+            .clone();
+        *wire.pointer_mut(path).unwrap() = invalid;
+        assert!(
+            matches!(
+                Envelope::decode(&serde_json::to_vec(&wire).unwrap()),
+                Err(DecodeError::InvalidData { .. })
+            ),
+            "{path}: {wire}"
+        );
+    }
 }
 
 #[test]

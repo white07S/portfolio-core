@@ -68,6 +68,7 @@
 mod envelope;
 mod events;
 mod name;
+mod node_data;
 
 pub use envelope::{DecodeError, Envelope};
 pub use events::{
@@ -84,3 +85,7 @@ pub use ids::{
     InvalidId, VenueId,
 };
 pub use name::{EventId, InvalidName, Source, Subject};
+pub use node_data::{
+    Aggressor, Continuity, DataDefect, DataRefusal, DataStream, Freshness, MismatchedObservation,
+    MissingRange, NodeData, Observation, QuoteLevel, StreamKind, StreamObservation, StreamPosition,
+};

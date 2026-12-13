@@ -17,6 +17,12 @@ A node no longer resumes a stream written under other replay rules.
   migrates or restamps an old stream. A refused stream is left as it was.
 - **BREAKING:** `RunnerError` has a new `ManifestMismatch` variant. Startup returns it for
   a manifest mismatch instead of `RunnerError::Store(StoreError::WrongStream)`.
+- **Additive:** [`node-runtime`](rust/crates/node-runtime/README.md#inbox-admission) adds
+  `Bridge::turn_with` and `Bridge::wait_with` to take local arrivals alongside broker
+  deliveries. Broker-only callers can keep using `turn` and `wait`.
+- **Additive:** `contracts` reads and writes [`node.data` version 1](rust/crates/contracts/README.md)
+  for admitted observations, refusals, quality changes and recoveries. Consumers matching
+  `Event` exhaustively need a new `Event::NodeData(_)` arm. Existing wire formats are unchanged.
 
 ## [0.5.1]
 
