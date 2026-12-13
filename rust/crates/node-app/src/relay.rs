@@ -128,25 +128,31 @@ async fn check_same_database(relay: &PgPool, writer: &mut PgConnection) -> Resul
         .execute(&mut *writer)
         .await
         .map_err(writer_failed)?;
-    // A transaction of its own, so that a pooler serves it and the lock ends with it.
-    let taken: Result<bool, sqlx::Error> = async {
-        let mut tx = relay.begin().await?;
-        let taken = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-            .bind(key)
-            .persistent(false)
-            .fetch_one(&mut *tx)
-            .await?;
-        tx.rollback().await?;
-        Ok(taken)
-    }
-    .await;
+    let seen = find_taken(relay, key).await;
     sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(key)
         .persistent(false)
         .execute(writer)
         .await
         .map_err(writer_failed)?;
-    match taken {
+    seen
+}
+
+// The relay's side of that question: it must not get the lock the writer holds.
+async fn find_taken(relay: &PgPool, key: i64) -> Result<(), Error> {
+    // A transaction of its own, so that a pooler serves it and the lock ends with it.
+    let free: Result<bool, sqlx::Error> = async {
+        let mut tx = relay.begin().await?;
+        let free = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+            .bind(key)
+            .persistent(false)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.rollback().await?;
+        Ok(free)
+    }
+    .await;
+    match free {
         Ok(false) => Ok(()),
         Ok(true) => Err(Error::OtherDatabase),
         Err(_) => Err(Error::Connection(DATABASE)),
@@ -184,17 +190,33 @@ async fn check_destination(
     Ok(())
 }
 
+/// One page of the server's stream names.
+#[derive(serde::Deserialize)]
+struct Names {
+    total: usize,
+    offset: usize,
+    streams: Option<Vec<String>>,
+}
+
+impl Names {
+    /// Where the page after the one asked for at `asked` starts, or `None` once every name is
+    /// read. A page from elsewhere, or an empty one short of the total, leaves names unread.
+    fn next(&self, asked: usize) -> Result<Option<usize>, Error> {
+        let count = self.streams.as_ref().map_or(0, Vec::len);
+        let read = asked.saturating_add(count);
+        if self.offset != asked || (count == 0 && read < self.total) {
+            return Err(Error::Connection(BROKER));
+        }
+        Ok((read < self.total).then_some(read))
+    }
+}
+
 // Whether `stream` is among those the server names for `filter`. The client's own listing takes no
 // filter, so read the pages here.
 async fn takes(jetstream: &Context, filter: &str, stream: &str) -> Result<bool, Error> {
-    #[derive(serde::Deserialize)]
-    struct Page {
-        total: usize,
-        streams: Option<Vec<String>>,
-    }
-    let mut offset = 0_usize;
+    let mut offset = 0;
     loop {
-        let page: Response<Page> = jetstream
+        let page: Response<Names> = jetstream
             .request(
                 "STREAM.NAMES",
                 &serde_json::json!({ "subject": filter, "offset": offset }),
@@ -204,13 +226,12 @@ async fn takes(jetstream: &Context, filter: &str, stream: &str) -> Result<bool, 
         let Response::Ok(page) = page else {
             return Err(Error::Connection(BROKER));
         };
-        let names = page.streams.unwrap_or_default();
-        if names.iter().any(|name| name == stream) {
+        if page.streams.iter().flatten().any(|name| name == stream) {
             return Ok(true);
         }
-        offset = offset.saturating_add(names.len());
-        if names.is_empty() || offset >= page.total {
-            return Ok(false);
+        match page.next(offset)? {
+            Some(next) => offset = next,
+            None => return Ok(false),
         }
     }
 }
@@ -333,21 +354,70 @@ mod tests {
         }
     }
 
+    // One database, so every name and id agrees: only the lock decides.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL at JOURNAL_TEST_DATABASE_URL"]
+    async fn the_relay_is_refused_unless_it_finds_the_writers_lock_taken() {
+        let url = std::env::var("JOURNAL_TEST_DATABASE_URL").expect("JOURNAL_TEST_DATABASE_URL");
+        let mut writer = PgConnection::connect(&url).await.unwrap();
+        let relay = pool(&url).await.unwrap();
+        // A key no other test of this run or another uses.
+        let key: i64 = sqlx::query_scalar("SELECT hashtextextended(gen_random_uuid()::text, 0)")
+            .fetch_one(&mut writer)
+            .await
+            .unwrap();
+
+        let result = find_taken(&relay, key).await;
+        assert!(matches!(result, Err(Error::OtherDatabase)), "{result:?}");
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(key)
+            .execute(&mut writer)
+            .await
+            .unwrap();
+        find_taken(&relay, key).await.unwrap();
+
+        relay.close().await;
+        writer.close().await.unwrap();
+    }
+
+    #[test]
+    fn a_listing_that_leaves_names_unread_is_an_error() {
+        let next = |total, offset, count, asked| {
+            let streams = Some(vec![String::new(); count]);
+            Names {
+                total,
+                offset,
+                streams,
+            }
+            .next(asked)
+        };
+        assert!(matches!(next(1025, 0, 1024, 0), Ok(Some(1024))));
+        assert!(matches!(next(1025, 1024, 1, 1024), Ok(None)));
+        assert!(matches!(next(0, 0, 0, 0), Ok(None)));
+        // Empty short of the total, then the first page again.
+        assert!(next(1025, 1024, 0, 1024).is_err());
+        assert!(next(1025, 0, 1024, 1024).is_err());
+        let missing: Names = serde_json::from_str(r#"{"total":1,"offset":0}"#).unwrap();
+        assert!(missing.next(0).is_err());
+    }
+
     // The server names at most 1024 streams in a page, in name order.
     #[tokio::test]
     #[ignore = "needs NATS with JetStream at OUTBOX_TEST_NATS_URL"]
     async fn a_match_on_a_later_page_of_stream_names_is_found() {
         let url = std::env::var("OUTBOX_TEST_NATS_URL").expect("OUTBOX_TEST_NATS_URL");
         let js = jetstream::new(async_nats::connect(url).await.unwrap());
+        let run = format!("relay_paged_{}", std::process::id());
+        let destination = format!("{run}.out");
         let mut streams: Vec<_> = (0..1024)
-            .map(|n| (format!("relay_page_{n:04}"), vec![format!("relay-paged.in.s{n}")]))
+            .map(|n| (format!("{run}_{n:04}"), vec![format!("{run}.in.s{n}")]))
             .collect();
+        // Sorts after the others.
         streams.push((
-            "relay_paged_destination".into(),
-            vec!["relay-paged.out".into(), "relay-paged.in.last".into()],
+            format!("{run}_last"),
+            vec![destination.clone(), format!("{run}.in.last")],
         ));
         for (name, subjects) in &streams {
-            let _ = js.delete_stream(name).await;
             js.create_stream(stream::Config {
                 name: name.clone(),
                 subjects: subjects.clone(),
@@ -357,8 +427,8 @@ mod tests {
             .await
             .unwrap();
         }
-        let facts = inbound("facts", "relay-paged.in");
-        let result = check_destination(&js, "relay-paged.out", Some(&facts)).await;
+        let facts = inbound("facts", &format!("{run}.in"));
+        let result = check_destination(&js, &destination, Some(&facts)).await;
         for (name, _) in &streams {
             js.delete_stream(name).await.unwrap();
         }
