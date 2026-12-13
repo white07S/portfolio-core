@@ -28,6 +28,7 @@ use money::{Currency, Price, Quantity};
 use node::{
     CommandData, DurableTurn, Fact, LifecycleInput, MarketData, OutputData, ReconciliationRow, decode_turn,
 };
+use node_runtime::Acknowledgement;
 use orders::{ExecutionPhase, PhaseId};
 use portfolio::Balance;
 use rust_decimal::Decimal;
@@ -423,6 +424,30 @@ impl Node {
         driver
     }
 
+    /// Record how many turns the journal holds as each parked input is resolved.
+    async fn observe_resolutions(&mut self) {
+        let writer = format!("{}_writer", self.db.schema);
+        let observe = format!(
+            "CREATE TABLE resolution (number serial, turns bigint NOT NULL);
+             GRANT INSERT ON resolution TO {writer};
+             GRANT USAGE ON SEQUENCE resolution_number_seq TO {writer};
+             CREATE FUNCTION observe_resolution() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 INSERT INTO resolution (turns) SELECT count(*) FROM journal_turn;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER observe_resolution AFTER UPDATE OF alerted_at ON inbox_poison
+                 FOR EACH ROW EXECUTE FUNCTION observe_resolution();"
+        );
+        self.db.owner.execute(observe.as_str()).await.unwrap();
+    }
+
+    async fn resolutions(&mut self) -> Vec<i64> {
+        sqlx::query_scalar("SELECT turns FROM resolution ORDER BY number")
+            .fetch_all(&mut self.db.owner)
+            .await
+            .unwrap()
+    }
+
     fn acknowledged(&self) -> Vec<u64> {
         self.stream.lock().unwrap().acknowledged.clone()
     }
@@ -470,6 +495,23 @@ async fn journal(node: &Node, driver: &mut Full) -> Vec<DurableTurn<CommandData>
             turns.push(turn);
         }
     }
+}
+
+/// How the only turn with such an input acknowledges its delivery.
+fn recorded(turns: &[DurableTurn<CommandData>], of: impl Fn(&Input) -> bool) -> Acknowledgement {
+    let mut found = turns.iter().filter(|turn| of(&turn.input().payload().0));
+    let turn = found.next().expect("such a turn");
+    assert!(found.next().is_none());
+    Acknowledgement::Recorded {
+        turn: turn.input().turn_id(),
+        end: turn.footer().end,
+    }
+}
+
+/// What this node acknowledged its deliveries with.
+fn outcomes(driver: &mut Full) -> Vec<Acknowledgement> {
+    let bridge = driver.inbound.as_mut().unwrap();
+    bridge.inbound_mut().acknowledged.clone()
 }
 
 /// The source and input of every turn that a delivery or a local source gave, in order.
@@ -662,6 +704,10 @@ async fn a_delivery_that_was_not_acknowledged_is_not_booked_again() {
     assert_eq!(node.acknowledged(), acknowledged);
     assert_eq!(node.count("journal_turn").await, turns + 1);
     assert_eq!(node.count("inbox_receipt").await, receipts + 1);
+    let fill = recorded(&journal(&node, &mut driver).await, |input| {
+        matches!(input, Input::Venue(VenueFact::Execution(_)))
+    });
+    assert_eq!(outcomes(&mut driver).last(), Some(&fill));
     driver.runner.into_journal().close().await.unwrap();
 
     // The process ends here. The next one gets the delivery again.
@@ -669,6 +715,8 @@ async fn a_delivery_that_was_not_acknowledged_is_not_booked_again() {
     let before = journal(&node, &mut driver).await.len();
     run(&mut driver, &mut Sources::default()).await;
     assert_eq!(node.acknowledged().len(), acknowledged.len() + 1);
+    // With the turn of the first process, not one of this one.
+    assert_eq!(outcomes(&mut driver), [fill]);
     assert_eq!(book(&driver), (Decimal::from(9900), Decimal::from(10), 0));
     let history = journal(&node, &mut driver).await;
     assert!(external(&history[before..]).is_empty());
@@ -680,6 +728,10 @@ async fn a_delivery_that_was_not_acknowledged_is_not_booked_again() {
     run(&mut driver, &mut Sources::default()).await;
     run(&mut driver, &mut Sources::default()).await;
     assert_eq!(node.acknowledged().len(), acknowledged.len() + 2);
+    let fee = recorded(&journal(&node, &mut driver).await, |input| {
+        matches!(input, Input::Accounting(_))
+    });
+    assert_eq!(outcomes(&mut driver)[1..], [fee, fee]);
     assert_eq!(book(&driver), (Decimal::from(9899), Decimal::from(10), 1));
     assert_eq!(node.count("inbox_receipt").await, receipts + 2);
     driver.runner.into_journal().close().await.unwrap();
@@ -703,32 +755,63 @@ async fn what_is_not_admitted_is_parked_and_faulted_before_it_is_acknowledged() 
     newer["version"] = json!(99);
     let cases = [
         // A wrong subject: the connector's envelope where approvals are published.
-        ("facts.approvals", acknowledged_order("wrong-subject"), APPROVALS),
-        ("facts.nobody", acknowledged_order("unknown"), UNKNOWN),
+        (
+            "facts.approvals",
+            acknowledged_order("wrong-subject"),
+            APPROVALS,
+            "undecodable",
+        ),
+        (
+            "facts.nobody",
+            acknowledged_order("unknown"),
+            UNKNOWN,
+            "undecodable",
+        ),
+        // An envelope its publisher may not send.
+        (
+            "facts.approvals",
+            envelope("not-a-decision", "approvals", fee()),
+            APPROVALS,
+            "unknown_type",
+        ),
         (
             "facts.connector",
             envelope("logon", "connector", logon),
             CONNECTOR,
+            "unknown_type",
         ),
         (
             "facts.connector",
             envelope("login", "connector", login),
             CONNECTOR,
+            "unknown_type",
         ),
-        ("facts.connector", serde_json::to_vec(&newer).unwrap(), CONNECTOR),
-        ("facts.connector", b"no envelope".to_vec(), CONNECTOR),
+        (
+            "facts.connector",
+            serde_json::to_vec(&newer).unwrap(),
+            CONNECTOR,
+            "unknown_version",
+        ),
+        (
+            "facts.connector",
+            b"no envelope".to_vec(),
+            CONNECTOR,
+            "undecodable",
+        ),
         (
             "facts.connector",
             envelope("currency", "connector", fill("EUR")),
             CONNECTOR,
+            "undecodable",
         ),
     ];
     let mut node = Node::new().await;
+    node.observe_resolutions().await;
     let seen = Arc::default();
     let observer = node.observer(&seen).await;
     let mut driver = node.start_observed(Some(observer)).await;
     run(&mut driver, &mut Sources::default()).await;
-    for (subject, payload, source) in cases {
+    for (number, (subject, payload, source, reason)) in (1..).zip(cases) {
         let before = journal(&node, &mut driver).await.len();
         node.publish(subject, payload);
         run(&mut driver, &mut Sources::default()).await;
@@ -739,14 +822,27 @@ async fn what_is_not_admitted_is_parked_and_faulted_before_it_is_acknowledged() 
             added[0].input().payload().0,
             Input::Lifecycle(LifecycleInput::InputFault { source: from, .. }) if from.get() == source
         ));
+        // The hold and the notice are those of this turn.
+        assert!(added[0].outputs().iter().any(|output| matches!(
+            output.payload(),
+            OutputData::Fact(Fact::Hold(change)) if matches!(change.hold.reason, node::Reason::Fault(_))
+        )));
         assert!(notices(&added[0]) > 0);
         assert!(faulted(&driver));
-        // At the acknowledgement the fault was committed and nothing was left unresolved.
-        let observed = seen.lock().unwrap().last().copied().unwrap();
-        assert_eq!(observed, (i64::try_from(turns.len()).unwrap(), 0));
+        let parked: String =
+            sqlx::query_scalar("SELECT reason FROM inbox_poison ORDER BY alerted_at DESC LIMIT 1")
+                .fetch_one(&mut node.db.owner)
+                .await
+                .unwrap();
+        assert_eq!(parked, reason, "{subject} {source}");
+        // As the parking was resolved, this turn was already committed.
+        let turns = i64::try_from(turns.len()).unwrap();
+        assert_eq!(node.resolutions().await[number - 1..], [turns]);
+        // At the acknowledgement nothing was left unresolved.
+        assert_eq!(seen.lock().unwrap().last().copied(), Some((turns, 0)));
     }
-    assert_eq!(node.acknowledged(), [1, 2, 3, 4, 5, 6, 7]);
-    assert_eq!(node.count("inbox_poison WHERE alerted_at IS NOT NULL").await, 7);
+    assert_eq!(node.acknowledged(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(node.count("inbox_poison WHERE alerted_at IS NOT NULL").await, 8);
     assert_eq!(node.count("inbox_receipt").await, 0);
     assert_eq!(book(&driver), (Decimal::from(10_000), Decimal::ZERO, 0));
     driver.runner.into_journal().close().await.unwrap();
@@ -887,18 +983,22 @@ async fn local_sources_and_deliveries_both_keep_their_turns() {
     for id in ["order-1", "order-2", "order-3"] {
         node.publish("facts.connector", acknowledged_order(id));
     }
+    // After the third bar's close, so that three configured bars are there to report.
+    let now = 230_400_000_000_001;
+    node.clock.0.store(now, Ordering::SeqCst);
     let mut driver = node.start().await;
-    let observation = |sequence| {
-        Input::Market(MarketData::Observation(bar(
-            32_400_000_000_000,
-            NOW,
-            NOW,
-            1,
-            sequence,
-        )))
-    };
+    let bars = [
+        (32_400_000_000_000, 57_600_000_000_000),
+        (118_800_000_000_000, 144_000_000_000_000),
+        (205_200_000_000_000, 230_400_000_000_000),
+    ];
+    let mut sequence = 0;
+    let observations = bars.map(|(open, close)| {
+        sequence += 1;
+        Input::Market(MarketData::Observation(bar(open, close, now, 1, sequence)))
+    });
     let mut sources = Sources::default();
-    sources.sources.push(local(1, [1, 2, 3].map(observation)));
+    sources.sources.push(local(1, observations));
     sources.sources.push(local(4, [(); 3].map(|()| session("XNAS"))));
     sources
         .sources
@@ -911,14 +1011,34 @@ async fn local_sources_and_deliveries_both_keep_their_turns() {
     for tag in [1, 4, 11, CONNECTOR] {
         assert_eq!(order.iter().filter(|&&source| source == tag).count(), 3);
     }
-    // Neither side waits for the other to run out.
-    let last_delivery = order.iter().rposition(|&source| source == CONNECTOR).unwrap();
-    let first_delivery = order.iter().position(|&source| source == CONNECTOR).unwrap();
-    assert!(first_delivery <= 1, "{order:?}");
-    assert!(last_delivery <= 7, "{order:?}");
+    // While both have inputs, neither gets two turns in a row.
+    assert!(
+        order[..6]
+            .windows(2)
+            .all(|pair| (pair[0] == CONNECTOR) != (pair[1] == CONNECTOR)),
+        "{order:?}"
+    );
     assert_eq!(node.acknowledged(), [1, 2, 3]);
+    // Both sides reached the state: the last bar, and each acknowledgement of an order the node
+    // does not know as one more occurrence of that finding.
+    let bar = driver.runner.node().read(|state| {
+        let data = state.get().views().data;
+        data.get().streams().next().unwrap().entry.sequence
+    });
+    assert_eq!(bar, 3);
+    let unknown_order = (Reason::Finding(node::Code::UnknownOrder as u16), 3);
+    assert!(held(&driver).contains(&unknown_order), "{:?}", held(&driver));
     driver.runner.into_journal().close().await.unwrap();
     node.db.close().await;
+}
+
+/// What holds the node, for a failing assertion.
+fn held(driver: &Full) -> Vec<(Reason, u64)> {
+    driver.runner.node().read(|state| {
+        let controls = state.get().views().controls;
+        let holds = controls.get().holds();
+        holds.map(|hold| (hold.key.reason(), hold.occurrences)).collect()
+    })
 }
 
 #[tokio::test]

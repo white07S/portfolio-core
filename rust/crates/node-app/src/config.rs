@@ -111,15 +111,11 @@ impl Config {
         ))
     }
 
-    /// The full profile's inbound over `broker`, and the failed attempts that park a delivery.
-    pub(crate) fn facts<B: facts_nats::Broker>(
-        &self,
-        broker: B,
-    ) -> Result<(facts_nats::FactsInbound<B, facts::Translate>, NonZeroU32)> {
+    /// What the full profile admits from its publishers.
+    fn admitted(&self) -> Result<facts::Admitted> {
         let d = &self.document;
-        let settings = d.facts.as_ref().ok_or(Invalid("facts"))?;
         let [connector, approvals, operators] = inbound::publishers(
-            settings,
+            d.facts.as_ref().ok_or(Invalid("facts"))?,
             d.approval.as_ref().ok_or(Invalid("approval"))?,
             d.operator.as_ref().ok_or(Invalid("operator"))?,
         )?
@@ -131,17 +127,23 @@ impl Config {
             .map(|book| orders::Scope::new(book.venue.as_str(), book.account.as_str()))
             .collect::<std::result::Result<_, _>>()
             .map_err(|_| Invalid("portfolio.books"))?;
-        // Every configured instrument, as its latest revision defines it.
-        let mut instruments = BTreeMap::new();
-        let mut revisions: Vec<_> = self.data.revisions.iter().collect();
-        revisions.sort_by_key(|revision| revision.revision);
-        for revision in revisions {
-            for instrument in revision.instruments.iter() {
-                instruments.insert(instrument.id, instrument.clone());
-            }
-        }
-        let instruments = InstrumentSet::new(instruments.into_values().collect())
-            .map_err(|_| Invalid("node.instruments.definitions.id"))?;
+        // Each instrument as the data state selects it, the definition orders are judged by.
+        // Nothing in this program selects another revision while it runs.
+        let data = data_engine::DataState::try_new(&self.data).map_err(|_| Invalid("data"))?;
+        let instruments = data
+            .revisions()
+            .map(|(id, selected)| {
+                self.data
+                    .revisions
+                    .iter()
+                    .find(|loaded| loaded.revision == selected)
+                    .and_then(|loaded| loaded.instruments.get(&id))
+                    .cloned()
+                    .ok_or(Invalid("node.instruments"))
+            })
+            .collect::<Result<_>>()?;
+        let instruments =
+            InstrumentSet::new(instruments).map_err(|_| Invalid("node.instruments.definitions.id"))?;
         let cash = d
             .portfolio
             .books
@@ -152,14 +154,23 @@ impl Config {
                     .map_err(|_| Invalid("portfolio.books.opening_cash"))
             })
             .collect::<Result<_>>()?;
-        let admitted = facts::Admitted {
+        Ok(facts::Admitted {
             connector,
             approvals,
             operators,
             scopes,
             instruments,
             cash,
-        };
+        })
+    }
+
+    /// The full profile's inbound over `broker`, and the failed attempts that park a delivery.
+    pub(crate) fn facts<B: facts_nats::Broker>(
+        &self,
+        broker: B,
+    ) -> Result<(facts_nats::FactsInbound<B, facts::Translate>, NonZeroU32)> {
+        let settings = self.document.facts.as_ref().ok_or(Invalid("facts"))?;
+        let admitted = self.admitted()?;
         let inbound = facts_nats::FactsInbound::new(
             settings,
             broker,
@@ -1139,6 +1150,35 @@ mod tests {
             profile_checks(&minimal, &full);
             fs::set_permissions("secrets/current", fs::Permissions::from_mode(0o644)).unwrap();
             rejected(&serde_json::to_vec(&minimal).unwrap(), "current");
+        });
+    }
+
+    #[test]
+    fn deliveries_are_read_by_the_selected_revision() {
+        with_examples(|| {
+            let mut full = example("full.json", 1);
+            // A later definition is loaded, and every stream still selects the first.
+            let mut later = full["node"]["instruments"][0].clone();
+            later["revision"] = json!(2);
+            later["definitions"][0]["currency"] = json!("EUR");
+            full["node"]["instruments"].as_array_mut().unwrap().push(later);
+            let config = Config::from_document(&serde_json::to_vec(&full).unwrap()).unwrap();
+            let admitted = config.admitted().unwrap();
+            let fill = |currency: &str| {
+                let envelope = serde_json::to_vec(&json!({
+                    "id": "fill-1", "version": 2, "type": "order.filled", "occurred_at_ms": 1,
+                    "source": "connector", "subject": "orders.main",
+                    "data": {
+                        "venue": "XNAS", "account": "main", "instrument": "ACME", "side": "buy",
+                        "currency": currency, "client_order_id": "order-1", "execution_id": "exec-1",
+                        "quantity": "10", "price": "10", "executed_at_ns": 1
+                    }
+                }));
+                let envelope = contracts::Envelope::decode(&envelope.unwrap()).unwrap();
+                admitted.translate(admitted.connector, &envelope)
+            };
+            assert!(fill("USD").is_ok(), "{:?}", fill("USD"));
+            assert_eq!(fill("EUR").err(), Some(inbox::PoisonReason::Undecodable));
         });
     }
 

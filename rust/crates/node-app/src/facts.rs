@@ -40,6 +40,8 @@ impl Admitted {
         } else if from == self.operators {
             operator_http::operator_input(self.operators, from, envelope)
         } else {
+            // Not reached through the inbound, which has these three publishers and refuses any
+            // other itself, as undecodable.
             Err(PoisonReason::UnknownType)
         }
     }
@@ -94,6 +96,9 @@ pub(crate) struct Facts<B: Broker> {
     gaps: Gaps,
     /// The source of the last committed gap turn.
     journalled: watch::Receiver<Option<SourceTag>>,
+    /// Every outcome the bridge acknowledged with, which the broker is not told.
+    #[cfg(test)]
+    pub(crate) acknowledged: Vec<Acknowledgement>,
 }
 
 impl<B: Broker> Facts<B> {
@@ -105,6 +110,8 @@ impl<B: Broker> Facts<B> {
             inbound,
             gaps: Gaps::default(),
             journalled,
+            #[cfg(test)]
+            acknowledged: Vec::new(),
         }
     }
 }
@@ -159,6 +166,8 @@ impl<B: Broker> Inbound for Facts<B> {
         message: Self::Message,
         outcome: Acknowledgement,
     ) -> Result<(), B::Error> {
+        #[cfg(test)]
+        self.acknowledged.push(outcome);
         self.inbound.acknowledge(message, outcome).await
     }
 }

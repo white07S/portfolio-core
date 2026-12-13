@@ -330,7 +330,7 @@ The publisher is the one whose subject tree the delivery arrived on, and the env
 
 | Publisher | Admitted |
 |---|---|
-| The connector (the one neither signed endpoint names) | Version 2 order events and `order.fee` for a configured book's venue and account. A fill's instrument must be configured and its currency the one it settles in. A fee's currency is one an instrument settles in or one of a book's opening cash. |
+| The connector (the one neither signed endpoint names) | Version 2 order events and `order.fee` for a configured book's venue and account. A fill's instrument must be one a data stream names, and its currency the one that instrument's selected revision settles in. A fee's currency is one an instrument settles in or one of a book's opening cash. |
 | The approval endpoint | Approval decisions |
 | The operator endpoint | Operator commands |
 
