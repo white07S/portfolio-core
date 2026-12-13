@@ -88,9 +88,11 @@ local, timer and dispatch turns. The store commits the original bytes and receip
 with the translated input, disposition and outputs. Only the matching commit or
 its recorded original earns a `Recorded` acknowledgement, including for
 `NotApplied`. With `journal-postgres`, the held receipt covers only the input with
-the delivery's source tag and key. Pass `None` for local inputs through the bridge.
-Any other keyed input needs its own receipt through `append_with_receipts`, even
-if it shares the held key under a different tag. If shutdown leaves a delivery
+the delivery's source tag and key. Give a local input no source key: pass `None` to
+`External::new`. The runner appends with `Journal::append`, which has no receipt for
+any other keyed input, even one that shares the held key under a different tag, so
+the journal refuses the turn and the runner stops with `Stop::Refused`. An input
+that needs a receipt of its own has to arrive as a delivery. If shutdown leaves a delivery
 unacknowledged, the transport must redeliver it.
 
 For each delivery the bridge first looks up the receipt under its identity. The first row that

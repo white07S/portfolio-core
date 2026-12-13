@@ -10,8 +10,9 @@ and configuration.
 It is a set of libraries, not a ready-made trading program. The strategies it ships are examples,
 and the crates are not on crates.io.
 
-**v0.5.1** includes the node, its six engines, a simulated venue with backtests and
-adapters. [`node-app`](rust/crates/node-app/README.md) runs a data-only node with PostgreSQL.
+**v0.6.0** includes the node, its six engines, a simulated venue with backtests and
+adapters. [`node-app`](rust/crates/node-app/README.md) runs a data-only node with PostgreSQL
+and can publish its data facts to NATS JetStream.
 There is no stable API before 1.0. [The crates](docs/guides/crates.md) lists what you can use, and
 [Not built yet](docs/architecture.md#not-built-yet) what is missing.
 
@@ -56,23 +57,21 @@ The crates are not on crates.io. Depend on them by release tag, and use the same
 
 ```toml
 [dependencies]
-money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.1" }
-instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.1" }
-session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.5.1" }
+money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.6.0" }
+instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.6.0" }
+session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.6.0" }
 rust_decimal = "1.43"
 ```
 
-Upgrading from v0.5.0 requires no migration. [v0.5.1](CHANGELOG.md#051) reads and
-replays v0.5.0 journals unchanged. Keep your existing stream.
+**Upgrading from v0.5.1: `node-app` v0.6.0 opens no stream that an earlier release wrote.**
+Keep the program and configuration that wrote a stream to read or finish it, and start a new
+stream with new `node.stream` and `node.manifest` ids and a new `node.build`. The
+[v0.6.0 migration notes](CHANGELOG.md#060) list the breaking changes.
 
-**Do not open a v0.4.0 stream with v0.5.1.** When upgrading from v0.4.0, before
-starting v0.5.1 for the first time, set `node.stream` to a new stream ID and change
-`node.build` so the node will refuse to open the old stream. Keep the v0.4.0 build
-for existing journals.
-See the [v0.5.0 migration notes](CHANGELOG.md#050).
-From v0.3.0, read the [v0.4.0 migration notes](CHANGELOG.md#040) first.
-For earlier versions, start with the [price and quantity changes](CHANGELOG.md#price-and-quantity-migration-from-v010)
-from v0.1.0 or the [v0.3.0 migration notes](CHANGELOG.md#030) from v0.2.0.
+From an earlier version, read the notes of each release in between, oldest first:
+the [price and quantity changes](CHANGELOG.md#price-and-quantity-migration-from-v010)
+from v0.1.0, then [v0.3.0](CHANGELOG.md#030), [v0.4.0](CHANGELOG.md#040),
+[v0.5.0](CHANGELOG.md#050) and [v0.6.0](CHANGELOG.md#060).
 
 Price an order and start a session:
 

@@ -6,59 +6,184 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-A node no longer resumes a stream written under other replay rules, and a bar stream can warm up
-with up to 500 daily bars.
-
 - **BREAKING:** `node-app`'s `Status` has a new field, `inbox_retry`, set while a failed
   inbox store is retried. Code that builds a `Status` from all its fields must add it.
 - **Additive:** `node-app` can [admit venue facts and signed messages](rust/crates/node-app/README.md#venue-facts-and-signed-messages)
   from a broker. Startup still refuses the full profile.
-- **BREAKING:** `node-app` writes a [replay revision](rust/crates/node-app/README.md#replay-revision)
-  into each stream's manifest. **Every stream written by v0.4 and v0.5 is refused, also
-  one with a snapshot at its committed end.** Keep the program and configuration that wrote
-  an old stream to read or finish it. To upgrade, start a new stream with new
-  `node.stream` and `node.manifest` ids, as the
-  [new stream procedure](docs/design/node-library.md#release-plan) describes. Nothing
-  migrates or restamps an old stream. A refused stream is left as it was.
-- **BREAKING:** `RunnerError` has a new `ManifestMismatch` variant. Startup returns it for
-  a manifest mismatch instead of `RunnerError::Store(StoreError::WrongStream)`.
-- **Fixed:** `journal-postgres` binds a held receipt to its input by source tag and
-  key. A local turn with the same key under another tag can no longer take it.
-- **Breaking:** `inbox::InboxStore::hold` now takes the publisher's mapped
-  source tag (`u16`) as its first argument after `self`. `node-runtime::Bridge` supplies
-  it from `Inbound::source`. No database migration is needed.
+
+## [0.6.0]
+
+A data-only node can now publish its data facts to JetStream, and a bar stream can warm up
+with up to 500 daily bars. A node no longer resumes a stream written under other replay rules,
+a recovery no longer hides a close that is due and missing, and a data timer that is due is kept
+until its check has run.
+
+**Every stream that `node-app` wrote in v0.4 or v0.5 is refused by v0.6.0, also one with a
+snapshot at its committed end. Nothing migrates it.** Keep the program and configuration that wrote it to read
+or finish it, and start a new stream with new `node.stream` and `node.manifest` ids and a new
+`node.build`, as the [new stream procedure](docs/design/node-library.md#release-plan) describes.
+
+### Breaking changes from v0.5.1
+
+Match the crate names below to the **Breaking:** entries in [Changes in v0.6.0](#changes-in-v060).
+Each entry gives the steps under **Migration**.
+[Journal compatibility](#journal-compatibility-of-v060) says what happens to stored data.
+
+- `node-app` refuses every stream written by v0.4 and v0.5, at startup and in `Config::open_reader`.
+- `node-app` adds the variant `ManifestMismatch` to `RunnerError` and returns it at startup instead of `RunnerError::Store(StoreError::WrongStream)`.
+- `node-app` adds the variant `Publication` to `Error`.
+- `node-app` adds the field `publication_stall` to `Status`.
+- `node-app` starts a data-only configuration with `publication`, which v0.5.1 refused at startup.
+- `node-app` writes a larger manifest, so a configuration just within `node.manifest_bytes` is now refused.
+- `contracts` adds the variant `NodeData` to `Event`.
+- `contracts` exports new names at its root, some of which make a glob import beside `data-engine` or `market-data` ambiguous.
+- `inbox`, `journal-postgres`: `InboxStore::hold` takes the source tag as a new first argument.
+- `journal-postgres` records a held receipt only for the input with its source tag and key.
+- `data-engine`: a recovery keeps or records a missing bar that is past its grace, which changes replay of a journal with a recovery input.
+- `connector-client`, `node-app` accept a bar stream's `history` of 101 to 500, which v0.5.1 refused at startup.
+- `data-engine` keeps a due timer until its check has run and `DataState::restore` takes one more argument; `node`'s data snapshot may hold the rearmed flag, and an earlier snapshot loads with it unset.
+
+### Changes in v0.6.0
+
+- **Breaking:** `node-app` writes a [replay revision](rust/crates/node-app/README.md#replay-revision)
+  into each stream's manifest and refuses a stream with no revision or another one, before it
+  loads a snapshot or replays a turn. A refused stream is left as it was. Startup returns
+  `RunnerError::ManifestMismatch` and `Config::open_reader` returns
+  `ReaderError::ManifestMismatch`. **Migration** Start a new stream, as above.
+- **Breaking:** `node-app` adds `RunnerError::ManifestMismatch`. A changed setting that is part
+  of the manifest returns it too. **Migration** Add an arm to exhaustive matches, and move any
+  handling of `RunnerError::Store(StoreError::WrongStream)` to it.
+- **Breaking:** `node-app` adds the replay revision to the manifest, which grows by a few bytes.
+  **Migration** Raise `node.manifest_bytes` if loading now refuses the manifest's size.
+- **Breaking:** both `node-app` entry points accept
+  [`publication`](rust/crates/node-app/README.md#data-publication) on a data-only node and send
+  the data facts to JetStream, at least once and in journal order for a stream. v0.5.1 refused
+  such a configuration at startup. **Migration** To keep the data local, remove `publication`.
+  To publish, name a relay role in the [migration](rust/crates/node-app/README.md#migrations),
+  give `publication.relay` that role's connection URL and create the JetStream stream before the
+  node starts.
+- **Breaking:** `node_app::Status` has a new `publication_stall` field and `node_app::Error` a
+  new `Publication` variant. **Migration** Add the field or `..` in patterns and literals, and
+  an arm to exhaustive matches on `Error`.
+- The [`node-app` writer](rust/crates/node-app/README.md#data-publication) stores one
+  `node.data` outbox row per selected output in the transaction that commits the turn.
+- **Additive:** `node-app` exports `PublicationStall` and `PublicationError`,
+  `outbox::Relay::stall` reports whether the oldest unsent row is overdue or parked, and
+  `facts_nats::connect_with_token` connects with a token held in memory.
+- **Breaking:** `contracts` reads and writes [`node.data` version 1](rust/crates/contracts/README.md)
+  for admitted observations, refusals, quality changes and recoveries, as the new variant
+  `Event::NodeData`. Existing wire formats are unchanged, and an earlier release does not
+  decode the new event. The crate also exports the types of these events at its root. Some share
+  a name with a type of another crate: `Continuity`, `Freshness`, `MissingRange`, `Observation`
+  and `StreamKind` with `data-engine`, and `Aggressor` with `market-data`. **Migration** Add an
+  `Event::NodeData(_)` arm to exhaustive matches, and upgrade a consumer before it subscribes to
+  these events. A caller that glob-imports `contracts` with either crate and uses one of these
+  names must name it by its path.
+- **Breaking:** `inbox::InboxStore::hold` now takes the publisher's mapped source tag (`u16`)
+  as its first argument after `self`. `journal-postgres` implements the new signature and
+  `node-runtime::Bridge` supplies the tag from `Inbound::source`. No database migration is
+  needed. **Migration** Pass the tag in calls to `hold`, and take it in your own implementations.
+- **Breaking:** **Fixed:** `journal-postgres` binds a held receipt to its input by source tag
+  and key. A local turn with the same key under another tag can no longer take it. Such a
+  batch is refused with `StoreError::InvalidBatch`. **Migration** Give local inputs no source
+  key. A caller that drives the journal itself may instead append them with their own receipts
+  through `append_with_receipts`.
 - **Additive:** [`node-runtime`](rust/crates/node-runtime/README.md#inbox-admission) adds
   `Bridge::turn_with` and `Bridge::wait_with` to take local arrivals alongside broker
   deliveries. Broker-only callers can keep using `turn` and `wait`.
-- **Additive:** `contracts` reads and writes [`node.data` version 1](rust/crates/contracts/README.md)
-  for admitted observations, refusals, quality changes and recoveries. Consumers matching
-  `Event` exhaustively need a new `Event::NodeData(_)` arm. Existing wire formats are unchanged.
-- The [`node-app` writer](rust/crates/node-app/README.md#data-publication) now stores one
-  `node.data` outbox row per selected output in the transaction that commits the turn.
-- Both `node-app` entry points accept [`publication`](rust/crates/node-app/README.md#data-publication)
-  on a data-only node and send the data facts to JetStream, at least once and in journal
-  order for a stream. It needs a relay role in the migration and a stream for the subject.
-- **Breaking:** `node_app::Status` has a new `publication_stall` field and
-  `node_app::Error` a new `Publication` variant.
-- **Additive:** `outbox::Relay::stall` reports whether the oldest unsent row is overdue or
-  parked, and `facts_nats::connect_with_token` connects with a token held in memory.
-- **Additive:** `data_client.streams[].history` may be up to 500, from 100 (`MAX_HISTORY`). The
-  [data client](rust/crates/connector-client/README.md#history) asks for them in ranges of at most
-  100 expected bars, under one `deadline` for the whole catch-up, and sends nothing unless every
-  range is whole. A changed `history` is a changed manifest: a node needs a new stream for it.
+- **Breaking:** `connector-client` and `node-app` take a bar stream's `history` up to 500, from 100
+  (`MAX_HISTORY`). v0.5.1 refused 101 to 500 at startup: `DataClient::start` returned
+  `StartError::HistoryTooLong` and `node-app` refused the configuration. Such a value now starts.
+  The [data client](rust/crates/connector-client/README.md#history) asks for the bars in ranges of
+  at most 100 expected bars, under one `deadline` for the whole catch-up, and sends nothing unless
+  every range is whole. A changed `history` is a changed manifest: a node needs a new stream for it.
+  **Migration** If you relied on the refusal to limit `history`, check the value yourself.
+- **Breaking:** **Fixed:** a [recovery](rust/crates/data-engine/README.md#recovery) no longer
+  clears a bar stream's missing-bar defect while a close past its grace is still missing
+  ([#395](https://github.com/white07S/portfolio-core/issues/395)). An open miss stays open and
+  is left out of `Recovered::cleared`; a miss not yet recorded is recorded in the recovery's turn
+  with its hold request. Where the calendar cannot judge at the recovery's time, as after its
+  coverage has ended, an open miss stays open and the baseline is judged for no new one.
+  **Migration** Do not take a recovery to mean that the defect cleared: read
+  `Recovered::cleared`. Only a journal with a recovery input can replay differently.
+  `backtest::run` feeds none, so no backtest needs a rerun for this change. A program that drives `node` itself starts a new stream, as
+  [journal compatibility](#journal-compatibility-of-v060) says.
+- **Breaking:** **Fixed:** a record or a recovery of one stream no longer replaces a data timer
+  that is due before its check has run, so another stream's missing bar is recorded at that check
+  ([#401](https://github.com/white07S/portfolio-core/issues/401)). The same holds for a timer
+  armed again after a failed check. A recovery in
+  [`data-engine`](rust/crates/data-engine/README.md#recovery) first records what its own stream
+  missed before the recovery's time. A record at the first instant of the calendar's coverage is
+  no longer judged at the instant before it, so it no longer reports `Unknown` or asks for a hold
+  for that. `DataState::restore` also takes `DataState::rearmed`, which `node`'s data snapshot may
+  now hold. A data snapshot written before this change has no such field and loads with it unset.
+  **Migration** Pass what `DataState::rearmed` gave to `DataState::restore`. A journal or a
+  backtest can give other results where a record or a recovery came while the data timer was due
+  or armed again, or a record came at the first instant of the calendar's coverage. A program that
+  drives `node` itself starts a new stream.
 - **Fixed:** The [data-only example](docs/guides/data-only.md) and its acceptance test
   now recognize a missed bar recorded at startup when the close has already passed.
   No library behaviour changes.
 - The [data-only tests](rust/tests/data_only.rs) cover all four startup timings
   around a bar's close and grace deadline, and a restart while the bar is still
   missing. No library behaviour changes.
-- **BREAKING:** **Fixed:** a [recovery](rust/crates/data-engine/README.md#recovery) no longer
-  clears a bar stream's missing-bar defect while a close past its grace is still missing
-  ([#395](https://github.com/white07S/portfolio-core/issues/395)). An open miss stays open and
-  is left out of `Recovered::cleared`; a miss not yet recorded is recorded in the recovery's turn
-  with its hold request. Where the calendar cannot judge at the recovery's time, as after its
-  coverage has ended, an open miss stays open and no new one is recorded. The replay revision is
-  now 2, so a stream written by an unreleased build with revision 1 is refused; start a new stream, as above.
+
+### Journal compatibility of v0.6.0
+
+**Replay revision.** 3. This is the first release that stamps one. It refuses a stream with no
+revision, which is every stream of v0.4 and v0.5, and also one of revision 1 or 2, which only
+builds of `main` between the releases wrote.
+
+**What v0.5.1 stored.**
+
+| Stored by v0.5.1 | In v0.6.0 |
+|---|---|
+| A `node-app` stream | Refused at startup and by `Config::open_reader`. Not resumed. |
+| Its snapshots | Refused with the stream, before one is loaded. |
+| The inbox, journal, snapshot and delivery tables | Used as they are. No schema step. |
+| The projection, fee and audit tables | Used as they are. No schema step. |
+| The outbox table | Used as it is. No schema step. |
+| Outbox rows | A v0.5.1 node wrote none. Rows that other code wrote with `outbox::insert` keep their format and are sent as before. |
+
+Notices that an old stream still owes are not delivered by v0.6.0, which does not open it.
+Let the old program send them first.
+
+The `journal-postgres` table format is unchanged, so its offline reader still reads an old
+stream when given the stream's own manifest. A program that drives `node-runtime` itself has no
+replay revision. It must change its manifest and start a new stream too: a journal with a
+recovery while a close was past its grace, or with one of the cases of
+[#401](https://github.com/white07S/portfolio-core/issues/401) above, does not replay the same,
+and a snapshot at the end would hide that.
+
+**Limits and record counts.** `history` may be up to 500, from 100. The manifest holds the replay
+revision, so it is a few bytes longer. A recovery that is the first to find a close missing adds a
+hold request, and the records that follow from the hold; one that finds a miss already open adds no
+missing-bar request. A recovery also records what its stream missed before the recovery's time and
+no check had recorded, with any hold that asks for, also when the baseline then clears it. A kept
+timer lets its check record what a replaced timer left out. Publication adds one outbox row and one
+obligation row for each published fact, and no journal record.
+
+**Roles and grants.** Publication adds one dedicated relay role. Naming it in the migration
+grants it `USAGE` on the schema and `SELECT` and `UPDATE` on `outbox`, and grants the writer
+`INSERT` on `outbox`. Without publication the roles and grants are those of v0.5.1.
+
+**Upgrade.** Stop the node with the program that runs it, after its pending notices are sent.
+Keep that program and its configuration. Set new `node.stream` and `node.manifest` ids and a new
+`node.build`, then start v0.6.0 on the same schema.
+
+**Going back.** Run the old program with its old configuration and ids: v0.6.0 has not changed
+its stream. It cannot open a v0.6.0 stream, and nothing is copied from one. Outbox rows that are
+still unsent stay until a v0.6.0 relay sends them.
+
+**Publication when the broker is away.** A node started while the broker is away fails start-up.
+In a running node, events are delayed while the writer goes on committing.
+After 20 failed attempts the oldest row is parked and holds back every row behind it. Delivery
+resumes only after the [reset the README describes](rust/crates/node-app/README.md#data-publication).
+
+**The destination's inbound check.** Startup refuses a destination stream that takes inbound
+messages, and also refuses when more streams take one inbound publisher's subjects than the
+server names in one answer. Both apply only with inbound publishers, which no configuration
+that v0.6.0 starts has.
 
 ## [0.5.1]
 
@@ -1652,7 +1777,8 @@ First release of the Rust workspace in `rust/`.
 
 Depend on the crates from this repository at this tag (see the README's quick start). Minimum Rust version 1.97.
 
-[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.6.0
 [0.5.1]: https://github.com/white07S/portfolio-core/releases/tag/v0.5.1
 [0.5.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.5.0
 [0.4.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.4.0
