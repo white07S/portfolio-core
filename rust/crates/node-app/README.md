@@ -78,8 +78,33 @@ The manifest holds a SHA-256 digest of the adoptions read, in the file's order, 
 digested are the ones the configuration keeps. **Keep the file with the configuration**:
 loading it again, to reopen the stream or to
 [read it offline](#read-a-stopped-nodes-journal), needs the file. A changed opening (a lot,
-the order of the rows, a balance) needs a new stream. **Startup does not reach this yet**, so
-no run admits the adoptions.
+the order of the rows, a balance) needs a new stream. **Startup does not reach the opening
+yet**: `start` refuses the full profile, so no run of yours admits the adoptions.
+
+The node opens the books in this order:
+
+1. It commits `Start`, which places the start-up hold.
+2. It admits the kept rows in the file's order, one turn each, under `adoptions.source_tag`. A
+   holding of more than seven lots is several rows. Meanwhile it takes no delivery and no other
+   input, so nothing can release the hold.
+3. Once the books hold every row, it goes on to its other inputs.
+
+A row must be adopted, or be an identical duplicate of an earlier turn. A conflict, any other
+refusal and a failed turn stop the opening: the rest of the file is not admitted, nothing else
+is either, and the node stays held. `Status::opening_stopped` then has the code of the reason,
+without a lot or an account. The journal has the refused row and the rows adopted before it.
+A restart sends the same rows and stops the same way while the cause remains. A wrong adoption
+is not corrected in its stream: open a new one.
+
+A process that ends during the opening leaves the stream still opening. The next start sends the
+rows again from the first: those already adopted are duplicates and the rest are adopted once.
+So does any later start, until the **first release of the start-up hold**, which closes the
+opening for good. No start after it admits anything of the file, although every restart places
+a new start-up hold. An adoption that arrives after that release is refused as
+`adoption_outside_opening` and changes nothing.
+
+Reconcile the adopted quantities against the venue's reports before you release the hold.
+**Verifying the costs of the adopted lots is yours**: no report of the venue checks them.
 
 ### Manifest and production chain
 

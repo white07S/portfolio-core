@@ -18,6 +18,7 @@ use strategy_engine::Strategy;
 use tokio::sync::watch;
 use tokio::time::sleep;
 
+use crate::opening::Opening;
 use crate::queries::{Queries, Recovery};
 use crate::{Config, ConfigError, audit, config::chain::NoStrategy, data, facts::Facts, notices, store};
 
@@ -179,6 +180,9 @@ pub(crate) struct Driver<S: Strategy = NoStrategy, B: Broker = NatsBroker> {
     pub(crate) runner: Live<S>,
     /// Present in the full profile. It alone then drives turns.
     pub(crate) inbound: Option<Bridge<Facts<B>>>,
+    /// The positions the books still have to adopt. It alone then drives turns. `None` once
+    /// they hold all of them, and in a stream whose opening has closed.
+    pub(crate) opening: Option<Opening>,
     clock: SharedClock,
     pub(crate) status: watch::Sender<crate::Status>,
     pub(crate) commits: notices::Commits,
@@ -228,6 +232,9 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
 
         let position = node.read(|state| state.get().views().kernel.get().position);
         let recovery = node.read(|state| Recovery::new(state.get().views().execution.get()));
+        // The first release of the start-up hold closes the opening for good.
+        let released = node.read(|state| state.get().views().controls.get().startup_released());
+        let opening = (!released).then(|| config.opening()).flatten();
         let (wake, commits) = watch::channel(position);
         let status = watch::Sender::new(crate::Status::default());
         let (gaps, journalled) = watch::channel(None);
@@ -239,6 +246,7 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
                 status: status.clone(),
                 publish_data: config.publication.is_some(),
                 queries: Vec::new(),
+                adoption: None,
             },
             Port {
                 shadow: ShadowOrders::try_new(capacity)?,
@@ -253,6 +261,7 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
         Ok(Self {
             runner,
             inbound,
+            opening,
             clock,
             commits,
             status,
@@ -263,10 +272,14 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
     /// Drive one turn and its dispatches. Return after progress so the owner can
     /// service supervisor work even when inputs never run dry.
     pub(crate) async fn step(&mut self, sources: &mut Sources) -> Result<Turned, Error> {
+        if self.opening.as_ref().is_some_and(Opening::is_done) {
+            self.opening = None;
+        }
         let turned = loop {
-            let result = match &mut self.inbound {
-                None => self.runner.turn(sources).await.map_err(BridgeError::Run),
-                Some(bridge) => {
+            let result = match (&mut self.opening, &mut self.inbound) {
+                (Some(opening), _) => self.runner.turn(opening).await.map_err(BridgeError::Run),
+                (None, None) => self.runner.turn(sources).await.map_err(BridgeError::Run),
+                (None, Some(bridge)) => {
                     let result = bridge.turn_with(&mut self.runner, sources).await;
                     if bridge.inbound_mut().source_ended() {
                         self.status
@@ -284,6 +297,15 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
                 Err(BridgeError::Acknowledge(_)) => break Turned::Idle,
             }
         };
+        if let Some(outcome) = self.runner.release_mut().inner_mut().adoption.take()
+            && let Some(opening) = &mut self.opening
+        {
+            match outcome {
+                Ok(()) => opening.taken(),
+                // The row is never taken, so the opening offers nothing more.
+                Err(code) => self.status.send_modify(|s| s.opening_stopped = Some(code)),
+            }
+        }
         // Taken from the released turns themselves, halted or not: a watch of the latest
         // position can skip one.
         for query in self.runner.release_mut().inner_mut().queries.drain(..) {
@@ -366,9 +388,10 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
             .read(|state| state.get().views().kernel.get().timers.next_deadline());
         tokio::select! {
             () = async {
-                match &mut self.inbound {
-                    None => self.runner.wait(sources).await,
-                    Some(bridge) => bridge.wait_with(&mut self.runner, sources).await,
+                match (&mut self.opening, &mut self.inbound) {
+                    (Some(opening), _) => self.runner.wait(opening).await,
+                    (None, None) => self.runner.wait(sources).await,
+                    (None, Some(bridge)) => bridge.wait_with(&mut self.runner, sources).await,
                 }
             } => {}
             () = async {

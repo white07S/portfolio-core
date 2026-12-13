@@ -6,7 +6,7 @@ use std::{num::NonZeroU64, pin::Pin, sync::Arc, time::Duration};
 use connector_client::{QueryConnectError, QueryLoad};
 use facts_nats::Broker;
 use journal::{Codec, Disposition, StoreError};
-use node::{CommandData, DurableTurn, Input, LifecycleInput, SourceTag, VenueFact};
+use node::{Code, CommandData, DurableTurn, Input, LifecycleInput, SourceTag, VenueFact};
 use node_runtime::{RunError, ShutdownError, Turned};
 use notify_http::{Notifier, PostError};
 use sqlx::{Connection, PgConnection};
@@ -51,6 +51,10 @@ pub struct Status {
     /// The code of the latest fault of a venue query. It does not say which question failed,
     /// and a later answer does not clear it. Watchers are told of every new fault.
     pub last_query_fault: Option<QueryFaultCode>,
+    /// Why the full profile stopped adopting its opening positions, without a lot or an account.
+    /// The node then admits nothing more and keeps its start-up hold. Always `None` in a
+    /// data-only node.
+    pub opening_stopped: Option<Code>,
 }
 
 impl Status {

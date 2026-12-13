@@ -30,7 +30,7 @@ use node::{
 };
 use node_runtime::Acknowledgement;
 use orders::{ExecutionPhase, PhaseId};
-use portfolio::Balance;
+use portfolio::{Balance, ReportedPosition};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::Row;
@@ -46,6 +46,8 @@ use crate::Implementation;
 mod endpoints;
 #[path = "facts_jetstream.rs"]
 mod jetstream;
+#[path = "opening.rs"]
+mod opening;
 #[path = "queries.rs"]
 mod queries;
 
@@ -395,7 +397,26 @@ impl<W: Wire> Node<W> {
     }
 
     /// The same node before the decision: its order waits for an approval.
-    async fn awaiting_approval(&self, mut driver: Full<W::Broker>) -> (Full<W::Broker>, node::ApprovalFact) {
+    async fn awaiting_approval(&self, driver: Full<W::Broker>) -> (Full<W::Broker>, node::ApprovalFact) {
+        let mut driver = self.released(driver, &[]).await;
+        // The strategy's timer is due, and it orders.
+        self.clock.0.store(NOW + 2_000_000_000, Ordering::SeqCst);
+        run(&mut driver, &mut Sources::default()).await;
+        let turns = journal(self, &mut driver).await;
+        let request = turns
+            .iter()
+            .flat_map(|turn| turn.outputs())
+            .find_map(|output| match output.payload() {
+                OutputData::Fact(Fact::Approval(request)) => Some(*request),
+                _ => None,
+            })
+            .expect("an approval request");
+        (driver, request)
+    }
+
+    /// Sessions, a first bar and a reconciliation with a venue that reports the opening cash and
+    /// `holdings`, then the operator's release of the start-up hold.
+    async fn released(&self, mut driver: Full<W::Broker>, holdings: &[ReportedPosition]) -> Full<W::Broker> {
         let scope = orders::Scope::new("XNAS", "main").unwrap();
         let account = contracts::AccountScope {
             venue: VenueId::new("XNAS").unwrap(),
@@ -429,22 +450,29 @@ impl<W: Wire> Node<W> {
             .await;
         let request_id = CommandId::new("report-1").unwrap();
         let cash = Balance::new(Decimal::from(10_000), Currency::new("USD", 2).unwrap());
-        let answer = [
-            Input::Venue(VenueFact::ReconciliationRow {
-                request_id,
-                scope,
-                row: ReconciliationRow::Cash(cash),
-            }),
-            Input::Venue(VenueFact::ReconciliationEnd {
-                request_id,
-                scope,
-                rows: 1,
-                cutoff: Timestamp::from_unix_nanos(NOW + 1_000_000),
-                complete: node::Completeness::ALL,
-            }),
-        ];
+        let rows = std::iter::once(ReconciliationRow::Cash(cash))
+            .chain(holdings.iter().cloned().map(ReconciliationRow::Position))
+            .map(|row| {
+                Input::Venue(VenueFact::ReconciliationRow {
+                    request_id,
+                    scope,
+                    row,
+                })
+            });
+        let end = Input::Venue(VenueFact::ReconciliationEnd {
+            request_id,
+            scope,
+            rows: 1 + u64::try_from(holdings.len()).unwrap(),
+            cutoff: Timestamp::from_unix_nanos(NOW + 1_000_000),
+            complete: node::Completeness::ALL,
+        });
+        let mut answer = Feed::new(12);
+        answer.inputs = rows
+            .chain([end])
+            .map(|input| External::new(answer.tag, None, input).unwrap())
+            .collect();
         let mut sources = Sources::default();
-        sources.sources.push(local(12, answer));
+        sources.sources.push(Box::new(answer));
         run(&mut driver, &mut sources).await;
         let release = OperatorCommand::ReleaseHold {
             source: HoldSource::Kernel,
@@ -466,19 +494,7 @@ impl<W: Wire> Node<W> {
         self.stream
             .deliver(&mut driver, "facts.operators", operator("release-2", release))
             .await;
-        // The strategy's timer is due, and it orders.
-        self.clock.0.store(NOW + 2_000_000_000, Ordering::SeqCst);
-        run(&mut driver, &mut Sources::default()).await;
-        let turns = journal(self, &mut driver).await;
-        let request = turns
-            .iter()
-            .flat_map(|turn| turn.outputs())
-            .find_map(|output| match output.payload() {
-                OutputData::Fact(Fact::Approval(request)) => Some(*request),
-                _ => None,
-            })
-            .expect("an approval request");
-        (driver, request)
+        driver
     }
 
     /// Record how many turns the journal holds as each parked input is resolved.

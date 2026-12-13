@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use journal::{Codec, Destination, RecordSeq, StoreError};
 use journal_postgres::{Error as OpenError, PostgresJournal, Publication};
-use node::{CommandData, DurableTurn, Fact, Input, LifecycleInput, OutputData, Query, SourceTag};
+use node::{Code, CommandData, DurableTurn, Fact, Input, LifecycleInput, OutputData, Query, SourceTag};
 use node_runtime::Release;
 use sqlx::{Connection, PgConnection};
 use tokio::sync::watch;
 
-use crate::{Config, notices::NOTICES, runner::Error};
+use crate::{Config, notices::NOTICES, opening, runner::Error};
 
 pub(crate) const COMMANDS: Destination = Destination(1);
 const DATA: Destination = Destination(3);
@@ -63,6 +63,8 @@ pub(crate) struct Committed {
     pub(crate) gaps: watch::Sender<Option<SourceTag>>,
     /// The venue questions of released turns that the driver has still to take.
     pub(crate) queries: Vec<Query>,
+    /// What the released turn of an adoption did, for the driver to take.
+    pub(crate) adoption: Option<Result<(), Code>>,
 }
 
 impl Release<CommandData> for Committed {
@@ -81,6 +83,9 @@ impl Release<CommandData> for Committed {
             if let OutputData::Fact(Fact::VenueQuery(query)) = record.payload() {
                 self.queries.push(*query);
             }
+        }
+        if let Some(outcome) = opening::outcome(turn) {
+            self.adoption = Some(outcome);
         }
         self.status.send_modify(|status| status.committed(turn));
         self.wake.send_replace(turn.footer().end);

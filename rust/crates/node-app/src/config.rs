@@ -17,6 +17,7 @@ use serde::{Deserialize, Deserializer};
 use timers::{BarIntervals, BarScheduleId, Calendar, Interval, Listing, SessionIntervals};
 use zeroize::Zeroizing;
 
+use crate::opening::Opening;
 use crate::{accounting, facts, inbound, queries, relay};
 
 pub(crate) mod chain;
@@ -56,10 +57,6 @@ pub struct Config {
     risk: risk_engine::Config,
     controls: controls_engine::Config,
     /// The adoptions of the file in its order, the rows the manifest's digest names.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "kept for admission, which startup does not reach yet")
-    )]
     adoptions: Vec<portfolio::Adoption>,
 }
 
@@ -274,6 +271,15 @@ impl Config {
             .collect();
         let calendar = self.data.calendar.as_ref().clone().with_phases(phases).unwrap();
         self.data.calendar = calendar.into();
+    }
+
+    /// The adoptions the stream opens with, as a source. `None` without `adoptions`.
+    pub(crate) fn opening(&self) -> Option<Opening> {
+        let settings = self.document.adoptions.as_ref()?;
+        Some(Opening::new(
+            node::SourceTag::new(settings.source_tag),
+            self.adoptions.clone(),
+        ))
     }
 
     pub(crate) fn writer_url(&self) -> Result<Zeroizing<String>> {

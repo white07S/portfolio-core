@@ -13,6 +13,7 @@ mod inbound;
 mod logon;
 mod migrate;
 mod notices;
+mod opening;
 mod queries;
 mod relay;
 mod runner;

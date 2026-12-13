@@ -203,6 +203,7 @@ async fn contract<R: AsyncFnOnce(u16)>(
     let (wake, commits) = watch::channel(RecordSeq::BEFORE_FIRST);
     let mut release = Committed {
         queries: Vec::new(),
+        adoption: None,
         wake,
         status: watch::Sender::new(crate::Status::default()),
         publish_data: false,
