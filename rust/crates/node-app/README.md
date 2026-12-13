@@ -324,8 +324,13 @@ A failed page leaves the cursor unchanged.
 
 A node of the full profile admits deliveries from the three publishers in `facts`, one at a
 time, through [`node_runtime::Bridge`](../node-runtime/README.md#inbox-admission). **Startup
-does not reach this yet**: `start` and `start_with_poster` refuse the full profile and nothing
-connects to a broker. Tests drive it over a broker in memory.
+does not reach this yet**: `start` and `start_with_poster` refuse the full profile, so no run
+connects the broker. Tests drive it over JetStream and PostgreSQL.
+
+The broker is the [JetStream consumer](../facts-nats/README.md) of the `facts` settings.
+`facts.secret_file` is held to the same rules as the other secret files. A broker that cannot
+be connected is an error that names `facts.urls`, `facts.stream` or `facts.consumer`, never a
+run without the inbound.
 
 The publisher is the one whose subject tree the delivery arrived on, and the envelope's
 `source` must be its name. Its `source_tag` then chooses what is admitted:
@@ -337,17 +342,50 @@ The publisher is the one whose subject tree the delivery arrived on, and the env
 | The operator endpoint | Operator commands |
 
 Fees are taken from the connector alone, the source every book authorizes for them. Everything
-else is parked: bad bytes, unsupported versions, unknown or wrong publishers, session and
-login events. The node commits an input fault with its halt and notice before it resolves the
-parked delivery and acknowledges it. A recorded delivery id with other bytes ends the run with
+else is parked, with one of these reasons in `inbox_poison.reason`:
+
+| Reason | What was delivered |
+|---|---|
+| `undecodable` | Bytes that are no envelope, a subject no publisher has, or a `source` that is not the name of the subject's publisher. A fill of an instrument no data stream names, or in another currency than it settles in. A fee in a currency that no instrument settles in and no opening cash holds. Any other value the node cannot read. |
+| `unknown_type` | An event type the node does not know, or one its publisher may not send, session and login events among them. An order event or fee for a venue and account that no book configures. |
+| `unknown_version` | A version of the envelope's event that the node does not support. |
+| `max_deliveries` | A delivery the node still has not recorded after `facts.max_deliveries` deliveries. |
+| `conflicting_duplicate` | A recorded delivery id with other bytes. |
+
+The node commits an input fault with its halt and notice before it resolves the parked
+delivery and acknowledges it. A `conflicting_duplicate` instead ends the run with
 `RunnerError` naming `ReceiptConflict`. It is parked unacknowledged and the next start commits
-its fault.
+its fault. Parking that a process left unresolved is recovered at the next start.
 
 A lost broker link is a journalled gap for each publisher. A reader that has ended for good
 sets `Status::source_ended`, and no order is placed until the node is started again. A failed
-inbox store backs off and retries, and shows as `Status::inbox_retry`. A failed
-acknowledgement leaves the committed turn in place: the broker delivers again and the node
-acknowledges without applying it twice.
+inbox store backs off and retries, and shows as `Status::inbox_retry`.
+
+A failed acknowledgement leaves the committed turn in place: the broker delivers again and the
+node acknowledges without applying it twice. The node itself does not wait after the failure.
+The attempts are spaced by the consumer's redelivery delay, `facts.ack_wait`, and with one
+delivery outstanding nothing else arrives before it.
+
+### Broker permissions
+
+The node takes the publisher of a delivery from its subject alone, so the broker decides who
+can speak as the connector, the approval endpoint or the operator endpoint. As its operator,
+make the broker enforce that:
+
+- each publisher's account can publish on its own `subject` and the subjects below it, and
+  **no other account can**, the node's and the other publishers' included;
+- nothing else writes to those subjects, such as a subject mapping or a republish;
+- only the node's account can pull from and acknowledge on `facts.consumer`, or change that
+  consumer and `facts.stream`. Another client could acknowledge deliveries the node never saw.
+
+**The node checks no broker permission**: it cannot see what other accounts may do, and a
+successful connection says nothing about it. What it does check:
+
+- the configuration is refused when publisher names repeat, one publisher's subject contains
+  another's, or the two signed endpoints share a secret file or user name;
+- a delivery's `source` must be the name of its subject's publisher. This catches a
+  misdirected message, not an account that may publish on another's subject;
+- with `publication`, startup refuses a destination stream that takes a publisher's subject.
 
 ## Market data and session inputs
 
@@ -412,6 +450,7 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | Relay outage, restart, parking and startup checks (also set `OUTBOX_TEST_NATS_URL` to a JetStream `host:port`) | `cargo test --locked -p node-app --test relay -- --ignored --test-threads=1` |
 | A copy of the database is refused (needs `CREATE DATABASE`); the destination stream takes no inbound subject (JetStream) | `cargo test --locked -p node-app --lib relay:: -- --ignored` |
 | Restart and price comparison | `cargo test --locked -p node-app --lib data:: -- --include-ignored` |
+| Venue facts and signed messages (also set `FACTS_TEST_NATS_URL` to a JetStream `nats://` URL) | `cargo test --locked -p node-app --lib facts:: -- --include-ignored --test-threads=1` |
 | Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |
 | Startup, readiness, shutdown and offline reading | `cargo test --locked -p node-app --test lifecycle -- --include-ignored` |

@@ -60,7 +60,7 @@ connector-wire.workspace = true
 session-uds = { path = "../session-uds" }
 schemars = "1"
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

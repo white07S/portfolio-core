@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::task::{Context, Poll};
 
 use contracts::{Envelope, Source};
-use facts_nats::{Broker, FactsInbound};
+use facts_nats::{Broker, ConnectError, FactsInbound, NatsBroker};
 use inbox::{Delivery, PoisonReason, ReceiptRef};
 use instruments::InstrumentSet;
 use money::Currency;
@@ -13,6 +13,31 @@ use node::{Input, SourceTag};
 use node_runtime::{Acknowledgement, Inbound};
 use orders::Scope;
 use tokio::sync::watch;
+use tokio::time::timeout;
+
+use crate::config::check_file;
+use crate::{ConfigError, Error, relay};
+
+/// Connect the broker that carries the publishers' deliveries, with its durable consumer. The
+/// errors name the setting at fault and carry neither an address nor a secret.
+pub(crate) async fn connect(settings: &facts_nats::Settings) -> Result<NatsBroker, Error> {
+    // The secret is held to the rules of every other secret. The broker reads it.
+    if let Some(path) = &settings.secret_file {
+        check_file(path, "facts.secret_file")?;
+    }
+    let connected = timeout(relay::CONNECT, NatsBroker::connect(settings))
+        .await
+        .map_err(|_| Error::Connection("facts.urls"))?;
+    connected.map_err(|error| match error {
+        ConnectError::Config(facts_nats::ConfigError::BadSecret) => {
+            ConfigError::Secret("facts.secret_file").into()
+        }
+        ConnectError::Config(error) => ConfigError::Document(error.to_string()).into(),
+        ConnectError::Connect(_) => Error::Connection("facts.urls"),
+        ConnectError::Stream(_) => Error::Connection("facts.stream"),
+        ConnectError::Consumer(_) => Error::Connection("facts.consumer"),
+    })
+}
 
 /// The publishers' tags and what the connector may speak for.
 pub(crate) struct Admitted {

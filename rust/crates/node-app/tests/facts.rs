@@ -42,6 +42,9 @@ use super::publication::bar;
 use super::*;
 use crate::Implementation;
 
+#[path = "facts_jetstream.rs"]
+mod jetstream;
+
 const CONNECTOR: u16 = 20;
 const OPERATORS: u16 = 21;
 const APPROVALS: u16 = 22;
@@ -83,7 +86,20 @@ impl Strategy for BuyOnce {
     }
 }
 
-type Full = Driver<BuyOnce, Memory>;
+type Full<B = Memory> = Driver<BuyOnce, B>;
+
+/// What carries the publishers' deliveries to the node.
+trait Wire {
+    type Broker: Broker<Error: std::fmt::Debug>;
+
+    /// Put this carrier's settings into the document of the node named `name`.
+    async fn join(&mut self, _document: &mut Value, _name: &str) {}
+
+    async fn publish(&self, subject: &'static str, payload: Vec<u8>);
+
+    /// Publish one delivery and run the node until it has acknowledged it.
+    async fn deliver(&self, driver: &mut Full<Self::Broker>, subject: &'static str, payload: Vec<u8>);
+}
 
 #[derive(Debug, Clone)]
 struct Message {
@@ -104,6 +120,18 @@ struct Stream {
     refused: u32,
     lost: u32,
     ended: bool,
+}
+
+impl Stream {
+    fn push(&mut self, subject: &'static str, payload: Vec<u8>) {
+        self.published += 1;
+        self.pending.push_back(Message {
+            sequence: self.published,
+            subject,
+            payload,
+            delivered: 0,
+        });
+    }
 }
 
 /// One node's consumer: one delivery at a time, in stream order.
@@ -190,16 +218,68 @@ impl Broker for Memory {
     }
 }
 
-struct Node {
+impl Wire for Arc<Mutex<Stream>> {
+    type Broker = Memory;
+
+    async fn publish(&self, subject: &'static str, payload: Vec<u8>) {
+        self.lock().unwrap().push(subject, payload);
+    }
+
+    async fn deliver(&self, driver: &mut Full, subject: &'static str, payload: Vec<u8>) {
+        self.publish(subject, payload).await;
+        run(driver, &mut Sources::default()).await;
+    }
+}
+
+struct Node<W = Arc<Mutex<Stream>>> {
     db: Database,
     _secrets: tempfile::TempDir,
     document: Value,
-    stream: Arc<Mutex<Stream>>,
+    stream: W,
     clock: Arc<Manual>,
 }
 
 impl Node {
     async fn new() -> Self {
+        Self::on(Arc::default()).await
+    }
+
+    fn publish(&self, subject: &'static str, payload: Vec<u8>) {
+        self.stream.lock().unwrap().push(subject, payload);
+    }
+
+    async fn start(&self) -> Full {
+        self.start_observed(None).await
+    }
+
+    /// Restore a node on the stream, with a new consumer that gets again what is outstanding.
+    async fn start_observed(&self, observer: Option<Observer>) -> Full {
+        {
+            let mut stream = self.stream.lock().unwrap();
+            if let Some(message) = stream.outstanding.take() {
+                stream.pending.push_front(message);
+            }
+            (stream.lost, stream.ended) = (0, false);
+        }
+        let memory = Memory {
+            stream: self.stream.clone(),
+            observer,
+        };
+        self.restore(memory).await
+    }
+
+    fn acknowledged(&self) -> Vec<u64> {
+        self.stream.lock().unwrap().acknowledged.clone()
+    }
+
+    async fn trading(&self) -> Full {
+        let driver = self.start().await;
+        self.trading_on(driver).await
+    }
+}
+
+impl<W: Wire> Node<W> {
+    async fn on(mut stream: W) -> Self {
         let (db, secrets, data) = data_only().await;
         let secret = |name: &str, value: &str| {
             let path = secrets.path().join(name);
@@ -238,11 +318,12 @@ impl Node {
             json!([{"source": CONNECTOR, "kinds": ["fee"]}]);
         // One slot, so that every source has to take its turn.
         document["node"]["ingress"] = json!(1);
+        stream.join(&mut document, &db.schema).await;
         Self {
             db,
             _secrets: secrets,
             document,
-            stream: Arc::default(),
+            stream,
             clock: Arc::new(Manual(AtomicI64::new(NOW))),
         }
     }
@@ -253,31 +334,7 @@ impl Node {
         config
     }
 
-    fn publish(&self, subject: &'static str, payload: Vec<u8>) {
-        let mut stream = self.stream.lock().unwrap();
-        stream.published += 1;
-        let sequence = stream.published;
-        stream.pending.push_back(Message {
-            sequence,
-            subject,
-            payload,
-            delivered: 0,
-        });
-    }
-
-    async fn start(&self) -> Full {
-        self.start_observed(None).await
-    }
-
-    /// Restore a node on the stream, with a new consumer that gets again what is outstanding.
-    async fn start_observed(&self, observer: Option<Observer>) -> Full {
-        {
-            let mut stream = self.stream.lock().unwrap();
-            if let Some(message) = stream.outstanding.take() {
-                stream.pending.push_front(message);
-            }
-            (stream.lost, stream.ended) = (0, false);
-        }
+    async fn restore<B: Broker>(&self, broker: B) -> Full<B> {
         let config = self.config();
         let writer = store::connect(&config).await.unwrap();
         let strategy = Implementation {
@@ -287,12 +344,8 @@ impl Node {
             state_schema_version: 1,
             strategy: BuyOnce,
         };
-        let memory = Memory {
-            stream: self.stream.clone(),
-            observer,
-        };
         let clock = SharedClock(self.clock.clone());
-        Driver::restore_on(writer, &config, clock, vec![strategy], Some(memory))
+        Driver::restore_on(writer, &config, clock, vec![strategy], Some(broker))
             .await
             .unwrap()
     }
@@ -314,8 +367,7 @@ impl Node {
     ///
     /// The turn that commits the command is driven without its dispatch. Shadow delivery would
     /// record the order as never sent, and no venue could then fill it.
-    async fn trading(&self) -> Full {
-        let mut driver = self.start().await;
+    async fn trading_on(&self, mut driver: Full<W::Broker>) -> Full<W::Broker> {
         let scope = orders::Scope::new("XNAS", "main").unwrap();
         let account = contracts::AccountScope {
             venue: VenueId::new("XNAS").unwrap(),
@@ -340,11 +392,13 @@ impl Node {
         // The reconciliation has to be later than the start-up hold.
         self.clock.0.store(NOW + 1_000_000, Ordering::SeqCst);
         // The connector's answer to the reconciliation the operator asks for.
-        self.publish(
-            "facts.operators",
-            operator("report-1", OperatorCommand::Reconcile { scope: account }),
-        );
-        run(&mut driver, &mut Sources::default()).await;
+        self.stream
+            .deliver(
+                &mut driver,
+                "facts.operators",
+                operator("report-1", OperatorCommand::Reconcile { scope: account }),
+            )
+            .await;
         let request_id = CommandId::new("report-1").unwrap();
         let cash = Balance::new(Decimal::from(10_000), Currency::new("USD", 2).unwrap());
         let answer = [
@@ -369,8 +423,9 @@ impl Node {
             scope: OperatorScope::Node,
             reason: HoldReason::Startup,
         };
-        self.publish("facts.operators", operator("release-1", release));
-        run(&mut driver, &mut Sources::default()).await;
+        self.stream
+            .deliver(&mut driver, "facts.operators", operator("release-1", release))
+            .await;
         // The instrument is still held for the bar that was missed before the recovery.
         let release = OperatorCommand::ReleaseHold {
             source: HoldSource::Controls,
@@ -380,8 +435,9 @@ impl Node {
                 number: Some(3),
             },
         };
-        self.publish("facts.operators", operator("release-2", release));
-        run(&mut driver, &mut Sources::default()).await;
+        self.stream
+            .deliver(&mut driver, "facts.operators", operator("release-2", release))
+            .await;
         // The strategy's timer is due, and it orders.
         self.clock.0.store(NOW + 2_000_000_000, Ordering::SeqCst);
         run(&mut driver, &mut Sources::default()).await;
@@ -409,12 +465,18 @@ impl Node {
             principal: 2,
             expires_at_ns: NOW + 60_000_000_000,
         });
-        self.publish("facts.approvals", envelope("approval-1", "approvals", decision));
+        self.stream
+            .publish("facts.approvals", envelope("approval-1", "approvals", decision))
+            .await;
         let bridge = driver.inbound.as_mut().unwrap();
-        bridge
-            .turn_with(&mut driver.runner, &mut Sources::default())
-            .await
-            .unwrap();
+        let mut sources = Sources::default();
+        loop {
+            bridge.wait_with(&mut driver.runner, &mut sources).await;
+            let turned = bridge.turn_with(&mut driver.runner, &mut sources).await;
+            if turned.unwrap() != Turned::Idle {
+                break;
+            }
+        }
         let status = driver.runner.node().read(|state| {
             let execution = state.get().views().execution;
             let order = execution.get().order(&ClientOrderId::new("order-1").unwrap());
@@ -448,10 +510,6 @@ impl Node {
             .unwrap()
     }
 
-    fn acknowledged(&self) -> Vec<u64> {
-        self.stream.lock().unwrap().acknowledged.clone()
-    }
-
     async fn count(&mut self, rows: &str) -> i64 {
         sqlx::query_scalar(&format!("SELECT count(*) FROM {rows}"))
             .fetch_one(&mut self.db.owner)
@@ -460,7 +518,7 @@ impl Node {
     }
 }
 
-async fn run(driver: &mut Full, sources: &mut Sources) {
+async fn run<B: Broker>(driver: &mut Full<B>, sources: &mut Sources) {
     for _ in 0..100 {
         if driver.step(sources).await.unwrap() == Turned::Idle {
             return;
@@ -470,7 +528,7 @@ async fn run(driver: &mut Full, sources: &mut Sources) {
 }
 
 /// Every committed turn.
-async fn journal(node: &Node, driver: &mut Full) -> Vec<DurableTurn<CommandData>> {
+async fn journal<W: Wire>(node: &Node<W>, driver: &mut Full<W::Broker>) -> Vec<DurableTurn<CommandData>> {
     let codec = Codec::new(node.config().drive().unwrap().0.limits);
     let (mut bytes, mut scratch) = (vec![0; 1 << 20], vec![0; 1 << 20]);
     let mut frames = [journal::Frame::default(); 8];
@@ -509,7 +567,7 @@ fn recorded(turns: &[DurableTurn<CommandData>], of: impl Fn(&Input) -> bool) -> 
 }
 
 /// What this node acknowledged its deliveries with.
-fn outcomes(driver: &mut Full) -> Vec<Acknowledgement> {
+fn outcomes<B: Broker>(driver: &mut Full<B>) -> Vec<Acknowledgement> {
     let bridge = driver.inbound.as_mut().unwrap();
     bridge.inbound_mut().acknowledged.clone()
 }
@@ -538,7 +596,7 @@ fn notices(turn: &DurableTurn<CommandData>) -> usize {
 }
 
 /// Whether an input fault holds the node.
-fn faulted(driver: &Full) -> bool {
+fn faulted<B: Broker>(driver: &Full<B>) -> bool {
     driver.runner.node().read(|state| {
         let controls = state.get().views().controls;
         controls
@@ -549,7 +607,7 @@ fn faulted(driver: &Full) -> bool {
 }
 
 /// Cash, the position in ACME and the number of fees booked.
-fn book(driver: &Full) -> (Decimal, Decimal, usize) {
+fn book<B: Broker>(driver: &Full<B>) -> (Decimal, Decimal, usize) {
     let scope = orders::Scope::new("XNAS", "main").unwrap();
     driver.runner.node().read(|state| {
         let views = state.get().views();
@@ -760,12 +818,14 @@ async fn what_is_not_admitted_is_parked_and_faulted_before_it_is_acknowledged() 
             acknowledged_order("wrong-subject"),
             APPROVALS,
             "undecodable",
+            ("approvals", None),
         ),
         (
             "facts.nobody",
             acknowledged_order("unknown"),
             UNKNOWN,
             "undecodable",
+            ("unknown-publisher", None),
         ),
         // An envelope its publisher may not send.
         (
@@ -773,36 +833,42 @@ async fn what_is_not_admitted_is_parked_and_faulted_before_it_is_acknowledged() 
             envelope("not-a-decision", "approvals", fee()),
             APPROVALS,
             "unknown_type",
+            ("approvals", Some("not-a-decision")),
         ),
         (
             "facts.connector",
             envelope("logon", "connector", logon),
             CONNECTOR,
             "unknown_type",
+            ("connector", Some("logon")),
         ),
         (
             "facts.connector",
             envelope("login", "connector", login),
             CONNECTOR,
             "unknown_type",
+            ("connector", Some("login")),
         ),
         (
             "facts.connector",
             serde_json::to_vec(&newer).unwrap(),
             CONNECTOR,
             "unknown_version",
+            ("connector", None),
         ),
         (
             "facts.connector",
             b"no envelope".to_vec(),
             CONNECTOR,
             "undecodable",
+            ("connector", None),
         ),
         (
             "facts.connector",
             envelope("currency", "connector", fill("EUR")),
             CONNECTOR,
             "undecodable",
+            ("connector", Some("currency")),
         ),
     ];
     let mut node = Node::new().await;
@@ -811,7 +877,7 @@ async fn what_is_not_admitted_is_parked_and_faulted_before_it_is_acknowledged() 
     let observer = node.observer(&seen).await;
     let mut driver = node.start_observed(Some(observer)).await;
     run(&mut driver, &mut Sources::default()).await;
-    for (number, (subject, payload, source, reason)) in (1..).zip(cases) {
+    for (number, (subject, payload, source, reason, (publisher, id))) in (1..).zip(cases) {
         let before = journal(&node, &mut driver).await.len();
         node.publish(subject, payload);
         run(&mut driver, &mut Sources::default()).await;
@@ -829,8 +895,12 @@ async fn what_is_not_admitted_is_parked_and_faulted_before_it_is_acknowledged() 
         )));
         assert!(notices(&added[0]) > 0);
         assert!(faulted(&driver));
+        // Its envelope's id, or else its place in the stream, which in this broker is also its time.
+        let id = id.map_or_else(|| format!("stream:{number}:{number}"), str::to_owned);
         let parked: String =
-            sqlx::query_scalar("SELECT reason FROM inbox_poison ORDER BY alerted_at DESC LIMIT 1")
+            sqlx::query_scalar("SELECT reason FROM inbox_poison WHERE source = $1 AND delivery_id = $2")
+                .bind(publisher)
+                .bind(id)
                 .fetch_one(&mut node.db.owner)
                 .await
                 .unwrap();
@@ -1033,7 +1103,7 @@ async fn local_sources_and_deliveries_both_keep_their_turns() {
 }
 
 /// What holds the node, for a failing assertion.
-fn held(driver: &Full) -> Vec<(Reason, u64)> {
+fn held<B: Broker>(driver: &Full<B>) -> Vec<(Reason, u64)> {
     driver.runner.node().read(|state| {
         let controls = state.get().views().controls;
         let holds = controls.get().holds();

@@ -184,6 +184,11 @@ impl Config {
         Ok((inbound, attempts))
     }
 
+    /// The full profile's broker settings. A data-only node has none.
+    pub(crate) fn inbound(&self) -> Option<&facts_nats::Settings> {
+        self.document.facts.as_ref()
+    }
+
     pub(crate) fn notify(&self) -> Option<&notify_http::Settings> {
         self.document.notify.as_ref()
     }

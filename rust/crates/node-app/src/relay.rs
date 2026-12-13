@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::Status;
 
-const CONNECT: Duration = Duration::from_secs(30);
+pub(crate) const CONNECT: Duration = Duration::from_secs(30);
 const STALL_CHECK: Duration = Duration::from_millis(500);
 const DATABASE: &str = "publication.relay";
 const BROKER: &str = "publication.urls";

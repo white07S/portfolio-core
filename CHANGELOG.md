@@ -9,7 +9,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 - **BREAKING:** `node-app`'s `Status` has a new field, `inbox_retry`, set while a failed
   inbox store is retried. Code that builds a `Status` from all its fields must add it.
 - **Additive:** `node-app` can [admit venue facts and signed messages](rust/crates/node-app/README.md#venue-facts-and-signed-messages)
-  from a broker. Startup still refuses the full profile.
+  from the JetStream consumer of its `facts` settings. Startup still refuses the full profile.
 
 ## [0.6.0]
 

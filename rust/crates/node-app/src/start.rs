@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::runner::{self, Driver, SharedClock, Sources};
 use crate::{
     Config, ConfigError, Implementation, NoStrategy, NoticePoster, PublicationStall, audit, data, deliveries,
-    notices, relay, store,
+    facts, notices, relay, store,
 };
 
 /// Latest observations, without documents, connection strings or credentials.
@@ -179,7 +179,12 @@ async fn assemble<P: NoticePoster>(
         None => (store::connect(&config).await?, None),
     };
     let clock = SharedClock(Arc::new(clock::RealClock::new()));
-    let driver = Driver::restore_on(writer, &config, clock.clone(), strategies, None).await?;
+    // `Config::startup` refuses the full profile, the only one with a broker.
+    let broker = match config.inbound() {
+        Some(settings) => Some(facts::connect(settings).await?),
+        None => None,
+    };
+    let driver = Driver::restore_on(writer, &config, clock.clone(), strategies, broker).await?;
     let projections = audit::start(
         &settings.runtime,
         settings.projections,
