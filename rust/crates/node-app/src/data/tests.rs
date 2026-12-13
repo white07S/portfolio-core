@@ -13,7 +13,7 @@ use controls_engine::{Reason, SOURCE_DIVERGENCE};
 use ids::{InstrumentId, SessionId};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
 use journal::Disposition;
-use node::{Input, MarketData, VenueFact};
+use node::{DataFact, Fact, Input, OutputData, VenueFact};
 use node_runtime::{Arrivals, Turned};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -496,9 +496,9 @@ async fn long_connector(token: &str) -> FakeDataConnector {
 
 /// Runs a node on a fresh schema until it has committed all the bars, stopping it and starting it
 /// again after each of the `restarts` counts of committed bars, and returns what the journal
-/// holds of them.
+/// says the data engine did with them: what it admitted, recovered and refused.
 #[allow(clippy::arithmetic_side_effects, reason = "small made-up counts and times")]
-async fn admitted_bars(name: &str, restarts: &[usize]) -> Vec<MarketData> {
+async fn data_facts(name: &str, restarts: &[usize]) -> Vec<DataFact> {
     let TestDatabase { mut db, secret, url } = TestDatabase::new(name).await;
     let token = tempfile::NamedTempFile::new().unwrap();
     fs::write(token.path(), "example").unwrap();
@@ -530,37 +530,46 @@ async fn admitted_bars(name: &str, restarts: &[usize]) -> Vec<MarketData> {
 
     let connection = PgConnection::connect(url.as_str()).await.unwrap();
     let mut reader = config.open_reader(connection).await.unwrap();
-    let mut bars = Vec::new();
+    let mut facts = Vec::new();
     while let Some(page) = reader.next_page().await.unwrap() {
         for turn in page {
-            if let Input::Market(market) = turn.input().payload().0 {
+            if matches!(turn.input().payload().0, Input::Market(_)) {
                 assert_eq!(turn.footer().disposition, Disposition::Applied);
-                bars.push(market);
             }
+            facts.extend(turn.outputs().iter().filter_map(|output| {
+                let OutputData::Fact(Fact::Data(fact)) = output.payload() else {
+                    return None;
+                };
+                matches!(
+                    fact,
+                    DataFact::Admitted(_) | DataFact::Recovered(_) | DataFact::Refused(_)
+                )
+                .then_some(*fact)
+            }));
         }
     }
     reader.close().await.unwrap();
     drop_database(&mut db, name).await;
-    bars
+    facts
 }
 
 #[tokio::test]
 #[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
 #[allow(clippy::arithmetic_side_effects, reason = "small made-up counts and times")]
 async fn a_restart_in_a_long_history_ends_like_an_uninterrupted_run() {
-    let uninterrupted = admitted_bars("long_whole", &[]).await;
-    let restarted = admitted_bars("long_restarted", &[100]).await;
+    let uninterrupted = data_facts("long_whole", &[]).await;
+    let restarted = data_facts("long_restarted", &[100]).await;
     assert_eq!(restarted, uninterrupted);
 
-    assert_eq!(uninterrupted.len(), LONG);
-    let (newest, earlier) = uninterrupted.split_last().unwrap();
+    // Every bar is admitted, and the newest one, alone, ends the recovery.
+    let (last, admitted) = uninterrupted.split_last().unwrap();
+    assert_eq!(admitted.len(), LONG);
     assert!(
-        earlier
-            .iter()
-            .all(|bar| matches!(bar, MarketData::Observation(_)))
+        admitted.iter().all(|fact| matches!(fact, DataFact::Admitted(_))),
+        "{admitted:?}"
     );
-    let MarketData::Recovery(recovery) = newest else {
-        panic!("the newest bar is the recovery: {newest:?}");
+    let DataFact::Recovered(recovered) = last else {
+        panic!("the history ends in a recovery: {last:?}");
     };
-    assert_eq!((recovery.generation, recovery.sequence), (8, 40 + LONG as u64));
+    assert_eq!((recovered.generation, recovered.sequence), (8, 40 + LONG as u64));
 }
