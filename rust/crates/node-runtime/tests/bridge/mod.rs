@@ -72,9 +72,11 @@ impl InboxStore for Store {
     async fn lookup(&mut self, delivery: Delivery<'_>) -> Result<Lookup<Self::Original>, Down> {
         let turns = history_turns(self);
         let recorded = self.inbox.held.iter().find_map(|(id, key, payload)| {
-            let turn = turns
-                .iter()
-                .find(|turn| id == delivery.delivery_id && turn.input().source_key() == Some(*key))?;
+            let turn = turns.iter().find(|turn| {
+                id == delivery.delivery_id
+                    && turn.input().source() == FEED
+                    && turn.input().source_key() == Some(*key)
+            })?;
             Some((payload, (turn.input().turn_id(), turn.footer().end)))
         });
         Ok(match recorded {
@@ -120,6 +122,7 @@ fn message(reference: u8, payload: &'static str) -> Message {
 #[derive(Default)]
 struct Transport {
     messages: VecDeque<Message>,
+    gaps: VecDeque<SourceTag>,
     acknowledged: Vec<(u8, Acknowledgement)>,
     fail_acknowledge: bool,
     ended: bool,
@@ -132,7 +135,7 @@ impl Inbound for Transport {
         self.messages.pop_front().map_or(Poll::Pending, Poll::Ready)
     }
     fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
-        Poll::Pending
+        self.gaps.pop_front().map_or(Poll::Pending, Poll::Ready)
     }
     fn source_ended(&self) -> bool {
         self.ended
@@ -175,8 +178,7 @@ fn bridge(messages: impl IntoIterator<Item = Message>) -> Bridge<Transport> {
     let transport = Transport {
         messages: messages.into_iter().collect(),
         acknowledged: Vec::with_capacity(8),
-        fail_acknowledge: false,
-        ended: false,
+        ..Transport::default()
     };
     Bridge::new(transport, NonZeroU32::new(3).unwrap())
 }
@@ -196,7 +198,7 @@ fn fault(code: Code) -> Input {
     Input::Lifecycle(LifecycleInput::InputFault { source: FEED, code })
 }
 
-fn last_input(runner: &mut Subject) -> Input {
+fn last_input(runner: &mut Subject<impl Release<u32>>) -> Input {
     history(runner).pop().unwrap().payload().0.clone()
 }
 
@@ -440,4 +442,252 @@ fn a_transport_that_has_ended_blocks_sending_for_the_life_of_the_runner() {
     bridge.inbound_mut().ended = false;
     step(&mut bridge, &mut runner).unwrap();
     assert!(runner.sending_blocked());
+}
+
+const LOCAL: SourceTag = SourceTag::new(8);
+
+fn wait_once(
+    bridge: &mut Bridge<Transport>,
+    runner: &mut Subject<impl Release<u32>>,
+    local: &mut Feed,
+) -> Poll<()> {
+    pin!(bridge.wait_with(runner, local)).poll(&mut Context::from_waker(Waker::noop()))
+}
+
+#[test]
+fn ready_sources_rotate_across_turns_with_one_ingress_slot() {
+    let (mut runner, _) = unstarted_with(
+        Released(Vec::new()),
+        Config {
+            ingress: NonZeroUsize::MIN,
+            ..config(OUTPUTS)
+        },
+    );
+    let mut bridge = bridge([message(1, "first"), message(2, "second"), message(3, "third")]);
+    let mut local = Feed::default();
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap(); // Start
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    assert_eq!(last_input(&mut runner), operator("first"));
+
+    // Both sides are now ready. The local adapter supplies two sources in rotation.
+    for (source, id) in [(LOCAL, "a"), (OWN, "b"), (LOCAL, "c"), (OWN, "d")] {
+        local
+            .inputs
+            .push_back(External::new(source, None, operator(id)).unwrap());
+    }
+    for (id, acknowledgements) in [
+        ("a", 1),
+        ("second", 2),
+        ("b", 2),
+        ("third", 3),
+        ("c", 3),
+        ("d", 3),
+    ] {
+        assert!(wait_once(&mut bridge, &mut runner, &mut local).is_ready());
+        run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+        assert_eq!(last_input(&mut runner), operator(id));
+        assert_eq!(bridge.inbound_mut().acknowledged.len(), acknowledgements);
+    }
+}
+
+#[test]
+fn a_full_queue_still_reports_gaps_and_permanent_loss_on_either_side() {
+    for source in [LOCAL, FEED] {
+        let mut runner = runner();
+        let mut bridge = bridge([]);
+        let mut local = feed(&["a", "b", "c"]);
+        // Two inputs fill ingress during the append of the first.
+        run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+        assert!(local.inputs.is_empty());
+        bridge.inbound_mut().messages.push_back(message(1, "broker"));
+        if source == LOCAL {
+            local.gaps.push_back(source);
+            local.ended = true;
+        } else {
+            bridge.inbound_mut().gaps.push_back(source);
+            bridge.inbound_mut().ended = true;
+        }
+        run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+        assert_eq!(
+            last_input(&mut runner),
+            Input::Lifecycle(LifecycleInput::IngressGap { source })
+        );
+        local.ended = false;
+        bridge.inbound_mut().ended = false;
+        for id in ["b", "c", "broker"] {
+            assert!(bridge.inbound_mut().acknowledged.is_empty());
+            run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+            assert_eq!(last_input(&mut runner), operator(id));
+            assert!(runner.sending_blocked());
+        }
+        assert_eq!(bridge.inbound_mut().acknowledged.len(), 1);
+    }
+}
+
+#[test]
+fn cancelling_a_wait_loses_neither_local_inputs_nor_deliveries() {
+    let mut runner = runner();
+    let mut bridge = bridge([]);
+    let mut local = Feed::default();
+    assert_eq!(
+        run(bridge.turn_with(&mut runner, &mut local)).unwrap(),
+        Turned::Idle
+    );
+    assert!(wait_once(&mut bridge, &mut runner, &mut local).is_pending());
+    // The local key is the same as the receipt's, but under another source.
+    let key = SourceKey::new("1").unwrap();
+    local
+        .inputs
+        .push_back(External::new(LOCAL, Some(key), operator("local")).unwrap());
+    assert!(wait_once(&mut bridge, &mut runner, &mut local).is_ready());
+    assert!(local.inputs.is_empty());
+    bridge.inbound_mut().messages.push_back(message(1, "broker"));
+    assert!(wait_once(&mut bridge, &mut runner, &mut local).is_ready());
+    assert!(bridge.inbound_mut().messages.is_empty());
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    assert_eq!(last_input(&mut runner), operator("local"));
+    assert!(bridge.inbound_mut().acknowledged.is_empty());
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    assert_eq!(last_input(&mut runner), operator("broker"));
+    assert_eq!(bridge.inbound_mut().acknowledged, [(1, recorded(6, 7))]);
+}
+
+struct Report(Option<Input>);
+
+impl Release<u32> for Report {
+    fn destination(&self, _: &OutputData<u32>) -> Option<Destination> {
+        None
+    }
+    fn release(&mut self, _: &DurableTurn<u32>) {}
+    fn poll_report(&mut self, _: &mut Context<'_>) -> Poll<()> {
+        self.0.as_ref().map_or(Poll::Pending, |_| Poll::Ready(()))
+    }
+    fn take_report(&mut self) -> Option<Input> {
+        self.0.take()
+    }
+}
+
+#[test]
+fn a_send_result_wakes_the_wait_and_its_timer_leaves_the_receipt_outstanding() {
+    let (mut runner, clock) = unstarted_with(Report(None), config(OUTPUTS));
+    let mut bridge = bridge([]);
+    let mut local = Feed::default();
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    assert!(wait_once(&mut bridge, &mut runner, &mut local).is_pending());
+    let result = Input::Venue(VenueFact::CommandDelivery {
+        command_id: CommandId::new("command-1").unwrap(),
+        client_order_id: ClientOrderId::new("order-1").unwrap(),
+        outcome: orders::CommandOutcome::Success,
+    });
+    runner.release_mut().0 = Some(result.clone());
+    assert!(wait_once(&mut bridge, &mut runner, &mut local).is_ready());
+    bridge.inbound_mut().messages.push_back(message(1, "broker"));
+    local.inputs.push_back(arrival("local", operator("local")));
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    assert_eq!(last_input(&mut runner), result);
+    assert!(bridge.inbound_mut().acknowledged.is_empty());
+    clock.0.set(110);
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    assert!(matches!(last_input(&mut runner), Input::Timer(_)));
+    assert!(bridge.inbound_mut().acknowledged.is_empty());
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    assert_eq!(last_input(&mut runner), operator("broker"));
+    assert_eq!(bridge.inbound_mut().acknowledged.len(), 1);
+}
+
+#[test]
+fn a_retried_not_applied_delivery_is_recorded_once_with_its_original_bytes() {
+    let mut runner = runner();
+    let mut bridge = bridge([message(1, "refuse"), message(1, "refuse")]);
+    let mut local = feed(&["local"]);
+    runner.journal_mut().inner.inject(Fault::Unavailable);
+    assert!(matches!(
+        run(bridge.turn_with(&mut runner, &mut local)),
+        Err(BridgeError::Run(RunError::NotCommitted(_)))
+    ));
+    assert!(bridge.inbound_mut().acknowledged.is_empty());
+    assert_eq!(history(&mut runner).len(), 1);
+    assert_eq!(bridge.inbound_mut().messages.len(), 1);
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    let turn = history_turns(runner.journal_mut()).pop().unwrap();
+    let key = SourceKey::new("1").unwrap();
+    assert_eq!(turn.input().source_key(), Some(key));
+    assert_eq!(turn.input().payload().0, operator("refuse"));
+    assert_eq!(turn.footer().disposition, Disposition::NotApplied);
+    assert!(!turn.outputs().is_empty());
+    let original = recorded(turn.input().seq().get(), turn.footer().end.get());
+    assert_eq!(bridge.inbound_mut().acknowledged, [(1, original)]);
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    assert_eq!(last_input(&mut runner), operator("local"));
+    assert_eq!(bridge.inbound_mut().acknowledged, [(1, original), (1, original)]);
+    assert_eq!(history(&mut runner).len(), 3);
+    assert_eq!(
+        runner.journal_mut().inbox.held,
+        [(message(1, "refuse").id, key, b"refuse".to_vec())]
+    );
+}
+
+#[test]
+fn a_local_receipt_conflict_does_not_park_the_held_delivery() {
+    let mut runner = runner();
+    let mut bridge = bridge([]);
+    let mut local = queued([arrival("a", operator("a")), arrival("a", operator("other"))]);
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    bridge.inbound_mut().messages.push_back(message(1, "broker"));
+    assert!(matches!(
+        run(bridge.turn_with(&mut runner, &mut local)),
+        Err(BridgeError::Run(RunError::Stopped {
+            reason: Stop::ReceiptConflict,
+            ..
+        }))
+    ));
+    assert!(runner.journal_mut().inbox.parked.is_empty());
+    assert!(bridge.inbound_mut().acknowledged.is_empty());
+}
+
+#[test]
+fn either_gap_wakes_an_idle_wait_without_an_input() {
+    let mut runner = runner();
+    let mut bridge = bridge([]);
+    let mut local = Feed::default();
+    run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+    for source in [LOCAL, FEED] {
+        assert!(wait_once(&mut bridge, &mut runner, &mut local).is_pending());
+        if source == LOCAL {
+            local.gaps.push_back(source);
+        } else {
+            bridge.inbound_mut().gaps.push_back(source);
+        }
+        assert!(wait_once(&mut bridge, &mut runner, &mut local).is_ready());
+        assert!(runner.sending_blocked());
+        run(bridge.turn_with(&mut runner, &mut local)).unwrap();
+        assert_eq!(
+            last_input(&mut runner),
+            Input::Lifecycle(LifecycleInput::IngressGap { source })
+        );
+        assert!(!runner.sending_blocked());
+    }
+}
+
+#[test]
+fn a_pending_append_finished_by_shutdown_is_acknowledged_on_redelivery() {
+    let mut runner = runner();
+    let mut first = bridge([message(1, "broker")]);
+    let mut local = feed(&["local"]);
+    runner.journal_mut().inner.inject(Fault::Unavailable);
+    assert!(matches!(
+        run(first.turn_with(&mut runner, &mut local)),
+        Err(BridgeError::Run(RunError::NotCommitted(_)))
+    ));
+    run(runner.shutdown(std::future::pending(), async |_| {})).unwrap();
+    assert!(first.inbound_mut().acknowledged.is_empty());
+    let mut runner = restarted(runner);
+    let mut second = bridge([message(1, "broker")]);
+    run(second.turn_with(&mut runner, &mut local)).unwrap(); // Start
+    assert_eq!(
+        run(second.turn_with(&mut runner, &mut local)).unwrap(),
+        Turned::Idle
+    );
+    assert_eq!(second.inbound_mut().acknowledged, [(1, recorded(4, 5))]);
+    assert_eq!(history(&mut runner).len(), 4); // Start, delivery, Stop, Start
 }

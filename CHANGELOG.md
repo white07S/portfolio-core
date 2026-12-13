@@ -6,6 +6,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Additive:** [`node-runtime`](rust/crates/node-runtime/README.md#inbox-admission) adds
+  `Bridge::turn_with` and `Bridge::wait_with` to take local arrivals alongside broker
+  deliveries. Broker-only callers can keep using `turn` and `wait`.
 - **Additive:** `contracts` reads and writes [`node.data` version 1](rust/crates/contracts/README.md)
   for admitted observations, refusals, quality changes and recoveries. Consumers matching
   `Event` exhaustively need a new `Event::NodeData(_)` arm. Existing wire formats are unchanged.

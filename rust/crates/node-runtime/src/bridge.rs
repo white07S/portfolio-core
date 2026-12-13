@@ -9,6 +9,7 @@ use inbox::{Delivery, InboxStore, Lookup, Parked, PoisonReason, ReceiptRef};
 use journal::{Journal, RecordSeq, SourceKey, TurnId};
 use node::{Code, Durable, Engines, Input, LifecycleInput, SourceTag};
 
+use crate::runner::NoArrivals;
 use crate::{Arrivals, External, Release, RunError, Runner, Stop, Turned};
 
 /// How a delivery may be acknowledged. Neither says that a business effect occurred.
@@ -79,7 +80,7 @@ enum State {
     /// Admitted: `external` waits for the runner to take it.
     Admitted {
         external: Option<External>,
-        key: SourceKey,
+        receipt: (SourceTag, SourceKey),
     },
     /// To be parked before any turn.
     Poison(PoisonReason),
@@ -94,27 +95,54 @@ struct Fault {
     committed: bool,
 }
 
-/// The parts of [`Runner::turn`]'s arrivals: one admitted input and the transport's gaps.
-struct Feed<'a, I> {
-    external: Option<&'a mut Option<External>>,
-    inbound: &'a mut I,
+/// Give the other side first choice after each successful poll.
+fn rotate<T>(
+    local_first: &mut bool,
+    context: &mut Context<'_>,
+    local: impl FnOnce(&mut Context<'_>) -> Poll<T>,
+    broker: impl FnOnce(&mut Context<'_>) -> Poll<T>,
+) -> Poll<T> {
+    if *local_first {
+        if let Poll::Ready(value) = local(context) {
+            *local_first = false;
+            return Poll::Ready(value);
+        }
+        broker(context)
+    } else {
+        if let Poll::Ready(value) = broker(context) {
+            *local_first = true;
+            return Poll::Ready(value);
+        }
+        local(context)
+    }
 }
 
-impl<I: Inbound> Arrivals for Feed<'_, I> {
-    fn poll_input(&mut self, _: &mut Context<'_>) -> Poll<External> {
-        // The bridge's own wait watches the transport for the next delivery.
-        self.external
-            .as_mut()
-            .and_then(|external| external.take())
-            .map_or(Poll::Pending, Poll::Ready)
+struct Feed<'a, I: Inbound, L> {
+    bridge: &'a mut Bridge<I>,
+    local: &'a mut L,
+}
+
+impl<I: Inbound, L: Arrivals> Arrivals for Feed<'_, I, L> {
+    fn poll_input(&mut self, context: &mut Context<'_>) -> Poll<External> {
+        rotate(
+            &mut self.bridge.local_input_first,
+            context,
+            |cx| self.local.poll_input(cx),
+            |_| offered(&mut self.bridge.current).map_or(Poll::Pending, Poll::Ready),
+        )
     }
 
     fn poll_gap(&mut self, context: &mut Context<'_>) -> Poll<SourceTag> {
-        self.inbound.poll_gap(context)
+        rotate(
+            &mut self.bridge.local_gap_first,
+            context,
+            |cx| self.local.poll_gap(cx),
+            |cx| self.bridge.inbound.poll_gap(cx),
+        )
     }
 
     fn source_ended(&self) -> bool {
-        self.inbound.source_ended()
+        self.bridge.inbound.source_ended() || self.local.source_ended()
     }
 }
 
@@ -126,16 +154,16 @@ fn admitted(source: SourceTag, key: SourceKey, input: Input) -> State {
     match External::new(source, Some(key), input) {
         Some(external) => State::Admitted {
             external: Some(external),
-            key,
+            receipt: (source, key),
         },
         None => State::Poison(PoisonReason::UnknownType),
     }
 }
 
-/// Where the runner takes the admitted input from.
-fn offered<M>(current: &mut Option<(M, State)>) -> Option<&mut Option<External>> {
+/// Hand the input to ingress once, retaining the message and receipt until commit.
+fn offered<M>(current: &mut Option<(M, State)>) -> Option<External> {
     match current {
-        Some((_, State::Admitted { external, .. })) => Some(external),
+        Some((_, State::Admitted { external, .. })) => external.take(),
         _ => None,
     }
 }
@@ -146,18 +174,19 @@ fn settled<M>(current: &mut Option<(M, State)>, turned: Turned) -> Option<(M, Ac
         Turned::Committed {
             turn,
             end,
+            source,
             source_key,
             ..
-        } => (source_key?, turn, end),
+        } => ((source, source_key?), turn, end),
         Turned::AlreadyRecorded {
             original,
             end,
+            source,
             source_key,
-            ..
-        } => (source_key?, original, end),
+        } => ((source, source_key?), original, end),
         Turned::Idle | Turned::ShutDown => return None,
     };
-    if !matches!(current, Some((_, State::Admitted { key, .. })) if *key == recorded) {
+    if !matches!(current, Some((_, State::Admitted { receipt, .. })) if *receipt == recorded) {
         return None;
     }
     let (message, _) = current.take()?;
@@ -165,7 +194,8 @@ fn settled<M>(current: &mut Option<(M, State)>, turned: Turned) -> Option<(M, Ac
 }
 
 /// Turns deliveries into node turns through the inbox receipt. Drive the runner through
-/// [`Bridge::turn`] and [`Bridge::wait`] in place of its own methods.
+/// [`Bridge::turn`] and [`Bridge::wait`], or [`Bridge::turn_with`] and [`Bridge::wait_with`]
+/// for a mix of deliveries and local arrivals, in place of its own methods.
 ///
 /// It takes one delivery at a time and the next only once that one is acknowledged or dropped.
 /// Its own steps, from an admitted delivery to the turn's input and from the turn's result to
@@ -176,6 +206,9 @@ pub struct Bridge<I: Inbound> {
     /// Taken from the transport, not looked at yet.
     next: Option<I::Message>,
     current: Option<(I::Message, State)>,
+    // Keep both rotations across waits and turns, even with a single ingress slot.
+    local_input_first: bool,
+    local_gap_first: bool,
     fault: Option<Fault>,
     /// The store may hold a parked input whose fault is not committed.
     recover: bool,
@@ -191,6 +224,8 @@ impl<I: Inbound> Bridge<I> {
             max_deliveries,
             next: None,
             current: None,
+            local_input_first: false,
+            local_gap_first: false,
             fault: None,
             recover: true,
         }
@@ -210,6 +245,26 @@ impl<I: Inbound> Bridge<I> {
         C: Clock,
         R: Release<N::CommandData>,
     {
+        self.wait_with(runner, &mut NoArrivals).await;
+    }
+
+    /// After an idle [`Bridge::turn_with`], wait for either source, a gap or a send result.
+    /// The driver must also wait for the next timer deadline.
+    ///
+    /// # Cancel safety
+    /// Dropping this wait loses nothing. The bridge keeps the message and the runner keeps
+    /// any queued arrivals.
+    pub async fn wait_with<N, E, J, C, R>(
+        &mut self,
+        runner: &mut Runner<N, E, J, C, R>,
+        local: &mut impl Arrivals,
+    ) where
+        N: Durable<CommandData: Sync>,
+        E: Engines<N>,
+        J: Journal,
+        C: Clock,
+        R: Release<N::CommandData>,
+    {
         poll_fn(|context| {
             if self.recover || self.next.is_some() {
                 return Poll::Ready(());
@@ -220,11 +275,7 @@ impl<I: Inbound> Bridge<I> {
                 self.next = Some(message);
                 return Poll::Ready(());
             }
-            let mut feed = Feed {
-                external: None,
-                inbound: &mut self.inbound,
-            };
-            runner.poll_wait(&mut feed, context)
+            runner.poll_wait(&mut Feed { bridge: self, local }, context)
         })
         .await;
     }
@@ -248,18 +299,31 @@ impl<I: Inbound> Bridge<I> {
         C: Clock,
         R: Release<N::CommandData>,
     {
+        self.turn_with(runner, &mut NoArrivals).await
+    }
+
+    /// As [`Bridge::turn`], with local arrivals taking turns with the held delivery at
+    /// ingress. Gaps rotate independently. Keep using the same local source across calls.
+    /// Only a matching receipt settles a delivery, even if its turn was not applied.
+    pub async fn turn_with<N, E, J, C, R>(
+        &mut self,
+        runner: &mut Runner<N, E, J, C, R>,
+        local: &mut impl Arrivals,
+    ) -> Result<Turned, BridgeError<J::Error, I::Error>>
+    where
+        N: Durable<CommandData: Sync>,
+        E: Engines<N>,
+        J: Journal + InboxStore<Key = SourceKey, Original = (TurnId, RecordSeq)>,
+        C: Clock,
+        R: Release<N::CommandData>,
+    {
         self.park(runner).await?;
         self.settle(runner).await?;
         self.admit(runner).await?;
         self.park(runner).await?;
         self.settle(runner).await?;
 
-        let external = offered(&mut self.current);
-        let mut feed = Feed {
-            external,
-            inbound: &mut self.inbound,
-        };
-        let turned = match runner.turn(&mut feed).await {
+        let turned = match runner.turn(&mut Feed { bridge: self, local }).await {
             Ok(turned) => turned,
             Err(error) => {
                 let conflict = matches!(
@@ -269,7 +333,11 @@ impl<I: Inbound> Bridge<I> {
                         ..
                     }
                 );
-                if conflict && let Some((_, state @ State::Admitted { .. })) = &mut self.current {
+                if conflict
+                    && let Some((_, state)) = &mut self.current
+                    && let State::Admitted { receipt, .. } = state
+                    && runner.pending_receipt() == Some(*receipt)
+                {
                     *state = State::Conflict;
                     self.park(runner).await?;
                 }
@@ -521,7 +589,7 @@ mod tests {
             });
             let allocated = allocation_counter::measure(|| {
                 let mut current = Some(((), admitted(source, key, input)));
-                let external = offered(&mut current).and_then(Option::take);
+                let external = offered(&mut current);
                 assert_eq!(external.and_then(|external| external.source_key), Some(key));
                 assert!(settled(&mut current, turned).is_some());
                 assert!(current.is_none());

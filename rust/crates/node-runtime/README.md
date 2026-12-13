@@ -66,12 +66,30 @@ otherwise use `restore`.
 
 ## Inbox admission
 
-`Bridge` turns transport deliveries into turns through the
-[inbox](../inbox/README.md) receipt. Call `Bridge::turn(&mut runner)` and
-`Bridge::wait(&mut runner)` in place of the runner's methods in the loop above. The store is the
-runner's journal, so it must also implement `inbox::InboxStore`, as `journal-postgres` does. The
-bridge takes deliveries only while the runner is live, one at a time; the runner's `ingress`
-setting does not add to that.
+`Bridge` admits one transport delivery at a time through the
+[inbox](../inbox/README.md) receipt. The runner's journal must also implement
+`inbox::InboxStore`, as `journal-postgres` does. While the bridge is attached, drive
+all turns through it. In the loop above, choose one pair of calls.
+
+- For broker deliveries alone, call `bridge.turn(&mut runner).await` and, on
+  `Turned::Idle`, `bridge.wait(&mut runner).await`.
+- To include local inputs, call `bridge.turn_with(&mut runner, &mut local).await`
+  and, on `Turned::Idle`, `bridge.wait_with(&mut runner, &mut local).await`. Pass
+  the same `Arrivals` each time so it keeps its rotation among local sources.
+
+Ready local inputs and the held delivery take turns filling available ingress slots.
+The bridge checks gaps independently even when ingress is full. A permanent end
+on either side blocks sending for the life of the runner. The wait wakes for either
+source, a gap or a send result. You can cancel it without losing an input. Wait
+separately for the next timer deadline.
+
+The bridge keeps the message, receipt and source key across retries and unrelated
+local, timer and dispatch turns. The store commits the original bytes and receipt
+with the translated input, disposition and outputs. Only the matching commit or
+its recorded original earns a `Recorded` acknowledgement, including for
+`NotApplied`. Reserve receipt keys for the bridge. With `journal-postgres`, pass
+`None` as the source key of local inputs. If shutdown leaves a delivery
+unacknowledged, the transport must redeliver it.
 
 For each delivery the bridge first looks up the receipt under its identity. The first row that
 matches decides:
