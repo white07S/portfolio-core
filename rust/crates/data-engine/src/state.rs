@@ -122,6 +122,8 @@ pub struct DataState {
     pub(crate) selected: Box<[u32]>,
     /// The deadline of the data timer the engine last asked for, if any.
     pub(crate) armed: Option<Timestamp>,
+    /// Whether that timer was armed again after a failed check, and no check has run since.
+    pub(crate) rearmed: bool,
 }
 
 fn initial(rule: &StreamRule) -> Entry {
@@ -160,6 +162,7 @@ impl cache::State for DataState {
             entries,
             selected,
             armed: None,
+            rearmed: false,
         })
     }
 
@@ -172,6 +175,7 @@ impl cache::State for DataState {
             *into = *from;
         }
         self.armed = source.armed;
+        self.rearmed = source.rearmed;
     }
 }
 
@@ -243,6 +247,12 @@ impl DataState {
     #[must_use]
     pub fn armed(&self) -> Option<Timestamp> {
         self.armed
+    }
+
+    /// Whether [`crate::timer_rearmed`] armed that timer and no [`crate::check`] has run since.
+    #[must_use]
+    pub fn rearmed(&self) -> bool {
+        self.rearmed
     }
 
     /// The first time after `now` at which any stream's freshness, or a bar it expects, can
@@ -318,14 +328,19 @@ impl DataState {
     }
 
     /// Replace the state with saved revisions and entries, in the order of [`Self::revisions`] and
-    /// [`Self::streams`], without allocating. Discard the state after a refusal.
+    /// [`Self::streams`], without allocating. `armed` and `rearmed` are what [`Self::armed`] and
+    /// [`Self::rearmed`] gave. Discard the state after a refusal.
     pub fn restore(
         &mut self,
         revisions: impl ExactSizeIterator<Item = (InstrumentId, u32)>,
         entries: impl ExactSizeIterator<Item = (StreamKey, Entry)>,
         armed: Option<Timestamp>,
+        rearmed: bool,
     ) -> Result<(), StateRefused> {
-        if revisions.len() != self.selected.len() || entries.len() != self.entries.len() {
+        if revisions.len() != self.selected.len()
+            || entries.len() != self.entries.len()
+            || (rearmed && armed.is_none())
+        {
             return Err(StateRefused);
         }
         let tables = &self.tables;
@@ -344,6 +359,7 @@ impl DataState {
             *into = entry;
         }
         self.armed = armed;
+        self.rearmed = rearmed;
         Ok(())
     }
 }

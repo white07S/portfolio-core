@@ -385,6 +385,20 @@ fn a_snapshot_restores_the_data_partition_and_a_wrong_one_is_refused() {
     let armed = |node: &Node<Data>| node.read(|state| state.get().views().data.get().armed());
     assert_eq!(armed(&restored), armed(&live));
     assert!(armed(&live).is_some());
+    // The flag of a rearmed timer is left out unless set, so a snapshot made before it was kept
+    // reads as this one does. Set, it is restored and written again.
+    assert!(!saved.contains("rearmed"));
+    let deadline = armed(&live).unwrap().unix_nanos();
+    let field = format!("\"armed\":{deadline}");
+    let rearmed = saved.replace(&field, &format!("{field},\"rearmed\":true"));
+    assert_ne!(rearmed, saved);
+    let mut restored = node();
+    restored
+        .restore(STREAM, MANIFEST, &read(&rearmed, &mut scratch))
+        .unwrap();
+    let again = restored.snapshot(STREAM, MANIFEST, &mut data).unwrap();
+    let len = codec().encode_snapshot(&again, &mut bytes).unwrap();
+    assert_eq!(std::str::from_utf8(&bytes[..len]), Ok(rearmed.as_str()));
 
     // A cursor that no admission could have left, and a price off the grid.
     for (from, to) in [

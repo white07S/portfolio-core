@@ -184,6 +184,7 @@ fn a_bar_step_replaces_both_tick_checks_but_keeps_sign_and_bounds() {
             bars.revisions(),
             bars.streams().map(|s| (s.key, *s.entry)),
             bars.armed(),
+            bars.rearmed(),
         )
     };
     let mut restored = DataState::try_new(&config).unwrap();

@@ -10,7 +10,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 A data-only node can now publish its data facts to JetStream, and a bar stream can warm up
 with up to 500 daily bars. A node no longer resumes a stream written under other replay rules,
-and a recovery no longer hides a close that is due and missing.
+a recovery no longer hides a close that is due and missing, and a data timer that is due is kept
+until its check has run.
 
 **Every stream that `node-app` wrote in v0.4 or v0.5 is refused by v0.6.0, also one with a
 snapshot at its committed end. Nothing migrates it.** Keep the program and configuration that wrote it to read
@@ -35,6 +36,7 @@ Each entry gives the steps under **Migration**.
 - `journal-postgres` records a held receipt only for the input with its source tag and key.
 - `data-engine`: a recovery keeps or records a missing bar that is past its grace, which changes replay of a journal with a recovery input.
 - `connector-client`, `node-app` accept a bar stream's `history` of 101 to 500, which v0.5.1 refused at startup.
+- `data-engine` keeps a due timer until its check has run and `DataState::restore` takes one more argument; `node`'s data snapshot may hold the rearmed flag, and an earlier snapshot loads with it unset.
 
 ### Changes in v0.6.0
 
@@ -101,6 +103,19 @@ Each entry gives the steps under **Migration**.
   a recovery input can replay differently. `backtest::run` feeds none, so no backtest needs a
   rerun for this change. A program that drives `node` itself starts a new stream, as
   [journal compatibility](#journal-compatibility-of-v060) says.
+- **Breaking:** **Fixed:** a record or a recovery of one stream no longer replaces a data timer
+  that is due before its check has run, so another stream's missing bar is recorded at that check
+  ([#401](https://github.com/white07S/portfolio-core/issues/401)). The same holds for a timer
+  armed again after a failed check. A recovery in
+  [`data-engine`](rust/crates/data-engine/README.md#recovery) first records what its own stream
+  missed before the recovery's time. A record at the first instant of the calendar's coverage is
+  no longer judged at the instant before it, so it no longer reports `Unknown` or asks for a hold
+  for that. `DataState::restore` also takes `DataState::rearmed`, which `node`'s data snapshot may
+  now hold. A data snapshot written before this change has no such field and loads with it unset.
+  **Migration** Pass what `DataState::rearmed` gave to `DataState::restore`. A journal or a
+  backtest can give other results where a record or a recovery came while the data timer was due
+  or armed again, or a record came at the first instant of the calendar's coverage. A program that
+  drives `node` itself starts a new stream.
 - **Fixed:** The [data-only example](docs/guides/data-only.md) and its acceptance test
   now recognize a missed bar recorded at startup when the close has already passed.
   No library behaviour changes.
@@ -110,9 +125,9 @@ Each entry gives the steps under **Migration**.
 
 ### Journal compatibility of v0.6.0
 
-**Replay revision.** 2. This is the first release that stamps one. It refuses a stream with no
-revision, which is every stream of v0.4 and v0.5, and also one of revision 1, which only a build
-of `main` between the releases wrote.
+**Replay revision.** 3. This is the first release that stamps one. It refuses a stream with no
+revision, which is every stream of v0.4 and v0.5, and also one of revision 1 or 2, which only
+builds of `main` between the releases wrote.
 
 **What v0.5.1 stored.**
 
@@ -131,14 +146,17 @@ Let the old program send them first.
 The `journal-postgres` table format is unchanged, so its offline reader still reads an old
 stream when given the stream's own manifest. A program that drives `node-runtime` itself has no
 replay revision. It must change its manifest and start a new stream too: a journal with a
-recovery while a close was past its grace does not replay the same, and a snapshot at the end
-would hide that.
+recovery while a close was past its grace, or with one of the cases of
+[#401](https://github.com/white07S/portfolio-core/issues/401) above, does not replay the same,
+and a snapshot at the end would hide that.
 
-**Limits and record counts.** `history` may be up to 500, from 100. The manifest holds the
-replay revision, so it is a few bytes longer. A recovery that is the first to find a close missing
-adds a hold request, and the records that follow from the hold; one that finds a miss already open
-adds no missing-bar request. Publication adds one outbox row and one obligation row for each
-published fact, and no journal record.
+**Limits and record counts.** `history` may be up to 500, from 100. The manifest holds the replay
+revision, so it is a few bytes longer. A recovery that is the first to find a close missing adds a
+hold request, and the records that follow from the hold; one that finds a miss already open adds no
+missing-bar request. A recovery also records what its stream missed before the recovery's time and
+no check had recorded, with any hold that asks for, also when the baseline then clears it. A kept
+timer lets its check record what a replaced timer left out. Publication adds one outbox row and one
+obligation row for each published fact, and no journal record.
 
 **Roles and grants.** Publication adds one dedicated relay role. Naming it in the migration
 grants it `USAGE` on the schema and `SELECT` and `UPDATE` on `outbox`, and grants the writer
