@@ -8,7 +8,7 @@ use crate::admit::{event_order, freshness_cause, locate, rearm, refuse, time_bou
 use crate::fresh::{bar_missed, evaluate};
 use crate::settings::FreshnessRule;
 use crate::state::UNRESOLVED;
-use crate::{Admitted, Cause, DataState, Defects, Observation, Output, Recovered, Refusal};
+use crate::{Admitted, Cause, DataState, Defects, Freshness, Observation, Output, Recovered, Refusal};
 
 /// Start a later generation of a stream from `baseline`, a complete record of that generation.
 ///
@@ -22,6 +22,10 @@ use crate::{Admitted, Cause, DataState, Defects, Observation, Output, Recovered,
 /// deadline has been reached is later than the baseline's, the stream has that defect. A miss
 /// already open stays open, is not in `Recovered::cleared` and asks for no second hold; otherwise
 /// the recovery records it and asks for one.
+///
+/// Where the calendar cannot judge the stream at `now`, as after its coverage has ended, its
+/// freshness is `Unknown`. A miss already open then stays open, even with a baseline that brings
+/// the last expected bar, and no new miss is recorded, as `check` records none there.
 ///
 /// For an `IngressCounter` stream the baseline establishes continuity from the adapter to the node, as
 /// before; it claims nothing about the upstream feed.
@@ -62,13 +66,15 @@ pub fn recover<O: Output>(
     entry.overtaken = None;
     // The timer is armed past every deadline up to `now`, so a close due by now is judged here.
     let missed = bar_missed(rule, &state.tables.calendar, entry, now);
-    let defects = if missed {
+    let freshness = evaluate(rule, &state.tables.calendar, entry, now);
+    // Only a calendar that can judge the stream shows that an open miss has ended.
+    let unjudged = freshness == Freshness::Unknown && before.contains(Defects::MISSING_BAR);
+    let defects = if missed || unjudged {
         own.with(Defects::MISSING_BAR)
     } else {
         own
     };
     let cleared = before.only(UNRESOLVED).without(defects);
-    let freshness = evaluate(rule, &state.tables.calendar, entry, now);
     entry.set_quality(defects, None, freshness, now);
     let (key, continuity) = (rule.key, rule.continuity);
     let age_rule = matches!(rule.freshness, FreshnessRule::Age { .. });

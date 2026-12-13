@@ -101,7 +101,9 @@ exception. A bar stream is judged for overdue closes at the recovery's time, as 
 If a close later than the baseline's has reached its grace deadline, the stream has `MISSING_BAR`:
 a miss already open stays open, is not reported as cleared and asks for no second hold, and
 otherwise the recovery records the miss and asks for `Cause::MissingBar`. A later baseline that
-brings the bar clears it. A
+brings the bar clears it. Where the calendar cannot judge the stream at that time, as after its
+coverage has ended, the freshness is `Unknown`: a miss already open stays open, whatever the
+baseline brings, and no new miss is recorded, as `check` records none there. A
 refused recovery (`StaleGeneration`, or any other refusal) leaves the defects in place. For an
 `IngressCounter` stream the baseline establishes continuity from the adapter to the node, and
 claims nothing about the upstream feed.

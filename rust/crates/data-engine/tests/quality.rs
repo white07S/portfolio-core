@@ -625,6 +625,24 @@ fn a_recovery_that_brings_the_due_bar_late_clears_the_miss() {
 }
 
 #[test]
+fn a_recovery_the_calendar_cannot_judge_keeps_an_open_miss_and_records_none() {
+    // The coverage ends at 400000. `[90, 100]`, the last expected bar, was due at 102.
+    for (open, close) in [(80, 90), (90, 100)] {
+        let mut state = state();
+        tick(&mut state, 102);
+        let outputs = heal(&mut state, 2, 400_000, &baseline(2, open, close));
+        assert_eq!(cleared(&outputs), Defects::NONE);
+        assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
+        assert_eq!(missing_bar_holds(&outputs), 0);
+    }
+
+    let mut unrecorded = state();
+    let outputs = heal(&mut unrecorded, 2, 400_000, &baseline(2, 80, 90));
+    assert_eq!(bar_entry(&unrecorded).defects, Defects::NONE);
+    assert_eq!(missing_bar_holds(&outputs), 0);
+}
+
+#[test]
 fn a_repair_of_the_due_bar_follows_the_record_of_its_miss() {
     let mut state = state();
     let first = heal(&mut state, 2, 23, &baseline(2, 0, 10));
