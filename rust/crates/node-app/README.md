@@ -465,12 +465,9 @@ A node of the full profile asks the venue what its committed turns want to know,
 a command's outcome is unknown or an operator asks for a reconciliation. **Startup does not reach
 this yet**: `start` and `start_with_poster` refuse the full profile, so no run asks a venue. Tests
 drive it over PostgreSQL, against the simulated venue and a fake connector.
-
-One test compares the two venues' journals, for a lookup followed by a report and for an absence
-followed by an empty report. For each turn after the order is set up it compares the input's source
-tag, the input's payload and the outputs' payloads, with the venue's own id of the order written
-alike. It does not compare the records' other metadata, such as sequence numbers, source keys and
-record times, or the turn's disposition.
+Their journal comparison takes each turn's source tag, input payload and output payloads from the
+turns after the order is set up, without the turn's metadata or disposition and with the venue's own
+id of the order normalised.
 
 The client is [`connector_client::QueryClient`](../connector-client/README.md), which only reads.
 It takes the `orders_client` settings, the configured contracts, the instruments the data streams
