@@ -500,10 +500,14 @@ this yet** either.
 
 - After `Start`, the dispatcher first returns the commands still owed as unknown, each through an
   ordinary turn. The node then asks about every place that still waits for the venue's
-  acknowledgement and every place and cancel of unknown outcome, with the original scope, command
-  id and client order id. A lookup that a returned turn asks for and a rebuilt one are one
-  question, joined by command id and asked once. Replay calls nothing, and no command is sent
-  again.
+  acknowledgement, one of unknown outcome included, and each order's latest cancel of unknown
+  outcome, with the original scope, command id and client order id. A lookup that a returned turn
+  asks for and a rebuilt one are one question, joined by command id and asked once. Replay calls
+  nothing, and no command is sent again.
+- **A replaced cancel** is asked about only while the order holds it unresolved. One that the
+  venue has answered for good, by a refusal or a final absence, is not asked about again. Neither
+  is one whose unknown outcome found no room among the order's four unresolved commands, which
+  raises a hold.
 - **Reports are not asked again**, and a partial one is never continued with rows of another
   cutoff. After a restart, request a fresh report for each book (the operator's reconcile command),
   waiting for both comparisons of one report to finish before the next request: execution compares
