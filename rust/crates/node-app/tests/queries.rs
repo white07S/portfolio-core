@@ -16,6 +16,9 @@ use venue_access::Access;
 use super::*;
 use crate::queries::{Queries, QueryFaultCode};
 
+#[path = "recovery.rs"]
+mod recovery;
+
 const QUERIES: u16 = 12;
 /// The node's clock once its order is committed.
 const ASKED: i64 = NOW + 2_000_000_000;

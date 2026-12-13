@@ -18,7 +18,7 @@ use strategy_engine::Strategy;
 use tokio::sync::watch;
 use tokio::time::sleep;
 
-use crate::queries::Queries;
+use crate::queries::{Queries, Recovery};
 use crate::{Config, ConfigError, audit, config::chain::NoStrategy, data, facts::Facts, notices, store};
 
 #[derive(Debug, thiserror::Error)]
@@ -153,6 +153,8 @@ pub(crate) struct Driver<S: Strategy = NoStrategy, B: Broker = NatsBroker> {
     clock: SharedClock,
     pub(crate) status: watch::Sender<crate::Status>,
     pub(crate) commits: notices::Commits,
+    /// What the restored state still had to learn from the venue.
+    recovery: Recovery,
 }
 
 #[cfg(test)]
@@ -196,6 +198,7 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
         .await?;
 
         let position = node.read(|state| state.get().views().kernel.get().position);
+        let recovery = node.read(|state| Recovery::new(state.get().views().execution.get()));
         let (wake, commits) = watch::channel(position);
         let status = watch::Sender::new(crate::Status::default());
         let (gaps, journalled) = watch::channel(None);
@@ -220,6 +223,7 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
             clock,
             commits,
             status,
+            recovery,
         })
     }
 
@@ -250,6 +254,7 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
         // Taken from the released turns themselves, halted or not: a watch of the latest
         // position can skip one.
         for query in self.runner.release_mut().inner_mut().queries.drain(..) {
+            self.recovery.asked(&query);
             sources.ask(query);
         }
         if self.status.borrow().inbox_retry.is_some() {
@@ -261,10 +266,24 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
         if let Some(reason) = self.runner.stopped() {
             return Err(RunError::Stopped { reason, cause: None }.into());
         }
-        while !matches!(
-            self.runner.dispatch().await?,
-            Dispatched::Idle | Dispatched::Blocked
-        ) {}
+        let idle = loop {
+            match self.runner.dispatch().await? {
+                Dispatched::Idle => break true,
+                Dispatched::Blocked => break false,
+                Dispatched::Sent { .. } | Dispatched::Held { .. } | Dispatched::Returned { .. } => {}
+            }
+        };
+        // Idle follows `Start` and the turn of every command an earlier process left owed.
+        if idle {
+            let recovery = &mut self.recovery;
+            let lookups = self
+                .runner
+                .node()
+                .read(|state| recovery.take(state.get().views().execution.get()));
+            for query in lookups {
+                sources.ask(query);
+            }
+        }
         Ok(turned)
     }
 

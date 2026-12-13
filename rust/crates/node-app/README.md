@@ -492,7 +492,23 @@ start is `Error::Queries`, which names the setting.
   credential or anything from the venue's answer. Both are drained while the node waits, and neither
   affects readiness.
 
-A shutdown or a crash can leave a question unasked or unanswered, and nothing asks it again yet.
+### After a restart
+
+A shutdown or a crash can leave a question unasked or unanswered. The restored execution state
+still knows which commands those are, so the next run asks about them. **Startup does not reach
+this yet** either.
+
+- After `Start`, the dispatcher first returns the commands still owed as unknown, each through an
+  ordinary turn. The node then asks about every place that still waits for the venue's
+  acknowledgement and every place and cancel of unknown outcome, with the original scope, command
+  id and client order id. A lookup that a returned turn asks for and a rebuilt one are one
+  question, joined by command id and asked once. Replay calls nothing, and no command is sent
+  again.
+- **Reports are not asked again**, and a partial one is never continued with rows of another
+  cutoff. After a restart, request a fresh report for each book (the operator's reconcile command),
+  waiting for both comparisons of one report to finish before the next request: execution compares
+  one report at a time. Neither a partial report nor one from before the restart releases the
+  startup hold.
 
 ## Market data and session inputs
 

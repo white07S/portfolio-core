@@ -5,10 +5,13 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use clock::Clock;
+use execution_engine::{ExecutionState, SendState};
+use ids::CommandId;
 use instruments::InstrumentSet;
 use money::Currency;
 use node::{Input, Query, SourceTag};
 use node_runtime::{Arrivals, External, VenueQueries};
+use orders::Status;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -120,6 +123,68 @@ impl Arrivals for Queries {
     fn poll_gap(&mut self, _: &mut Context<'_>) -> Poll<SourceTag> {
         Poll::Pending
     }
+}
+
+/// The lookups of a restored run: the commands an earlier process had no answer for. Each is
+/// asked once, by the returned turn that asks for it or else from here. A report is never asked
+/// again: its rows would be of another cutoff.
+pub(crate) struct Recovery {
+    commands: Vec<CommandId>,
+}
+
+impl Recovery {
+    pub(crate) fn new(restored: &ExecutionState) -> Self {
+        Self {
+            commands: unanswered(restored).map(|(command_id, _)| command_id).collect(),
+        }
+    }
+
+    /// A committed turn asks `query` itself.
+    pub(crate) fn asked(&mut self, query: &Query) {
+        if let Query::Command { command_id, .. } = query {
+            self.commands.retain(|held| held != command_id);
+        }
+    }
+
+    /// The lookups still to ask, once: those that `current` has no answer for either.
+    pub(crate) fn take(&mut self, current: &ExecutionState) -> Vec<Query> {
+        if self.commands.is_empty() {
+            return Vec::new();
+        }
+        let commands = std::mem::take(&mut self.commands);
+        unanswered(current)
+            .filter(|(command_id, _)| commands.contains(command_id))
+            .map(|(_, query)| query)
+            .collect()
+    }
+}
+
+/// A place that waits for the venue's acknowledgement, one of unknown outcome included, and a
+/// cancel of unknown outcome. A place that is still owed is one of them: the turn that returns it
+/// asks the same question.
+fn unanswered(execution: &ExecutionState) -> impl Iterator<Item = (CommandId, Query)> {
+    execution.orders().flat_map(|tracked| {
+        let order = tracked.order();
+        let place = tracked.place().filter(|_| order.status() == Status::PendingNew);
+        let cancels = [tracked.cancel(), tracked.former_cancel()].map(|cancel| {
+            cancel.filter(|cancel| {
+                matches!(cancel.send, SendState::Unknown { .. })
+                    || order.unresolved().any(|held| held == cancel.command_id)
+            })
+        });
+        let (scope, client_order_id) = (order.scope(), *order.client_order_id());
+        std::iter::once(place)
+            .chain(cancels)
+            .flatten()
+            .map(move |issued| {
+                let query = Query::Command {
+                    scope,
+                    command_id: issued.command_id,
+                    client_order_id,
+                };
+                (issued.command_id, query)
+            })
+    })
 }
 
 pub(crate) fn loopback(url: &url::Url) -> bool {
