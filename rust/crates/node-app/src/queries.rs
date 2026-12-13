@@ -14,8 +14,35 @@ use tokio::task::JoinSet;
 
 use crate::config::{ConfigError::Invalid, Orders, Result, check_file};
 use connector_client::{
-    AccessSetting, DataClientSettings, OrdersClientSettings, QueryClient, QueryConnectError, RetrySettings,
+    AccessSetting, DataClientSettings, OrdersClientSettings, QueryClient, QueryConnectError, QueryFaultKind,
+    RetrySettings,
 };
+
+/// Why a venue query gave no fact: a [`QueryFaultKind`] without anything it carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryFaultCode {
+    NotSeen,
+    Unavailable,
+    Refused,
+    BadAnswer,
+    LeftOut,
+    UnknownCashCurrency,
+    Failed,
+}
+
+impl From<QueryFaultKind> for QueryFaultCode {
+    fn from(kind: QueryFaultKind) -> Self {
+        match kind {
+            QueryFaultKind::NotSeen => Self::NotSeen,
+            QueryFaultKind::Unavailable => Self::Unavailable,
+            QueryFaultKind::Refused => Self::Refused,
+            QueryFaultKind::BadAnswer => Self::BadAnswer,
+            QueryFaultKind::LeftOut => Self::LeftOut,
+            QueryFaultKind::UnknownCashCurrency(_) => Self::UnknownCashCurrency,
+            QueryFaultKind::Failed => Self::Failed,
+        }
+    }
+}
 
 /// What the query client is started from, out of a validated full profile.
 pub(crate) struct Bindings<'a> {
@@ -66,7 +93,7 @@ impl Queries {
         let shown = status.clone();
         drains.spawn(async move {
             while let Some(fault) = faults.recv().await {
-                shown.send_modify(|s| s.last_query_fault = Some(fault.kind));
+                shown.send_modify(|s| s.last_query_fault = Some(fault.kind.into()));
             }
         });
         Ok(Self::new(client, bindings.source))

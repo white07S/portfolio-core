@@ -3,18 +3,20 @@
 
 use std::{num::NonZeroU64, pin::Pin, sync::Arc, time::Duration};
 
-use connector_client::{QueryConnectError, QueryFaultKind, QueryLoad};
+use connector_client::{QueryConnectError, QueryLoad};
+use facts_nats::Broker;
 use journal::{Codec, Disposition, StoreError};
 use node::{CommandData, DurableTurn, Input, LifecycleInput, SourceTag, VenueFact};
 use node_runtime::{RunError, ShutdownError, Turned};
 use notify_http::{Notifier, PostError};
 use sqlx::{Connection, PgConnection};
+use strategy_engine::Strategy;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{Sleep, sleep, timeout};
 use zeroize::Zeroizing;
 
-use crate::queries::Queries;
+use crate::queries::{Queries, QueryFaultCode};
 use crate::runner::{self, Driver, SharedClock, Sources};
 use crate::{
     Config, ConfigError, Implementation, NoStrategy, NoticePoster, PublicationStall, audit, data, deliveries,
@@ -43,12 +45,12 @@ pub struct Status {
     /// Publication is behind: its oldest unsent event is overdue or parked. The node keeps
     /// committing and stays ready. Always `None` without publication.
     pub publication_stall: Option<PublicationStall>,
-    /// How the venue queries of the full profile keep up with what is asked. Watchers are told
-    /// when `limit_reached` or `faults_lost` rises. All zero in a data-only node.
+    /// How the venue queries of the full profile keep up with what is asked. Of this field,
+    /// watchers are told when `limit_reached` or `faults_lost` rises. All zero in a data-only node.
     pub query_load: QueryLoad,
     /// The code of the latest fault of a venue query. It does not say which question failed,
-    /// and a later answer does not clear it.
-    pub last_query_fault: Option<QueryFaultKind>,
+    /// and a later answer does not clear it. Watchers are told of every new fault.
+    pub last_query_fault: Option<QueryFaultCode>,
 }
 
 impl Status {
@@ -119,7 +121,7 @@ pub enum Error {
     #[error(transparent)]
     Input(#[from] data::Error),
     /// The client of the venue queries could not start.
-    #[error(transparent)]
+    #[error("cannot start the venue query client of orders_client: {0}")]
     Queries(#[from] QueryConnectError),
     #[error(transparent)]
     Delivery(#[from] notices::Error),
@@ -389,8 +391,8 @@ async fn drive(
     }
 }
 
-async fn stop(
-    driver: &mut Driver,
+pub(crate) async fn stop<S: Strategy, B: Broker>(
+    driver: &mut Driver<S, B>,
     mut notices: Option<&mut notices::Notices<impl NoticePoster>>,
     mut deadline: Pin<&mut Sleep>,
 ) -> Result<(), Error> {

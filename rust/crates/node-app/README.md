@@ -471,9 +471,11 @@ It takes the `orders_client` settings, the configured contracts, the instruments
 select, the currencies of the books' opening cash and the node's clock. A client that cannot
 start is `Error::Queries`, which names the setting.
 
-- **Every question is asked**, taken from the turn that committed it, also while the node is
-  halted. At most `orders_client.query_limit` are at the venue and the others wait, however
-  many. No question of a run is dropped or asked twice.
+- **While the node runs, every question is asked**, taken from the turn that committed it, also
+  while the node is halted. At most `orders_client.query_limit` are at the venue and the others
+  wait, however many, and none is asked twice. A question committed as the node shuts down, before
+  the driver has taken it, is not asked: the node takes no more arrivals and could not admit the
+  answer.
 - **An answer is a venue input** under `node.query_source`, with the ids it carries and, where
   the fact has one, the time the venue looked. Its parts take their turn beside the broker's
   deliveries and the other local sources. The engines record what it means.
@@ -482,11 +484,12 @@ start is `Error::Queries`, which names the setting.
   "Not found" is a fact only if `orders_client.behaviour.absence_is_final` is set, and one
   observed before the command's outcome became unknown settles nothing.
 - `Status::query_load` has the questions waiting, how often the limit was reached and the faults
-  lost. Watchers are told when one of the last two rises. `Status::last_query_fault` is the code
-  of the latest fault, without the question, an address or a credential. Both are drained while
-  the node waits, and neither affects readiness.
+  lost. Watchers are told of every new fault and when one of the last two rises.
+  `Status::last_query_fault` is the code of the latest fault, without the question, an address, a
+  credential or anything from the venue's answer. Both are drained while the node waits, and neither
+  affects readiness.
 
-A question that a crash or a shutdown leaves unanswered is not asked again yet.
+A shutdown or a crash can leave a question unasked or unanswered, and nothing asks it again yet.
 
 ## Market data and session inputs
 

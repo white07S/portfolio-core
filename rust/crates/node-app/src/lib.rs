@@ -28,11 +28,12 @@ pub use config::{
     chain::{Implementation, NoStrategy},
     reader::{JournalReader, ReaderError},
 };
-pub use connector_client::{QueryConnectError, QueryFaultKind, QueryLoad};
+pub use connector_client::{QueryConnectError, QueryLoad};
 pub use data::{Error as InputError, Fault as InputFault};
 pub use migrate::{MigrationError, Roles, migrate};
 pub use notices::{Error as DeliveryError, NoticePoster};
 pub use outbox::Stall as PublicationStall;
+pub use queries::QueryFaultCode;
 pub use relay::Error as PublicationError;
 pub use runner::Error as RunnerError;
 pub use start::{Error, Running, Status, start, start_with_poster};

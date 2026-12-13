@@ -2,7 +2,7 @@
 //! turns, answered by the simulated venue or over HTTP by a fake connector.
 
 use connector_client::fake::{DataScript, FakeConnector};
-use connector_client::{QueryConnectError, QueryFaultKind, QueryLoad};
+use connector_client::{QueryConnectError, QueryLoad};
 use connector_wire::execution::{
     AccountLedger, CurrencyLedger, Execution as WireExecution, Order as WireOrder, OrderPhase, Side,
 };
@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use venue_access::Access;
 
 use super::*;
-use crate::queries::Queries;
+use crate::queries::{Queries, QueryFaultCode};
 
 const QUERIES: u16 = 12;
 /// The node's clock once its order is committed.
@@ -57,8 +57,8 @@ fn simulated(received: Option<orders::Command>) -> SimOrders {
 }
 
 /// Point the node's orders client at `connector`, before its stream is first opened.
-fn connected(node: &mut Node, connector: &FakeConnector) {
-    let client = &mut node.document["orders_client"];
+fn connected(document: &mut Value, connector: &FakeConnector) {
+    let client = &mut document["orders_client"];
     client["endpoint"] = json!(connector.endpoint());
     client["query_endpoint"] = json!(connector.endpoint());
     client["query_retry"] = json!({"max_attempts": 1, "min_backoff": 1, "max_backoff": 1});
@@ -131,6 +131,21 @@ async fn shown(driver: &Full, expected: impl Fn(&crate::Status) -> bool) {
     })
     .await
     .unwrap_or_else(|_| panic!("the status never showed it: {:?}", *status.borrow()));
+}
+
+/// Drive the node until the status shows such a fault, which queues nothing for it.
+async fn faulted(driver: &mut Full, sources: &mut Sources, code: QueryFaultCode) {
+    let status = driver.status.subscribe();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while status.borrow().last_query_fault != Some(code) {
+            if let Ok(waited) = tokio::time::timeout(Duration::from_millis(10), driver.wait(sources)).await {
+                waited.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the status never showed it: {:?}", *status.borrow()));
+    run(driver, sources).await;
 }
 
 fn reconcile(node: &Node, id: &str) {
@@ -300,7 +315,7 @@ async fn the_simulated_venue_and_a_connector_give_the_same_journal() {
         }
         let mut node = Node::new().await;
         final_absence(&mut node);
-        connected(&mut node, &connector);
+        connected(&mut node.document, &connector);
         let (_, same) = unsettled(&node).await;
         assert_eq!(same, before);
         let driver = node.start().await;
@@ -319,7 +334,7 @@ async fn the_simulated_venue_and_a_connector_give_the_same_journal() {
 async fn questions_beyond_the_limit_wait_and_every_one_is_asked() {
     let connector = FakeConnector::start(Access::ReadOnly, TOKEN).await.unwrap();
     let mut node = Node::new().await;
-    connected(&mut node, &connector);
+    connected(&mut node.document, &connector);
     node.document["orders_client"]["query_limit"] = json!(1);
     node.document["orders_client"]["query_timeout"] = json!(2_000);
     connector.path_script("/v1/open-orders", DataScript::Silent).await;
@@ -368,7 +383,7 @@ async fn questions_beyond_the_limit_wait_and_every_one_is_asked() {
     let reads = connector.reads().await;
     assert_eq!(reads.iter().filter(|read| *read == "/v1/open-orders").count(), 4);
     shown(&driver, |s| {
-        s.query_load.waiting == 0 && s.last_query_fault == Some(QueryFaultKind::Unavailable)
+        s.query_load.waiting == 0 && s.last_query_fault == Some(QueryFaultCode::Unavailable)
     })
     .await;
     driver.runner.into_journal().close().await.unwrap();
@@ -381,7 +396,7 @@ async fn a_left_out_part_and_a_failed_lookup_establish_no_agreement() {
     let connector = FakeConnector::start(Access::ReadOnly, TOKEN).await.unwrap();
     let mut node = Node::new().await;
     final_absence(&mut node);
-    connected(&mut node, &connector);
+    connected(&mut node.document, &connector);
     let (_, before) = unsettled(&node).await;
     let failed = DataScript::Raw {
         status: 500,
@@ -394,12 +409,7 @@ async fn a_left_out_part_and_a_failed_lookup_establish_no_agreement() {
     let mut drains = JoinSet::new();
     let mut sources = client(&node, &driver, node.clock.clone(), &mut drains);
     run(&mut driver, &mut sources).await;
-    let status = driver.status.subscribe();
-    while status.borrow().last_query_fault != Some(QueryFaultKind::Unavailable) {
-        // The fault queues nothing for the node, which only drives the client.
-        let _ = tokio::time::timeout(Duration::from_millis(10), driver.wait(&mut sources)).await;
-    }
-    run(&mut driver, &mut sources).await;
+    faulted(&mut driver, &mut sources, QueryFaultCode::Unavailable).await;
     assert!(answers(&journal(&node, &mut driver).await[before..]).is_empty());
     assert_eq!(order_status(&driver), Some(orders::Status::PendingNew));
 
@@ -442,7 +452,7 @@ async fn a_left_out_part_and_a_failed_lookup_establish_no_agreement() {
     });
     assert_eq!(agreement, None);
     assert_eq!(order_status(&driver), Some(orders::Status::PendingNew));
-    shown(&driver, |s| s.last_query_fault == Some(QueryFaultKind::LeftOut)).await;
+    shown(&driver, |s| s.last_query_fault == Some(QueryFaultCode::LeftOut)).await;
     driver.runner.into_journal().close().await.unwrap();
     node.db.close().await;
 }
@@ -463,7 +473,7 @@ async fn an_absence_settles_only_when_final_and_seen_after_the_unknown_outcome()
         if finally {
             final_absence(&mut node);
         }
-        connected(&mut node, &connector);
+        connected(&mut node.document, &connector);
         let (_, before) = unsettled(&node).await;
         let mut driver = node.start().await;
         let mut drains = JoinSet::new();
@@ -476,11 +486,7 @@ async fn an_absence_settles_only_when_final_and_seen_after_the_unknown_outcome()
             .await;
         } else {
             run(&mut driver, &mut sources).await;
-            let status = driver.status.subscribe();
-            while status.borrow().last_query_fault != Some(QueryFaultKind::NotSeen) {
-                let _ = tokio::time::timeout(Duration::from_millis(10), driver.wait(&mut sources)).await;
-            }
-            run(&mut driver, &mut sources).await;
+            faulted(&mut driver, &mut sources, QueryFaultCode::NotSeen).await;
         }
         let turns = journal(&node, &mut driver).await;
         assert_eq!(answers(&turns[before..]).len(), usize::from(told), "{looked}");
@@ -511,22 +517,132 @@ async fn a_client_that_cannot_start_names_the_setting() {
     let shown = crate::Error::from(error).to_string();
     assert!(shown.contains("orders_client.auth.token_file"), "{shown}");
     assert!(!shown.contains(secrets.path().to_str().unwrap()), "{shown}");
+    for error in [
+        QueryConnectError::BadEndpoint,
+        QueryConnectError::PlaintextNotLoopback,
+        QueryConnectError::ZeroTimeout,
+        QueryConnectError::BadRetry,
+        QueryConnectError::BadToken,
+        QueryConnectError::BadContracts,
+        QueryConnectError::Client,
+        QueryConnectError::NoRuntime,
+    ] {
+        let shown = crate::Error::from(error).to_string();
+        assert!(shown.contains("orders_client"), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_fault_is_shown_without_what_it_carries() {
+    let connector = FakeConnector::start(Access::ReadOnly, TOKEN).await.unwrap();
+    // A balance in a currency of no scale: the connector's fault names its code.
+    connector
+        .account_ledger(AccountLedger {
+            account: "main".into(),
+            base_currency: "USD".into(),
+            currencies: vec![CurrencyLedger {
+                currency: "EUR".into(),
+                cash: Decimal::from(10),
+                exchange_rate: Decimal::ONE,
+            }],
+        })
+        .await;
+    let secret = tempfile::NamedTempFile::new().unwrap();
+    fs::write(secret.path(), "postgres://localhost/example").unwrap();
+    let secrets = tempfile::tempdir().unwrap();
+    let mut document = full_profile(&minimal(secret.path()), secrets.path());
+    connected(&mut document, &connector);
+    let config = load(&document);
+    let status = tokio::sync::watch::Sender::default();
+    let clock = Arc::new(Manual(AtomicI64::new(NOW)));
+    let mut drains = JoinSet::new();
+    let bindings = config.queries().unwrap().unwrap();
+    let queries = Queries::start(bindings, clock, &status, &mut drains).unwrap();
+    let mut sources = asking(queries);
+    let mut watcher = status.subscribe();
+    // The second fault has the code of the first, and watchers are told of it too.
+    for id in ["report-1", "report-2"] {
+        sources.ask(Query::Report {
+            scope: orders::Scope::new("XNAS", "main").unwrap(),
+            request_id: CommandId::new(id).unwrap(),
+            since: Timestamp::from_unix_nanos(0),
+        });
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::select! {
+                changed = watcher.changed() => changed.unwrap(),
+                // The client goes on only while it is polled for its answers.
+                () = async {
+                    loop {
+                        std::future::poll_fn(|context| sources.poll_input(context)).await;
+                    }
+                } => {}
+            }
+        })
+        .await
+        .expect("the watcher was never told");
+        let shown = format!("{:?}", *watcher.borrow_and_update());
+        assert!(shown.contains("Some(UnknownCashCurrency)"), "{shown}");
+        assert!(!shown.contains("EUR"), "{shown}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn a_question_committed_as_the_run_ends_is_not_asked() {
+    let connector = FakeConnector::start(Access::ReadOnly, TOKEN).await.unwrap();
+    let mut node = Node::new().await;
+    connected(&mut node.document, &connector);
+    let mut driver = node.start().await;
+    let mut drains = JoinSet::new();
+    let mut sources = client(&node, &driver, node.clock.clone(), &mut drains);
+    run(&mut driver, &mut sources).await;
+    node.stream.lock().unwrap().held = true;
+    reconcile(&node, "report-1");
+    let mut commits = driver.commits.clone();
+    commits.borrow_and_update();
+    // The signal wins while the committed delivery waits for its acknowledgement.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::select! {
+            biased;
+            turned = driver.step(&mut sources) => panic!("the step ended: {turned:?}"),
+            changed = commits.changed() => changed.unwrap(),
+        }
+    })
+    .await
+    .expect("the node never committed it");
+
+    let deadline = std::pin::pin!(tokio::time::sleep(Duration::from_secs(20)));
+    let notices = None::<&mut crate::notices::Notices<notify_http::Notifier>>;
+    crate::start::stop(&mut driver, notices, deadline).await.unwrap();
+    let untaken = &driver.runner.release_mut().inner_mut().queries;
+    assert!(
+        matches!(untaken.as_slice(), [Query::Report { .. }]),
+        "{untaken:?}"
+    );
+    assert!(connector.reads().await.is_empty());
+    driver.runner.into_journal().close().await.unwrap();
+    node.db.close().await;
 }
 
 #[test]
 fn watchers_are_told_of_a_reached_limit_and_of_lost_faults_only() {
-    let mut status = crate::Status::default();
+    let status = tokio::sync::watch::Sender::<crate::Status>::default();
+    let mut watcher = status.subscribe();
+    let mut told = |load: QueryLoad| {
+        status.send_if_modified(|s| s.queried(load));
+        let told = watcher.has_changed().unwrap();
+        assert_eq!(watcher.borrow_and_update().query_load, load);
+        told
+    };
     let mut load = QueryLoad {
         waiting: 3,
         ..QueryLoad::default()
     };
-    assert!(!status.queried(load));
-    assert_eq!(status.query_load, load);
+    assert!(!told(load));
     load.limit_reached = 1;
-    assert!(status.queried(load));
+    assert!(told(load));
     load.waiting = 0;
-    assert!(!status.queried(load));
+    assert!(!told(load));
     load.faults_lost = 1;
-    assert!(status.queried(load));
-    assert_eq!(status.query_load, load);
+    assert!(told(load));
 }

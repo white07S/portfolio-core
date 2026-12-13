@@ -125,6 +125,8 @@ struct Stream {
     acknowledged: Vec<u64>,
     /// Acknowledgements still to fail. Each gives the message again.
     refused: u32,
+    /// No acknowledgement comes back.
+    held: bool,
     lost: u32,
     ended: bool,
 }
@@ -207,9 +209,13 @@ impl Broker for Memory {
             stream.acknowledged.push(handle);
             Ok(())
         };
+        let held = stream.held;
         drop(stream);
         let observer = self.observer.as_mut();
         async move {
+            if held {
+                std::future::pending::<()>().await;
+            }
             if let Some(observer) = observer {
                 let row = sqlx::query(
                     "SELECT (SELECT count(*) FROM journal_turn), \
