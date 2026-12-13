@@ -539,6 +539,102 @@ fn recovery_clears_a_missed_bar_and_checks_the_baseline_like_any_record() {
     assert_eq!(state.stream(&bar_stream()).unwrap().entry.defects, Defects::NONE);
 }
 
+fn baseline(generation: u32, open: i64, close: i64) -> Observation {
+    let mut baseline = bar(1, open, close, PRICES);
+    baseline.generation = generation;
+    baseline
+}
+
+fn cleared(outputs: &[Out]) -> Defects {
+    outputs
+        .iter()
+        .find_map(|out| {
+            if let Out::Recovered(recovered) = out {
+                Some(recovered.cleared)
+            } else {
+                None
+            }
+        })
+        .unwrap()
+}
+
+fn missing_bar_holds(outputs: &[Out]) -> usize {
+    let hold = Out::Hold(Some(acme()), Cause::MissingBar);
+    outputs.iter().filter(|out| **out == hold).count()
+}
+
+/// A bar stream with `[0, 10]` admitted and `[10, 20]`, due at 22, missed by a check.
+fn with_an_open_miss() -> DataState {
+    let mut state = state();
+    feed(&mut state, 2, 10, &bar(1, 0, 10, PRICES));
+    tick(&mut state, 22);
+    state
+}
+
+#[test]
+fn a_recovery_before_the_deadline_clears_the_miss_and_arms_it() {
+    let mut state = state();
+    // `[0, 10]` was missed at 12; the next close, 20, is due at 22.
+    tick(&mut state, 12);
+    let outputs = heal(&mut state, 2, 21, &baseline(2, 0, 10));
+    assert_eq!(cleared(&outputs), Defects::MISSING_BAR);
+    assert_eq!(missing_bar_holds(&outputs), 0);
+    assert_eq!(bar_entry(&state).defects, Defects::NONE);
+    assert_eq!(state.armed(), Some(at(22)));
+    assert_eq!(missing_bar_holds(&tick(&mut state, 22)), 1);
+}
+
+#[test]
+fn a_recovery_does_not_clear_an_open_miss_while_a_due_bar_is_missing() {
+    // At the deadline of `[20, 30]` and past it.
+    for now in [32, 35] {
+        let mut state = with_an_open_miss();
+        let outputs = heal(&mut state, 2, now, &baseline(2, 10, 20));
+        assert_eq!(cleared(&outputs), Defects::NONE);
+        assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
+        assert_eq!(timer(&outputs), Some(Some(at(42))));
+        // The miss is still the open one: no second hold, now or at a check.
+        assert_eq!(missing_bar_holds(&outputs), 0);
+        assert_eq!(missing_bar_holds(&tick(&mut state, now)), 0);
+    }
+}
+
+#[test]
+fn a_recovery_records_a_miss_that_no_check_has_seen() {
+    let mut state = state();
+    feed(&mut state, 2, 10, &bar(1, 0, 10, PRICES));
+    // `[20, 30]` is due at 32, and the baseline ends with `[10, 20]`.
+    let outputs = heal(&mut state, 2, 32, &baseline(2, 10, 20));
+    let Some(Out::Admitted(admitted)) = outputs.first() else {
+        panic!("{outputs:?}")
+    };
+    assert_eq!(admitted.defects, Defects::MISSING_BAR);
+    assert_eq!(missing_bar_holds(&outputs), 1);
+    assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
+    assert_eq!(timer(&outputs), Some(Some(at(42))));
+    assert_eq!(missing_bar_holds(&tick(&mut state, 32)), 0);
+}
+
+#[test]
+fn a_recovery_that_brings_the_due_bar_late_clears_the_miss() {
+    let mut state = with_an_open_miss();
+    let outputs = heal(&mut state, 2, 35, &baseline(2, 20, 30));
+    assert_eq!(cleared(&outputs), Defects::MISSING_BAR);
+    assert_eq!(missing_bar_holds(&outputs), 0);
+    assert_eq!(bar_entry(&state).defects, Defects::NONE);
+}
+
+#[test]
+fn a_repair_of_the_due_bar_follows_the_record_of_its_miss() {
+    let mut state = state();
+    let first = heal(&mut state, 2, 23, &baseline(2, 0, 10));
+    assert_eq!(missing_bar_holds(&first), 1);
+    assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
+    let repair = heal(&mut state, 2, 24, &baseline(3, 10, 20));
+    assert_eq!(cleared(&repair), Defects::MISSING_BAR);
+    assert_eq!(bar_entry(&state).defects, Defects::NONE);
+}
+
 #[test]
 fn the_calendar_bindings_are_checked_at_startup() {
     type Change = fn(&mut data_engine::Settings);

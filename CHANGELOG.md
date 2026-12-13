@@ -47,13 +47,13 @@ with up to 500 daily bars.
   No library behaviour changes.
 - The [data-only tests](rust/tests/data_only.rs) cover all four startup timings
   around a bar's close and grace deadline, and a restart while the bar is still
-  missing. They expose a known gap in the data engine
-  ([#395](https://github.com/white07S/portfolio-core/issues/395)). If the client
-  attaches before the close and Start commits after grace, the late history
-  baseline clears the missing-bar defect while the bar is still missing. The
-  journal records the overdue close as missing only at the next check. Freshness
-  reads `Stale` and the hold placed on the first miss stays in force until an
-  operator releases it. No library behaviour changes.
+  missing. No library behaviour changes.
+- **BREAKING:** **Fixed:** a [recovery](rust/crates/data-engine/README.md#recovery) no longer
+  clears a bar stream's missing-bar defect while a close past its grace is still missing
+  ([#395](https://github.com/white07S/portfolio-core/issues/395)). An open miss stays open and
+  is left out of `Recovered::cleared`; a miss not yet recorded is recorded in the recovery's turn
+  with its hold request. The replay revision is now 2, so a stream written by an unreleased build
+  with revision 1 is refused; start a new stream, as above.
 
 ## [0.5.1]
 

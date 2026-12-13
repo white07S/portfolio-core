@@ -1067,7 +1067,9 @@ Duplicates also never refresh its timestamp. The last accepted contents are reta
 duplicate comparison; older identities are refused as out of order, not silently deduplicated
 from an unbounded history. A new generation is accepted only through an explicit recovery input, which is one complete
 baseline record: it passes the checks of any record except its sequence number, and must name a
-later generation (`StaleGeneration` otherwise). A record of any other generation is
+later generation (`StaleGeneration` otherwise). A recovery leaves `MISSING_BAR` when an expected
+close later than its baseline's has reached its grace deadline: an open miss stays open, and
+otherwise the recovery records one with its hold request. A record of any other generation is
 `OutOfOrder`: it leaves that defect and requests a hold. A subsequent good tick cannot by itself
 clear `Gap` or a conflict. Recovery is relative to the declared continuity mode:
 an ingress baseline establishes adapter-to-node continuity without claiming upstream coverage.

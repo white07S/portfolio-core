@@ -361,8 +361,8 @@ async fn wait_for_miss(
         };
         if retried {
             let turns = journal(reader).await?;
-            // A history baseline committed at or after the deadline clears
-            // the initial defect too late to arm a timer for this close.
+            // A history baseline committed at or after the deadline leaves the
+            // initial miss open, and that one now covers this close.
             if turns
                 .iter()
                 .any(|t| t.input().now() >= close.plus(grace) && recovered_bar(t, 2))

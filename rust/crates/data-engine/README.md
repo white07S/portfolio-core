@@ -96,7 +96,12 @@ decision never relies on the last report.
 `recover` starts a later generation of a stream from a complete baseline record. The baseline
 passes the checks of any record except its sequence number: it must name a later generation than
 the stream's, and its event time must not go back. It becomes the latest observation, the cursor
-moves to its sequence and the unresolved defects are cleared and reported in `Recovered`. A
+moves to its sequence and the unresolved defects are cleared and reported in `Recovered`, with one
+exception. A bar stream is judged for overdue closes at the recovery's time, as `check` judges it.
+If a close later than the baseline's has reached its grace deadline, the stream has `MISSING_BAR`:
+a miss already open stays open, is not reported as cleared and asks for no second hold, and
+otherwise the recovery records the miss and asks for `Cause::MissingBar`. A later baseline that
+brings the bar clears it. A
 refused recovery (`StaleGeneration`, or any other refusal) leaves the defects in place. For an
 `IngressCounter` stream the baseline establishes continuity from the adapter to the node, and
 claims nothing about the upstream feed.

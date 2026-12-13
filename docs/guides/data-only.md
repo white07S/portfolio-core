@@ -93,14 +93,12 @@ The missing bar holds back the whole range. The miss recorded at Start stays
 open even if Start runs during grace. On restart the client fetches all three
 bars again. Expect six reads in total, three before restart.
 
-**Known gap in the data engine.** If the client attaches before the close but
-Start commits after grace, the baseline for the two historical bars clears the
-stream's missing-bar defect even though the third bar is overdue and missing.
-The journal shows recovery and records no miss for that close until the next
-check (here, the next Start). Meanwhile, the stream's freshness reads `Stale`
-and the ACME hold placed on the first miss stays in force until an operator
-releases it. [#395](https://github.com/white07S/portfolio-core/issues/395)
-tracks the fix.
+If the client attaches before the close but Start commits after grace, it
+delivers the two historical bars after the third is already overdue. Their
+baseline starts generation 2 and leaves the missing-bar defect from Start open,
+so the journal records no second miss and asks for no second hold. The
+baseline's `recovered` fact does not list that defect as cleared. The third bar
+recovers the stream after restart, as generation 3.
 
 If the bar is still unavailable on restart and the miss remains open, the ACME
 halt stays in force, the journal records no new miss and the receiver gets the

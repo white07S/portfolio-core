@@ -279,7 +279,9 @@ fn check_journal(
                     misses.push((bars.len(), turn));
                 }
                 OutputData::Fact(Fact::Data(DataFact::Recovered(r))) if r.stream.source.get() == 1 => {
-                    assert!(r.cleared.contains(Defects::MISSING_BAR));
+                    // A baseline that lacks a close past its grace keeps the miss open.
+                    let overdue = starts.len() == 1 && turn.input().now() >= deadline;
+                    assert_eq!(r.cleared.contains(Defects::MISSING_BAR), !overdue);
                     if starts.len() == 1 {
                         assert_eq!((r.generation, r.sequence), (2, 2));
                         assert!(baseline.replace(turn.input().now()).is_none());
@@ -301,19 +303,14 @@ fn check_journal(
     let second = Timestamp::from_unix_nanos(144_000_000_000_000);
     if let Some(at) = baseline {
         assert_eq!(bars, [(1, 1, 1, first), (1, 2, 2, second), (2, 3, 3, close)]);
-        assert_eq!(misses.len(), 2);
-        assert_eq!(misses[1].0, 2);
         if at < deadline {
+            assert_eq!(misses.len(), 2);
+            assert_eq!(misses[1].0, 2);
             assert!(matches!(misses[1].1.input().payload().0,
                 node::Input::Timer(fired) if fired.scheduled_at == deadline));
         } else {
-            // Pin a known gap in the data engine until #395 fixes it. When the
-            // client attaches before close and Start commits after grace, the
-            // late history baseline clears MISSING_BAR despite the missing bar.
-            // Only the next check (here, the next Start) records the overdue
-            // close as missing. Freshness reads Stale and the hold placed on
-            // the first miss stays in force until an operator releases it.
-            assert_eq!(misses[1].1, starts[1]);
+            // The miss recorded at Start stays open through the late history.
+            assert_eq!(misses.len(), 1, "a second miss while one was open");
         }
     } else {
         assert_eq!(misses.len(), 1, "restart repeated an uncleared miss");
