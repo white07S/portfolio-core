@@ -44,6 +44,8 @@ use crate::Implementation;
 
 #[path = "endpoints.rs"]
 mod endpoints;
+#[path = "files.rs"]
+mod files;
 #[path = "facts_jetstream.rs"]
 mod jetstream;
 #[path = "opening.rs"]
@@ -416,7 +418,19 @@ impl<W: Wire> Node<W> {
 
     /// Sessions, a first bar and a reconciliation with a venue that reports the opening cash and
     /// `holdings`, then the operator's release of the start-up hold.
-    async fn released(&self, mut driver: Full<W::Broker>, holdings: &[ReportedPosition]) -> Full<W::Broker> {
+    async fn released(&self, driver: Full<W::Broker>, holdings: &[ReportedPosition]) -> Full<W::Broker> {
+        let cash = Balance::new(Decimal::from(10_000), Currency::new("USD", 2).unwrap());
+        let rows = std::iter::once(ReconciliationRow::Cash(cash))
+            .chain(holdings.iter().cloned().map(ReconciliationRow::Position));
+        self.released_on(driver, rows.collect()).await
+    }
+
+    /// The same with a venue that reports `rows`, whether the books agree with them or not.
+    async fn released_on(
+        &self,
+        mut driver: Full<W::Broker>,
+        rows: Vec<ReconciliationRow>,
+    ) -> Full<W::Broker> {
         let scope = orders::Scope::new("XNAS", "main").unwrap();
         let account = contracts::AccountScope {
             venue: VenueId::new("XNAS").unwrap(),
@@ -449,20 +463,18 @@ impl<W: Wire> Node<W> {
             )
             .await;
         let request_id = CommandId::new("report-1").unwrap();
-        let cash = Balance::new(Decimal::from(10_000), Currency::new("USD", 2).unwrap());
-        let rows = std::iter::once(ReconciliationRow::Cash(cash))
-            .chain(holdings.iter().cloned().map(ReconciliationRow::Position))
-            .map(|row| {
-                Input::Venue(VenueFact::ReconciliationRow {
-                    request_id,
-                    scope,
-                    row,
-                })
-            });
+        let count = u64::try_from(rows.len()).unwrap();
+        let rows = rows.into_iter().map(|row| {
+            Input::Venue(VenueFact::ReconciliationRow {
+                request_id,
+                scope,
+                row,
+            })
+        });
         let end = Input::Venue(VenueFact::ReconciliationEnd {
             request_id,
             scope,
-            rows: 1 + u64::try_from(holdings.len()).unwrap(),
+            rows: count,
             cutoff: Timestamp::from_unix_nanos(NOW + 1_000_000),
             complete: node::Completeness::ALL,
         });
@@ -590,6 +602,38 @@ async fn run<B: Broker>(driver: &mut Full<B>, sources: &mut Sources) {
         }
     }
     panic!("the node never ran out of work");
+}
+
+/// Run the node until `done` holds for what it has committed.
+async fn until(
+    node: &Node,
+    driver: &mut Full,
+    sources: &mut Sources,
+    done: impl Fn(&[DurableTurn<CommandData>]) -> bool,
+) -> Vec<DurableTurn<CommandData>> {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            run(driver, sources).await;
+            let turns = journal(node, driver).await;
+            if done(&turns) {
+                return turns;
+            }
+            driver.wait(sources).await.unwrap();
+        }
+    })
+    .await
+    .expect("the node never committed it")
+}
+
+async fn shown(driver: &Full, expected: impl Fn(&crate::Status) -> bool) {
+    let status = driver.status.subscribe();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !expected(&status.borrow()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the status never showed it: {:?}", *status.borrow()));
 }
 
 /// Every committed turn.

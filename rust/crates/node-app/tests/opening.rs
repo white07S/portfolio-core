@@ -75,7 +75,7 @@ fn holding(driver: &Full) -> (Decimal, usize, Vec<(u16, Decimal, Decimal)>) {
     })
 }
 
-fn released<B: Broker>(driver: &Full<B>) -> bool {
+pub(super) fn released<B: Broker>(driver: &Full<B>) -> bool {
     driver
         .runner
         .node()

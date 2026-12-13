@@ -104,38 +104,6 @@ async fn unsettled(node: &Node) -> (orders::Command, usize) {
     (command, turns.len())
 }
 
-/// Run the node until `done` holds for what it has committed.
-async fn until(
-    node: &Node,
-    driver: &mut Full,
-    sources: &mut Sources,
-    done: impl Fn(&[DurableTurn<CommandData>]) -> bool,
-) -> Vec<DurableTurn<CommandData>> {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            run(driver, sources).await;
-            let turns = journal(node, driver).await;
-            if done(&turns) {
-                return turns;
-            }
-            driver.wait(sources).await.unwrap();
-        }
-    })
-    .await
-    .expect("the node never committed it")
-}
-
-async fn shown(driver: &Full, expected: impl Fn(&crate::Status) -> bool) {
-    let status = driver.status.subscribe();
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while !expected(&status.borrow()) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("the status never showed it: {:?}", *status.borrow()));
-}
-
 /// Drive the node until the status shows such a fault, which queues nothing for it.
 async fn faulted(driver: &mut Full, sources: &mut Sources, code: QueryFaultCode) {
     let status = driver.status.subscribe();

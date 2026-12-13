@@ -273,6 +273,15 @@ impl Config {
         self.data.calendar = calendar.into();
     }
 
+    /// The files the node follows once it runs. Both are absent without their sections.
+    pub(crate) fn followed(&self) -> accounting::Followed<'_> {
+        accounting::Followed {
+            movements: self.document.movements.as_ref(),
+            classifications: self.document.classifications.as_ref(),
+            portfolio: &self.document.portfolio,
+        }
+    }
+
     /// The adoptions the stream opens with, as a source. `None` without `adoptions`.
     pub(crate) fn opening(&self) -> Option<Opening> {
         let settings = self.document.adoptions.as_ref()?;

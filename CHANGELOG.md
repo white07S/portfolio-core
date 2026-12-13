@@ -7,6 +7,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 ## [Unreleased]
 
 - **Additive:** a `node-app` node of the full profile
+  [follows its movements and classifications files](rust/crates/node-app/README.md#following-movements-and-classifications)
+  once its books have opened. Startup still refuses the full profile.
+- **BREAKING:** `node-app`'s `Status` has two new fields, `last_movements_fault` and
+  `last_classifications_fault`. Code that builds a `Status` from all its fields must add them.
+- **BREAKING:** `node-app`'s `Error` has two new variants, `Movements` and `Classifications`, for
+  a reader that cannot start. Add arms to exhaustive matches.
+- **Additive:** `node-app` exports `MovementsFault`, `MovementsFaultKind`, `MovementsStartError`,
+  `ClassificationsFault`, `ClassificationsFaultKind` and `ClassificationsStartError`.
+- **Additive:** a `node-app` node of the full profile
   [adopts its opening positions](rust/crates/node-app/README.md#how-the-books-open) after
   `Start`, before any arrival from outside, until the first release of the start-up hold.
   Startup still refuses the full profile.

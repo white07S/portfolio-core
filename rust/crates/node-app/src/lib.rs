@@ -23,7 +23,10 @@ mod store;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-pub use accounting_file::{AdoptionsFaultKind, AdoptionsStartError};
+pub use accounting_file::{
+    AdoptionsFaultKind, AdoptionsStartError, ClassificationsFault, ClassificationsFaultKind,
+    ClassificationsStartError, MovementsFault, MovementsFaultKind, StartError as MovementsStartError,
+};
 pub use audit::Error as ProjectionError;
 pub use config::{
     Config, ConfigError,

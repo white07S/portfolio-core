@@ -110,6 +110,43 @@ places a new start-up hold. An adoption that arrives after that release is refus
 Reconcile the adopted quantities against the venue's reports before you release the hold.
 **Verifying the costs of the adopted lots is yours**: no report of the venue checks them.
 
+### Following movements and classifications
+
+With `movements` or `classifications`, a node of the full profile reads that
+[file](../accounting-file/README.md) every `poll_interval` on the clock the node runs on.
+**Startup does not reach the files yet**: `start` refuses the full profile, so no run of yours
+follows them. Tests drive them over PostgreSQL.
+
+The rows join the node's local arrivals once the books hold every adoption, never before; a
+stream without `adoptions` takes them after `Start`. Each row is one accounting input under its
+file's `source_tag`, for the book in the file's settings and only for the kinds that book binds
+the tag to. The journal records each admitted input and what the books made of it: the movement,
+the conversion, a refusal or a hold. A conversion changes both currencies in one turn or neither.
+What a later report differs from the books in is journalled with the report.
+
+- **A movement that is not yet effective** stays with the reader and is admitted when the node's
+  clock reaches its `effective_at`.
+- **A classification** is evidence that an execution the node does not know is excluded, or was
+  adopted before. It books nothing and excuses no difference in cash or in a position: a report
+  with either does not agree with the books. It speaks to the books' comparison only. Execution
+  compares the same report with its orders, so a listed execution of an order it does not know
+  still makes that comparison differ, classified or not, and the start-up hold is not released on
+  that report.
+- **What only the reader refuses**, a file or a row, is not journalled.
+  `Status::last_movements_fault` and `Status::last_classifications_fault` hold each reader's
+  latest fault: its source tag, its code and, where one line is at fault, that line's number.
+  Nothing of a row's content is in it, and a later good read does not clear it.
+- **A reader that has ended** shows the fault `TaskEnded`, sets `Status::source_ended`, which
+  withdraws readiness, and delivers no later row. It stays down until the node is started again.
+  The node goes on with its other inputs.
+- **After a restart** the readers start again from their files and send every row again. The
+  restored book decides: the same row is refused as `duplicate` and changes nothing, and other
+  content under a used id is refused as `conflict`, with its evidence id, and halts the account.
+  A row changed while the node runs is refused by the reader instead, as `Conflict` in the status.
+
+A wrong row that the books have taken is not undone by editing or removing it. **These two files
+are no general correction input**, and the node imports no statement.
+
 ### Manifest and production chain
 
 Loading checks the encoded manifest against `node.manifest_bytes`. The manifest records the
@@ -323,8 +360,9 @@ A ready node still holds the startup halt.
 inspect the store error and check writer grants, availability or capacity. For
 `ClockBehind`, compare the reported clock and journal times. The runner keeps retrying
 the retained turn and clears the indication on progress. Projection lag, the first
-broken audit position, the latest input fault and the latest post error are separate
-fields. A failed projector, verifier, relay or posting task ends the run with an error.
+broken audit position, the latest input fault, the latest fault of
+[each accounting file](#following-movements-and-classifications) and the latest post error are
+separate fields. A failed projector, verifier, relay or posting task ends the run with an error.
 
 Resolve the shutdown future to stop admission and dispatch. The runner finishes any
 pending turn, records a waiting gap, commits `Stop`, drains notices and saves a snapshot
@@ -635,6 +673,7 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | Restart and price comparison | `cargo test --locked -p node-app --lib data:: -- --include-ignored` |
 | Signed endpoints (also set `FACTS_TEST_NATS_URL`) | `cargo test --locked -p node-app --lib endpoints:: -- --include-ignored --test-threads=1` |
 | Venue facts and signed messages (also set `FACTS_TEST_NATS_URL` to a JetStream `nats://` URL) | `cargo test --locked -p node-app --lib facts:: -- --include-ignored --test-threads=1` |
+| Movements and classifications files | `cargo test --locked -p node-app --lib files:: -- --include-ignored` |
 | Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |
 | Startup, readiness, shutdown and offline reading | `cargo test --locked -p node-app --test lifecycle -- --include-ignored` |

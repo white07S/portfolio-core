@@ -53,7 +53,7 @@ pub enum Error {
 // Check the dedicated connection even if the next bar is hours away.
 const WRITER_CHECK: Duration = Duration::from_secs(30);
 
-type Source = Box<dyn Arrivals + Send>;
+pub(crate) type Source = Box<dyn Arrivals + Send>;
 
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Sources {
@@ -65,11 +65,19 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    pub(crate) fn new(data: data::Inputs, monitor: audit::AuditMonitor, queries: Option<Queries>) -> Self {
+    /// `files` are the readers of the full profile's files. Like every source here, they are
+    /// not polled while the books still have positions to adopt.
+    pub(crate) fn new(
+        data: data::Inputs,
+        monitor: audit::AuditMonitor,
+        files: Vec<Source>,
+        queries: Option<Queries>,
+    ) -> Self {
         let mut sources: Vec<Source> = vec![Box::new(data.bars), Box::new(data.session), Box::new(monitor)];
         if let Some(closes) = data.closes {
             sources.push(Box::new(closes));
         }
+        sources.extend(files);
         Self {
             sources,
             queries,

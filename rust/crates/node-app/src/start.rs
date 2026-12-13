@@ -3,6 +3,9 @@
 
 use std::{num::NonZeroU64, pin::Pin, sync::Arc, time::Duration};
 
+use accounting_file::{
+    ClassificationsFault, ClassificationsStartError, MovementsFault, StartError as MovementsStartError,
+};
 use connector_client::{QueryConnectError, QueryLoad};
 use facts_nats::Broker;
 use journal::{Codec, Disposition, StoreError};
@@ -36,6 +39,11 @@ pub struct Status {
     /// A permanent source failure survives later transient faults.
     pub source_ended: bool,
     pub last_input_fault: Option<data::Fault>,
+    /// The latest fault of the full profile's movements file: its code, and its line where the
+    /// reader gives one. A later good read does not clear it. Always `None` in a data-only node.
+    pub last_movements_fault: Option<MovementsFault>,
+    /// The same of its classifications file.
+    pub last_classifications_fault: Option<ClassificationsFault>,
     pub last_post_error: Option<PostError>,
     /// The runner is backing off. A commit clears this indication.
     pub retry: Option<RunError>,
@@ -127,6 +135,12 @@ pub enum Error {
     /// The client of the venue queries could not start.
     #[error("cannot start the venue query client of orders_client: {0}")]
     Queries(#[from] QueryConnectError),
+    /// The reader of the movements file could not start.
+    #[error(transparent)]
+    Movements(#[from] MovementsStartError),
+    /// The reader of the classifications file could not start.
+    #[error(transparent)]
+    Classifications(#[from] ClassificationsStartError),
     #[error(transparent)]
     Delivery(#[from] notices::Error),
     #[error("cannot connect to {0}")]
@@ -234,6 +248,7 @@ async fn assemble<P: NoticePoster>(
     let (inputs, mut drains) = data::start(settings.inputs, driver.runner.node(), &clock, move |fault| {
         status.send_modify(|s| s.fault(fault));
     })?;
+    let files = config.followed().start(&clock.0, &driver.status, &mut drains)?;
     let queries = config
         .queries()?
         .map(|bindings| Queries::start(bindings, clock.0.clone(), &driver.status, &mut drains))
@@ -250,7 +265,7 @@ async fn assemble<P: NoticePoster>(
     Ok(Running {
         relay,
         endpoints,
-        sources: Sources::new(inputs, projections.monitor, queries),
+        sources: Sources::new(inputs, projections.monitor, files, queries),
         drains,
         tasks: projections.tasks,
         broken_at: projections.broken_at,
