@@ -14,8 +14,8 @@ and a recovery no longer hides a close that is due and missing.
 
 **Every stream that `node-app` wrote in v0.4 or v0.5 is refused by v0.6.0, also one with a
 snapshot at its committed end. Nothing migrates it.** Keep the program and configuration that wrote it to read
-or finish it, and start a new stream with new `node.stream` and `node.manifest` ids, as the
-[new stream procedure](docs/design/node-library.md#release-plan) describes.
+or finish it, and start a new stream with new `node.stream` and `node.manifest` ids and a new
+`node.build`, as the [new stream procedure](docs/design/node-library.md#release-plan) describes.
 
 ### Breaking changes from v0.5.1
 
@@ -32,7 +32,7 @@ Each entry gives the steps under **Migration**.
 - `contracts` adds the variant `NodeData` to `Event`.
 - `inbox`, `journal-postgres`: `InboxStore::hold` takes the source tag as a new first argument.
 - `journal-postgres` records a held receipt only for the input with its source tag and key.
-- `data-engine`: a recovery keeps or records a missing bar that is past its grace, which changes replay for `node`.
+- `data-engine`: a recovery keeps or records a missing bar that is past its grace, which changes replay of a journal with a recovery input.
 - `connector-client`, `node-app` accept a bar stream's `history` of 101 to 500, which v0.5.1 refused at startup.
 
 ### Changes in v0.6.0
@@ -74,7 +74,8 @@ Each entry gives the steps under **Migration**.
 - **Breaking:** **Fixed:** `journal-postgres` binds a held receipt to its input by source tag
   and key. A local turn with the same key under another tag can no longer take it. Such a
   batch is refused with `StoreError::InvalidBatch`. **Migration** Give local inputs no source
-  key, or append them with their own receipts through `append_with_receipts`.
+  key. A caller that drives the journal itself may instead append them with their own receipts
+  through `append_with_receipts`.
 - **Additive:** [`node-runtime`](rust/crates/node-runtime/README.md#inbox-admission) adds
   `Bridge::turn_with` and `Bridge::wait_with` to take local arrivals alongside broker
   deliveries. Broker-only callers can keep using `turn` and `wait`.
@@ -91,9 +92,10 @@ Each entry gives the steps under **Migration**.
   is left out of `Recovered::cleared`; a miss not yet recorded is recorded in the recovery's turn
   with its hold request. Where the calendar cannot judge at the recovery's time, as after its
   coverage has ended, an open miss stays open and no new one is recorded. **Migration** Do not
-  take a recovery to mean that the defect cleared: read `Recovered::cleared`. `backtest::run`
-  feeds no recovery, so this change does not reach it. A program that drives `node` itself starts
-  a new stream, as [journal compatibility](#journal-compatibility-of-v060) says.
+  take a recovery to mean that the defect cleared: read `Recovered::cleared`. Only a journal with
+  a recovery input can replay differently. `backtest::run` feeds none, so no backtest needs a
+  rerun for this change. A program that drives `node` itself starts a new stream, as
+  [journal compatibility](#journal-compatibility-of-v060) says.
 - **Fixed:** The [data-only example](docs/guides/data-only.md) and its acceptance test
   now recognize a missed bar recorded at startup when the close has already passed.
   No library behaviour changes.
@@ -130,8 +132,8 @@ would hide that.
 **Limits and record counts.** `history` may be up to 500, from 100. The manifest holds the
 replay revision, so it is a few bytes longer. A recovery that is the first to find a close missing
 adds a hold request, and the records that follow from the hold; one that finds a miss already open
-adds no missing-bar request. Publication adds one outbox row for each published fact and no
-journal record.
+adds no missing-bar request. Publication adds one outbox row and one obligation row for each
+published fact, and no journal record.
 
 **Roles and grants.** Publication adds one dedicated relay role. Naming it in the migration
 grants it `USAGE` on the schema and `SELECT` and `UPDATE` on `outbox`, and grants the writer
@@ -145,12 +147,15 @@ Keep that program and its configuration. Set new `node.stream` and `node.manifes
 its stream. It cannot open a v0.6.0 stream, and nothing is copied from one. Outbox rows that are
 still unsent stay until a v0.6.0 relay sends them.
 
-**Publication when the broker is away.** Events are delayed while the writer goes on committing.
+**Publication when the broker is away.** A node started while the broker is away fails start-up.
+In a running node, events are delayed while the writer goes on committing.
 After 20 failed attempts the oldest row is parked and holds back every row behind it. Delivery
 resumes only after the [reset the README describes](rust/crates/node-app/README.md#data-publication).
 
-**A limit of the destination check.** With inbound publishers configured, startup is refused
-when more streams take one publisher's subjects than the server names in one answer.
+**The destination's inbound check.** Startup refuses a destination stream that takes inbound
+messages, and also refuses when more streams take one inbound publisher's subjects than the
+server names in one answer. Both apply only with inbound publishers, which no configuration
+that v0.6.0 starts has.
 
 ## [0.5.1]
 

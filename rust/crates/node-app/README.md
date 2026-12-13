@@ -94,12 +94,14 @@ Both `start` and `start_with_poster` check this before they open the journal:
 - the writer can insert into the outbox, and the relay can read and update the same table;
 - the relay reaches the writer's database on the same running server, which it shows by seeing
   an advisory lock of the writer's session, so another server or a copy is refused;
-- the broker accepts the connection and a stream captures `publication.subject`;
-- that stream takes no inbound message;
-- one answer of the server names every stream that takes an inbound publisher's subjects:
-  startup is refused when more streams take them than the server names in one answer.
+- the broker accepts the connection and a stream captures `publication.subject`.
 
 A failed check fails startup. The node never runs local-only instead.
+
+With inbound publishers (`facts`), the destination stream must also take no inbound message, and
+startup is refused when more streams take one inbound publisher's subjects than the server names
+in one answer. Both apply only with inbound publishers, which no configuration that v0.6.0
+starts has: they belong to the full profile.
 
 The writer stores one [`node.data` version 1](../contracts/README.md) event per admitted
 observation, refusal, quality change or recovery. For example, a recovery that admits a

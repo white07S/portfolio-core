@@ -3506,11 +3506,11 @@ Where these crates sit (an arrow points at a dependency):
 flowchart LR
   market-data --> ids & money & clock
   instruments --> ids & money
-  orders --> contracts & ids & money & clock
+  orders --> contracts & ids & money & clock & instruments
   contracts --> ids
   session --> clock
   session-uds --> session & clock
-  portfolio --> orders & contracts & ids & money & instruments
+  portfolio --> orders & contracts & ids & money & instruments & clock
 ```
 
 `portfolio ─▶ orders` is the edge by which a book implements `orders::FillBook` and books the

@@ -65,7 +65,7 @@ rust_decimal = "1.43"
 
 **Upgrading from v0.5.1: `node-app` v0.6.0 opens no stream that an earlier release wrote.**
 Keep the program and configuration that wrote a stream to read or finish it, and start a new
-stream with new `node.stream` and `node.manifest` ids. The
+stream with new `node.stream` and `node.manifest` ids and a new `node.build`. The
 [v0.6.0 migration notes](CHANGELOG.md#060) list the breaking changes.
 
 From an earlier version, read the notes of each release in between, oldest first:

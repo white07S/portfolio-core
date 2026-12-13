@@ -420,11 +420,11 @@ See the [release plan](#release-plan) for which changes can ship together.
 
 | Slice | Needs | Public change | Test services |
 |---|---|---|---|
-| [R](#r-check-replay-rules-before-restore) | D12 | Built: reject incompatible manifests at open | PG |
-| [H](#h-fetch-a-longer-daily-window) | D12 | Built: raise `data_client.streams[].history` maximum | PG |
-| [P1](#p1-define-the-data-event) | D12 | Built `contracts::Event::NodeData` version 1 | — |
-| [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | Built the transactional outbox write inside the writer | PG |
-| [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) | P2a | Built: accept `publication` at startup and report stalled delivery | PG, JS |
+| [R](#r-check-replay-rules-before-restore) | D12 | Released: reject incompatible manifests at open | PG |
+| [H](#h-fetch-a-longer-daily-window) | D12 | Released: raise `data_client.streams[].history` maximum | PG |
+| [P1](#p1-define-the-data-event) | D12 | Released: `contracts::Event::NodeData` version 1 | — |
+| [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | Released: the transactional outbox write inside the writer | PG |
+| [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) | P2a | Released: accept `publication` at startup and report stalled delivery | PG, JS |
 | [F1](#f1-merge-local-and-broker-inputs) | D12 | Released: local arrivals in `Bridge` polling and waiting | — |
 | [F2](#f2-admit-venue-facts-and-signed-messages) | F1 | Report inbound failure through `Status` | PG, JS |
 | [F3](#f3-serve-both-signed-endpoints) | F2 | Serve the configured approval and operator routes | PG, JS |
