@@ -314,7 +314,8 @@ The following sequence applies to data-only runs in v0.5.1.
 2. **Restore.** Validate settings, bindings and strategy identities. Open the journal without
    publication on a dedicated Postgres session, acquiring its single writer lock.
    The open compares the stored manifest, including the
-   [replay revision](#r-check-replay-rules-before-restore) (unreleased), byte for byte.
+   [replay revision](#r-check-replay-rules-before-restore) (unreleased), byte for byte
+   immediately before it takes that lock. A mismatch is refused without taking it.
    Construct the node and engines from the manifest with fresh emitters. Use
    [`node_runtime::restore`](../../rust/crates/node-runtime/README.md#lifecycle) with the
    runner's config. Load the latest valid snapshot or start at genesis, replay the suffix
@@ -462,9 +463,13 @@ order, disposition or delivery selection, or old snapshots cease to mean the sam
 It stays for compatible changes. Strategy identity, state schema and build still
 have to match independently. A caller changing strategy behaviour must change its identity.
 
-The exact manifest comparison under the stream lock covers both journal opens
-and `Config::open_reader`. A missing, newer or different revision is refused before snapshot
-selection, replay, `Start` or delivery. Startup returns `RunnerError::ManifestMismatch`
+Both journal opens and `Config::open_reader` compare the manifests byte for byte immediately
+before they take the writer lock. A mismatch is refused without taking the lock, so a process
+holding the stream is not disturbed and the caller learns that the stream is not its own, not
+that it is busy. This is safe because a stream's manifest is written once, when the stream is
+created, and nothing rewrites it: the comparison gives the same answer just before the lock as
+under it. A missing, newer or different revision is refused before snapshot selection, replay,
+`Start` or delivery. Startup returns `RunnerError::ManifestMismatch`
 and offline reading `ReaderError::ManifestMismatch`. No new turn or SQL schema is needed.
 Keep the original binary and configuration to read or finish an old stream. To upgrade
 incompatibly, follow the [new stream procedure](#release-plan). Never stamp an old

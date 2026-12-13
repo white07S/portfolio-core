@@ -81,7 +81,12 @@ Startup and [`Config::open_reader`](#read-a-stopped-nodes-journal) refuse a stre
 no revision, an older one or a newer one, before loading a snapshot or replaying a turn.
 Every stream written by v0.4 and v0.5 has none. Startup returns
 `RunnerError::ManifestMismatch` and the reader `ReaderError::ManifestMismatch`. A changed
-setting gives the same errors. The refused stream keeps its committed end, snapshot and
+setting that is part of the manifest gives the same errors.
+
+Both compare the stored manifest byte for byte immediately before they take the stream's
+writer lock. A mismatch is refused without taking the lock, so a process holding the stream
+goes on undisturbed. A manifest is written once, when the stream is created, and nothing
+rewrites it, so the comparison needs no lock. The refused stream keeps its committed end, snapshot and
 pending deliveries. Nothing adds a revision to it.
 
 To read or finish such a stream, keep the program that wrote it and its configuration.
