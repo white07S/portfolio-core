@@ -1071,9 +1071,10 @@ baseline record: it passes the checks of any record except its sequence number, 
 later generation (`StaleGeneration` otherwise). A recovery leaves `MISSING_BAR` when an expected
 close later than its baseline's has reached its grace deadline: an open miss stays open, and
 otherwise the recovery records one with its hold request. Where the calendar cannot judge at that
-time, as after its coverage has ended, an open miss stays open and no new one is recorded. A record
-of any other generation is `OutOfOrder`: it leaves that defect and requests a hold. A subsequent good tick cannot by itself
-clear `Gap` or a conflict. Recovery is relative to the declared continuity mode:
+time, as after its coverage has ended, an open miss stays open and the baseline is judged for no new
+one. A record of any other generation is `OutOfOrder`: it leaves that defect and requests a hold. A
+subsequent good tick cannot by itself clear `Gap` or a conflict. Recovery is relative to the declared
+continuity mode:
 an ingress baseline establishes adapter-to-node continuity without claiming upstream coverage.
 Known gaps, conflicts and out-of-order data remain defects with holds in either mode.
 

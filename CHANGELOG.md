@@ -98,10 +98,10 @@ Each entry gives the steps under **Migration**.
   ([#395](https://github.com/white07S/portfolio-core/issues/395)). An open miss stays open and
   is left out of `Recovered::cleared`; a miss not yet recorded is recorded in the recovery's turn
   with its hold request. Where the calendar cannot judge at the recovery's time, as after its
-  coverage has ended, an open miss stays open and no new one is recorded. **Migration** Do not
-  take a recovery to mean that the defect cleared: read `Recovered::cleared`. Only a journal with
-  a recovery input can replay differently. `backtest::run` feeds none, so no backtest needs a
-  rerun for this change. A program that drives `node` itself starts a new stream, as
+  coverage has ended, an open miss stays open and the baseline is judged for no new one.
+  **Migration** Do not take a recovery to mean that the defect cleared: read
+  `Recovered::cleared`. Only a journal with a recovery input can replay differently.
+  `backtest::run` feeds none, so no backtest needs a rerun for this change. A program that drives `node` itself starts a new stream, as
   [journal compatibility](#journal-compatibility-of-v060) says.
 - **Breaking:** **Fixed:** a record or a recovery of one stream no longer replaces a data timer
   that is due before its check has run, so another stream's missing bar is recorded at that check

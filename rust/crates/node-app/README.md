@@ -105,8 +105,8 @@ starts has: they belong to the full profile.
 
 The writer stores one [`node.data` version 1](../contracts/README.md) event per admitted
 observation, refusal, quality change or recovery. For example, a recovery that admits a
-baseline and clears a missed bar writes two events in record order. The envelope names
-`publication.publisher`, uses `publication.subject` and records processing time in Unix
+baseline and clears a missed bar already on record writes two events in record order. The
+envelope names `publication.publisher`, uses `publication.subject` and records processing time in Unix
 milliseconds. The turn, committed end, any inbox receipt, delivery obligations and outbox
 rows share one PostgreSQL transaction. A mapping error rolls it all back. Enabling,
 disabling or rerouting publication requires a new stream, and nothing is backfilled.
