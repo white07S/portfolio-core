@@ -95,7 +95,9 @@ Both `start` and `start_with_poster` check this before they open the journal:
 - the relay reaches the writer's database on the same running server, which it shows by seeing
   an advisory lock of the writer's session, so another server or a copy is refused;
 - the broker accepts the connection and a stream captures `publication.subject`;
-- that stream takes no inbound message.
+- that stream takes no inbound message;
+- one answer of the server names every stream that takes an inbound publisher's subjects:
+  startup is refused when more streams take them than the server names in one answer.
 
 A failed check fails startup. The node never runs local-only instead.
 

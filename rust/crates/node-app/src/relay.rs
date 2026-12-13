@@ -37,6 +37,8 @@ pub enum Error {
     NoStream,
     #[error("the stream that captures publication.subject also takes inbound messages")]
     SharedStream,
+    #[error("more streams take an inbound publisher's subjects than one answer of the server names")]
+    TooManyStreams,
     #[error("the relay stopped unexpectedly")]
     Stopped,
 }
@@ -190,7 +192,7 @@ async fn check_destination(
     Ok(())
 }
 
-/// One page of the server's stream names.
+/// One answer of the server to a request for stream names.
 #[derive(serde::Deserialize)]
 struct Names {
     total: usize,
@@ -199,41 +201,33 @@ struct Names {
 }
 
 impl Names {
-    /// Where the page after the one asked for at `asked` starts, or `None` once every name is
-    /// read. A page from elsewhere, or an empty one short of the total, leaves names unread.
-    fn next(&self, asked: usize) -> Result<Option<usize>, Error> {
-        let count = self.streams.as_ref().map_or(0, Vec::len);
-        let read = asked.saturating_add(count);
-        if self.offset != asked || (count == 0 && read < self.total) {
-            return Err(Error::Connection(BROKER));
+    /// Every matching name. One answer is one view of the server's streams: pages of a set that
+    /// changes between them can leave a name unread, so anything short of all of them is an error.
+    fn complete(self) -> Result<Vec<String>, Error> {
+        let streams = self.streams.unwrap_or_default();
+        if self.offset != 0 {
+            Err(Error::Connection(BROKER))
+        } else if streams.len() == self.total {
+            Ok(streams)
+        } else if !streams.is_empty() && streams.len() < self.total {
+            Err(Error::TooManyStreams)
+        } else {
+            Err(Error::Connection(BROKER))
         }
-        Ok((read < self.total).then_some(read))
     }
 }
 
 // Whether `stream` is among those the server names for `filter`. The client's own listing takes no
-// filter, so read the pages here.
+// filter, so send the request here.
 async fn takes(jetstream: &Context, filter: &str, stream: &str) -> Result<bool, Error> {
-    let mut offset = 0;
-    loop {
-        let page: Response<Names> = jetstream
-            .request(
-                "STREAM.NAMES",
-                &serde_json::json!({ "subject": filter, "offset": offset }),
-            )
-            .await
-            .map_err(|_| Error::Connection(BROKER))?;
-        let Response::Ok(page) = page else {
-            return Err(Error::Connection(BROKER));
-        };
-        if page.streams.iter().flatten().any(|name| name == stream) {
-            return Ok(true);
-        }
-        match page.next(offset)? {
-            Some(next) => offset = next,
-            None => return Ok(false),
-        }
-    }
+    let answer: Response<Names> = jetstream
+        .request("STREAM.NAMES", &serde_json::json!({ "subject": filter }))
+        .await
+        .map_err(|_| Error::Connection(BROKER))?;
+    let Response::Ok(answer) = answer else {
+        return Err(Error::Connection(BROKER));
+    };
+    Ok(answer.complete()?.iter().any(|name| name == stream))
 }
 
 /// The relay's task, empty without publication. Dropping it aborts the cycle, which leaves its
@@ -381,58 +375,35 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_that_leaves_names_unread_is_an_error() {
-        let next = |total, offset, count, asked| {
-            let streams = Some(vec![String::new(); count]);
-            Names {
-                total,
-                offset,
-                streams,
-            }
-            .next(asked)
-        };
-        assert!(matches!(next(1025, 0, 1024, 0), Ok(Some(1024))));
-        assert!(matches!(next(1025, 1024, 1, 1024), Ok(None)));
-        assert!(matches!(next(0, 0, 0, 0), Ok(None)));
-        // Empty short of the total, then the first page again.
-        assert!(next(1025, 1024, 0, 1024).is_err());
-        assert!(next(1025, 0, 1024, 1024).is_err());
-        let missing: Names = serde_json::from_str(r#"{"total":1,"offset":0}"#).unwrap();
-        assert!(missing.next(0).is_err());
-    }
-
-    // The server names at most 1024 streams in a page, in name order.
-    #[tokio::test]
-    #[ignore = "needs NATS with JetStream at OUTBOX_TEST_NATS_URL"]
-    async fn a_match_on_a_later_page_of_stream_names_is_found() {
-        let url = std::env::var("OUTBOX_TEST_NATS_URL").expect("OUTBOX_TEST_NATS_URL");
-        let js = jetstream::new(async_nats::connect(url).await.unwrap());
-        let run = format!("relay_paged_{}", std::process::id());
-        let destination = format!("{run}.out");
-        let mut streams: Vec<_> = (0..1024)
-            .map(|n| (format!("{run}_{n:04}"), vec![format!("{run}.in.s{n}")]))
-            .collect();
-        // Sorts after the others.
-        streams.push((
-            format!("{run}_last"),
-            vec![destination.clone(), format!("{run}.in.last")],
-        ));
-        for (name, subjects) in &streams {
-            js.create_stream(stream::Config {
-                name: name.clone(),
-                subjects: subjects.clone(),
-                storage: stream::StorageType::Memory,
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+    fn only_one_complete_answer_of_stream_names_is_accepted() {
+        let complete = |answer: &str| serde_json::from_str::<Names>(answer).unwrap().complete();
+        let names = complete(r#"{"total":2,"offset":0,"streams":["a","b"]}"#).unwrap();
+        assert_eq!(names, ["a", "b"]);
+        for none in [
+            r#"{"total":0,"offset":0,"streams":[]}"#,
+            r#"{"total":0,"offset":0,"streams":null}"#,
+            r#"{"total":0,"offset":0}"#,
+        ] {
+            assert!(complete(none).unwrap().is_empty(), "{none}");
         }
-        let facts = inbound("facts", &format!("{run}.in"));
-        let result = check_destination(&js, &destination, Some(&facts)).await;
-        for (name, _) in &streams {
-            js.delete_stream(name).await.unwrap();
+        let result = complete(r#"{"total":3,"offset":0,"streams":["a","b"]}"#);
+        assert!(matches!(result, Err(Error::TooManyStreams)), "{result:?}");
+        for broken in [
+            // An offset other than 0, with as many names as the total and with fewer.
+            r#"{"total":1,"offset":1,"streams":["a"]}"#,
+            r#"{"total":3,"offset":1,"streams":["a"]}"#,
+            // More names than the total.
+            r#"{"total":1,"offset":0,"streams":["a","b"]}"#,
+            // No name of a total above zero.
+            r#"{"total":1,"offset":0,"streams":[]}"#,
+            r#"{"total":1,"offset":0}"#,
+        ] {
+            let result = complete(broken);
+            assert!(
+                matches!(result, Err(Error::Connection(BROKER))),
+                "{broken}: {result:?}"
+            );
         }
-        assert!(matches!(result, Err(Error::SharedStream)), "{result:?}");
     }
 
     #[tokio::test]
