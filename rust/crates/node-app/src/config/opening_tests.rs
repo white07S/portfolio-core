@@ -104,6 +104,25 @@ fn opening_cash_has_one_book_each_and_one_scale_per_currency() {
             *document.pointer_mut(pointer).unwrap() = json!(3);
             assert_eq!(load(&document).err(), Some(ConfigError::Invalid(setting)));
         }
+
+        // A currency that only the two definitions state.
+        let mut document = full();
+        let definitions = document["node"]["instruments"][0]["definitions"]
+            .as_array_mut()
+            .unwrap();
+        for (id, scale) in [("BETA", 2), ("GAMMA", 3)] {
+            let mut definition = definitions[0].clone();
+            definition["id"] = json!(id);
+            definition["currency"] = json!("GBP");
+            definition["scale"] = json!(scale);
+            definitions.push(definition);
+        }
+        assert_eq!(
+            load(&document).err(),
+            Some(ConfigError::Invalid(
+                "node.instruments.definitions.currency/scale"
+            ))
+        );
     });
 }
 
