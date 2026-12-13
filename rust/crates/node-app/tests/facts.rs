@@ -54,6 +54,8 @@ mod opening;
 mod queries;
 #[path = "shadow.rs"]
 mod shadow;
+#[path = "startup.rs"]
+mod startup;
 
 const CONNECTOR: u16 = 20;
 const OPERATORS: u16 = 21;
@@ -112,7 +114,12 @@ trait Wire {
     async fn deliver(&self, driver: &mut Full<Self::Broker>, subject: &'static str, payload: Vec<u8>);
 
     /// Publish one delivery and run the one turn that admits it, without its dispatch.
-    async fn admit(&self, driver: &mut Full<Self::Broker>, subject: &'static str, payload: Vec<u8>);
+    async fn admit<S: Strategy>(
+        &self,
+        driver: &mut Driver<S, Self::Broker>,
+        subject: &'static str,
+        payload: Vec<u8>,
+    );
 }
 
 #[derive(Debug, Clone)]
@@ -250,7 +257,12 @@ impl Wire for Arc<Mutex<Stream>> {
         run(driver, &mut Sources::default()).await;
     }
 
-    async fn admit(&self, driver: &mut Full, subject: &'static str, payload: Vec<u8>) {
+    async fn admit<S: Strategy>(
+        &self,
+        driver: &mut Driver<S, Memory>,
+        subject: &'static str,
+        payload: Vec<u8>,
+    ) {
         self.publish(subject, payload).await;
         let bridge = driver.inbound.as_mut().unwrap();
         bridge
@@ -341,6 +353,11 @@ impl<W: Wire> Node<W> {
     }
 
     async fn restore<B: Broker>(&self, broker: B) -> Full<B> {
+        self.restore_with(broker, BuyOnce).await
+    }
+
+    /// Restore a node that runs `strategy` as its one registration.
+    async fn restore_with<S: Strategy, B: Broker>(&self, broker: B, strategy: S) -> Driver<S, B> {
         let config = self.config();
         let writer = store::connect(&config).await.unwrap();
         let strategy = Implementation {
@@ -348,7 +365,7 @@ impl<W: Wire> Node<W> {
             implementation: "mean-reversion".into(),
             version: 1,
             state_schema_version: 1,
-            strategy: BuyOnce,
+            strategy,
         };
         let clock = SharedClock(self.clock.clone());
         Driver::restore_on(writer, &config, clock, vec![strategy], Some(broker))
@@ -375,14 +392,7 @@ impl<W: Wire> Node<W> {
     /// record the order as never sent, and no venue could then fill it.
     async fn trading_on(&self, driver: Full<W::Broker>) -> Full<W::Broker> {
         let (mut driver, request) = self.awaiting_approval(driver).await;
-        let decision = Event::ApprovalDecided(ApprovalDecided {
-            request_id: request.request_id,
-            approved: true,
-            scope: approval_scope(request.scope),
-            principal: 2,
-            expires_at_ns: NOW + 60_000_000_000,
-        });
-        let decision = envelope("approval-1", "approvals", decision);
+        let decision = granted("approval-1", request, NOW + 60_000_000_000);
         self.stream.admit(&mut driver, "facts.approvals", decision).await;
         assert_eq!(order_status(&driver), Some(orders::Status::PendingNew));
         driver
@@ -426,14 +436,7 @@ impl<W: Wire> Node<W> {
             venue: VenueId::new("XNAS").unwrap(),
             account: AccountId::new("main").unwrap(),
         };
-        // The newest closed bar, as the data client gives it: a new generation.
-        let observation = Input::Market(MarketData::Recovery(bar(
-            32_400_000_000_000,
-            57_600_000_000_000,
-            NOW,
-            2,
-            1,
-        )));
+        let observation = newest_bar(2);
         let mut sources = Sources::default();
         sources.sources.push(local(4, [session("XNAS")]));
         sources.sources.push(local(11, [session("audit-log")]));
@@ -453,48 +456,25 @@ impl<W: Wire> Node<W> {
             )
             .await;
         let request_id = CommandId::new("report-1").unwrap();
-        let count = u64::try_from(rows.len()).unwrap();
-        let rows = rows.into_iter().map(|row| {
-            Input::Venue(VenueFact::ReconciliationRow {
-                request_id,
-                scope,
-                row,
-            })
-        });
-        let end = Input::Venue(VenueFact::ReconciliationEnd {
-            request_id,
-            scope,
-            rows: count,
-            cutoff: Timestamp::from_unix_nanos(NOW + 1_000_000),
-            complete: node::Completeness::ALL,
-        });
-        let mut answer = Feed::new(12);
-        answer.inputs = rows
-            .chain([end])
-            .map(|input| External::new(answer.tag, None, input).unwrap())
-            .collect();
+        let cutoff = Timestamp::from_unix_nanos(NOW + 1_000_000);
+        let answer = report_answer(request_id, scope, rows, cutoff, node::Completeness::ALL);
         let mut sources = Sources::default();
-        sources.sources.push(Box::new(answer));
+        sources.sources.push(answer);
         run(&mut driver, &mut sources).await;
-        let release = OperatorCommand::ReleaseHold {
-            source: HoldSource::Kernel,
-            scope: OperatorScope::Node,
-            reason: HoldReason::Startup,
-        };
         self.stream
-            .deliver(&mut driver, "facts.operators", operator("release-1", release))
+            .deliver(
+                &mut driver,
+                "facts.operators",
+                operator("release-1", release_startup()),
+            )
             .await;
         // The instrument is still held for the bar that was missed before the recovery.
-        let release = OperatorCommand::ReleaseHold {
-            source: HoldSource::Controls,
-            scope: OperatorScope::Instrument(InstrumentId::new("ACME").unwrap()),
-            reason: HoldReason::Finding {
-                control: 4,
-                number: Some(3),
-            },
-        };
         self.stream
-            .deliver(&mut driver, "facts.operators", operator("release-2", release))
+            .deliver(
+                &mut driver,
+                "facts.operators",
+                operator("release-2", release_missed_bar()),
+            )
             .await;
         driver
     }
@@ -529,6 +509,81 @@ impl<W: Wire> Node<W> {
             .await
             .unwrap()
     }
+}
+
+/// The newest closed bar, as the data client gives it after a recovery of this generation.
+fn newest_bar(generation: u32) -> Input {
+    Input::Market(MarketData::Recovery(bar(
+        32_400_000_000_000,
+        57_600_000_000_000,
+        NOW,
+        generation,
+        1,
+    )))
+}
+
+/// The connector's answer to the reconciliation `request_id`: its rows, then its end marker.
+fn report_answer(
+    request_id: CommandId,
+    scope: orders::Scope,
+    rows: Vec<ReconciliationRow>,
+    cutoff: Timestamp,
+    complete: node::Completeness,
+) -> Box<Feed> {
+    let count = u64::try_from(rows.len()).unwrap();
+    let rows = rows.into_iter().map(|row| {
+        Input::Venue(VenueFact::ReconciliationRow {
+            request_id,
+            scope,
+            row,
+        })
+    });
+    let end = Input::Venue(VenueFact::ReconciliationEnd {
+        request_id,
+        scope,
+        rows: count,
+        cutoff,
+        complete,
+    });
+    let mut answer = Feed::new(12);
+    answer.inputs = rows
+        .chain([end])
+        .map(|input| External::new(answer.tag, None, input).unwrap())
+        .collect();
+    Box::new(answer)
+}
+
+/// The operator's release of the start-up hold.
+fn release_startup() -> OperatorCommand {
+    OperatorCommand::ReleaseHold {
+        source: HoldSource::Kernel,
+        scope: OperatorScope::Node,
+        reason: HoldReason::Startup,
+    }
+}
+
+/// The operator's release of the hold for the bar that was missed before the first recovery.
+fn release_missed_bar() -> OperatorCommand {
+    OperatorCommand::ReleaseHold {
+        source: HoldSource::Controls,
+        scope: OperatorScope::Instrument(InstrumentId::new("ACME").unwrap()),
+        reason: HoldReason::Finding {
+            control: 4,
+            number: Some(3),
+        },
+    }
+}
+
+/// The approver's grant of `request`, as its endpoint publishes it.
+fn granted(id: &str, request: node::ApprovalFact, expires_at_ns: i64) -> Vec<u8> {
+    let decision = Event::ApprovalDecided(ApprovalDecided {
+        request_id: request.request_id,
+        approved: true,
+        scope: approval_scope(request.scope),
+        principal: 2,
+        expires_at_ns,
+    });
+    envelope(id, "approvals", decision)
 }
 
 /// The scope of a request, as its decision names it.
@@ -726,7 +781,7 @@ fn notices(turn: &DurableTurn<CommandData>) -> usize {
 }
 
 /// Whether an input fault holds the node.
-fn faulted<B: Broker>(driver: &Full<B>) -> bool {
+fn faulted<S: Strategy, B: Broker>(driver: &Driver<S, B>) -> bool {
     driver.runner.node().read(|state| {
         let controls = state.get().views().controls;
         controls
@@ -803,10 +858,15 @@ fn acknowledged_order(id: &str) -> Vec<u8> {
 }
 
 fn operator(id: &str, command: OperatorCommand) -> Vec<u8> {
+    operator_until(id, command, NOW / 1_000_000 + 1_000)
+}
+
+/// The same for a node whose clock has moved on.
+fn operator_until(id: &str, command: OperatorCommand, expires_at_ms: i64) -> Vec<u8> {
     let event = Event::OperatorCommand(OperatorCommanded {
         command_id: CommandId::new(id).unwrap(),
         principal: 1,
-        expires_at_ms: NOW / 1_000_000 + 1_000,
+        expires_at_ms,
         command,
     });
     envelope(id, "operators", event)
@@ -1233,7 +1293,7 @@ async fn local_sources_and_deliveries_both_keep_their_turns() {
 }
 
 /// What holds the node, for a failing assertion.
-fn held<B: Broker>(driver: &Full<B>) -> Vec<(Reason, u64)> {
+fn held<S: Strategy, B: Broker>(driver: &Driver<S, B>) -> Vec<(Reason, u64)> {
     driver.runner.node().read(|state| {
         let controls = state.get().views().controls;
         let holds = controls.get().holds();

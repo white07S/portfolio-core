@@ -139,7 +139,12 @@ impl Wire for Jet {
 
     /// Turns run until the delivery's acknowledgement is tried. Nothing here dispatches, so
     /// it does not matter what wakes the node before the delivery has arrived.
-    async fn admit(&self, driver: &mut Full<Tapped>, subject: &'static str, payload: Vec<u8>) {
+    async fn admit<S: Strategy>(
+        &self,
+        driver: &mut Driver<S, Tapped>,
+        subject: &'static str,
+        payload: Vec<u8>,
+    ) {
         let before = outcomes(driver).len();
         self.publish(subject, payload).await;
         let mut sources = Sources::default();
@@ -175,9 +180,14 @@ impl Node<Jet> {
 
     /// Restore a node on a broker connected as the node connects it.
     pub(super) async fn start(&self) -> Full<Tapped> {
+        self.start_with(BuyOnce).await
+    }
+
+    /// The same with `strategy` as the node's one registration.
+    pub(super) async fn start_with<S: Strategy>(&self, strategy: S) -> Driver<S, Tapped> {
         let config = self.config();
         let nats = crate::facts::connect(config.inbound().unwrap()).await.unwrap();
-        self.restore(self.tapped(nats)).await
+        self.restore_with(self.tapped(nats), strategy).await
     }
 
     pub(super) async fn trading(&self) -> Full<Tapped> {

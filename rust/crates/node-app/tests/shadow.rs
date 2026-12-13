@@ -22,11 +22,11 @@ const TOKEN: &str = "example";
 
 /// A connector that would take and count a command request. The fake does either only with write
 /// access, which the node is never configured with; its venue queries ask for none.
-async fn writable() -> FakeConnector {
+pub(super) async fn writable() -> FakeConnector {
     FakeConnector::start(Access::ReadWrite, TOKEN).await.unwrap()
 }
 
-async fn nothing_written(connector: &FakeConnector) {
+pub(super) async fn nothing_written(connector: &FakeConnector) {
     assert_eq!(connector.writes().await, 0);
     assert_eq!(connector.accepted().await, []);
 }
@@ -106,14 +106,14 @@ fn implementation<S>(tag: u16, strategy: S) -> Implementation<S> {
 }
 
 /// The document with a second account and its book.
-fn second_book(document: &mut Value) {
+pub(super) fn second_book(document: &mut Value) {
     let mut book = document["portfolio"]["books"][0].clone();
     book["account"] = json!("second");
     book["accounting_sources"] = json!([{"source": CONNECTOR, "kinds": ["fee"]}]);
     document["portfolio"]["books"].as_array_mut().unwrap().push(book);
 }
 
-fn account(name: &str) -> Value {
+pub(super) fn account(name: &str) -> Value {
     json!({"venue": "XNAS", "account": name})
 }
 
@@ -233,20 +233,16 @@ async fn reconciled(node: &Node<Jet>, driver: &mut Driver<Proposer, super::jetst
     next_delivery(driver).await;
     let request_id = CommandId::new(id).unwrap();
     let usd = Currency::new("USD", 2).unwrap();
-    let row = Input::Venue(VenueFact::ReconciliationRow {
-        request_id,
-        scope,
-        row: ReconciliationRow::Cash(Balance::new(Decimal::from(10_000), usd)),
-    });
-    let end = Input::Venue(VenueFact::ReconciliationEnd {
-        request_id,
-        scope,
-        rows: 1,
-        cutoff: node.clock.now(),
-        complete: node::Completeness::ALL,
-    });
+    let cash = ReconciliationRow::Cash(Balance::new(Decimal::from(10_000), usd));
     let mut sources = Sources::default();
-    sources.sources.push(local(12, [row, end]));
+    let answer = report_answer(
+        request_id,
+        scope,
+        vec![cash],
+        node.clock.now(),
+        node::Completeness::ALL,
+    );
+    sources.sources.push(answer);
     run(driver, &mut sources).await;
 }
 
@@ -342,15 +338,8 @@ async fn neither_sells_the_others_lots(keys: &Value, narrow: RiskScope) {
     sources.sources.push(local(4, [session("XNAS")]));
     sources.sources.push(local(11, [session("audit-log")]));
     run(&mut driver, &mut sources).await;
-    let observation = Input::Market(MarketData::Recovery(bar(
-        32_400_000_000_000,
-        57_600_000_000_000,
-        NOW,
-        2,
-        1,
-    )));
     let mut sources = Sources::default();
-    sources.sources.push(local(1, [observation]));
+    sources.sources.push(local(1, [newest_bar(2)]));
     run(&mut driver, &mut sources).await;
     node.clock.0.store(NOW + 1_000_000, Ordering::SeqCst);
     let main = OperatorCommand::Reconcile {
@@ -366,32 +355,21 @@ async fn neither_sells_the_others_lots(keys: &Value, narrow: RiskScope) {
     let usd = Currency::new("USD", 2).unwrap();
     let request_id = CommandId::new("report-main").unwrap();
     let scope = orders::Scope::new("XNAS", "main").unwrap();
-    let row = |row| {
-        Input::Venue(VenueFact::ReconciliationRow {
-            request_id,
-            scope,
-            row,
-        })
-    };
-    let end = Input::Venue(VenueFact::ReconciliationEnd {
+    let rows = vec![
+        ReconciliationRow::Cash(Balance::new(Decimal::from(10_000), usd)),
+        ReconciliationRow::Position(ReportedPosition {
+            instrument: InstrumentId::new("ACME").unwrap(),
+            quantity: Decimal::from(10),
+            currency: usd,
+        }),
+    ];
+    let mut sources = Sources::default();
+    sources.sources.push(report_answer(
         request_id,
         scope,
-        rows: 2,
-        cutoff: node.clock.now(),
-        complete: node::Completeness::ALL,
-    });
-    let mut sources = Sources::default();
-    sources.sources.push(local(
-        12,
-        [
-            row(ReconciliationRow::Cash(Balance::new(Decimal::from(10_000), usd))),
-            row(ReconciliationRow::Position(ReportedPosition {
-                instrument: InstrumentId::new("ACME").unwrap(),
-                quantity: Decimal::from(10),
-                currency: usd,
-            })),
-            end,
-        ],
+        rows,
+        node.clock.now(),
+        node::Completeness::ALL,
     ));
     run(&mut driver, &mut sources).await;
     // The adopted lots had no price when the books opened, which raised the breach holds.
@@ -490,7 +468,7 @@ fn reservations<B: Broker>(driver: &Full<B>) -> usize {
 
 /// The command and code of every turn that says a command was not sent, and of every one that
 /// says its outcome is unknown.
-fn returned(turns: &[DurableTurn<CommandData>]) -> [Vec<(CommandId, node::Code)>; 2] {
+pub(super) fn returned(turns: &[DurableTurn<CommandData>]) -> [Vec<(CommandId, node::Code)>; 2] {
     let mut found: [Vec<_>; 2] = Default::default();
     for turn in turns {
         let at = match turn.input().payload().0 {
@@ -512,7 +490,7 @@ fn returned(turns: &[DurableTurn<CommandData>]) -> [Vec<(CommandId, node::Code)>
 
 /// The orders that the journal closes as never sent in the turn that says `command_id` was
 /// withheld.
-fn never_sent(turns: &[DurableTurn<CommandData>], command_id: CommandId) -> Vec<ClientOrderId> {
+pub(super) fn never_sent(turns: &[DurableTurn<CommandData>], command_id: CommandId) -> Vec<ClientOrderId> {
     turns
         .iter()
         .filter(|turn| {
