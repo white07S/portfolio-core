@@ -208,12 +208,15 @@ async fn a_restart_reads_the_files_again_and_the_book_refuses_what_it_holds() {
     assert_eq!((conversions(&turns), cash(&driver)), (1, converted.clone()));
     // Changed while the node runs: the reader refuses the row, which the journal never sees.
     node.movements(&row(-120, "e#2"));
-    shown(&driver, |status| status.last_movements_fault.is_some()).await;
+    // A read during the rewrite can find the file cut short, so wait for the conflict itself.
+    shown(&driver, |status| {
+        status
+            .last_movements_fault
+            .is_some_and(|fault| fault.kind == MovementsFaultKind::Conflict)
+    })
+    .await;
     let fault = driver.status.borrow().last_movements_fault.unwrap();
-    assert_eq!(
-        (fault.source.get(), fault.kind, fault.row),
-        (MOVEMENTS, MovementsFaultKind::Conflict, Some(2))
-    );
+    assert_eq!((fault.source.get(), fault.row), (MOVEMENTS, Some(2)));
     settle(&mut driver, &mut sources).await;
     assert_eq!(moved(&journal(&node, &mut driver).await), ["c-1"]);
     driver.runner.into_journal().close().await.unwrap();
