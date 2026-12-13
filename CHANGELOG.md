@@ -32,7 +32,8 @@ Each entry gives the steps under **Migration**.
 - `contracts` adds the variant `NodeData` to `Event`.
 - `inbox`, `journal-postgres`: `InboxStore::hold` takes the source tag as a new first argument.
 - `journal-postgres` records a held receipt only for the input with its source tag and key.
-- `data-engine`: a recovery keeps or records a missing bar that is past its grace, which changes replay for `node` and `backtest`.
+- `data-engine`: a recovery keeps or records a missing bar that is past its grace, which changes replay for `node`.
+- `connector-client`, `node-app` accept a bar stream's `history` of 101 to 500, which v0.5.1 refused at startup.
 
 ### Changes in v0.6.0
 
@@ -77,18 +78,22 @@ Each entry gives the steps under **Migration**.
 - **Additive:** [`node-runtime`](rust/crates/node-runtime/README.md#inbox-admission) adds
   `Bridge::turn_with` and `Bridge::wait_with` to take local arrivals alongside broker
   deliveries. Broker-only callers can keep using `turn` and `wait`.
-- **Additive:** `data_client.streams[].history` may be up to 500, from 100 (`MAX_HISTORY`). The
-  [data client](rust/crates/connector-client/README.md#history) asks for them in ranges of at most
-  100 expected bars, under one `deadline` for the whole catch-up, and sends nothing unless every
-  range is whole. A changed `history` is a changed manifest: a node needs a new stream for it.
+- **Breaking:** `connector-client` and `node-app` take a bar stream's `history` up to 500, from 100
+  (`MAX_HISTORY`). v0.5.1 refused 101 to 500 at startup: `DataClient::start` returned
+  `StartError::HistoryTooLong` and `node-app` refused the configuration. Such a value now starts.
+  The [data client](rust/crates/connector-client/README.md#history) asks for the bars in ranges of
+  at most 100 expected bars, under one `deadline` for the whole catch-up, and sends nothing unless
+  every range is whole. A changed `history` is a changed manifest: a node needs a new stream for it.
+  **Migration** If you relied on the refusal to limit `history`, check the value yourself.
 - **Breaking:** **Fixed:** a [recovery](rust/crates/data-engine/README.md#recovery) no longer
   clears a bar stream's missing-bar defect while a close past its grace is still missing
   ([#395](https://github.com/white07S/portfolio-core/issues/395)). An open miss stays open and
   is left out of `Recovered::cleared`; a miss not yet recorded is recorded in the recovery's turn
   with its hold request. Where the calendar cannot judge at the recovery's time, as after its
   coverage has ended, an open miss stays open and no new one is recorded. **Migration** Do not
-  take a recovery to mean that the defect cleared: read `Recovered::cleared`. Start a new
-  stream and rerun backtests whose reports you compare.
+  take a recovery to mean that the defect cleared: read `Recovered::cleared`. `backtest::run`
+  feeds no recovery, so this change does not reach it. A program that drives `node` itself starts
+  a new stream, as [journal compatibility](#journal-compatibility-of-v060) says.
 - **Fixed:** The [data-only example](docs/guides/data-only.md) and its acceptance test
   now recognize a missed bar recorded at startup when the close has already passed.
   No library behaviour changes.
@@ -123,9 +128,10 @@ recovery while a close was past its grace does not replay the same, and a snapsh
 would hide that.
 
 **Limits and record counts.** `history` may be up to 500, from 100. The manifest holds the
-replay revision, so it is a few bytes longer. A recovery that finds a close still missing adds
-a hold request, and the records that follow from the hold. Publication adds one outbox row for
-each published fact and no journal record.
+replay revision, so it is a few bytes longer. A recovery that is the first to find a close missing
+adds a hold request, and the records that follow from the hold; one that finds a miss already open
+adds no missing-bar request. Publication adds one outbox row for each published fact and no
+journal record.
 
 **Roles and grants.** Publication adds one dedicated relay role. Naming it in the migration
 grants it `USAGE` on the schema and `SELECT` and `UPDATE` on `outbox`, and grants the writer
