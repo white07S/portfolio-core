@@ -307,8 +307,12 @@ fn check_journal(
             assert!(matches!(misses[1].1.input().payload().0,
                 node::Input::Timer(fired) if fired.scheduled_at == deadline));
         } else {
-            // The late history baseline cleared the first miss after the timer
-            // was due. The next Start checks the outstanding close again.
+            // Pin a known gap in the data engine until #395 fixes it. When the
+            // client attaches before close and Start commits after grace, the
+            // late history baseline clears MISSING_BAR despite the missing bar.
+            // Only the next check (here, the next Start) records the overdue
+            // close as missing. Freshness reads Stale and the hold placed on
+            // the first miss stays in force until an operator releases it.
             assert_eq!(misses[1].1, starts[1]);
         }
     } else {

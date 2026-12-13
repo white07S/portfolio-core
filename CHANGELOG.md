@@ -47,7 +47,13 @@ with up to 500 daily bars.
   No library behaviour changes.
 - The [data-only tests](rust/tests/data_only.rs) cover all four startup timings
   around a bar's close and grace deadline, and a restart while the bar is still
-  missing. No library behaviour changes.
+  missing. They expose a known gap in the data engine
+  ([#395](https://github.com/white07S/portfolio-core/issues/395)). If the client
+  attaches before the close and Start commits after grace, the late history
+  baseline clears the missing-bar defect while the bar is still missing. The
+  journal records the overdue close as missing only at the next check. Freshness
+  reads `Stale` and the hold placed on the first miss stays in force until an
+  operator releases it. No library behaviour changes.
 
 ## [0.5.1]
 
