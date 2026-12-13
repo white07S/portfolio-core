@@ -148,7 +148,11 @@ impl Driver {
         let (wake, commits) = watch::channel(position);
         let status = watch::Sender::new(crate::Status::default());
         let dispatcher = Dispatcher::try_new(
-            store::Committed(wake, status.clone()),
+            store::Committed {
+                wake,
+                status: status.clone(),
+                publish_data: config.publication.is_some(),
+            },
             ShadowOrders::try_new(capacity)?,
             engines.dispatch_guard(),
             store::COMMANDS,

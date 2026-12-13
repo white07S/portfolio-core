@@ -29,6 +29,9 @@ with up to 500 daily bars.
 - **Additive:** `contracts` reads and writes [`node.data` version 1](rust/crates/contracts/README.md)
   for admitted observations, refusals, quality changes and recoveries. Consumers matching
   `Event` exhaustively need a new `Event::NodeData(_)` arm. Existing wire formats are unchanged.
+- The [`node-app` writer](rust/crates/node-app/README.md#data-publication) now stores one
+  `node.data` outbox row per selected output in the transaction that commits the turn.
+  Startup still refuses `publication` and nothing is sent.
 - **Additive:** `data_client.streams[].history` may be up to 500, from 100 (`MAX_HISTORY`). The
   [data client](rust/crates/connector-client/README.md#history) asks for them in ranges of at most
   100 expected bars, under one `deadline` for the whole catch-up, and sends nothing unless every

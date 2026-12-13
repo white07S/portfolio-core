@@ -45,10 +45,11 @@ fn record(config: &Config, inputs: &[node::ReceivedInput]) -> Run {
     let runtime = config.runtime().unwrap().0;
     let (mut node, mut engines) = config.compose::<NoStrategy>(vec![]).unwrap();
     let mut recorder = Recorder::try_new(&node, runtime.stream, runtime.manifest, runtime.source).unwrap();
-    let release = Committed(
-        watch::Sender::new(RecordSeq::BEFORE_FIRST),
-        watch::Sender::new(crate::Status::default()),
-    );
+    let release = Committed {
+        wake: watch::Sender::new(RecordSeq::BEFORE_FIRST),
+        status: watch::Sender::new(crate::Status::default()),
+        publish_data: config.publication.is_some(),
+    };
     let mut bytes = vec![0; config.limits.turn_bytes()];
     let mut turns = Vec::new();
     let mut deliveries = Vec::new();

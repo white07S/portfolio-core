@@ -117,10 +117,16 @@ async fn refuses_publication_and_rechecks_writer_credentials_before_open() {
         "urls": ["nats://127.0.0.1:4222"], "publisher": "example", "subject": "data.example"
     });
     let publishing = load(&document);
+    document.as_object_mut().unwrap().remove("notify");
+    let custom = load(&document);
     drop(secret);
     assert!(matches!(
-        Driver::restore(&publishing, clock.clone(), vec![]).await,
-        Err(Error::Config(ConfigError::Invalid("publication")))
+        crate::start(publishing, vec![]).await,
+        Err(crate::Error::Config(ConfigError::Invalid("publication")))
+    ));
+    assert!(matches!(
+        crate::start_with_poster(custom, vec![], Accept).await,
+        Err(crate::Error::Config(ConfigError::Invalid("publication")))
     ));
     assert!(matches!(
         Driver::restore(&config, clock, vec![]).await,
@@ -478,3 +484,6 @@ async fn another_replay_revision_is_refused_while_a_writer_holds_the_stream() {
     holder.runner.into_journal().close().await.unwrap();
     db.close().await;
 }
+
+#[path = "publication.rs"]
+mod publication;

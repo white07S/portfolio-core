@@ -13,13 +13,15 @@ publication.
 **Built and not yet released:** the [replay guard (R)](#r-check-replay-rules-before-restore)
 refuses a stream written under different or unknown replay rules before loading a snapshot.
 A [longer daily history (H)](#h-fetch-a-longer-daily-window) lets a stream ask for up to 500
-expected bars.
+expected bars. [P1](#p1-define-the-data-event) defines `node.data` version 1 and
+[P2a](#p2a-commit-the-publication-with-the-turn) stores each selected event with its turn.
+Both start methods still reject `publication` and nothing is sent.
 
 The [plan](#optional-publication-and-the-full-profile) covers two items in
 [Not built yet](../architecture.md#not-built-yet).
 
-- **Data publication in `node-app` (P1–P2).** Define `node.data`, map committed data facts
-  into the outbox and run the JetStream relay.
+- **Data delivery in `node-app` (P2b).** Accept `publication` at startup, run the JetStream
+  relay and report stalled delivery.
 - **The full profile in `node-app` (F1–F6).** Merge broker and local inputs, wire venue facts
   and signed endpoints, drive queries and accounting files, then run strategies in shadow
   before enabling live order delivery.
@@ -109,7 +111,7 @@ settings. See the [minimal](../../rust/crates/node-app/examples/minimal.json) an
   `["nats://127.0.0.1:4222"]`), publisher name and subject (strings, e.g. `example` and
   `data.example`). A broker credential reference is optional for anonymous loopback.
   Apply the broker transport checks of `facts-nats`. Use the relay's existing retry and
-  parking defaults in the planned publication loop. Startup rejects this section in v0.5.1.
+  parking defaults in the planned relay loop. Startup rejects this section until P2b.
 - **Notices.** Require exactly one destination even with no strategies. Use the existing
   `notify` section for `start`. Omit it for `start_with_poster`, where the caller supplies
   a configured destination. Reject a missing or double binding before opening the journal.
@@ -227,13 +229,12 @@ delivery also polls when idle.
 
 ### Optional publication of data facts
 
-In v0.5.1 `node-app` uses `PostgresJournal::open`. It journals data facts locally
-without publication obligations, a relay connection or a data publisher.
-The [journal](../../rust/crates/journal-postgres/README.md#delivery) fixes the choice on
-first open and refuses a change on restart.
-
-[P1 and P2](#p1-define-the-data-event) specify the future wire event, which outputs
-will be published and what consumers can rely on across retries.
+Without `publication` the writer uses `PostgresJournal::open` and keeps data facts local.
+With it the internal writer stores [`node.data` events](#p1-define-the-data-event)
+in the [same transaction as the turn](#p2a-commit-the-publication-with-the-turn).
+The [journal](../../rust/crates/journal-postgres/README.md#delivery) and manifest fix the
+choice and route on first open. [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees)
+covers startup and delivery across retries.
 
 ### Notices
 
@@ -346,7 +347,7 @@ Keep draining fault channels while the runner waits. Report codes without creden
 payloads. Distinguish an adapter's own reconnect or read retry from replacing a dead task.
 Never restart a dead source inside the same runner. The broker reader, query and send
 calls, accounting files and signed endpoints apply to the planned full profile only.
-The relay applies only to planned publication.
+The relay is planned for P2b.
 
 | Source | What the program observes and does |
 |---|---|
@@ -369,7 +370,7 @@ The [acceptance test](../../rust/tests/data_only.rs) runs with PostgreSQL alone.
 It checks history, the missed bar and recovery, the startup hold, both projections,
 the audit chain, an empty outbox and zero command requests. After restart the connector
 resumes after the last stored close and the receiver deduplicates a retried notice.
-P2 calls for a separate JetStream test of publication and event ids across retries.
+P2b calls for a separate JetStream test of publication and event ids across retries.
 
 ## Maintainer decisions
 
@@ -383,7 +384,7 @@ P2 calls for a separate JetStream test of publication and event ids across retri
 
 ## Implementation slices
 
-The first table records what shipped. The second gives the proposed order. PG means
+The first table records what shipped. The second tracks work since then. PG means
 PostgreSQL and JS means NATS with JetStream. Connector tests use fakes. A dash means
 no dependency or no external service. File paths in the first table are relative to
 `rust/crates/<crate>/` unless they start with `/` (repository root).
@@ -410,8 +411,9 @@ covers the resulting API and test commands.
 
 ### Optional publication and the full profile
 
-**R and H are built and not yet released. Everything else below is proposed.** Each row is a separately testable change. Rows with
-the same prerequisites can proceed together. Publication and trading are independent.
+**R, H, P1 and P2a are built and await release.** The remaining rows are proposed.
+Each row is a separately testable change. Rows with the same prerequisites can proceed
+together. Publication and trading are independent.
 A full node always needs JetStream for incoming facts, even if it publishes nothing.
 See the [release plan](#release-plan) for which changes can ship together.
 
@@ -419,8 +421,8 @@ See the [release plan](#release-plan) for which changes can ship together.
 |---|---|---|---|
 | [R](#r-check-replay-rules-before-restore) | D12 | Built: reject incompatible manifests at open | PG |
 | [H](#h-fetch-a-longer-daily-window) | D12 | Built: raise `data_client.streams[].history` maximum | PG |
-| [P1](#p1-define-the-data-event) | D12 | Add `contracts::Event::NodeData` version 1 | — |
-| [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | None. Select and encode outputs inside the writer | PG |
+| [P1](#p1-define-the-data-event) | D12 | Built `contracts::Event::NodeData` version 1 | — |
+| [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | Built the transactional outbox write inside the writer | PG |
 | [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) | P2a | Accept `publication` at startup and report stalled delivery | PG, JS |
 | [F1](#f1-merge-local-and-broker-inputs) | D12 | Add local arrivals to `Bridge` polling and waiting | — |
 | [F2](#f2-admit-venue-facts-and-signed-messages) | F1 | Report inbound failure through `Status` | PG, JS |
@@ -509,9 +511,9 @@ intraday source is required.
 
 ### P1. Define the data event
 
-Add `Event::NodeData(NodeData)` and the matching `Envelope` encoder and decoder in
-`contracts`. Use type `node.data`, version 1, with a closed `data.kind` and the fields
-below. Keep the wire types independent of `node` and the engines. A stream key names
+**Built and awaiting release.** [`contracts`](../../rust/crates/contracts/README.md) encodes
+and decodes `Event::NodeData(NodeData)` as `node.data` version 1 with a closed `data.kind`.
+The wire types are independent of `node` and the engines. A stream key names
 the market source tag, instrument and kind, including the interval id for bars.
 
 | Output of `Fact::Data` | Wire kind | Contents |
@@ -521,37 +523,41 @@ the market source tag, instrument and kind, including the interval id for bars.
 | `Quality` | `quality` | Stream key, freshness, remaining defects and optional inclusive missing range |
 | `Recovered` | `recovered` | Stream key, new generation, baseline sequence and cleared defects |
 
-Preserve the typed observation. For a daily bar the event time is the close. Include
-open time, open, high, low, close and volume. Quotes retain optional bid and ask
-price and quantity pairs. Trades retain price, quantity and aggressor. Use exact decimal
-strings for prices and sizes, integer Unix nanoseconds for observation times and
-stable names for codes. The envelope's `occurred_at_ms` is the record's processing
-time in Unix milliseconds. Its `source` is the publisher, distinct from a market source.
+For a daily bar the event time is the close. The observation includes open time,
+open, high, low, close and volume. Quotes retain optional bid and ask price and
+quantity pairs. Trades retain price, quantity and aggressor. Prices and sizes are
+exact decimal strings. Observation times are integer Unix nanoseconds. Codes have stable names. The envelope's
+`occurred_at_ms` is the record's processing time in Unix milliseconds. Its `source`
+is the publisher, distinct from a market source.
 
-**Proof.** Round-trip fixtures for each kind, including a fractional price, a missing
-range and a refusal without a position. Reject unknown versions, unknown kinds and
-missing required fields. Keep existing envelope fixtures readable. P1 changes no
-journal record and sends nothing. Consumers matching `Event` exhaustively need a new arm.
+**Proof.** [Wire fixtures](../../rust/crates/contracts/tests/events.rs) round-trip each kind,
+including a fractional price, a missing range and a refusal without a position.
+They cover unknown versions, unknown kinds, missing required fields and earlier events.
+Consumers matching `Event` exhaustively need a new arm.
 
 ### P2a. Commit the publication with the turn
 
-Extend `store::Committed`'s `Release::destination` to select exactly the four outputs
-above when publication is configured. Reserve destination 3, separate from commands
-(1) and notices (2). Inputs, revision selections, bare-value rejections and other
-facts stay local to their existing paths. A recovery can yield several outputs.
-Publish each selected record separately, including quality changes on a timer.
+**Built and awaiting release.** With publication configured, `store::Committed` selects
+the four outputs above for destination 3. Commands keep destination 1 and notices 2.
+Inputs, revision selections, bare-value rejections and other facts stay on their
+existing paths. Each selected output gets its own row, including a quality change
+on a timer and both the admission and recovery of a baseline.
 
-Use `PostgresJournal::open_publishing` with `Publication::new`, the configured publisher
-and a pure mapping to the configured subject. Decode the stored payload as
-`OutputData<CommandData>` and use the same selection rule. A mismatch or failed mapping
-returns `None`, failing the append with `InvalidObligations`. The turn, end, any inbox
-receipt, obligations and one outbox row per selected output commit together. The
-journal marks those obligations projected. Only the relay owns their progress.
+The writer calls `PostgresJournal::open_publishing` with `Publication::new` and the
+configured publisher. Its [mapping](../../rust/crates/node-app/src/store/publication.rs)
+decodes the stored output as `OutputData<CommandData>`, applies the same selection rule
+and returns the event on the configured subject. Defects appear once each in a fixed
+order. A mismatch or failed mapping returns `None` and the append fails with
+`InvalidObligations`. The turn, end, any inbox receipt, obligations and one outbox row
+per selected record commit together. The journal marks these obligations projected.
+Only the relay owns their progress.
 
-**Proof.** On PG compare the outbox against outputs for history, a refusal, a missed bar
-and recovery. Force a bad mapping and verify rollback of every write. Resolve a lost
-commit reply and retry the append without a second row. Refuse enabling, disabling or
-rerouting on reopen. Keep the unpublished path's empty-outbox test. P2b starts delivery.
+**Proof.** [PostgreSQL tests](../../rust/crates/node-app/tests/publication.rs) compare
+the outbox with the journal for history, a refusal, a missed bar and recovery. They
+force a bad mapping after a valid one, verify rollback of every write, resolve a lost
+commit reply and retry without a second row. Reopening refuses enabling, disabling or
+rerouting publication. The unpublished path keeps its empty outbox and unchanged
+replay fixture. P2b starts delivery.
 
 ### P2b. Run the relay and define what a reader sees
 

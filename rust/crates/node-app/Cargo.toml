@@ -16,6 +16,7 @@ cache.workspace = true
 clock.workspace = true
 closes-file = { path = "../closes-file" }
 connector-client = { path = "../connector-client" }
+contracts.workspace = true
 controls-engine = { path = "../controls-engine" }
 data-engine = { path = "../data-engine" }
 execution-engine = { path = "../execution-engine" }
@@ -26,6 +27,7 @@ instruments.workspace = true
 jiff.workspace = true
 journal.workspace = true
 journal-postgres = { path = "../journal-postgres" }
+market-data = { path = "../market-data" }
 money.workspace = true
 node = { path = "../node" }
 node-runtime = { path = "../node-runtime" }

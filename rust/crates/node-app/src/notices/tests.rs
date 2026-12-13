@@ -98,7 +98,7 @@ async fn open(url: &str, schema: &str) -> PostgresJournal {
 }
 
 async fn commit(writer: &mut PostgresJournal, release: &mut Committed, severity: Severity) -> RecordSeq {
-    let expected_end = *release.0.borrow();
+    let expected_end = *release.wake.borrow();
     let turn = turn(expected_end, severity);
     let end = turn.footer().end;
     let destination = release.destination(turn.outputs()[1].payload()).unwrap();
@@ -201,7 +201,11 @@ async fn contract<R: AsyncFnOnce(u16)>(
     }
     let mut writer = open(&url, &schema).await;
     let (wake, commits) = watch::channel(RecordSeq::BEFORE_FIRST);
-    let mut release = Committed(wake, watch::Sender::new(crate::Status::default()));
+    let mut release = Committed {
+        wake,
+        status: watch::Sender::new(crate::Status::default()),
+        publish_data: false,
+    };
     let (faults, mut fault) = mpsc::channel(1);
     let report = move |e| faults.try_send(e).unwrap();
     let mut notices = Notices::new(codec(), commits.clone(), poster.clone(), report.clone());

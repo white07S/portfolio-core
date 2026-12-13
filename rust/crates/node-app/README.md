@@ -68,6 +68,22 @@ and state schema version, in ascending tag order. It builds all six engines with
 subscriptions and the reserved audit source. The node admits bars and reports missed
 deadlines even while the startup and audit holds are in force.
 
+### Data publication
+
+Both `start` and `start_with_poster` still reject `publication`. No events are sent.
+Without this section, data facts stay in the journal and leave the outbox empty.
+
+With a validated route, the internal writer stores one [`node.data` version 1](../contracts/README.md)
+event per admitted observation, refusal, quality change or recovery. For example, a recovery
+that admits a baseline and clears a missed bar writes two events in record order. The
+envelope names `publication.publisher`, uses `publication.subject` and records processing
+time in Unix milliseconds. The stream and record sequence determine its id.
+
+The turn, committed end, any inbox receipt, delivery obligations and outbox rows share
+one PostgreSQL transaction. A mapping error rolls it all back. The journal marks these
+obligations projected so only a relay can advance delivery. Enabling, disabling or
+rerouting publication requires a new stream.
+
 ### Replay revision
 
 A stream holds inputs and the results one library gave for them. `node-app` writes its
@@ -302,6 +318,7 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | Migrations and runtime grants | `cargo test --locked -p node-app --test migrate -- --include-ignored` |
 | Replay fixture (no database) | `cargo test --locked -p node-app --lib replay_tests::` |
 | Restore, replay revision, writer ownership, gaps and timers | `cargo test --locked -p node-app --lib runner:: -- --include-ignored` |
+| Data outbox, rollback, retry and route changes | `cargo test --locked -p node-app --lib runner::tests::publication -- --ignored` |
 | Restart and price comparison | `cargo test --locked -p node-app --lib data:: -- --include-ignored` |
 | Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |

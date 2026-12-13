@@ -11,7 +11,8 @@
 //! |                  | event is dropped as a duplicate                                          |
 //! | `type`           | the event's name, such as `session.logon`                                |
 //! | `version`        | the version of that type's `data`                                        |
-//! | `occurred_at_ms` | when the fact happened, milliseconds since the Unix epoch (UTC)          |
+//! | `occurred_at_ms` | Unix milliseconds (UTC) when the fact happened. For `node.data` this is  |
+//! |                  | the record's processing time. Market event time is in `event_time_ns`.  |
 //! | `source`         | the service that publishes it                                            |
 //! | `subject`        | the broker subject it is published on                                    |
 //! | `data`           | the event's own fields                                                   |

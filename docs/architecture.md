@@ -53,7 +53,7 @@ Adapters and Base types are the contracts in full, and the other four are short.
 | [Not built yet](#not-built-yet) | what is missing in v0.5.1 |
 
 This page describes [v0.5.1](../CHANGELOG.md#051). See [Not built yet](#not-built-yet)
-for the remaining work, including publication and the full profile in `node-app`.
+for the remaining work, including the publication relay and the full profile in `node-app`.
 The original design is in [#6](https://github.com/white07S/portfolio-core/issues/6).
 
 ## The node and its parts
@@ -3765,8 +3765,9 @@ gives the proposed order, tests and release plan. Startup still refuses publicat
 and the full profile. See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
 for how the remaining limits affect the first full profile.
 
-- **Data publication in `node-app` (P1–P2).** Define `node.data`, map committed data facts
-  into the outbox and run the JetStream relay.
+- **Data delivery in `node-app` (P2b).** Accept `publication` at startup, run the JetStream
+  relay and report stalled delivery. The [event and transactional outbox writes](design/node-library.md#p1-define-the-data-event)
+  are built and await release.
 - **The full profile in `node-app` (F1–F6).** Merge broker and local inputs, wire venue facts
   and signed endpoints, drive queries and accounting files, then run strategies in shadow
   before enabling live order delivery.

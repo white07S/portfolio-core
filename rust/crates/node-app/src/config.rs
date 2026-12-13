@@ -45,6 +45,7 @@ pub struct Config {
     document: Document,
     limits: journal::Limits,
     pub(crate) manifest: chain::Manifest,
+    pub(crate) publication: Option<(contracts::Source, contracts::Subject)>,
     data: data_engine::DataConfig,
     risk: risk_engine::Config,
     controls: controls_engine::Config,
@@ -87,9 +88,6 @@ impl Config {
         if !self.registrations().is_empty() || self.document.node.orders != Orders::Shadow {
             return Err(Invalid("strategy.registrations/node.orders"));
         }
-        if self.document.publication.is_some() {
-            return Err(Invalid("publication"));
-        }
         let n = &self.document.node;
         let runtime = node_runtime::Config {
             stream: self.manifest.stream_id(),
@@ -109,10 +107,14 @@ impl Config {
     }
 
     pub(crate) fn startup(&self) -> Result<crate::start::Settings<'_>> {
+        let runtime = self.runtime()?.0;
+        if self.publication.is_some() {
+            return Err(Invalid("publication"));
+        }
         let d = &self.document;
         let n = &d.node;
         Ok(crate::start::Settings {
-            runtime: self.runtime()?.0,
+            runtime,
             inputs: crate::data::Settings {
                 data: &self.data,
                 client: &d.data_client,
@@ -562,9 +564,11 @@ impl Document {
         let data = self.validate_data(venue, &mut sources)?;
         let (risk, controls) = self.validate_engines(venue)?;
         self.validate_profile(&controls, &mut sources)?;
-        if let Some(p) = &self.publication {
-            p.validate(self.facts.as_ref())?;
-        }
+        let publication = self
+            .publication
+            .as_ref()
+            .map(|p| p.validate(self.facts.as_ref()))
+            .transpose()?;
         n.writer.check("node.writer")?;
         n.current.check("node.current")?;
         n.audit.check("node.audit")?;
@@ -573,6 +577,7 @@ impl Document {
             manifest: self.manifest(bytes, build, limits)?,
             limits,
             document: self,
+            publication,
             data,
             risk,
             controls,
@@ -890,8 +895,11 @@ impl Document {
 }
 
 impl Publication {
-    fn validate(&self, facts: Option<&facts_nats::Settings>) -> Result<()> {
-        signed_http::check_publisher(&self.publisher, &self.subject)
+    fn validate(
+        &self,
+        facts: Option<&facts_nats::Settings>,
+    ) -> Result<(contracts::Source, contracts::Subject)> {
+        let route = signed_http::check_publisher(&self.publisher, &self.subject)
             .map_err(|_| Invalid("publication.publisher/subject"))?;
         if let Some(facts) = facts {
             for p in &facts.publishers {
@@ -912,7 +920,8 @@ impl Publication {
         if let Some(secret) = &self.credential {
             secret.check("publication.credential")?;
         }
-        self.relay.check("publication.relay")
+        self.relay.check("publication.relay")?;
+        Ok(route)
     }
 }
 
