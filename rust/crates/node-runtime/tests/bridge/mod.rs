@@ -75,16 +75,12 @@ impl InboxStore for Store {
             .push((delivery.delivery_id.clone(), key, delivery.payload.to_vec()));
         Ok(key)
     }
-    async fn lookup(
-        &mut self,
-        source_tag: u16,
-        delivery: Delivery<'_>,
-    ) -> Result<Lookup<Self::Original>, Down> {
+    async fn lookup(&mut self, delivery: Delivery<'_>) -> Result<Lookup<Self::Original>, Down> {
         let turns = history_turns(self);
         let recorded = self.inbox.held.iter().find_map(|(id, key, payload)| {
             let turn = turns.iter().find(|turn| {
                 id == delivery.delivery_id
-                    && turn.input().source().get() == source_tag
+                    && turn.input().source() == FEED
                     && turn.input().source_key() == Some(*key)
             })?;
             Some((payload, (turn.input().turn_id(), turn.footer().end)))

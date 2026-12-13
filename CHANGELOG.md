@@ -19,8 +19,8 @@ A node no longer resumes a stream written under other replay rules.
   a manifest mismatch instead of `RunnerError::Store(StoreError::WrongStream)`.
 - **Fixed:** `journal-postgres` binds a held receipt to its input by source tag and
   key. A local turn with the same key under another tag can no longer take it.
-- **Breaking:** `inbox::InboxStore::hold` and `lookup` now take the publisher's mapped
-  source tag (`u16`) as their first argument after `self`. `node-runtime::Bridge` supplies
+- **Breaking:** `inbox::InboxStore::hold` now takes the publisher's mapped
+  source tag (`u16`) as its first argument after `self`. `node-runtime::Bridge` supplies
   it from `Inbound::source`. No database migration is needed.
 - **Additive:** [`node-runtime`](rust/crates/node-runtime/README.md#inbox-admission) adds
   `Bridge::turn_with` and `Bridge::wait_with` to take local arrivals alongside broker

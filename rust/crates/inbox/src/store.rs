@@ -59,10 +59,9 @@ pub trait InboxStore: PoisonHandler {
     ) -> Result<Self::Key, Self::Error>;
 
     /// Look up the receipt under this identity and compare its bytes with the delivery's, as
-    /// [`crate::record`] does. The original must belong to the mapped `source_tag`. It writes nothing.
+    /// [`crate::record`] does. It writes nothing and does not decode.
     fn lookup(
         &mut self,
-        source_tag: u16,
         delivery: Delivery<'_>,
     ) -> impl Future<Output = Result<Lookup<Self::Original>, Self::Error>> + Send;
 

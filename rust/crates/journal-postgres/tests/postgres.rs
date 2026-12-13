@@ -1056,60 +1056,38 @@ async fn a_held_receipt_belongs_to_the_turn_with_its_source_and_key() {
     let first = Input::new("event-1", 1, b"original");
     let delivery = first.receipt(0).delivery;
     let key = store.hold(7, first.reference, delivery).unwrap();
-    let local = local_turn(key);
-    assert_eq!(
-        append(&mut store, 0, &[local], &[]).await.unwrap(),
-        Appended::Committed { end: seq(1) }
-    );
-    assert_eq!(store.lookup(7, delivery).await.unwrap(), Lookup::New);
-    assert_eq!(env.counts().await, (1, 0, 1));
+    assert!(matches!(
+        append(&mut store, 0, &[local_turn(key)], &[]).await,
+        Err(StoreError::InvalidBatch)
+    ));
+    assert_eq!(env.counts().await, (0, 0, 0));
+    assert_eq!(store.lookup(delivery).await.unwrap(), Lookup::New);
 
-    let original = first.turn(2);
+    // The refusal leaves the delivery held for its own turn.
+    let original = first.turn(1);
     let turn = original.input().turn_id();
     assert_eq!(
-        append(&mut store, 1, &[original], &[]).await.unwrap(),
-        Appended::Committed { end: seq(3) }
+        append(&mut store, 0, &[original], &[]).await.unwrap(),
+        Appended::Committed { end: seq(2) }
     );
+    assert_eq!(env.counts().await, (1, 1, 2));
     store.close().await.unwrap();
     let mut store = env.open().await;
     assert_eq!(
-        store.lookup(7, delivery).await.unwrap(),
-        Lookup::Duplicate((turn, seq(3)))
+        store.lookup(delivery).await.unwrap(),
+        Lookup::Duplicate((turn, seq(2)))
     );
     let again = Input::new("event-1", 2, b"original");
     store.hold(7, again.reference, again.receipt(0).delivery).unwrap();
     assert_eq!(
-        append(&mut store, 3, &[again.turn(4)], &[]).await.unwrap(),
+        append(&mut store, 2, &[again.turn(3)], &[]).await.unwrap(),
         Appended::AlreadyRecorded {
             index: 0,
             original: turn,
-            end: seq(3),
+            end: seq(2),
         }
     );
-    assert_eq!(env.counts().await, (2, 1, 3));
-}
-
-#[tokio::test]
-#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
-async fn a_receipt_already_bound_to_another_source_cannot_acknowledge_a_delivery() {
-    use inbox::InboxStore;
-
-    let mut env = Env::new("wrong_source").await;
-    let mut store = env.open().await;
-    let first = Input::new("event-1", 1, b"original");
-    let delivery = first.receipt(0).delivery;
-    // Reproduce an older writer's binding to tag 8 when the publisher maps to tag 7.
-    let local = local_turn(source_key(first.reference).unwrap());
-    received(&mut store, 0, &[local], &[first.receipt(0)])
-        .await
-        .unwrap();
-    assert!(matches!(store.lookup(7, delivery).await, Err(Error::Corrupt)));
-    store.hold(7, first.reference, delivery).unwrap();
-    assert!(matches!(
-        append(&mut store, 1, &[first.turn(2)], &[]).await,
-        Err(StoreError::Corrupt)
-    ));
-    assert_eq!(env.counts().await, (1, 1, 1));
+    assert_eq!(env.counts().await, (1, 1, 2));
 }
 
 #[tokio::test]
@@ -1128,7 +1106,7 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
     // The port's append records the held delivery, and a retry still has it.
     assert_eq!(
         store
-            .lookup(7, Input::new("event-1", 1, b"original").receipt(0).delivery)
+            .lookup(Input::new("event-1", 1, b"original").receipt(0).delivery)
             .await
             .unwrap(),
         Lookup::New
@@ -1171,15 +1149,15 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
     assert_eq!(env.counts().await, (2, 1, 4));
     // A receipt is found by identity and compared by bytes.
     assert!(matches!(
-        store.lookup(7, delivery).await.unwrap(),
+        store.lookup(delivery).await.unwrap(),
         Lookup::Duplicate((_, end)) if end == seq(2)
     ));
     assert_eq!(
-        store.lookup(7, conflicting.receipt(0).delivery).await.unwrap(),
+        store.lookup(conflicting.receipt(0).delivery).await.unwrap(),
         Lookup::Conflict
     );
     assert_eq!(
-        store.lookup(7, other.receipt(0).delivery).await.unwrap(),
+        store.lookup(other.receipt(0).delivery).await.unwrap(),
         Lookup::New
     );
 

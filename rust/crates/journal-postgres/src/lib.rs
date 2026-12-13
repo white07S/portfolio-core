@@ -289,32 +289,22 @@ impl Journal for PostgresJournal {
         Ok(len)
     }
 
-    /// Only the held source and key together name a delivery. A local input under another
-    /// source can carry the same key without consuming the receipt.
+    /// Records the held receipt only for the input with its source tag and key.
+    /// Other keyed inputs require their own receipts through `append_with_receipts`.
     async fn append<I: Serialize + Sync, O: Serialize + Sync>(
         &mut self,
         append: Append<'_, I, O>,
     ) -> Result<Appended, StoreError> {
-        let end = append.validate(self.session.stream, self.session.manifest_id)?;
         // Shared, not taken, so that a dropped call keeps it for the retry.
         let held = self.held.clone();
-        let mut receipt = None;
-        for (index, turn) in append.turns.iter().enumerate() {
-            let Some(key) = turn.input().source_key() else {
-                continue;
-            };
-            let held = held
-                .as_ref()
-                .filter(|held| held.key == key)
-                .ok_or(StoreError::InvalidBatch)?;
-            if turn.input().source().get() == held.source_tag {
-                if receipt.is_some() {
-                    return Err(StoreError::InvalidBatch);
-                }
-                receipt = Some(held.receipt(index));
-            }
-        }
-        self.append_validated(append, end, receipt.as_slice())
+        let receipt = held.as_deref().and_then(|held| {
+            let index = append.turns.iter().position(|turn| {
+                let input = turn.input();
+                input.source().get() == held.source_tag && input.source_key() == Some(held.key)
+            })?;
+            Some(held.receipt(index))
+        });
+        self.append_with_receipts(append, receipt.as_slice())
             .await
             .map_err(Into::into)
     }

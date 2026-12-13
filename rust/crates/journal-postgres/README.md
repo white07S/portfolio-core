@@ -40,12 +40,12 @@ the existing external identity still returns the original turn.
 A `node-runtime` runner uses `inbox::InboxStore` and the `Journal` port. The bridge maps the
 publisher to a source tag and calls `hold(tag, reference, delivery)`. `Journal::append` records
 the held receipt only when the input has **both that tag and the returned source key**.
-A local turn with the same key under a different tag commits without the transport receipt.
-The delivery stays held across that turn and retries. Other keys still require explicit receipts.
+Any other keyed input, including one with the same key under a different tag, requires
+its own receipt through `append_with_receipts`. Without it, the journal refuses the entire
+batch with `InvalidBatch` and keeps the delivery held.
 
-`lookup(tag, delivery)` compares the bytes under the external identity. Before returning a
-duplicate, lookup and append check the original turn against the tag and the key derived from
-the stored reference. A mismatch returns `Corrupt` and leaves history unchanged.
+`lookup(delivery)` compares the original bytes under the external identity. A duplicate
+returns the recorded turn and end. A matching receipt from another stream gives `WrongStream`.
 
 The store also parks inputs in `inbox_poison` (`inbox::PoisonHandler`), where `alert`
 only marks a row's obligation resolved.
