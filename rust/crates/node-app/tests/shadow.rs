@@ -41,6 +41,7 @@ async fn the_connector_counts_and_accepts_a_command_request() {
         .post(format!("{}/v1/commands", connector.endpoint()))
         .bearer_auth(TOKEN)
         .body(cancel.to_string())
+        .timeout(LIMIT)
         .send()
         .await
         .unwrap();
