@@ -38,8 +38,8 @@ pub trait Output {
     fn recovered(&mut self, recovered: Recovered) -> Result<(), Self::Error>;
 
     /// Arm the engine's one timer at `deadline`, replacing an earlier one, or cancel it for
-    /// `None`. It is asked only when the deadline changes, and a deadline that has been reached
-    /// is not replaced before [`check`] has run.
+    /// `None`. It is asked only when the deadline changes. A deadline that has been reached, or
+    /// that [`timer_rearmed`] gave, is not replaced before [`check`] has run.
     fn timer(&mut self, deadline: Option<Timestamp>) -> Result<(), Self::Error>;
 }
 
@@ -164,7 +164,9 @@ pub fn check<O: Output>(
 /// The engine's timer, suspended by a failed turn, is armed again at `deadline`. Its firing is
 /// a [`check`] like any other, which asks for the next one.
 pub fn timer_rearmed(mut state: Write<'_, DataState>, deadline: Timestamp) {
-    state.get_mut().armed = Some(deadline);
+    let state = state.get_mut();
+    state.armed = Some(deadline);
+    state.rearmed = true;
 }
 
 /// The hold a freshness verdict asks for, if any. Closed asks for none. A bar that is late has
@@ -177,14 +179,11 @@ pub(crate) fn freshness_cause(freshness: Freshness, age_rule: bool) -> Option<Ca
     }
 }
 
-/// Ask for the timer the entries need after a turn that judged one stream. A timer that is due
-/// stays: only [`check`] judges the streams it was asked for.
-///
-/// One due at the next instant stays too. No deadline after `now` is earlier, and the caller may
-/// have armed it again there for a check that failed.
+/// Ask for the timer the entries need after a turn that judged one stream. A timer that is due,
+/// or was armed again for a check that failed, stays: only [`check`] judges the streams it was
+/// asked for.
 pub(crate) fn rearm<O: Output>(state: &mut DataState, now: Timestamp, out: &mut O) -> Result<(), O::Error> {
-    let next_instant = now.plus(Duration::from_nanos(1));
-    if state.armed.is_some_and(|armed| armed <= next_instant) {
+    if state.rearmed || state.armed.is_some_and(|armed| armed <= now) {
         return Ok(());
     }
     arm(state, now, out)
@@ -192,6 +191,7 @@ pub(crate) fn rearm<O: Output>(state: &mut DataState, now: Timestamp, out: &mut 
 
 /// Ask for the timer the entries now need, if it is not the one already asked for.
 fn arm<O: Output>(state: &mut DataState, now: Timestamp, out: &mut O) -> Result<(), O::Error> {
+    state.rearmed = false;
     let next = state.next_deadline(now);
     if next == state.armed {
         return Ok(());

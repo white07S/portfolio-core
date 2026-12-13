@@ -91,8 +91,9 @@ and is idempotent, so a late or repeated timer cannot let a stale observation th
 
 Give the engine a due timer before any input of a later time. A timer and an input of the same
 time may go in either order: an input given first counts as arriving before the deadline. A
-timer that is due stays asked for until `check` has run: `admit` and `recover` judge only their
-own stream, so they neither move nor cancel it. A late timer does not hide a bar their own
+timer that is due, or that was armed again with `timer_rearmed` after a failed check, stays asked
+for until `check` has run: `admit` and `recover` judge only their own stream, so they neither move
+nor cancel it. A late timer does not hide a bar their own
 stream had already missed: both record that first.
 `DataState::freshness` and `reference` compute the verdict afresh from the calendar, so a
 decision never relies on the last report.
@@ -109,9 +110,10 @@ a miss already open stays open, is not reported as cleared and asks for no secon
 otherwise the recovery records the miss and asks for `Cause::MissingBar`. A later baseline that
 brings the bar clears it. Where the calendar cannot judge the stream at that time, as after its
 coverage has ended, the freshness is `Unknown`: a miss already open stays open, whatever the
-baseline brings, and no new miss is recorded, as `check` records none there. If
-the timer is overdue, the stream is first judged as it stood just before the recovery, so a miss
-that no check has recorded is recorded and then cleared or kept like any other. A
+baseline brings, and the baseline is judged for no new miss, as `check` records none there. The
+stream is first judged as it stood just before the recovery, so a miss that no check has recorded
+is recorded and then cleared or kept like any other, also when the timer was armed again later
+after a failed check. A
 refused recovery (`StaleGeneration`, or any other refusal) leaves the defects in place. For an
 `IngressCounter` stream the baseline establishes continuity from the adapter to the node, and
 claims nothing about the upstream feed.

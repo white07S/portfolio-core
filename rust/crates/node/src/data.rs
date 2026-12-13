@@ -158,6 +158,8 @@ pub struct DataSnapshot {
     streams: Vec<SavedStream>,
     /// The deadline of the data timer the engine last asked for.
     armed: Option<Changed>,
+    /// Whether that timer was armed again after a failed check that has not run since.
+    rearmed: bool,
 }
 
 impl Persist for DataState {
@@ -168,11 +170,13 @@ impl Persist for DataState {
             revisions: Vec::with_capacity(self.revisions().len()),
             streams: Vec::with_capacity(self.streams().len()),
             armed: None,
+            rearmed: false,
         }
     }
 
     fn save(&self, data: &mut DataSnapshot) {
         data.armed = self.armed().map(Changed);
+        data.rearmed = self.rearmed();
         data.revisions.clear();
         data.revisions.extend(
             self.revisions()
@@ -217,6 +221,7 @@ impl Persist for DataState {
                 .map(|saved| (saved.instrument, saved.revision)),
             data.streams.iter().map(|saved| (saved.key(), saved.entry())),
             data.armed.as_ref().map(|armed| armed.0),
+            data.rearmed,
         )
         .map_err(|_| StateRefused)
     }

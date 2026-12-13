@@ -356,6 +356,7 @@ fn an_overtaken_bar_is_missed_at_its_deadline_not_before() {
                 .collect::<Vec<_>>()
                 .into_iter(),
             state.armed(),
+            state.rearmed(),
         )
         .unwrap();
     assert_eq!(bar_entry(&restored), bar_entry(&state));
@@ -643,10 +644,14 @@ fn a_recovery_the_calendar_cannot_judge_keeps_an_open_miss_and_records_none() {
         assert_eq!(missing_bar_holds(&outputs), 0);
     }
 
-    let mut unrecorded = state();
-    let outputs = heal(&mut unrecorded, 2, 400_000, &baseline(2, 80, 90));
-    assert_eq!(bar_entry(&unrecorded).defects, Defects::NONE);
-    assert_eq!(missing_bar_holds(&outputs), 0);
+    // No check has seen a miss. The calendar could still judge just before 400000, so a recovery
+    // there records one first; a later recovery has nothing it can judge.
+    for (now, holds, defects) in [(400_000, 1, Defects::MISSING_BAR), (400_001, 0, Defects::NONE)] {
+        let mut unrecorded = state();
+        let outputs = heal(&mut unrecorded, 2, now, &baseline(2, 80, 90));
+        assert_eq!(bar_entry(&unrecorded).defects, defects, "at {now}");
+        assert_eq!(missing_bar_holds(&outputs), holds, "at {now}");
+    }
 }
 
 #[test]
@@ -760,18 +765,6 @@ fn inputs_of_another_stream(now: i64) -> [(&'static str, DataState, Vec<Out>); 2
     [("record", fed, record), ("recovery", healed, recovery)]
 }
 
-fn missing_bar_baseline() -> Observation {
-    let mut baseline = bar(1, 10, 20, PRICES);
-    baseline.generation = 2;
-    baseline
-}
-
-fn cleared_a_miss(outputs: &[Out]) -> bool {
-    outputs.iter().any(
-        |out| matches!(out, Out::Recovered(recovered) if recovered.cleared.contains(Defects::MISSING_BAR)),
-    )
-}
-
 #[test]
 fn another_streams_input_does_not_move_a_due_timer() {
     for now in [22, 25, 32, 40] {
@@ -789,9 +782,13 @@ fn another_streams_input_does_not_move_a_due_timer() {
             assert_eq!(bar_entry(&state).defects, Defects::MISSING_BAR);
             assert!(timer(&fired).flatten().is_some_and(|next| next > at(now)));
 
-            let healed = heal(&mut state, 2, now, &missing_bar_baseline());
+            let healed = heal(&mut state, 2, now, &baseline(2, 10, 20));
             // At 32 and later `[20, 30]` is due as well, which this baseline does not bring.
-            assert_eq!(cleared_a_miss(&healed), now < 32, "{input} at {now}: {healed:?}");
+            assert_eq!(
+                cleared(&healed).contains(Defects::MISSING_BAR),
+                now < 32,
+                "{input} at {now}: {healed:?}"
+            );
         }
     }
 }
@@ -799,12 +796,12 @@ fn another_streams_input_does_not_move_a_due_timer() {
 #[test]
 fn a_recovery_before_the_late_timer_finds_the_miss_on_record() {
     for (input, mut state, _) in inputs_of_another_stream(25) {
-        let healed = heal(&mut state, 2, 25, &missing_bar_baseline());
+        let healed = heal(&mut state, 2, 25, &baseline(2, 10, 20));
         assert!(
             healed.contains(&Out::Hold(Some(acme()), Cause::MissingBar)),
             "{input}: {healed:?}"
         );
-        assert!(cleared_a_miss(&healed), "{input}: {healed:?}");
+        assert_eq!(cleared(&healed), Defects::MISSING_BAR, "{input}");
         assert_eq!(timer(&healed), None, "{input}");
         // The check the timer was asked for still runs, and asks for the next one.
         assert_eq!(timer(&tick(&mut state, 25)), Some(Some(at(32))), "{input}");
@@ -814,7 +811,7 @@ fn a_recovery_before_the_late_timer_finds_the_miss_on_record() {
 #[test]
 fn a_recovery_at_the_deadline_before_the_timer_brings_the_bar_in_time() {
     let mut state = a_miss_due_at_22();
-    let healed = heal(&mut state, 2, 22, &missing_bar_baseline());
+    let healed = heal(&mut state, 2, 22, &baseline(2, 10, 20));
     assert!(
         !healed.iter().any(|out| matches!(out, Out::Hold(..))),
         "{healed:?}"
@@ -828,8 +825,47 @@ fn a_timer_armed_again_at_the_next_instant_is_not_moved_later() {
     let mut state = a_miss_due_at_22();
     // The check at 22 failed, and the caller armed its timer again after 25.
     data_engine::timer_rearmed(Write::new(&mut state), at(26));
-    let outputs = feed(&mut state, 1, 25, &quote(101, 25, "10", "10.02"));
-    assert_eq!(timer(&outputs), None);
-    assert_eq!(state.armed(), Some(at(26)));
-    assert!(tick(&mut state, 26).contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+    // A copy and a restored state remember that too.
+    let mut copy = self::state();
+    copy.copy_from(&state);
+    let mut restored = self::state();
+    restored
+        .restore(
+            state.revisions(),
+            state
+                .streams()
+                .map(|stream| (stream.key, *stream.entry))
+                .collect::<Vec<_>>()
+                .into_iter(),
+            state.armed(),
+            state.rearmed(),
+        )
+        .unwrap();
+    for mut state in [state, copy, restored] {
+        let outputs = feed(&mut state, 1, 25, &quote(101, 25, "10", "10.02"));
+        assert_eq!(timer(&outputs), None);
+        assert_eq!(state.armed(), Some(at(26)));
+        assert!(tick(&mut state, 26).contains(&Out::Hold(Some(acme()), Cause::MissingBar)));
+        assert!(!state.rearmed());
+    }
+}
+
+#[test]
+fn a_recovery_after_a_timer_armed_again_later_finds_the_miss_on_record() {
+    // The check due at 22 failed, and the caller armed its timer again at 26.
+    for now in [25, 26] {
+        let mut state = a_miss_due_at_22();
+        data_engine::timer_rearmed(Write::new(&mut state), at(26));
+        let healed = heal(&mut state, 2, now, &baseline(2, 10, 20));
+        assert_eq!(missing_bar_holds(&healed), 1, "at {now}: {healed:?}");
+        assert_eq!(cleared(&healed), Defects::MISSING_BAR, "at {now}");
+        assert_eq!(missing_bar_holds(&tick(&mut state, 26)), 0, "at {now}");
+    }
+}
+
+#[test]
+fn an_ordinary_deadline_at_the_next_instant_is_replaced() {
+    let mut state = state_with_quote();
+    let outputs = feed(&mut state, 1, 1009, &quote(102, 1009, "10", "10.02"));
+    assert_eq!(timer(&outputs), Some(Some(at(2009))));
 }
