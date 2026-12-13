@@ -6,7 +6,8 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-A node no longer resumes a stream written under other replay rules.
+A node no longer resumes a stream written under other replay rules, and a bar stream can warm up
+with up to 500 daily bars.
 
 - **BREAKING:** `node-app` writes a [replay revision](rust/crates/node-app/README.md#replay-revision)
   into each stream's manifest. **Every stream written by v0.4 and v0.5 is refused, also
@@ -23,6 +24,10 @@ A node no longer resumes a stream written under other replay rules.
 - **Additive:** `contracts` reads and writes [`node.data` version 1](rust/crates/contracts/README.md)
   for admitted observations, refusals, quality changes and recoveries. Consumers matching
   `Event` exhaustively need a new `Event::NodeData(_)` arm. Existing wire formats are unchanged.
+- **Additive:** `data_client.streams[].history` may be up to 500, from 100 (`MAX_HISTORY`). The
+  [data client](rust/crates/connector-client/README.md#history) asks for them in ranges of at most
+  100 expected bars, under one `deadline` for the whole catch-up, and sends nothing unless every
+  range is whole. A changed `history` is a changed manifest: a node needs a new stream for it.
 
 ## [0.5.1]
 

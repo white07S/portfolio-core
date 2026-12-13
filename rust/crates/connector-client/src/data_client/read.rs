@@ -23,6 +23,9 @@ use crate::settings::{DataStreamSettings, RetrySettings};
 /// The longest answer that is read: one contract's details or hours, or the bars of a bounded range.
 const MAX_ANSWER: usize = 64 * 1024;
 
+/// The most expected bars one request asks for, which keeps its answer within [`MAX_ANSWER`].
+const BARS_PER_REQUEST: usize = 100;
+
 /// What the connector is asked about a stream, and what it must answer.
 pub(super) struct Expected {
     conid: i32,
@@ -99,10 +102,9 @@ impl Link {
     }
 
     /// The bars of `dates`, oldest first and in that order, from a contract that still matches
-    /// the instrument and whose hours do not say any of them was closed, in one request for the
-    /// range of the dates. A date the answer lacks is a fault, and so is a bar the answer holds
-    /// out of the range, twice or out of order; a bar of a date in the range that is not asked
-    /// for is left out. The caller bounds the whole of it with its deadline.
+    /// the instrument and whose hours do not say any of them was closed. The dates are asked for
+    /// in disjoint ranges of at most [`BARS_PER_REQUEST`] of them, oldest first; any range that
+    /// fails is the failure of the whole read. The caller bounds all of it with its deadline.
     ///
     /// `dates` must be ascending; none is a [`DataFaultKind::BadRecord`].
     pub(super) async fn daily_bars(
@@ -110,9 +112,9 @@ impl Link {
         stream: &Expected,
         dates: &[Date],
     ) -> Result<Vec<DailyBar>, DataFaultKind> {
-        let (Some(&from), Some(&to)) = (dates.first(), dates.last()) else {
+        if dates.is_empty() {
             return Err(DataFaultKind::BadRecord);
-        };
+        }
         let query = ContractQuery::Conid {
             conid: stream.conid,
             exchange: stream.exchange.clone(),
@@ -142,6 +144,20 @@ impl Link {
             }
         })
         .await?;
+        let mut bars = Vec::with_capacity(dates.len());
+        for range in dates.chunks(BARS_PER_REQUEST) {
+            bars.extend(self.range_of_bars(stream, range).await?);
+        }
+        Ok(bars)
+    }
+
+    /// The bars of `dates`, in one request for the range they span. A date the answer lacks is a
+    /// fault, and so is a bar the answer holds out of the range, twice or out of order; a bar of
+    /// a date in the range that is not asked for is left out.
+    async fn range_of_bars(&self, stream: &Expected, dates: &[Date]) -> Result<Vec<DailyBar>, DataFaultKind> {
+        let (Some(&from), Some(&to)) = (dates.first(), dates.last()) else {
+            return Err(DataFaultKind::BadRecord);
+        };
         let request = DailyBarsRequest {
             conid: stream.conid,
             exchange: stream.exchange.clone(),

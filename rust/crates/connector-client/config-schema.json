@@ -117,7 +117,7 @@
           "$ref": "#/$defs/Auth"
         },
         "deadline": {
-          "description": "Milliseconds bounding everything done for one request of one stream, a single bar or a\ncatch-up: calls, backoff and busy waits. Above zero.",
+          "description": "Milliseconds bounding everything done for one read of one stream, a single bar or a whole\ncatch-up of however many requests: calls, backoff and busy waits. Above zero.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -204,11 +204,11 @@
           "default": "SMART"
         },
         "history": {
-          "description": "How many expected bars before its next one the client fetches when the node's stream\nstands before them, at start and again after a bar could not be delivered. At most 100;\n0, the default, fetches none.",
+          "description": "How many expected bars before its next one the client fetches when the node's stream\nstands before them, at start and again after a bar could not be delivered. At most 500,\nasked for in requests of at most 100 expected bars; 0, the default, fetches none.",
           "type": "integer",
           "format": "uint16",
           "default": 0,
-          "maximum": 100,
+          "maximum": 500,
           "minimum": 0
         },
         "instrument": {

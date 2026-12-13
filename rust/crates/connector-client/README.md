@@ -210,19 +210,24 @@ the contract's minimum tick against the instrument's tick, independently of the 
 
 ### History
 
-A stream's `history` (0 by default, at most `MAX_HISTORY`, 100) is how many expected bars before
+A stream's `history` (0 by default, at most `MAX_HISTORY`, 500) is how many expected bars before
 its next one the client fetches when the node's stream stands before them. A catch-up runs when
 the client starts and again before the next expected bar after a bar could not be delivered, by a
-live read or by an earlier catch-up. It checks the contract and the hours as for one bar, then
-asks `/v1/daily-bars` once for the range of the dates of the expected bars the stream lacks, as
-the calendar's schedule says: those after `last_close`, the newest `history` of them.
+live read or by an earlier catch-up. It takes the expected bars the stream lacks, as the
+calendar's schedule says: those after `last_close`, the newest `history` of them. It checks the
+contract and the hours once, as for one bar, then asks `/v1/daily-bars` for their dates in
+disjoint ranges of at most 100 expected bars each, oldest first.
 
-- Every expected date must be in the answer, and every bar must be one a live bar would be:
-  otherwise the catch-up is one `DataFault`, with the close of the newest bar owed, and nothing is
-  sent. The answer is refused too if its bars are out of order, hold a date twice or lie outside
-  the range; a bar inside the range for a date the calendar does not expect is left out. The next
-  expected bar is then not asked for on its own: the catch-up is tried again before it, and
-  covers the bars before it. When that succeeds, the next bar is asked for on its own.
+- Every expected date must be in its answer, and every bar must be one a live bar would be:
+  otherwise the whole catch-up is one `DataFault`, with the close of the newest bar owed, and
+  nothing of any range is sent. An answer is refused too if its bars are out of order, hold a
+  date twice or lie outside its range; a bar inside the range for a date the calendar does not
+  expect is left out. The next expected bar is then not asked for on its own: the catch-up is
+  tried again before it, and covers the bars before it. When that succeeds, the next bar is
+  asked for on its own.
+- One `deadline` bounds the whole catch-up, however many requests it takes. Each request is
+  retried and waits out `busy` as a single read does, so set `deadline` to cover all of them,
+  including any pacing the connector applies between them.
 - A repair runs at the next bar's time to be asked, so it can delay that bar by up to one
   `deadline`.
 - The bars enter oldest first. All but the newest are observations with their expected open and

@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use clock::{SimulatedClock, Timestamp};
 use closes_file::ClosesFaultKind;
+use connector_client::fake::FakeDataConnector;
 use connector_client::{DataFaultKind, LivenessStartError};
 use controls_engine::{Reason, SOURCE_DIVERGENCE};
 use ids::{InstrumentId, SessionId};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
 use journal::Disposition;
-use node::{Input, VenueFact};
+use node::{Input, MarketData, VenueFact};
 use node_runtime::{Arrivals, Turned};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -307,36 +308,60 @@ fn position(driver: &Driver, source: u16) -> (u32, u64, i64) {
     })
 }
 
+/// A migrated schema `<name>_test` with its own roles, and the writer's URL in a secret file.
+struct TestDatabase {
+    db: PgConnection,
+    secret: tempfile::NamedTempFile,
+    url: Url,
+}
+
+impl TestDatabase {
+    async fn new(name: &str) -> Self {
+        let url = std::env::var("JOURNAL_TEST_DATABASE_URL").unwrap();
+        let mut db = PgConnection::connect(&url).await.unwrap();
+        let setup = format!(
+            "DROP SCHEMA IF EXISTS {name}_test CASCADE;
+            DROP ROLE IF EXISTS {name}_writer, {name}_current, {name}_audit;
+            CREATE SCHEMA {name}_test; SET search_path = {name}_test;
+            CREATE ROLE {name}_writer; CREATE ROLE {name}_current; CREATE ROLE {name}_audit"
+        );
+        db.execute(setup.as_str()).await.unwrap();
+        crate::migrate(
+            &mut db,
+            &crate::Roles {
+                writer: &format!("{name}_writer"),
+                current: &format!("{name}_current"),
+                audit: &format!("{name}_audit"),
+                relay: None,
+            },
+        )
+        .await
+        .unwrap();
+        let mut url = Url::parse(&url).unwrap();
+        url.query_pairs_mut().append_pair(
+            "options",
+            &format!("-c role={name}_writer -c search_path={name}_test"),
+        );
+        let secret = tempfile::NamedTempFile::new().unwrap();
+        fs::write(secret.path(), url.as_str()).unwrap();
+        Self { db, secret, url }
+    }
+}
+
+async fn drop_database(db: &mut PgConnection, name: &str) {
+    let teardown =
+        format!("DROP SCHEMA {name}_test CASCADE; DROP ROLE {name}_writer, {name}_current, {name}_audit");
+    db.execute(teardown.as_str()).await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
 async fn resume_interrupted_history_and_compare_the_last_close() {
-    let url = std::env::var("JOURNAL_TEST_DATABASE_URL").unwrap();
-    let mut db = PgConnection::connect(&url).await.unwrap();
-    db.execute(
-        "DROP SCHEMA IF EXISTS input_test CASCADE;
-        DROP ROLE IF EXISTS input_writer, input_current, input_audit;
-        CREATE SCHEMA input_test; SET search_path = input_test;
-        CREATE ROLE input_writer; CREATE ROLE input_current; CREATE ROLE input_audit",
-    )
-    .await
-    .unwrap();
-    crate::migrate(
-        &mut db,
-        &crate::Roles {
-            writer: "input_writer",
-            current: "input_current",
-            audit: "input_audit",
-            relay: None,
-        },
-    )
-    .await
-    .unwrap();
-    let mut writer = Url::parse(&url).unwrap();
-    writer
-        .query_pairs_mut()
-        .append_pair("options", "-c role=input_writer -c search_path=input_test");
-    let secret = tempfile::NamedTempFile::new().unwrap();
-    fs::write(secret.path(), writer.as_str()).unwrap();
+    let TestDatabase {
+        mut db,
+        secret,
+        url: _,
+    } = TestDatabase::new("input").await;
     let token = tempfile::NamedTempFile::new().unwrap();
     fs::write(token.path(), "example").unwrap();
     let file = tempfile::NamedTempFile::new().unwrap();
@@ -414,7 +439,128 @@ async fn resume_interrupted_history_and_compare_the_last_close() {
     .await
     .unwrap();
     driver.runner.into_journal().close().await.unwrap();
-    db.execute("DROP SCHEMA input_test CASCADE; DROP ROLE input_writer, input_current, input_audit")
+    drop_database(&mut db, "input").await;
+}
+
+const LONG: usize = 201;
+const DAY: u64 = 86_400_000_000_000;
+
+/// The minimal example with a bar on each of `LONG` days, none overdue at the last close, and a
+/// history that holds all of them.
+#[allow(clippy::arithmetic_side_effects, reason = "small made-up counts and times")]
+fn long_document(token: &Path, endpoint: &str) -> Value {
+    let mut doc = document(token);
+    let bars: Vec<Value> = (0..LONG as u64)
+        .map(|day| json!({"start": day * DAY + 32_400_000_000_000, "end": day * DAY + 57_600_000_000_000}))
+        .collect();
+    let calendar = &mut doc["node"]["calendars"][0];
+    calendar["coverage"]["end"] = json!(LONG as u64 * DAY);
+    calendar["schedules"][0]["bars"] = json!(bars);
+    doc["data"]["streams"][0]["bar_grace"] = json!(1_000_000_000_000_000_000_u64);
+    doc["data_client"]["endpoint"] = json!(endpoint);
+    doc["data_client"]["streams"][0]["history"] = json!(LONG);
+    doc
+}
+
+/// A connector that holds a bar for each of the days, each with its own close.
+#[allow(clippy::arithmetic_side_effects, reason = "small made-up counts and times")]
+async fn long_connector(token: &str) -> FakeDataConnector {
+    let connector = FakeDataConnector::start(token).await.unwrap();
+    connector
+        .contract(
+            serde_json::from_value(json!({
+                "conid": 1001, "symbol": "ACME", "sec_type": "STK", "long_name": "Acme",
+                "primary_exchange": "XNAS", "currency": "USD", "local_symbol": "ACME",
+                "trading_class": "ACME", "min_tick": "0.01", "valid_exchanges": ["SMART"],
+                "time_zone": "UTC", "trading_hours": "", "liquid_hours": ""
+            }))
+            .unwrap(),
+        )
+        .await;
+    connector
+        .hours(serde_json::from_value(json!({"conid":1001, "time_zone":"UTC", "sessions":[]})).unwrap())
+        .await;
+    let mut date: jiff::civil::Date = "1970-01-01".parse().unwrap();
+    for day in 0..LONG {
+        let close = Decimal::new(1000 + i64::try_from(day).unwrap(), 2);
+        let bar = serde_json::from_value(json!({
+            "date": date, "open": "10", "high": "13", "low": "9",
+            "close": close.to_string(), "volume": "5"
+        }))
+        .unwrap();
+        connector.bar(1001, bar).await;
+        date = date.tomorrow().unwrap();
+    }
+    connector
+}
+
+/// Runs a node on a fresh schema until it has committed all the bars, stopping it and starting it
+/// again after each of the `restarts` counts of committed bars, and returns what the journal
+/// holds of them.
+#[allow(clippy::arithmetic_side_effects, reason = "small made-up counts and times")]
+async fn admitted_bars(name: &str, restarts: &[usize]) -> Vec<MarketData> {
+    let TestDatabase { mut db, secret, url } = TestDatabase::new(name).await;
+    let token = tempfile::NamedTempFile::new().unwrap();
+    fs::write(token.path(), "example").unwrap();
+    let connector = long_connector("example").await;
+    let mut doc = long_document(token.path(), connector.endpoint());
+    doc["node"]["writer"] = json!({"file": secret.path()});
+    let config = config(&doc);
+    let last = i64::try_from((LONG as u64 - 1) * DAY + 57_600_000_000_000).unwrap();
+    let clock = clock(last);
+    let mut idle = crate::runner::Sources::default();
+
+    let mut committed = 0;
+    for &stop_after in restarts.iter().chain([&LONG]) {
+        let mut driver = Driver::restore(&config, clock.clone(), vec![]).await.unwrap();
+        let (tx, _faults) = mpsc::channel(4);
+        let (mut inputs, drains) = attach(&doc, driver.runner.node(), &clock, tx).unwrap();
+        timeout(LIMIT * 6, async {
+            commit(&mut driver, &mut idle, 10).await;
+            while committed < stop_after {
+                commit(&mut driver, &mut inputs.bars, 1).await;
+                committed += 1;
+            }
+        })
         .await
         .unwrap();
+        drop((inputs, drains));
+        driver.runner.into_journal().close().await.unwrap();
+    }
+
+    let connection = PgConnection::connect(url.as_str()).await.unwrap();
+    let mut reader = config.open_reader(connection).await.unwrap();
+    let mut bars = Vec::new();
+    while let Some(page) = reader.next_page().await.unwrap() {
+        for turn in page {
+            if let Input::Market(market) = turn.input().payload().0 {
+                assert_eq!(turn.footer().disposition, Disposition::Applied);
+                bars.push(market);
+            }
+        }
+    }
+    reader.close().await.unwrap();
+    drop_database(&mut db, name).await;
+    bars
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+#[allow(clippy::arithmetic_side_effects, reason = "small made-up counts and times")]
+async fn a_restart_in_a_long_history_ends_like_an_uninterrupted_run() {
+    let uninterrupted = admitted_bars("long_whole", &[]).await;
+    let restarted = admitted_bars("long_restarted", &[100]).await;
+    assert_eq!(restarted, uninterrupted);
+
+    assert_eq!(uninterrupted.len(), LONG);
+    let (newest, earlier) = uninterrupted.split_last().unwrap();
+    assert!(
+        earlier
+            .iter()
+            .all(|bar| matches!(bar, MarketData::Observation(_)))
+    );
+    let MarketData::Recovery(recovery) = newest else {
+        panic!("the newest bar is the recovery: {newest:?}");
+    };
+    assert_eq!((recovery.generation, recovery.sequence), (8, 40 + LONG as u64));
 }

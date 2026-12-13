@@ -2743,8 +2743,9 @@ preloaded `InstrumentSet`, and a difference is reported as a fault, never applie
 
 **History.** A stream with `history` above zero also fetches the expected bars it lacks, up to
 that many before its next one, when the client starts and again before the next expected bar after
-a bar could not be delivered. One request asks for the range of their dates. Every expected date
-must be in the answer and every bar must pass the checks of a live bar, or the whole catch-up is
+a bar could not be delivered. Their dates are asked for in ranges of at most 100 expected bars
+each, under one deadline for all of them. Every expected date
+must be in the answers and every bar must pass the checks of a live bar, or the whole catch-up is
 one fault and nothing is sent. The bars enter oldest first: all but the newest as ordinary
 observations with their expected open and close, the newest as a recovery of the stream's next
 generation, because only a recovery clears a stream's lasting defects and it must be the last and
@@ -3764,7 +3765,6 @@ gives the proposed order, tests and release plan. Startup still refuses publicat
 and the full profile. See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
 for how the remaining limits affect the first full profile.
 
-- **Longer daily history (H).** Fetch more than 100 expected bars in bounded requests.
 - **Data publication in `node-app` (P1–P2).** Define `node.data`, map committed data facts
   into the outbox and run the JetStream relay.
 - **The full profile in `node-app` (F1–F6).** Merge broker and local inputs, wire venue facts

@@ -247,7 +247,8 @@ A failed page leaves the cursor unchanged.
 
 The data client resumes from each restored stream's generation, sequence and last
 accepted close. It uses the active calendar, loaded revisions and runner clock.
-It requests missing history oldest first and delivers the newest bar
+It requests up to `history` missing expected bars, at most 500, in bounded ranges under one
+`data_client.deadline`, delivers them oldest first and the newest bar
 as a recovery. A restart during that batch resumes after the last committed close.
 
 For each instrument in `closes`, configure a separate bar stream and a

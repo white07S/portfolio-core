@@ -116,7 +116,7 @@ pub enum StartError {
         "data_client.streams[{0}]: two bars of the schedule fall on one date; only daily bars can be asked for"
     )]
     NotDaily(usize),
-    #[error("data_client.streams[{0}]: history is above the most that one answer may hold")]
+    #[error("data_client.streams[{0}]: history is above the most that may be asked for")]
     HistoryTooLong(usize),
     #[error("data_client.streams[{0}]: no position is given for the stream")]
     NoPosition(usize),
@@ -142,8 +142,8 @@ impl From<LinkError> for StartError {
 /// [`DataFault`], and a stream without a `history` does not ask for it again. A bar whose time to
 /// be asked, its close plus the delay, passed before the client started is not asked for on its
 /// own. A stream with a `history` asks, when it starts and again before the next expected bar
-/// after a bar could not be delivered, for the expected bars it lacks in one request: all but the
-/// newest as ordinary observations, the newest as a recovery that starts the next generation,
+/// after a bar could not be delivered, for the expected bars it lacks, in requests of at most 100
+/// of them under one deadline: all but the newest as ordinary observations, the newest as a recovery that starts the next generation,
 /// which clears the stream's lasting defects. Nothing of it is sent unless every date is answered
 /// and every bar passes the checks of a live bar, and a date that is never answered holds back
 /// every later bar until it has left the `history` newest expected bars (see the README). A
@@ -427,8 +427,8 @@ impl Worker {
     }
 
     /// Sends the up to `history` bars before `before` that the node lacks, oldest first: all but
-    /// the newest as observations, the newest as a recovery of the next generation. One request
-    /// asks for all of them, and nothing is sent unless every one of them is whole. A failed try
+    /// the newest as observations, the newest as a recovery of the next generation. One deadline
+    /// bounds the requests for all of them, and nothing is sent unless every one of them is whole. A failed try
     /// is reported as one fault, with the close of the newest bar owed.
     async fn catch_up(&self, stream: &mut Stream, before: usize) -> Result<(), Stopped> {
         let mut owed: Vec<(Interval, Date)> = stream

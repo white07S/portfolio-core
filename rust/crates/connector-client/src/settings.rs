@@ -154,8 +154,8 @@ pub struct DataClientSettings {
     pub auth: Auth,
     /// Milliseconds bounding one call; above zero.
     pub request_timeout: u64,
-    /// Milliseconds bounding everything done for one request of one stream, a single bar or a
-    /// catch-up: calls, backoff and busy waits. Above zero.
+    /// Milliseconds bounding everything done for one read of one stream, a single bar or a whole
+    /// catch-up of however many requests: calls, backoff and busy waits. Above zero.
     pub deadline: u64,
     /// How a failed read is tried again.
     #[serde(default)]
@@ -230,16 +230,15 @@ pub struct DataStreamSettings {
     #[serde(default)]
     pub date_offset_minutes: i32,
     /// How many expected bars before its next one the client fetches when the node's stream
-    /// stands before them, at start and again after a bar could not be delivered. At most 100;
-    /// 0, the default, fetches none.
+    /// stands before them, at start and again after a bar could not be delivered. At most 500,
+    /// asked for in requests of at most 100 expected bars; 0, the default, fetches none.
     #[serde(default)]
-    #[cfg_attr(test, schemars(range(max = 100)))]
+    #[cfg_attr(test, schemars(range(max = MAX_HISTORY)))]
     pub history: u16,
 }
 
-/// The most bars `history` may ask for, which keeps the answer of one range within the client's
-/// size limit.
-pub const MAX_HISTORY: u16 = 100;
+/// The most expected bars `history` may ask for.
+pub const MAX_HISTORY: u16 = 500;
 
 fn smart() -> String {
     "SMART".to_owned()

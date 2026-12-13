@@ -12,11 +12,12 @@ publication.
 
 **Built and not yet released:** the [replay guard (R)](#r-check-replay-rules-before-restore)
 refuses a stream written under different or unknown replay rules before loading a snapshot.
+A [longer daily history (H)](#h-fetch-a-longer-daily-window) lets a stream ask for up to 500
+expected bars.
 
-The [plan](#optional-publication-and-the-full-profile) covers three items in
+The [plan](#optional-publication-and-the-full-profile) covers two items in
 [Not built yet](../architecture.md#not-built-yet).
 
-- **Longer daily history (H).** Fetch more than 100 expected bars in bounded requests.
 - **Data publication in `node-app` (P1–P2).** Define `node.data`, map committed data facts
   into the outbox and run the JetStream relay.
 - **The full profile in `node-app` (F1–F6).** Merge broker and local inputs, wire venue facts
@@ -409,7 +410,7 @@ covers the resulting API and test commands.
 
 ### Optional publication and the full profile
 
-**R is built and not yet released. Everything else below is proposed.** Each row is a separately testable change. Rows with
+**R and H are built and not yet released. Everything else below is proposed.** Each row is a separately testable change. Rows with
 the same prerequisites can proceed together. Publication and trading are independent.
 A full node always needs JetStream for incoming facts, even if it publishes nothing.
 See the [release plan](#release-plan) for which changes can ship together.
@@ -417,7 +418,7 @@ See the [release plan](#release-plan) for which changes can ship together.
 | Slice | Needs | Public change | Test services |
 |---|---|---|---|
 | [R](#r-check-replay-rules-before-restore) | D12 | Built: reject incompatible manifests at open | PG |
-| [H](#h-fetch-a-longer-daily-window) | D12 | Raise `data_client.streams[].history` maximum | PG |
+| [H](#h-fetch-a-longer-daily-window) | D12 | Built: raise `data_client.streams[].history` maximum | PG |
 | [P1](#p1-define-the-data-event) | D12 | Add `contracts::Event::NodeData` version 1 | — |
 | [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | None. Select and encode outputs inside the writer | PG |
 | [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) | P2a | Accept `publication` at startup and report stalled delivery | PG, JS |
@@ -484,27 +485,27 @@ migration remains separate.
 
 ### H. Fetch a longer daily window
 
-The [data client](../../rust/crates/connector-client/README.md#history) currently allows
-`MAX_HISTORY = 100` expected bars per stream. The standalone default is zero and
-`node-app` requires at least one. A strategy keeps its own observations. For example,
-a crossover with `slow = 200` needs 200 closes to establish the comparison and another
-to detect a crossing. Increasing strategy state alone cannot fetch them.
+**Built.** The [data client](../../rust/crates/connector-client/README.md#history) allows
+`MAX_HISTORY = 500` expected bars per stream. The standalone default is zero and `node-app`
+requires at least one. Both validators use `MAX_HISTORY`. A strategy keeps its own
+observations. For example, a crossover with `slow = 200` needs 200 closes to establish the
+comparison and another to detect a crossing. Increasing strategy state alone cannot fetch
+them.
 
-Propose a maximum of **500** with the same defaults and minimums. Keep both validators
-on `MAX_HISTORY`. Update the connector settings schema, examples and reference together.
-Keep the existing 64 KiB answer bound. Split the newest requested missing dates after the restored close into disjoint
-ranges of at most 100 expected bars per request. Use the calendar, contract checks,
-pacing, retry policy and one catch-up deadline. Validate all ranges before emitting
-anything. A missing date, malformed page or exhausted deadline faults the batch.
-Feed the combined result through the existing catch-up path oldest first, with continuous
-sequence numbers and just one recovery in the next generation at the end.
+The newest requested missing dates after the restored close are split into disjoint ranges
+of at most 100 expected bars per request, and each answer stays bounded at 64 KiB. The
+calendar, contract checks, pacing, retry policy and one catch-up deadline apply to the
+whole batch. All ranges are validated before anything is emitted. A missing date, malformed
+page or exhausted deadline faults the batch. The combined result goes through the existing
+catch-up path oldest first, with continuous sequence numbers and just one recovery in the
+next generation at the end.
 
-**Proof.** Check 100, 101, 500 and refusal of 501 against a fake connector. Break the
-second page and assert zero inputs. On PG restart after the 100th committed bar of 201.
-Compare admitted closes and the final recovery with an uninterrupted run. In F6a
-also compare strategy state and verify no decision on a non-current bar. The strategy
-still sizes its state and decides when it has enough observations. No extra history
-store or intraday source is required.
+**Proof.** A fake connector serves 100, 101 and 500, 501 is refused, and a broken second
+page gives no input. On PostgreSQL a node restarted after the 100th committed bar of 201
+admits the same closes and the same final recovery as an uninterrupted run. F6a will also
+compare strategy state and verify no decision on a non-current bar. The strategy still
+sizes its state and decides when it has enough observations. No extra history store or
+intraday source is required.
 
 ### P1. Define the data event
 

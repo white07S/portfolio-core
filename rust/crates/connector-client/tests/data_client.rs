@@ -14,7 +14,7 @@ use connector_client::{
     Auth, BarsOfSetting, DataClient, DataClientSettings, DataFault, DataFaultKind, DataSources,
     DataStreamSettings, Position, RetrySettings, StartError,
 };
-use connector_wire::data::{ContractDetails, DailyBar, Session, TradingHours};
+use connector_wire::data::{ContractDetails, DailyBar, DailyBarsRequest, Session, TradingHours};
 use data_engine::{BarInterval, Observation, Revision, StreamKey, StreamKind, Value};
 use ids::{InstrumentId, SessionId};
 use instruments::{Instrument, InstrumentSet, InstrumentSpec, PriceSign, TickTable};
@@ -641,9 +641,14 @@ fn day_close(date: &str) -> Timestamp {
 }
 
 fn daily_calendar() -> Calendar {
+    calendar_of(&DAYS)
+}
+
+/// A bar on each of `dates`, which ascend.
+fn calendar_of(dates: &[&str]) -> Calendar {
     let coverage = Interval {
-        start: at("2026-02-01T00:00:00Z"),
-        end: at("2026-04-01T00:00:00Z"),
+        start: day_open(dates.first().unwrap()),
+        end: day_close(dates.last().unwrap()),
     };
     let session = SessionId::new(1);
     Calendar::new(
@@ -659,7 +664,7 @@ fn daily_calendar() -> Calendar {
     .with_bars(vec![BarIntervals {
         id: BarScheduleId::new(5),
         session,
-        intervals: DAYS
+        intervals: dates
             .iter()
             .map(|date| Interval {
                 start: day_open(date),
@@ -941,9 +946,9 @@ async fn a_history_above_the_bound_is_refused() {
     let connector = connector().await;
     let dir = TempDir::new().unwrap();
     let mut settings = settings(&connector, &dir);
-    history(&mut settings, connector_client::MAX_HISTORY);
+    history(&mut settings, 500);
     assert!(start(&settings, position(0, None)).is_ok());
-    history(&mut settings, connector_client::MAX_HISTORY + 1);
+    history(&mut settings, 501);
     assert_eq!(
         start(&settings, position(0, None)).unwrap_err(),
         StartError::HistoryTooLong(0)
@@ -1137,4 +1142,124 @@ async fn a_bar_in_the_range_that_was_not_asked_for_is_left_out() {
         );
     }
     assert!(faults.try_recv().is_err());
+}
+
+/// `count` days in a row from the first of January 2024.
+fn many_days(count: usize) -> Vec<String> {
+    let first: jiff::civil::Date = "2024-01-01".parse().unwrap();
+    std::iter::successors(Some(first), |date| date.tomorrow().ok())
+        .take(count)
+        .map(|date| date.to_string())
+        .collect()
+}
+
+/// A client whose stream owes the `history` bars before the last of `dates`, which is not due.
+fn start_long(dates: &[&str], settings: &DataClientSettings) -> (DataClient, mpsc::Receiver<DataFault>) {
+    let now = day_open(dates.last().unwrap());
+    let (revisions, calendar) = (revisions(), calendar_of(dates));
+    DataClient::start(
+        settings,
+        DataSources {
+            revisions: &revisions,
+            calendar: &calendar,
+            clock: Arc::new(Fixed(now)),
+            positions: &[position(41, None)],
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+#[allow(clippy::arithmetic_side_effects, reason = "small made-up counts and times")]
+async fn a_long_history_is_asked_for_in_bounded_ranges_and_sent_as_one_catch_up() {
+    let days = many_days(505);
+    let days: Vec<&str> = days.iter().map(String::as_str).collect();
+    let owed_before = days.len() - 1;
+    for (length, requests) in [(100_u16, 1), (101, 2), (500, 5)] {
+        let connector = daily_connector(&days).await;
+        let dir = TempDir::new().unwrap();
+        let mut settings = settings(&connector, &dir);
+        history(&mut settings, length);
+        let (mut client, mut faults) = start_long(&days, &settings);
+
+        let owed = &days[owed_before - usize::from(length)..owed_before];
+        let received = day_open(days.last().unwrap());
+        for (offset, date) in owed.iter().enumerate() {
+            let last = offset + 1 == owed.len();
+            let sequence = 42 + u64::try_from(offset).unwrap();
+            let generation = if last { 4 } else { 3 };
+            assert_eq!(
+                next(&mut client).await,
+                record(date, received, generation, sequence, last),
+                "{length}: {date}"
+            );
+        }
+        assert!(faults.try_recv().is_err());
+
+        let ranges: Vec<DailyBarsRequest> = connector
+            .requests()
+            .await
+            .iter()
+            .filter(|(path, _)| path == "/v1/daily-bars")
+            .map(|(_, body)| serde_json::from_str(body).unwrap())
+            .collect();
+        assert_eq!(ranges.len(), requests, "{length}");
+        let asked: Vec<(String, String)> = ranges
+            .iter()
+            .map(|range| (range.from.to_string(), range.to.to_string()))
+            .collect();
+        let expected: Vec<(String, String)> = owed
+            .chunks(100)
+            .map(|range| (range[0].to_owned(), range[range.len() - 1].to_owned()))
+            .collect();
+        assert_eq!(asked, expected, "{length}");
+    }
+}
+
+#[tokio::test]
+async fn a_broken_second_range_sends_nothing_of_the_first() {
+    let days = many_days(102);
+    let days: Vec<&str> = days.iter().map(String::as_str).collect();
+    let raw = |body: String| DataScript::Raw { status: 200, body };
+    let first = connector_wire::data::DailyBars {
+        conid: CONID,
+        bars: days[..100]
+            .iter()
+            .map(|date| daily(date, &close_of(date)))
+            .collect(),
+    };
+    for (second, expected) in [
+        // The second range's one date is missing from the connector.
+        (None, DataFaultKind::NoBar),
+        (Some(raw("{".to_owned())), DataFaultKind::BadAnswer),
+        // The one deadline runs out while the second range is waited for.
+        (Some(DataScript::Silent), DataFaultKind::Unavailable),
+    ] {
+        let connector = daily_connector(&days[..100]).await;
+        if let Some(second) = second {
+            connector
+                .script(raw(serde_json::to_string(&[details()]).unwrap()))
+                .await;
+            connector
+                .script(raw(serde_json::to_string(&hours(&[])).unwrap()))
+                .await;
+            connector
+                .script(raw(serde_json::to_string(&first).unwrap()))
+                .await;
+            connector.script(second).await;
+        }
+        let dir = TempDir::new().unwrap();
+        let mut settings = settings(&connector, &dir);
+        history(&mut settings, 101);
+        settings.deadline = 2_000;
+        settings.request_timeout = 10_000;
+        let (mut client, mut faults) = start_long(&days, &settings);
+        let reported = fault(&mut faults).await;
+        assert_eq!(
+            (reported.close, reported.kind),
+            (Some(day_close(days[100])), expected)
+        );
+        let sent = tokio::time::timeout(Duration::from_millis(300), next(&mut client)).await;
+        assert!(sent.is_err(), "{expected:?}");
+    }
 }
