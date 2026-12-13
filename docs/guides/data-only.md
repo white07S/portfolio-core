@@ -73,8 +73,9 @@ Source 2 supplies closes on the same adjustment basis, so both ACME bar streams 
    and 2, 1970 as history. The overdue bars place one halt on ACME even though trading
    is already halted. The receiver records a critical `hold_placed` notice and loses
    the reply, even on retry. Its `hold_reason` is `{"finding":{"control":4,"number":3}}`,
-   the holds control's ingress gap in this configuration. Five seconds into the run,
-   only the CSV has the next close. The node records the miss at the grace deadline.
+   the holds control's ingress gap in this configuration. The next bar closes five
+   seconds after the example sets up the calendar. Normally, only the CSV has that
+   close and the grace timer records the miss 100 milliseconds later.
    The same hold still stands, so there is no second gap notice. The example requests
    shutdown and reaches the notice drain deadline with delivery still pending.
 3. **Ready again.** The example adds the missing bar and calls `start_with_poster` again
@@ -85,6 +86,12 @@ Source 2 supplies closes on the same adjustment basis, so both ACME bar streams 
    future, drains notices and saves a snapshot. Expect nine connector reads, six before
    restart, and at least three attempts for the same gap notice ID. The audit hold's
    placement and release have their own notice IDs on each run.
+
+If the connector starts after the close, it requests all three bars together.
+The missing bar holds back the whole range. When Start runs past the grace
+deadline, it records the miss itself, so there is no separate timer report.
+On restart the connector fetches all three bars again. Expect six reads in
+total, three before restart, and the same gap notice ID across both runs.
 
 ## Inspect the results
 
@@ -115,13 +122,15 @@ SQL
 ```
 
 Look for three admitted bars from source 1 and one close from source 2. Source 1's
-last recovery has generation 3 and sequence 3. The startup hold is placed and halted,
+last recovery has sequence 3 and generation 3 (generation 2 if all three bars
+arrived together after restart). The startup hold is placed and halted,
 `broken_at` is null, notices are acknowledged and the outbox is empty. The final Stop
 turn can leave a cursor just behind the journal end.
 
-The [acceptance test](../../rust/tests/data_only.rs) also checks the audit chain and
-rejects any command request. It runs in the database job. To run it separately on
-another fresh schema in this cluster, use the same shell.
+The [acceptance tests](../../rust/tests/data_only.rs) also check the audit chain and
+reject any command request. One test puts the close in the past to exercise a late
+start on every run. Both run in the database job. To run them on fresh schemas in
+this cluster, use the same shell.
 
 ```sh
 JOURNAL_TEST_DATABASE_URL="postgres://postgres@localhost:5432/postgres?host=$work" \

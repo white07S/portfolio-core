@@ -33,6 +33,9 @@ with up to 500 daily bars.
   [data client](rust/crates/connector-client/README.md#history) asks for them in ranges of at most
   100 expected bars, under one `deadline` for the whole catch-up, and sends nothing unless every
   range is whole. A changed `history` is a changed manifest: a node needs a new stream for it.
+- **Fixed:** The [data-only example](docs/guides/data-only.md) and its acceptance test
+  now recognize a missed bar recorded at startup when the close has already passed.
+  No library behaviour changes.
 
 ## [0.5.1]
 

@@ -15,6 +15,7 @@ mod support;
 
 use std::num::NonZeroU32;
 
+use clock::{Clock, RealClock, SimulatedClock, Timestamp};
 use connector_wire::data::DailyBarsRequest;
 use data_engine::Defects;
 use journal::{Disposition, StreamId};
@@ -26,20 +27,44 @@ use sqlx::{Connection, Executor, PgConnection};
 #[tokio::test]
 #[ignore = "needs JOURNAL_TEST_DATABASE_URL with schema and role creation"]
 async fn history_gap_and_recovery_with_only_postgres() {
+    check_run(&RealClock::new()).await;
+}
+
+#[tokio::test]
+#[ignore = "needs JOURNAL_TEST_DATABASE_URL with schema and role creation"]
+async fn start_after_the_deadline_reports_one_miss_and_resumes_the_notice() {
+    // Put the five-second bar in the past without sleeping or changing the node clock.
+    let now = RealClock::new().now();
+    let bar_start = Timestamp::from_unix_nanos(now.unix_nanos().saturating_sub(8_000_000_000));
+    let turns = check_run(&SimulatedClock::new(bar_start)).await;
+    let start = &turns[0];
+    assert!(matches!(
+        start.input().payload().0,
+        node::Input::Lifecycle(node::LifecycleInput::Start)
+    ));
+    assert!(start.input().now() > bar_start.plus(example::BAR_DURATION).plus(example::GRACE));
+    assert!(example::missed_bar(start));
+    assert_eq!(turns.iter().filter(|turn| example::missed_bar(turn)).count(), 1);
+}
+
+async fn check_run(calendar_clock: &impl Clock) -> Vec<node::DurableTurn<node::CommandData>> {
     let mut db = support::Database::new().await;
-    let report = example::run([
-        db.url("writer").as_str(),
-        db.url("current").as_str(),
-        db.url("audit").as_str(),
-    ])
+    let report = example::run(
+        [
+            db.url("writer").as_str(),
+            db.url("current").as_str(),
+            db.url("audit").as_str(),
+        ],
+        calendar_clock,
+    )
     .await
     .unwrap();
-    check_reads(&report);
     let turns = example::journal(&mut db.owner).await.unwrap();
     check_offline_reader(&mut db, &report.config, &turns).await;
     let recovered = check_journal(&turns, report);
     check_projections(&mut db.owner, recovered).await;
     db.close().await;
+    turns
 }
 
 async fn check_offline_reader(
@@ -77,7 +102,7 @@ async fn check_offline_reader(
     db.owner.execute(cleanup.as_str()).await.unwrap();
 }
 
-fn check_reads(report: &example::Report) {
+fn check_reads(report: &example::Report, history_before_restart: bool) {
     let (first, second) = report.requests.split_at(report.reads_before_restart);
     let ranges = |requests: &[(String, String)]| {
         let mut bars = Vec::new();
@@ -94,14 +119,19 @@ fn check_reads(report: &example::Report) {
         bars
     };
     let before = ranges(first);
-    assert_eq!(before.len(), 2);
-    assert_eq!(
-        before[0],
-        ("1970-01-01".parse().unwrap(), "1970-01-02".parse().unwrap())
-    );
-    assert_eq!(before[1].0, before[1].1);
-    assert!(before[1].0 > before[0].1);
-    assert_eq!(ranges(second), [before[1]]);
+    let history = ("1970-01-01".parse().unwrap(), "1970-01-02".parse().unwrap());
+    if history_before_restart {
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0], history);
+        assert_eq!(before[1].0, before[1].1);
+        assert!(before[1].0 > history.1);
+    } else {
+        // A late catch-up requests all three bars and delivers none until the range is complete.
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].0, history.0);
+        assert!(before[0].1 > history.1);
+    }
+    assert_eq!(ranges(second), [*before.last().unwrap()]);
 }
 
 const STREAM: StreamId = StreamId::new([1; 16]);
@@ -109,7 +139,7 @@ const STREAM: StreamId = StreamId::new([1; 16]);
 fn check_journal(turns: &[node::DurableTurn<node::CommandData>], report: example::Report) -> i64 {
     let mut bars = Vec::new();
     let mut closes = Vec::new();
-    let mut missed = false;
+    let mut misses = Vec::new();
     let mut recovered = None;
     let mut notices = std::collections::BTreeMap::new();
     let mut gap_id = None;
@@ -138,6 +168,7 @@ fn check_journal(turns: &[node::DurableTurn<node::CommandData>], report: example
                                 number: Some(3)
                             })
                         );
+                        assert_eq!(starts, 1);
                         assert!(example::missed_bar(turn));
                         assert!(gap_id.replace(id.clone()).is_none(), "duplicate gap notice");
                     }
@@ -154,18 +185,16 @@ fn check_journal(turns: &[node::DurableTurn<node::CommandData>], report: example
                     }
                 }
                 OutputData::Fact(Fact::Data(DataFact::Quality(q)))
-                    if q.stream.source.get() == 1
-                        && q.defects.contains(Defects::MISSING_BAR)
-                        && bars.len() == 2
-                        && starts == 1 =>
+                    if q.stream.source.get() == 1 && q.defects.contains(Defects::MISSING_BAR) =>
                 {
-                    missed = true;
+                    assert_eq!(starts, 1, "restart repeated the miss");
+                    misses.push((bars.len(), turn));
                 }
                 OutputData::Fact(Fact::Data(DataFact::Recovered(r)))
                     if r.stream.source.get() == 1 && starts == 2 =>
                 {
-                    assert!(missed && r.cleared.contains(Defects::MISSING_BAR));
-                    assert_eq!((r.generation, r.sequence), (3, 3));
+                    assert!(r.cleared.contains(Defects::MISSING_BAR));
+                    assert_eq!((r.generation, r.sequence), (bars[2].1, 3));
                     recovered = Some(turn.footer().end.get());
                 }
                 OutputData::Fact(_) | OutputData::HoldRequest(_) => {}
@@ -174,17 +203,23 @@ fn check_journal(turns: &[node::DurableTurn<node::CommandData>], report: example
     }
     assert_eq!(starts, 2);
     assert_eq!(bars.len(), 3);
-    assert_eq!(
-        bars[0],
-        (1, 1, 1, clock::Timestamp::from_unix_nanos(57_600_000_000_000))
-    );
-    assert_eq!(
-        bars[1],
-        (1, 2, 2, clock::Timestamp::from_unix_nanos(144_000_000_000_000))
-    );
     assert_eq!(closes.len(), 1);
     assert!(closes[0] > bars[1].3);
-    assert_eq!(bars[2], (2, 3, 3, closes[0]));
+    let first = Timestamp::from_unix_nanos(57_600_000_000_000);
+    let second = Timestamp::from_unix_nanos(144_000_000_000_000);
+    let history_before_restart = bars[0].0 == 1;
+    check_reads(&report, history_before_restart);
+    if history_before_restart {
+        assert_eq!(bars, [(1, 1, 1, first), (1, 2, 2, second), (2, 3, 3, closes[0])]);
+        assert_eq!(misses.len(), 2);
+        assert_eq!(misses[1].0, 2);
+        assert!(matches!(misses[1].1.input().payload().0,
+            node::Input::Timer(fired) if fired.scheduled_at == closes[0].plus(example::GRACE)));
+    } else {
+        assert_eq!(bars, [(2, 1, 1, first), (2, 1, 2, second), (2, 2, 3, closes[0])]);
+        assert_eq!(misses.len(), 1);
+        assert!(misses[0].1.input().now() >= closes[0]);
+    }
 
     let received = report.received;
     let gap_id = gap_id.expect("notice for the missed ACME bar");

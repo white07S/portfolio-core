@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clock::{Clock, RealClock};
+use clock::{Clock, Timestamp};
 use connector_client::{DataFaultKind, fake::FakeDataConnector};
 use connector_wire::data::DailyBar;
 use node::{Code, CommandData, DataFact, Fact, Notice, OutputData, Reason};
@@ -44,6 +44,8 @@ impl AppCodec for Liveness {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TOKEN: &str = "example";
+pub(crate) const BAR_DURATION: Duration = Duration::from_secs(5);
+pub(crate) const GRACE: Duration = Duration::from_millis(100);
 const LIMIT: Duration = Duration::from_secs(30);
 // The holds control in minimal.json records an ingress gap as finding 3.
 const GAP: Reason = Reason::Finding {
@@ -113,13 +115,18 @@ fn secret(path: &Path, contents: &str) -> std::io::Result<()> {
         .write_all(contents.as_bytes())
 }
 
-// Keep the first two dates from minimal.json. The third bar closes during
-// the run. A fourth, tomorrow, keeps the reader alive after recovery.
+// Keep the first two dates from minimal.json. The third bar may already
+// have closed by Start. A fourth keeps the reader alive after recovery.
 #[allow(
     clippy::indexing_slicing,
     reason = "only indexes the checked-in JSON examples"
 )]
-fn document(dir: &Path, endpoint: &str, urls: [&str; 3]) -> Result<(Vec<u8>, String)> {
+fn document(
+    dir: &Path,
+    endpoint: &str,
+    urls: [&str; 3],
+    calendar_clock: &impl Clock,
+) -> Result<(Vec<u8>, String, Timestamp)> {
     let mut doc: Value = serde_json::from_str(include_str!("minimal.json"))?;
     doc.as_object_mut().ok_or("expected an object")?.remove("notify");
     for (role, url) in ["writer", "current", "audit"].into_iter().zip(urls) {
@@ -137,8 +144,8 @@ fn document(dir: &Path, endpoint: &str, urls: [&str; 3]) -> Result<(Vec<u8>, Str
     doc["data_client"]["streams"][0]["date_offset_minutes"] = json!(0);
     doc["node"]["shutdown_secs"] = json!(2);
 
-    let now = RealClock::new().now();
-    let close = now.plus(Duration::from_secs(5));
+    let now = calendar_clock.now();
+    let close = now.plus(BAR_DURATION);
     let tomorrow = close.plus(Duration::from_secs(86400));
     let date = jiff::Timestamp::from_nanosecond(i128::from(close.unix_nanos()))?
         .to_zoned(jiff::tz::TimeZone::UTC)
@@ -154,7 +161,7 @@ fn document(dir: &Path, endpoint: &str, urls: [&str; 3]) -> Result<(Vec<u8>, Str
     bars.push(
         json!({"start": close.plus(Duration::from_secs(1)).unix_nanos(), "end": tomorrow.unix_nanos()}),
     );
-    doc["data"]["streams"][0]["bar_grace"] = json!(100_000_000);
+    doc["data"]["streams"][0]["bar_grace"] = json!(GRACE.as_nanos());
 
     let file = dir.join("closes.csv");
     fs::write(&file, format!("instrument,date,close\nACME,{date},10\n"))?;
@@ -180,7 +187,7 @@ fn document(dir: &Path, endpoint: &str, urls: [&str; 3]) -> Result<(Vec<u8>, Str
         .ok_or("missing register")?
         .push(comparison("register")?.clone());
     doc["controls"]["detectors"] = json!([comparison("detectors")?]);
-    Ok((serde_json::to_vec(&doc)?, date))
+    Ok((serde_json::to_vec(&doc)?, date, close))
 }
 
 pub(crate) async fn journal(db: &mut PgConnection) -> Result<Vec<node::DurableTurn<CommandData>>> {
@@ -206,7 +213,7 @@ pub(crate) struct Report {
     pub(crate) attempts_before_restart: usize,
 }
 
-pub(crate) async fn run(urls: [&str; 3]) -> Result<Report> {
+pub(crate) async fn run(urls: [&str; 3], calendar_clock: &impl Clock) -> Result<Report> {
     let [_, current, audit] = urls;
     let mut reader = PgConnection::connect(current)
         .await
@@ -236,18 +243,19 @@ pub(crate) async fn run(urls: [&str; 3]) -> Result<Report> {
             Err("session acceptor stopped".into())
         },
         _ = messages.changed() => Err("unexpected session message".into()),
-        result = scenario(dir.path(), urls, &mut reader, &mut verifier) => result,
+        result = scenario(dir.path(), urls, calendar_clock, &mut reader, &mut verifier) => result,
     }
 }
 
 async fn scenario(
     dir: &Path,
     urls: [&str; 3],
+    calendar_clock: &impl Clock,
     reader: &mut PgConnection,
     verifier: &mut PgConnection,
 ) -> Result<Report> {
     let connector = history().await?;
-    let (bytes, date) = document(dir, connector.endpoint(), urls)?;
+    let (bytes, date, close) = document(dir, connector.endpoint(), urls, calendar_clock)?;
     let received = Arc::new(Mutex::new(Received::default()));
     let poster = |lose_reply| Recorder {
         received: received.clone(),
@@ -258,7 +266,7 @@ async fn scenario(
     let mut status = running.status();
     let mut observation = Ok(());
     let shutdown = async {
-        observation = wait_for_miss(&mut status, reader, &received).await;
+        observation = wait_for_miss(&mut status, reader, &received, close).await;
     };
     let result = timeout(LIMIT, running.run_until(shutdown)).await?;
     observation?;
@@ -296,18 +304,20 @@ pub(crate) fn missed_bar(turn: &node::DurableTurn<CommandData>) -> bool {
     })
 }
 
-// Start already found overdue history. Wait for the live close's grace timer
-// to record the next miss too, even if the connector reports NoBar first.
+// Ignore the miss for overdue history before this close. Normally the grace
+// timer records the next miss, but a late Start can already cover all three bars.
 async fn wait_for_miss(
     status: &mut watch::Receiver<Status>,
     reader: &mut PgConnection,
     received: &Mutex<Received>,
+    close: Timestamp,
 ) -> Result<()> {
     status.wait_for(Status::ready).await?;
     println!("Ready for data. Trading remains halted.");
     status
         .wait_for(|s| {
-            matches!(s.last_input_fault, Some(InputFault::Bars(f)) if f.kind == DataFaultKind::NoBar)
+            matches!(s.last_input_fault, Some(InputFault::Bars(f))
+                if f.kind == DataFaultKind::NoBar && f.close == Some(close))
                 && s.last_post_error.is_some()
         })
         .await?;
@@ -317,11 +327,16 @@ async fn wait_for_miss(
             log.attempts.len() > log.notices.len()
         };
         if retried
-            && journal(reader)
+            && let Some(turn) = journal(reader)
                 .await?
                 .iter()
-                .any(|turn| matches!(turn.input().payload().0, node::Input::Timer(_)) && missed_bar(turn))
+                .find(|turn| turn.input().now() >= close && missed_bar(turn))
         {
+            if matches!(turn.input().payload().0, node::Input::Timer(_)) {
+                println!("The grace timer recorded the miss.");
+            } else {
+                println!("The miss was recorded without a timer turn.");
+            }
             return Ok(());
         }
         status.changed().await?;
@@ -365,11 +380,14 @@ async fn wait_for_recovery(
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let connection = |name| std::env::var(name).map_err(|_| format!("set {name}"));
-    let report = run([
-        &connection("JOURNAL_URL")?,
-        &connection("CURRENT_URL")?,
-        &connection("AUDIT_URL")?,
-    ])
+    let report = run(
+        [
+            &connection("JOURNAL_URL")?,
+            &connection("CURRENT_URL")?,
+            &connection("AUDIT_URL")?,
+        ],
+        &clock::RealClock::new(),
+    )
     .await?;
     println!(
         "Stopped. {} reads ({} before restart), {} notice attempts ({} before restart), {} distinct notice IDs.",
