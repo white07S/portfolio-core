@@ -382,7 +382,8 @@ make the broker enforce that:
 successful connection says nothing about it. What it does check:
 
 - the configuration is refused when publisher names repeat, one publisher's subject contains
-  another's, or the two signed endpoints share a secret file or user name;
+  another's, or two of `facts`, `approval.broker` and `operator.broker` share a secret file or
+  user name;
 - a delivery's `source` must be the name of its subject's publisher. This catches a
   misdirected message, not an account that may publish on another's subject;
 - with `publication`, startup refuses a destination stream that takes a publisher's subject.

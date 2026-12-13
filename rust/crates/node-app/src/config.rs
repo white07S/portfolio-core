@@ -1328,6 +1328,19 @@ mod tests {
         change(full, "/strategy/registrations", json!([]), "registrations");
         change(full, "/orders_client/access", json!("read_write"), "access");
         change(full, "/facts/unknown_source_tag", json!(11), "unknown_source_tag");
+        for endpoint in ["approval", "operator"] {
+            let secret = &full[endpoint]["broker"]["secret_file"];
+            change(
+                full,
+                "/facts/secret_file",
+                secret.clone(),
+                "facts.secret_file/user",
+            );
+            let mut shared = full.clone();
+            shared["facts"]["user"] = json!("shared");
+            shared[endpoint]["broker"]["user"] = json!("shared");
+            rejected(&serde_json::to_vec(&shared).unwrap(), "facts.secret_file/user");
+        }
         change(
             full,
             "/approval/principals/0/key_file",

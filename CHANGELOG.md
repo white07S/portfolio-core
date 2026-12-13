@@ -10,6 +10,8 @@ no stable API: a minor version may change any public item, and the entry says ho
   inbox store is retried. Code that builds a `Status` from all its fields must add it.
 - **Additive:** `node-app` can [admit venue facts and signed messages](rust/crates/node-app/README.md#venue-facts-and-signed-messages)
   from the JetStream consumer of its `facts` settings. Startup still refuses the full profile.
+- `node-app` now refuses a full-profile configuration whose `facts` shares a secret file or user
+  name with `approval.broker` or `operator.broker`.
 
 ## [0.6.0]
 

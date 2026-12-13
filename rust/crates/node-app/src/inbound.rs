@@ -169,6 +169,13 @@ pub(crate) fn validate(
     {
         return Err(Invalid("approval.broker/operator.broker"));
     }
+    // With a publisher's account, the consumer could publish as that endpoint.
+    for endpoint in [&a.broker, &o.broker] {
+        if facts.secret_file == endpoint.secret_file || (facts.user.is_some() && facts.user == endpoint.user)
+        {
+            return Err(Invalid("facts.secret_file/user"));
+        }
+    }
     let [connector, ..] = publishers(facts, a, o)?;
     let akey = "approval.principals.key_file/principal_tag/scopes";
     let okey = "operator.principals.key_file/principal_tag/scopes";
