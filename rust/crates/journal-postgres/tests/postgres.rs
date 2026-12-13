@@ -1033,6 +1033,85 @@ async fn snapshots_are_scoped_to_the_owned_stream() {
     );
 }
 
+fn local_turn(key: SourceKey) -> Turn<String, String> {
+    let input = Record::input(
+        STREAM,
+        seq(1),
+        clock::Timestamp::from_unix_nanos(1),
+        market_data::SourceTag::new(8),
+        Some(key),
+        "local".to_owned(),
+    )
+    .unwrap();
+    Turn::new(MANIFEST, input, vec![], Disposition::Applied).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn a_held_receipt_belongs_to_the_turn_with_its_source_and_key() {
+    use inbox::{InboxStore, Lookup};
+
+    let mut env = Env::new("held_source").await;
+    let mut store = env.open().await;
+    let first = Input::new("event-1", 1, b"original");
+    let delivery = first.receipt(0).delivery;
+    let key = store.hold(7, first.reference, delivery).unwrap();
+    let local = local_turn(key);
+    assert_eq!(
+        append(&mut store, 0, &[local], &[]).await.unwrap(),
+        Appended::Committed { end: seq(1) }
+    );
+    assert_eq!(store.lookup(7, delivery).await.unwrap(), Lookup::New);
+    assert_eq!(env.counts().await, (1, 0, 1));
+
+    let original = first.turn(2);
+    let turn = original.input().turn_id();
+    assert_eq!(
+        append(&mut store, 1, &[original], &[]).await.unwrap(),
+        Appended::Committed { end: seq(3) }
+    );
+    store.close().await.unwrap();
+    let mut store = env.open().await;
+    assert_eq!(
+        store.lookup(7, delivery).await.unwrap(),
+        Lookup::Duplicate((turn, seq(3)))
+    );
+    let again = Input::new("event-1", 2, b"original");
+    store.hold(7, again.reference, again.receipt(0).delivery).unwrap();
+    assert_eq!(
+        append(&mut store, 3, &[again.turn(4)], &[]).await.unwrap(),
+        Appended::AlreadyRecorded {
+            index: 0,
+            original: turn,
+            end: seq(3),
+        }
+    );
+    assert_eq!(env.counts().await, (2, 1, 3));
+}
+
+#[tokio::test]
+#[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
+async fn a_receipt_already_bound_to_another_source_cannot_acknowledge_a_delivery() {
+    use inbox::InboxStore;
+
+    let mut env = Env::new("wrong_source").await;
+    let mut store = env.open().await;
+    let first = Input::new("event-1", 1, b"original");
+    let delivery = first.receipt(0).delivery;
+    // Reproduce an older writer's binding to tag 8 when the publisher maps to tag 7.
+    let local = local_turn(source_key(first.reference).unwrap());
+    received(&mut store, 0, &[local], &[first.receipt(0)])
+        .await
+        .unwrap();
+    assert!(matches!(store.lookup(7, delivery).await, Err(Error::Corrupt)));
+    store.hold(7, first.reference, delivery).unwrap();
+    assert!(matches!(
+        append(&mut store, 1, &[first.turn(2)], &[]).await,
+        Err(StoreError::Corrupt)
+    ));
+    assert_eq!(env.counts().await, (1, 1, 1));
+}
+
 #[tokio::test]
 #[ignore = "requires JOURNAL_TEST_DATABASE_URL"]
 async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
@@ -1049,7 +1128,7 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
     // The port's append records the held delivery, and a retry still has it.
     assert_eq!(
         store
-            .lookup(Input::new("event-1", 1, b"original").receipt(0).delivery)
+            .lookup(7, Input::new("event-1", 1, b"original").receipt(0).delivery)
             .await
             .unwrap(),
         Lookup::New
@@ -1057,7 +1136,7 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
     let first = Input::new("event-1", 1, b"original");
     let delivery = first.receipt(0).delivery;
     assert_eq!(
-        store.hold(first.reference, delivery).unwrap(),
+        store.hold(7, first.reference, delivery).unwrap(),
         source_key(first.reference).unwrap()
     );
     let turns = [first.turn(1)];
@@ -1076,14 +1155,14 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
         append(&mut store, 4, &[other.turn(5)], &[]).await,
         Err(StoreError::InvalidBatch)
     ));
-    store.hold(first.reference, delivery).unwrap();
+    store.hold(7, first.reference, delivery).unwrap();
     assert!(matches!(
         append(&mut store, 4, &[first.turn(5)], &[]).await,
         Ok(Appended::AlreadyRecorded { end, .. }) if end == seq(2)
     ));
     let conflicting = Input::new("event-1", 3, b"changed");
     store
-        .hold(conflicting.reference, conflicting.receipt(0).delivery)
+        .hold(7, conflicting.reference, conflicting.receipt(0).delivery)
         .unwrap();
     assert!(matches!(
         append(&mut store, 4, &[conflicting.turn(5)], &[]).await,
@@ -1092,15 +1171,15 @@ async fn held_deliveries_and_parked_inputs_serve_the_admission_bridge() {
     assert_eq!(env.counts().await, (2, 1, 4));
     // A receipt is found by identity and compared by bytes.
     assert!(matches!(
-        store.lookup(delivery).await.unwrap(),
+        store.lookup(7, delivery).await.unwrap(),
         Lookup::Duplicate((_, end)) if end == seq(2)
     ));
     assert_eq!(
-        store.lookup(conflicting.receipt(0).delivery).await.unwrap(),
+        store.lookup(7, conflicting.receipt(0).delivery).await.unwrap(),
         Lookup::Conflict
     );
     assert_eq!(
-        store.lookup(other.receipt(0).delivery).await.unwrap(),
+        store.lookup(7, other.receipt(0).delivery).await.unwrap(),
         Lookup::New
     );
 

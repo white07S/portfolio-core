@@ -165,7 +165,7 @@ pub(crate) fn translate(_: SourceTag, envelope: &Envelope) -> Result<Input, Pois
 pub(crate) struct Shelf {
     /// Parked inputs and whether each is resolved.
     pub(crate) parked: Vec<(Parked, bool)>,
-    held: Vec<(Source, EventId, SourceKey, Vec<u8>)>,
+    held: Vec<(Source, EventId, u16, SourceKey, Vec<u8>)>,
 }
 
 pub(crate) struct Store {
@@ -223,29 +223,45 @@ impl InboxStore for Store {
     type Key = SourceKey;
     type Original = (TurnId, RecordSeq);
 
-    fn hold(&mut self, reference: ReceiptRef, delivery: Delivery<'_>) -> Result<SourceKey, StoreError> {
+    fn hold(
+        &mut self,
+        source_tag: u16,
+        reference: ReceiptRef,
+        delivery: Delivery<'_>,
+    ) -> Result<SourceKey, StoreError> {
         // The stream sequence is enough to tell this test's references apart.
         let sequence = u64::from_be_bytes(reference.0[..8].try_into().unwrap());
         let key = SourceKey::new(&sequence.to_string()).unwrap();
         self.inbox.held.push((
             delivery.source.clone(),
             delivery.delivery_id.clone(),
+            source_tag,
             key,
             delivery.payload.to_vec(),
         ));
         Ok(key)
     }
 
-    async fn lookup(&mut self, delivery: Delivery<'_>) -> Result<Lookup<Self::Original>, StoreError> {
+    async fn lookup(
+        &mut self,
+        source_tag: u16,
+        delivery: Delivery<'_>,
+    ) -> Result<Lookup<Self::Original>, StoreError> {
         let turns = turns(self).await;
-        let recorded = self.inbox.held.iter().find_map(|(source, id, key, payload)| {
-            let turn = turns.iter().find(|turn| {
-                source == delivery.source
-                    && id == delivery.delivery_id
-                    && turn.input().source_key() == Some(*key)
-            })?;
-            Some((payload, (turn.input().turn_id(), turn.footer().end)))
-        });
+        let recorded = self
+            .inbox
+            .held
+            .iter()
+            .find_map(|(source, id, tag, key, payload)| {
+                let turn = turns.iter().find(|turn| {
+                    source == delivery.source
+                        && id == delivery.delivery_id
+                        && *tag == source_tag
+                        && turn.input().source().get() == source_tag
+                        && turn.input().source_key() == Some(*key)
+                })?;
+                Some((payload, (turn.input().turn_id(), turn.footer().end)))
+            });
         Ok(match recorded {
             None => Lookup::New,
             Some((payload, original)) if payload == delivery.payload => Lookup::Duplicate(original),

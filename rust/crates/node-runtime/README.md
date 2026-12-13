@@ -87,9 +87,10 @@ The bridge keeps the message, receipt and source key across retries and unrelate
 local, timer and dispatch turns. The store commits the original bytes and receipt
 with the translated input, disposition and outputs. Only the matching commit or
 its recorded original earns a `Recorded` acknowledgement, including for
-`NotApplied`. Reserve receipt keys for the bridge. With `journal-postgres`, pass
-`None` as the source key of local inputs. If shutdown leaves a delivery
-unacknowledged, the transport must redeliver it.
+`NotApplied`. Reserve the pair of source tag and key for the bridge. With
+`journal-postgres`, a local input under another tag can carry the held key without
+taking the receipt. Other keys require explicit receipts. If shutdown leaves
+a delivery unacknowledged, the transport must redeliver it.
 
 For each delivery the bridge first looks up the receipt under its identity. The first row that
 matches decides:

@@ -61,7 +61,13 @@ impl PoisonHandler for Store {
 impl InboxStore for Store {
     type Key = SourceKey;
     type Original = (journal::TurnId, RecordSeq);
-    fn hold(&mut self, reference: ReceiptRef, delivery: Delivery<'_>) -> Result<SourceKey, Down> {
+    fn hold(
+        &mut self,
+        source_tag: u16,
+        reference: ReceiptRef,
+        delivery: Delivery<'_>,
+    ) -> Result<SourceKey, Down> {
+        assert_eq!(source_tag, FEED.get());
         let digit = [b'0' + reference.0[0]];
         let key = SourceKey::new(std::str::from_utf8(&digit).map_err(|_| Down)?).map_err(|_| Down)?;
         self.inbox
@@ -69,12 +75,16 @@ impl InboxStore for Store {
             .push((delivery.delivery_id.clone(), key, delivery.payload.to_vec()));
         Ok(key)
     }
-    async fn lookup(&mut self, delivery: Delivery<'_>) -> Result<Lookup<Self::Original>, Down> {
+    async fn lookup(
+        &mut self,
+        source_tag: u16,
+        delivery: Delivery<'_>,
+    ) -> Result<Lookup<Self::Original>, Down> {
         let turns = history_turns(self);
         let recorded = self.inbox.held.iter().find_map(|(id, key, payload)| {
             let turn = turns.iter().find(|turn| {
                 id == delivery.delivery_id
-                    && turn.input().source() == FEED
+                    && turn.input().source().get() == source_tag
                     && turn.input().source_key() == Some(*key)
             })?;
             Some((payload, (turn.input().turn_id(), turn.footer().end)))
@@ -625,6 +635,31 @@ fn a_retried_not_applied_delivery_is_recorded_once_with_its_original_bytes() {
         runner.journal_mut().inbox.held,
         [(message(1, "refuse").id, key, b"refuse".to_vec())]
     );
+}
+
+#[test]
+fn a_receipt_conflict_on_the_held_delivery_parks_it() {
+    let mut runner = runner();
+    // The journal knows this source and key, but the inbox has no transport receipt.
+    committed(turn(&mut runner, &mut feed(&["1"])));
+    let delivery = message(1, "broker");
+    let expected = Parked {
+        source: delivery.source.clone(),
+        delivery_id: delivery.id.clone(),
+        payload: delivery.payload.as_bytes().to_vec(),
+        reason: PoisonReason::ConflictingDuplicate,
+    };
+    let mut bridge = bridge([delivery]);
+    assert!(matches!(
+        step(&mut bridge, &mut runner),
+        Err(BridgeError::Run(RunError::Stopped {
+            reason: Stop::ReceiptConflict,
+            cause: Some(StoreError::ReceiptConflict { index: 0 }),
+        }))
+    ));
+    assert_eq!(runner.stopped(), Some(Stop::ReceiptConflict));
+    assert_eq!(runner.journal_mut().inbox.parked, [(expected, false)]);
+    assert!(bridge.inbound_mut().acknowledged.is_empty());
 }
 
 #[test]

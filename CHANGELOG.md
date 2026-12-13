@@ -6,6 +6,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Fixed:** `journal-postgres` binds a held receipt to its input by source tag and
+  key. A local turn with the same key under another tag can no longer take it.
+- **Breaking:** `inbox::InboxStore::hold` and `lookup` now take the publisher's mapped
+  source tag (`u16`) as their first argument after `self`. `node-runtime::Bridge` supplies
+  it from `Inbound::source`. No database migration is needed.
 - **Additive:** [`node-runtime`](rust/crates/node-runtime/README.md#inbox-admission) adds
   `Bridge::turn_with` and `Bridge::wait_with` to take local arrivals alongside broker
   deliveries. Broker-only callers can keep using `turn` and `wait`.

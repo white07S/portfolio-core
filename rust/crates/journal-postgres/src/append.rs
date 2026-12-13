@@ -1,5 +1,5 @@
 use inbox::Recorded;
-use journal::{Append, Appended, StoreError};
+use journal::{Append, Appended, RecordSeq, StoreError};
 use serde::Serialize;
 use sqlx::Connection;
 
@@ -22,6 +22,15 @@ impl PostgresJournal {
     ) -> Result<Appended, Error> {
         let end = append.validate(self.session.stream, self.session.manifest_id)?;
         validate_receipts(&append, receipts)?;
+        self.append_validated(append, end, receipts).await
+    }
+
+    pub(super) async fn append_validated<I: Serialize + Sync, O: Serialize + Sync>(
+        &mut self,
+        append: Append<'_, I, O>,
+        end: RecordSeq,
+        receipts: &[InputReceipt<'_>],
+    ) -> Result<Appended, Error> {
         let mut documents = Vec::with_capacity(append.turns.len());
         for turn in append.turns {
             let mut document = vec![0; self.session.codec.limits().turn_bytes()];
@@ -57,7 +66,12 @@ impl PostgresJournal {
                     disposition: turn.footer().disposition,
                 };
                 match inbox::record(
-                    &mut Receipts(&mut tx),
+                    &mut Receipts {
+                        connection: &mut tx,
+                        codec: self.session.codec,
+                        stream: self.session.stream,
+                        source_tag: turn.input().source().get(),
+                    },
                     receipt.delivery,
                     receipt.reference,
                     result,
@@ -67,9 +81,6 @@ impl PostgresJournal {
                     Recorded::Inserted { .. } => {}
                     Recorded::Conflict { .. } => return Err(StoreError::ReceiptConflict { index }.into()),
                     Recorded::Duplicate { result, .. } => {
-                        if result.stream != self.session.stream {
-                            return Err(StoreError::WrongStream.into());
-                        }
                         if recorded.is_none() && result.turn != turn.input().turn_id() {
                             recorded = Some(Appended::AlreadyRecorded {
                                 index,

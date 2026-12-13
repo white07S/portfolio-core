@@ -28,7 +28,7 @@ Each write forces `synchronous_commit = on`, regardless of session defaults. The
 storage must honor PostgreSQL's sync requests; replication durability follows the server's
 synchronous-standby configuration.
 
-Use `Journal::append` for inputs without source keys. External deliveries use
+Use `Journal::append` for inputs without source keys. For explicit transport receipts use
 `append_with_receipts(append, receipts)`: each `InputReceipt` identifies its turn index, unique
 16-byte `inbox::ReceiptRef`, and original `inbox::Delivery` (full source, external delivery id,
 exact original bytes). Before admission, put `source_key(reference)?` in that input's source key.
@@ -37,11 +37,18 @@ bytes. Missing, extra or mismatched bindings are refused. Never derive receipt r
 an unverified hash; ingress allocates unique references. A new reference on redelivery is allowed:
 the existing external identity still returns the original turn.
 
-A `node-runtime` runner appends through the `Journal` port instead. For it, this type implements
-`inbox::InboxStore`: `hold` keeps one original delivery, and `Journal::append` records its
-receipt with the turn whose input carries the returned source key. `lookup` compares a
-delivery's bytes with the receipt under its identity. It also parks inputs in
-`inbox_poison` (`inbox::PoisonHandler`), where `alert` only marks a row's obligation resolved.
+A `node-runtime` runner uses `inbox::InboxStore` and the `Journal` port. The bridge maps the
+publisher to a source tag and calls `hold(tag, reference, delivery)`. `Journal::append` records
+the held receipt only when the input has **both that tag and the returned source key**.
+A local turn with the same key under a different tag commits without the transport receipt.
+The delivery stays held across that turn and retries. Other keys still require explicit receipts.
+
+`lookup(tag, delivery)` compares the bytes under the external identity. Before returning a
+duplicate, lookup and append check the original turn against the tag and the key derived from
+the stored reference. A mismatch returns `Corrupt` and leaves history unchanged.
+
+The store also parks inputs in `inbox_poison` (`inbox::PoisonHandler`), where `alert`
+only marks a row's obligation resolved.
 
 ```rust,no_run
 use inbox::{Delivery, ReceiptRef};

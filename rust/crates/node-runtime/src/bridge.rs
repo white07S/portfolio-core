@@ -398,10 +398,14 @@ impl<I: Inbound> Bridge<I> {
             return Ok(());
         };
         let delivery = self.inbound.delivery(message);
+        let source = self.inbound.source(delivery.source);
         let store = runner.journal_mut();
         // The receipt answers first: a recorded identity is a redelivery or a conflict, whatever
         // its failed attempts and whether or not its bytes decode.
-        let lookup = store.lookup(delivery).await.map_err(BridgeError::Store)?;
+        let lookup = store
+            .lookup(source.get(), delivery)
+            .await
+            .map_err(BridgeError::Store)?;
         if let Lookup::Duplicate((turn, end)) = lookup {
             if let Some(message) = self.next.take() {
                 self.acknowledge(message, Acknowledgement::Recorded { turn, end })
@@ -426,11 +430,10 @@ impl<I: Inbound> Bridge<I> {
         } else {
             self.inbound.decode(delivery)
         };
-        let source = self.inbound.source(delivery.source);
         let state = match decoded {
             Ok(input) => {
                 let key = store
-                    .hold(self.inbound.reference(message), delivery)
+                    .hold(source.get(), self.inbound.reference(message), delivery)
                     .map_err(BridgeError::Store)?;
                 admitted(source, key, input)
             }
