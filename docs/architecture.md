@@ -530,6 +530,9 @@ ledger entries; without one, replay rebuilds them and applies the ledger's horiz
 recorded turn time. Different capacity or manifest settings cannot silently alter historical
 decisions. `restore` accepts only the manifest the journal stream was started with, so a run with
 changed settings is refused on resume, and [no migration exists](#not-built-yet).
+`node-app` also puts a library-owned replay revision in that manifest, so a library whose replay
+differs refuses the stream before loading a snapshot
+([replay revision](../rust/crates/node-app/README.md#replay-revision); not yet released).
 
 ### Journal format, storage and delivery
 
@@ -3761,8 +3764,6 @@ gives the proposed order, tests and release plan. Startup still refuses publicat
 and the full profile. See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
 for how the remaining limits affect the first full profile.
 
-- **A replay guard (R).** Refuse a stream written under different or unknown replay rules
-  before loading a snapshot.
 - **Longer daily history (H).** Fetch more than 100 expected bars in bounded requests.
 - **Data publication in `node-app` (P1–P2).** Define `node.data`, map committed data facts
   into the outbox and run the JetStream relay.

@@ -1,0 +1,278 @@
+{
+  "node": {
+    "stream": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    "manifest": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+    "build": "example-1",
+    "instruments": [
+      {
+        "revision": 1,
+        "definitions": [{"id": "ACME", "tick": "0.01", "lot": "1", "currency": "USD", "scale": 2}]
+      }
+    ],
+    "calendars": [
+      {
+        "version": 1,
+        "coverage": {"start": 0, "end": 259200000000000},
+        "schedules": [
+          {
+            "id": 1,
+            "instruments": ["ACME"],
+            "bars": [
+              {"start": 32400000000000, "end": 57600000000000},
+              {"start": 118800000000000, "end": 144000000000000},
+              {"start": 205200000000000, "end": 230400000000000}
+            ]
+          }
+        ]
+      }
+    ],
+    "runtime_source": 10,
+    "audit_source": 11,
+    "messages": 256,
+    "outputs": 128,
+    "timers": 64,
+    "timer_burst_limit": 8,
+    "timer_late_after": 1000000000,
+    "ingress": 32,
+    "dispatch": 128,
+    "journal_outputs": 256,
+    "manifest_bytes": 1048576,
+    "snapshot_bytes": 16777216,
+    "audit_interval_secs": 3600,
+    "shutdown_secs": 30,
+    "writer": {"env": "JOURNAL_URL"},
+    "current": {"file": "secrets/current"},
+    "audit": {"file": "secrets/audit"}
+  },
+  "data": {
+    "capacity": {"instruments": 10, "revisions": 2, "streams": 20},
+    "streams": [
+      {
+        "source": 1,
+        "instrument": "ACME",
+        "revision": 1,
+        "kind": "bar",
+        "bar_interval": 1,
+        "continuity": "ingress_counter",
+        "generation": 1,
+        "baseline_sequence": 0,
+        "bar_schedule": 1,
+        "bar_grace": 2000000000,
+        "bounds": {"min_price": "1", "max_price": "1000", "max_quantity": "10000"}
+      }
+    ],
+    "references": [{"instrument": "ACME", "source": 1, "field": "bar_close", "bar_interval": 1}]
+  },
+  "strategy": {"registrations": []},
+  "risk": {
+    "capacity": {
+      "reservations": 32,
+      "positions": 32,
+      "windows": [{"scope": "node", "retention": 60000000000, "entries": 32}]
+    },
+    "policy_version": 1,
+    "policies": [
+      {
+        "rule": 1,
+        "scope": "node",
+        "instruments": ["ACME"],
+        "allowed_order_types": ["limit"],
+        "allowed_phases": ["continuous"],
+        "position_rule": "long_only",
+        "max_position": "1000",
+        "max_order_quantity": "100",
+        "max_order_notional": [{"currency": "USD", "scale": 2, "amount": "50000"}],
+        "period": {
+          "window": 60000000000,
+          "quantity": "500",
+          "notional": [{"currency": "USD", "scale": 2, "amount": "100000"}]
+        },
+        "collar_distance": "5",
+        "rate": {"window": 60000000000, "max": 10},
+        "max_exposure": {"quantity": "1000", "notional": [{"currency": "USD", "scale": 2, "amount": "200000"}]}
+      }
+    ]
+  },
+  "controls": {
+    "capacity": {"holds": 64, "approvals": 64, "commands": 64},
+    "timer_lateness": 1000000000,
+    "command_lifetime_ms": 3600000,
+    "approval_policy": [{"scope": {"scope": "node"}, "policy": "each_order"}],
+    "approval_ttl": 300000000000,
+    "register": [
+      {
+        "id": 1,
+        "risk": 1,
+        "kind": "preventative",
+        "owner": 7,
+        "enforcer": "controls",
+        "mandatory": "startup_reconciliation",
+        "trigger": "both_barriers",
+        "evidence_schema": 1,
+        "evidence_version": 1,
+        "version": 3,
+        "required": true,
+        "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}
+      },
+      {
+        "id": 2,
+        "risk": 1,
+        "kind": "preventative",
+        "owner": 7,
+        "enforcer": "controls",
+        "mandatory": "session",
+        "trigger": "both_barriers",
+        "evidence_schema": 1,
+        "evidence_version": 1,
+        "version": 3,
+        "required": true,
+        "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}
+      },
+      {
+        "id": 3,
+        "risk": 1,
+        "kind": "preventative",
+        "owner": 7,
+        "enforcer": "controls",
+        "mandatory": "reference_data",
+        "trigger": "both_barriers",
+        "evidence_schema": 1,
+        "evidence_version": 1,
+        "version": 3,
+        "required": true,
+        "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}
+      },
+      {
+        "id": 4,
+        "risk": 1,
+        "kind": "preventative",
+        "owner": 7,
+        "enforcer": "controls",
+        "mandatory": "holds",
+        "trigger": "both_barriers",
+        "evidence_schema": 1,
+        "evidence_version": 1,
+        "version": 3,
+        "required": true,
+        "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}
+      },
+      {
+        "id": 5,
+        "risk": 1,
+        "kind": "preventative",
+        "owner": 7,
+        "enforcer": "controls",
+        "mandatory": "approval",
+        "trigger": "both_barriers",
+        "evidence_schema": 1,
+        "evidence_version": 1,
+        "version": 3,
+        "required": true,
+        "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}
+      },
+      {
+        "id": 6,
+        "risk": 1,
+        "kind": "preventative",
+        "owner": 7,
+        "enforcer": "controls",
+        "mandatory": "command_deadline",
+        "trigger": "both_barriers",
+        "evidence_schema": 1,
+        "evidence_version": 1,
+        "version": 3,
+        "required": true,
+        "last_test": {"test": 9, "version": 3, "passed": true, "at": 1700000000000000000}
+      },
+      {
+        "id": 10,
+        "risk": 2,
+        "kind": "preventative",
+        "owner": 7,
+        "enforcer": "risk",
+        "risk_rule": 1,
+        "trigger": "per_order",
+        "evidence_schema": 2,
+        "evidence_version": 1,
+        "version": 1,
+        "required": false
+      }
+    ],
+    "principals": [{"tag": 1, "roles": ["release_hold"], "scopes": [{"scope": "node"}]}]
+  },
+  "execution": {
+    "id_namespace": "node-a",
+    "command_ttl": 5000000000,
+    "capacity": {"orders": 64, "report_rows": 64, "report_step": 8, "sweep_step": 8},
+    "ledger": {"capacity": 256, "retention": 86400000000000},
+    "closed_order_retention": 604800000000000
+  },
+  "portfolio": {
+    "books": [
+      {
+        "venue": "XNAS",
+        "account": "main",
+        "opening_cash": [],
+        "limits": {"positions": 8, "lots_per_position": 8, "currencies": 2},
+        "accounting_sources": []
+      }
+    ],
+    "accounting_capacity": 64,
+    "waiting_fee_capacity": 16,
+    "fee_execution_grace": 60000000000,
+    "report_max_age": 300000000000,
+    "capacity": {"report_rows": 1000, "comparison_step": 100, "foreign_evidence": 100}
+  },
+  "projections-postgres": {
+    "enabled": true,
+    "batch": 500,
+    "statement_timeout_ms": 10000,
+    "audit": {
+      "enabled": true,
+      "kinds": [
+        "approval",
+        "approval_disposition",
+        "hold",
+        "operator_command",
+        "control_finding",
+        "control_decision",
+        "manifest",
+        "notice"
+      ],
+      "max_lag": 1000
+    }
+  },
+  "data_client": {
+    "endpoint": "http://127.0.0.1:9001",
+    "auth": {"token_file": "secrets/connector"},
+    "request_timeout": 5000,
+    "deadline": 300000,
+    "retry": {"max_attempts": 3, "min_backoff": 1000, "max_backoff": 30000},
+    "streams": [
+      {
+        "source": 1,
+        "instrument": "ACME",
+        "revision": 1,
+        "bar_interval": 1,
+        "bar_schedule": 1,
+        "delay": 600000,
+        "conid": 1001,
+        "symbol": "ACME",
+        "exchange": "SMART",
+        "bars_of": "trades",
+        "date_offset_minutes": -300,
+        "history": 5
+      }
+    ]
+  },
+  "session": {
+    "endpoint": "run/connector.sock",
+    "heartbeat": 5000,
+    "timeout": 10000,
+    "venue": "XNAS",
+    "source": 4,
+    "node_id": "node",
+    "connector_id": "connector"
+  },
+  "notify": {"url": "http://127.0.0.1:8080/notices", "timeout": 5000, "min_severity": "warning"}
+}

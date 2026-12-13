@@ -13,6 +13,13 @@ use strategy_engine::{Context, Emitter, Output, Strategy, StrategyFault};
 
 use super::{Config, Document, Invalid, Orders, Result};
 
+/// The replay rules of this library, written into each stream's manifest at first open.
+///
+/// Raise it whenever the same manifest and input can change state, output bytes, order,
+/// disposition or delivery selection, or an old snapshot would no longer mean the same.
+/// The replay fixture in `tests/fixtures/replay` checks this.
+pub(crate) const REPLAY_REVISION: u32 = 1;
+
 pub(crate) type Manifest =
     journal::Manifest<Configuration, Vec<Value>, Vec<Value>, Vec<OpeningBalance>, Vec<Cursor>>;
 
@@ -26,6 +33,7 @@ enum Profile {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Configuration {
+    replay_revision: u32,
     profile: Profile,
     orders: Orders,
     runtime_source: u16,
@@ -79,6 +87,7 @@ impl Document {
         let n = &self.node;
         let empty = self.strategy.registrations.is_empty();
         let configuration = Configuration {
+            replay_revision: REPLAY_REVISION,
             profile: if empty { Profile::DataOnly } else { Profile::Full },
             orders: n.orders,
             runtime_source: n.runtime_source,

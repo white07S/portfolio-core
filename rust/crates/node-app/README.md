@@ -68,6 +68,26 @@ and state schema version, in ascending tag order. It builds all six engines with
 subscriptions and the reserved audit source. The node admits bars and reports missed
 deadlines even while the startup and audit holds are in force.
 
+### Replay revision
+
+A stream holds inputs and the results one library gave for them. `node-app` writes its
+**replay revision** into the manifest when a stream is first opened. It is compiled into
+the library. No setting or caller can supply or change it. The revision rises whenever
+the same manifest and input can change state, output bytes, order, disposition or
+delivery selection, or an old snapshot would no longer mean the same. The
+[replay fixture](tests/fixtures/replay/README.md) checks this.
+
+Startup and [`Config::open_reader`](#read-a-stopped-nodes-journal) refuse a stream with
+no revision, an older one or a newer one, before loading a snapshot or replaying a turn.
+Every stream written by v0.4 and v0.5 has none. Startup returns
+`RunnerError::ManifestMismatch` and the reader `ReaderError::ManifestMismatch`. A changed
+setting gives the same errors. The refused stream keeps its committed end, snapshot and
+pending deliveries. Nothing adds a revision to it.
+
+To read or finish such a stream, keep the program that wrote it and its configuration.
+To upgrade, start a new stream as the
+[new stream procedure](../../../docs/design/node-library.md#release-plan) describes.
+
 ## Migrations
 
 Stop the node, both projectors and any relay. Start with an empty, dedicated schema.
@@ -146,7 +166,8 @@ async fn run(stop: impl Future<Output = ()>) -> Result<(), node_app::Error> {
 
 The data-only runner opens the ordinary PostgreSQL journal on one dedicated writer
 connection. It checks the manifest, restores the latest valid snapshot and replays the
-remaining turns without delivering them. A changed manifest requires a new stream. A lost
+remaining turns without delivering them. A changed manifest, including another
+[replay revision](#replay-revision), requires a new stream. A lost
 writer session or a stopped runner requires a fresh restore.
 
 The runner commits `Start` before taking external inputs. It polls local sources in rotation
@@ -212,7 +233,8 @@ restarting the node.
 
 Match `ReaderError::NoSuchStream` for an absent stream and `WriterBusy` when another
 reader or writer holds the lock. `ManifestMismatch` means the stream's stored manifest
-differs from the configuration's manifest. `Decode` reports a turn that fails decoding
+differs from the configuration's manifest, including its
+[replay revision](#replay-revision). `Decode` reports a turn that fails decoding
 and `ReaderError::Store` covers any other journal or connection failure.
 A failed page leaves the cursor unchanged.
 
@@ -272,7 +294,8 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | What to check | Command |
 |---|---|
 | Migrations and runtime grants | `cargo test --locked -p node-app --test migrate -- --include-ignored` |
-| Restore, writer ownership, gaps and timers | `cargo test --locked -p node-app --lib runner:: -- --include-ignored` |
+| Replay fixture (no database) | `cargo test --locked -p node-app --lib replay_tests::` |
+| Restore, replay revision, writer ownership, gaps and timers | `cargo test --locked -p node-app --lib runner:: -- --include-ignored` |
 | Restart and price comparison | `cargo test --locked -p node-app --lib data:: -- --include-ignored` |
 | Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |

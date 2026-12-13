@@ -12,6 +12,9 @@ mod queries;
 mod runner;
 mod start;
 mod store;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 pub use audit::Error as ProjectionError;
 pub use config::{

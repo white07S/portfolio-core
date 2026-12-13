@@ -9,16 +9,14 @@ use sqlx::{Connection, Executor};
 use tokio::time::timeout;
 
 use super::*;
+use crate::Config;
 use crate::runner::{Driver, SharedClock};
-use crate::{Config, Roles, migrate};
 
 const LIMIT: Duration = Duration::from_secs(15);
 const INTERVAL_SECS: NonZeroU64 = NonZeroU64::MIN;
 const SOURCE: SourceTag = SourceTag::new(23);
 
-#[path = "../../tests/support/mod.rs"]
-mod support;
-use support::Database;
+use crate::support::Database;
 
 impl Database {
     async fn projections(
