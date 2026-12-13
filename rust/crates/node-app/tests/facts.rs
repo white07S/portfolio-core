@@ -53,6 +53,7 @@ const CONNECTOR: u16 = 20;
 const OPERATORS: u16 = 21;
 const APPROVALS: u16 = 22;
 const UNKNOWN: u16 = 0;
+const ADOPTIONS: u16 = 6;
 // In the second session, after the first bar's close.
 const NOW: i64 = 120_000_000_000_000;
 
@@ -312,6 +313,19 @@ impl<W: Wire> Node<W> {
             stream,
             clock: Arc::new(Manual(AtomicI64::new(NOW))),
         }
+    }
+
+    /// Add an adoptions file of these rows to the document, or replace the one it has.
+    fn adoptions(&mut self, rows: &str) {
+        let path = self.secrets.path().join("adoptions.csv");
+        fs::write(&path, format!("evidence,instrument,quantity,cost,owner\n{rows}")).unwrap();
+        self.document["adoptions"] = json!({
+            "path": path, "source_tag": ADOPTIONS, "venue": "XNAS", "account": "main", "max_rows": 10
+        });
+        self.document["portfolio"]["books"][0]["accounting_sources"] = json!([
+            {"source": CONNECTOR, "kinds": ["fee"]},
+            {"source": ADOPTIONS, "kinds": ["adoption"]}
+        ]);
     }
 
     fn config(&self) -> Config {
@@ -1202,5 +1216,50 @@ async fn startup_still_refuses_the_full_profile() {
     notified["notify"] = json!({"url": "http://127.0.0.1:8080/notices", "timeout": 5000,
         "min_severity": "warning"});
     assert!(refused(crate::start(load(&notified), vec![]).await.err()));
+    node.db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn a_stream_refuses_a_changed_adoptions_file() {
+    const ROWS: &str = "opening-1,ACME,10,12.50,1\n";
+    let mut node = Node::new().await;
+    node.adoptions(ROWS);
+    node.start().await.runner.into_journal().close().await.unwrap();
+    let before = stored(&mut node.db.owner).await;
+
+    node.adoptions("opening-1,ACME,11,12.50,1\n");
+    let config = node.config();
+    let writer = store::connect(&config).await.unwrap();
+    let codec = Codec::new(config.drive().unwrap().0.limits);
+    let opened = store::open(writer, &config, codec).await;
+    assert!(matches!(opened.err(), Some(Error::ManifestMismatch)));
+    let reader = PgConnection::connect(node.db.url("writer").as_str())
+        .await
+        .unwrap();
+    assert!(matches!(
+        config.open_reader(reader).await,
+        Err(crate::ReaderError::ManifestMismatch)
+    ));
+    assert_eq!(stored(&mut node.db.owner).await, before);
+
+    fs::remove_file(node.secrets.path().join("adoptions.csv")).unwrap();
+    assert!(matches!(
+        Config::from_document(&serde_json::to_vec(&node.document).unwrap()),
+        Err(crate::ConfigError::Adoptions(_))
+    ));
+
+    node.adoptions(ROWS);
+    let reader = PgConnection::connect(node.db.url("writer").as_str())
+        .await
+        .unwrap();
+    node.config()
+        .open_reader(reader)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    node.start().await.runner.into_journal().close().await.unwrap();
     node.db.close().await;
 }

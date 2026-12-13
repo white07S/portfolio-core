@@ -22,6 +22,7 @@ mod store;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
+pub use accounting_file::{AdoptionsFaultKind, AdoptionsStartError};
 pub use audit::Error as ProjectionError;
 pub use config::{
     Config, ConfigError,

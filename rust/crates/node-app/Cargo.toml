@@ -36,6 +36,7 @@ notify-http = { path = "../notify-http" }
 operator-http = { path = "../operator-http" }
 orders.workspace = true
 outbox = { path = "../outbox" }
+portfolio = { path = "../portfolio" }
 portfolio-engine = { path = "../portfolio-engine" }
 projections-postgres = { path = "../projections-postgres" }
 risk-engine.workspace = true
@@ -44,6 +45,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 serde_path_to_error = "=0.1.20"
 session.workspace = true
+sha2 = "0.10"
 signed-http = { path = "../signed-http" }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
 strategy-engine = { path = "../strategy-engine" }
@@ -54,7 +56,6 @@ url = "2"
 zeroize = "1"
 
 [dev-dependencies]
-portfolio = { path = "../portfolio" }
 reqwest = { version = "0.12", default-features = false }
 base64 = "0.22"
 ring = "0.17"

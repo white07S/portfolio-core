@@ -53,14 +53,39 @@ Use nonempty files with owner-only permissions, for example mode 0600.
 The full example also needs `RELAY_URL`, the broker secrets in `secrets/facts`,
 `secrets/approval`, `secrets/operator` and `secrets/relay`, and distinct base64 Ed25519
 public keys in `secrets/approval.pub` and `secrets/operator.pub`. Only the owner may
-write the public keys. Validation reads the references without retaining resolved secrets.
-It does not check remote credentials, read accounting rows or contact a service.
+write the public keys. Copy [adoptions.csv](examples/adoptions.csv) to the working directory.
+Validation reads the secret references without retaining resolved secrets. Of the accounting
+files it reads only the [adoptions](#how-the-books-open). It does not check remote credentials
+or contact a service.
+
+### How the books open
+
+Each book starts with no position and with the balances of its
+`portfolio.books[].opening_cash`. They are starting balances, taken once when the stream is
+created. They are not deposits. State a zero balance for a currency the book will need later.
+Loading refuses a repeated book, an amount that is not an exact decimal, more currencies than
+the book's limits hold, and a currency code stated with two scales anywhere among the opening
+cash, the instrument definitions and the risk policies' value caps.
+
+With `adoptions`, a full configuration also says which positions the account already holds.
+Loading it reads the [adoptions file](../accounting-file/README.md#adoptions) whole, once,
+against a book as it opens and the instruments the data streams select. A file it cannot take
+is `ConfigError::Adoptions`, with the fault and, where one line is at fault, its number.
+Nothing of a row is shown. An owner must be a registered strategy that trades the row's
+instrument on the book's account.
+
+The manifest holds a SHA-256 digest of the adoptions read, in the file's order, and the rows
+digested are the ones the configuration keeps. **Keep the file with the configuration**:
+loading it again, to reopen the stream or to
+[read it offline](#read-a-stopped-nodes-journal), needs the file. A changed opening (a lot,
+the order of the rows, a balance) needs a new stream. **Startup does not reach this yet**, so
+no run admits the adoptions.
 
 ### Manifest and production chain
 
 Loading checks the encoded manifest against `node.manifest_bytes`. The manifest records the
-profile, build, engine settings, instrument revisions, calendars, opening balances, stream
-counters and adapter bindings. It keeps secret references from adapter settings without
+profile, build, engine settings, instrument revisions, calendars, opening balances, the
+[digest of the adoptions](#how-the-books-open), stream counters and adapter bindings. It keeps secret references from adapter settings without
 resolving them into the manifest. Changing a registration, calendar or publication destination
 changes the manifest and requires a new stream.
 
@@ -290,8 +315,10 @@ connection across transactions.
 
 The reader uses the validated configuration's exact manifest and journal limits.
 It works for every profile, including those that `start` refuses. Loading a configuration
-still checks its secret references. Opening the reader resolves no secrets, creates
-no stream and writes nothing.
+still checks its secret references and reads the [adoptions file](#how-the-books-open), so a
+missing or refused file is the same `ConfigError` as for the node, and a changed one is
+`ReaderError::ManifestMismatch`. Opening the reader resolves no secrets, creates no stream
+and writes nothing.
 
 ```rust,no_run
 async fn inspect(config: &node_app::Config, connection: sqlx::PgConnection)

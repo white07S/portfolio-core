@@ -2012,6 +2012,7 @@ dependencies = [
  "serde_path_to_error",
  "session",
  "session-uds",
+ "sha2",
  "signed-http",
  "sim-venue",
  "sqlx",

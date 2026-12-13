@@ -6,6 +6,16 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **BREAKING:** loading a `node-app` configuration with `adoptions` now
+  [reads the file](rust/crates/node-app/README.md#how-the-books-open) and refuses one the books
+  cannot take, or an owner that is not registered for it. The manifest names what was read, so a
+  changed file needs a new stream. Startup still refuses the full profile.
+- **BREAKING:** `node-app`'s `ConfigError` has a new variant, `Adoptions`. Add an arm to
+  exhaustive matches.
+- **Additive:** `node-app` exports `AdoptionsStartError` and `AdoptionsFaultKind`.
+- **BREAKING:** `node-app` now refuses a configuration that states one currency code with two
+  scales among the opening cash, the instrument definitions and the risk policies' value caps.
+  State each currency with one scale.
 - **BREAKING:** `node-app`'s `Status` has a new field, `inbox_retry`, set while a failed
   inbox store is retried. Code that builds a `Status` from all its fields must add it.
 - **Additive:** `node-app` can [admit venue facts and signed messages](rust/crates/node-app/README.md#venue-facts-and-signed-messages)

@@ -1,7 +1,38 @@
 //! Each book authorizes only the input kinds its bound sources can produce.
-use crate::config::{ConfigError::Invalid, Result, Sources};
+use crate::config::{ConfigError, ConfigError::Invalid, Result, Sources};
 use accounting_file::{AdoptionsSettings, ClassificationsSettings, MovementsSettings};
+use cache::State;
+use instruments::InstrumentSet;
+use node::{AccountingInput, Input, InputData};
+use portfolio::Adoption;
 use portfolio_engine::{AccountingKind as Kind, BookSettings};
+use sha2::{Digest, Sha256};
+
+/// The positions the books adopt as they open, in the file's order, and the SHA-256 digest of
+/// them as the journal writes such inputs. The file is read once: these rows are the digested ones.
+pub(crate) fn opening_positions(
+    settings: &AdoptionsSettings,
+    portfolio: &portfolio_engine::Settings,
+    strategy: &strategy_engine::Settings,
+    instruments: &InstrumentSet,
+) -> Result<(Vec<Adoption>, [u8; 32])> {
+    let rows =
+        accounting_file::read_adoptions(settings, portfolio, instruments).map_err(ConfigError::Adoptions)?;
+    let strategies = strategy_engine::StrategyState::try_new(strategy)
+        .map_err(|e| ConfigError::Document(e.to_string()))?;
+    if rows.iter().any(|row| {
+        row.owner()
+            .is_some_and(|owner| !strategies.registered(owner, row.scope(), &row.instrument()))
+    }) {
+        return Err(Invalid("adoptions.owner/strategy.registrations"));
+    }
+    let canonical: Vec<_> = rows
+        .iter()
+        .map(|&row| InputData(Input::Accounting(AccountingInput::Adoption(row))))
+        .collect();
+    let bytes = serde_json::to_vec(&canonical).map_err(|_| Invalid("adoptions"))?;
+    Ok((rows, Sha256::digest(bytes).into()))
+}
 
 pub(crate) fn validate(
     books: &[BookSettings],

@@ -20,6 +20,8 @@ use zeroize::Zeroizing;
 use crate::{accounting, facts, inbound, queries, relay};
 
 pub(crate) mod chain;
+#[cfg(test)]
+mod opening_tests;
 pub(crate) mod reader;
 #[cfg(test)]
 mod replay_tests;
@@ -35,12 +37,16 @@ pub enum ConfigError {
     Invalid(&'static str),
     #[error("missing, empty or unprotected secret for {0}")]
     Secret(&'static str),
+    /// The adoptions file is refused. Names the fault and its line, nothing of a row.
+    #[error(transparent)]
+    Adoptions(accounting_file::AdoptionsStartError),
 }
 
 use ConfigError::Invalid;
 pub(crate) type Result<T> = std::result::Result<T, ConfigError>;
 
 /// Validated settings. Construction reads secret references but retains no resolved credentials.
+/// With `adoptions` it reads that file, once, and keeps its rows.
 pub struct Config {
     document: Document,
     limits: journal::Limits,
@@ -49,6 +55,12 @@ pub struct Config {
     data: data_engine::DataConfig,
     risk: risk_engine::Config,
     controls: controls_engine::Config,
+    /// The adoptions of the file in its order, the rows the manifest's digest names.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "kept for admission, which startup does not reach yet")
+    )]
+    adoptions: Vec<portfolio::Adoption>,
 }
 
 impl Config {
@@ -141,23 +153,7 @@ impl Config {
     /// What the connector's records are read against: the instruments and the currencies of
     /// the books' opening cash.
     fn market(&self) -> Result<(InstrumentSet, Vec<money::Currency>)> {
-        // Each instrument as the data state selects it, the definition orders are judged by.
-        // Nothing in this program selects another revision while it runs.
-        let data = data_engine::DataState::try_new(&self.data).map_err(|_| Invalid("data"))?;
-        let instruments = data
-            .revisions()
-            .map(|(id, selected)| {
-                self.data
-                    .revisions
-                    .iter()
-                    .find(|loaded| loaded.revision == selected)
-                    .and_then(|loaded| loaded.instruments.get(&id))
-                    .cloned()
-                    .ok_or(Invalid("node.instruments"))
-            })
-            .collect::<Result<_>>()?;
-        let instruments =
-            InstrumentSet::new(instruments).map_err(|_| Invalid("node.instruments.definitions.id"))?;
+        let instruments = selected_instruments(&self.data)?;
         let cash = self
             .document
             .portfolio
@@ -288,6 +284,25 @@ impl Config {
     pub fn registrations(&self) -> &[strategy_engine::RegistrationSettings] {
         &self.document.strategy.registrations
     }
+}
+
+/// Each instrument as the data state selects it, the definition orders are judged by. Nothing
+/// in this program selects another revision while it runs.
+fn selected_instruments(config: &data_engine::DataConfig) -> Result<InstrumentSet> {
+    let data = data_engine::DataState::try_new(config).map_err(|_| Invalid("data"))?;
+    let instruments = data
+        .revisions()
+        .map(|(id, selected)| {
+            config
+                .revisions
+                .iter()
+                .find(|loaded| loaded.revision == selected)
+                .and_then(|loaded| loaded.instruments.get(&id))
+                .cloned()
+                .ok_or(Invalid("node.instruments"))
+        })
+        .collect::<Result<_>>()?;
+    InstrumentSet::new(instruments).map_err(|_| Invalid("node.instruments.definitions.id"))
 }
 
 struct Unique;
@@ -712,6 +727,7 @@ impl Document {
         let data = self.validate_data(venue, &mut sources)?;
         let (risk, controls) = self.validate_engines(venue)?;
         self.validate_profile(&controls, &mut sources)?;
+        self.validate_currency_scales()?;
         let publication = self
             .publication
             .as_ref()
@@ -722,8 +738,18 @@ impl Document {
         n.current.check("node.current")?;
         n.audit.check("node.audit")?;
         check_file(&self.data_client.auth.token_file, "data_client.auth.token_file")?;
+        let (adoptions, digest) = match &self.adoptions {
+            Some(settings) => {
+                let instruments = selected_instruments(&data)?;
+                let (rows, digest) =
+                    accounting::opening_positions(settings, &self.portfolio, &self.strategy, &instruments)?;
+                (rows, Some(digest))
+            }
+            None => (Vec::new(), None),
+        };
         Ok(Config {
-            manifest: self.manifest(bytes, build, limits)?,
+            manifest: self.manifest(bytes, build, limits, digest)?,
+            adoptions,
             limits,
             document: self,
             publication,
@@ -857,6 +883,46 @@ impl Document {
             return Err(Invalid("execution.venues"));
         }
         Ok((risk, controls))
+    }
+
+    /// A currency has one scale wherever the document states it.
+    fn validate_currency_scales(&self) -> Result<()> {
+        let instruments = self
+            .node
+            .instruments
+            .iter()
+            .flat_map(|revision| &revision.definitions)
+            .map(|d| {
+                (
+                    &d.currency,
+                    d.scale,
+                    "node.instruments.definitions.currency/scale",
+                )
+            });
+        let cash = self
+            .portfolio
+            .books
+            .iter()
+            .flat_map(|book| &book.opening_cash)
+            .map(|c| (&c.currency, c.scale, "portfolio.books.opening_cash.scale"));
+        let caps = self
+            .risk
+            .policies
+            .iter()
+            .flat_map(|p| {
+                p.max_order_notional
+                    .iter()
+                    .chain(&p.period.notional)
+                    .chain(&p.max_exposure.notional)
+            })
+            .map(|c| (&c.currency, c.scale, "risk.policies.notional.scale"));
+        let mut stated = BTreeMap::new();
+        for (currency, scale, setting) in instruments.chain(cash).chain(caps) {
+            if *stated.entry(currency).or_insert(scale) != scale {
+                return Err(Invalid(setting));
+            }
+        }
+        Ok(())
     }
 
     fn validate_profile(&self, controls: &controls_engine::Config, sources: &mut Sources) -> Result<()> {
@@ -1195,6 +1261,7 @@ mod tests {
             assert!(status.success());
             return;
         }
+        fs::write("adoptions.csv", include_str!("../examples/adoptions.csv")).unwrap();
         fs::create_dir("secrets").unwrap();
         for file in [
             "connector",

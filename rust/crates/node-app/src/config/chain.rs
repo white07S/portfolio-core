@@ -50,6 +50,10 @@ pub(crate) struct Configuration {
     // The engine and adapter settings types are deserialize-only. Preserve their
     // validated sections, including the presence and destination of publication.
     sections: BTreeMap<String, Value>,
+    /// The digest of the adoptions read at load. Left out without `adoptions`, so that such a
+    /// manifest keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adoptions_sha256: Option<[u8; 32]>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +76,13 @@ pub(crate) struct Cursor {
 }
 
 impl Document {
-    pub(super) fn manifest(&self, bytes: &[u8], build_id: BuildId, limits: Limits) -> Result<Manifest> {
+    pub(super) fn manifest(
+        &self,
+        bytes: &[u8],
+        build_id: BuildId,
+        limits: Limits,
+        adoptions_sha256: Option<[u8; 32]>,
+    ) -> Result<Manifest> {
         // Only after strict decoding and duplicate detection. No resolved credentials
         // enter this representation, and database references are local to the process.
         #[derive(Deserialize)]
@@ -102,6 +112,7 @@ impl Document {
             ingress: n.ingress,
             dispatch: n.dispatch,
             sections,
+            adoptions_sha256,
         };
         let initial_balances = self
             .portfolio
