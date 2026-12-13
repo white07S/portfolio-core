@@ -1,7 +1,7 @@
 //! The admissions of [`super`], over JetStream and PostgreSQL, through the broker the node
 //! connects from its `facts` settings. Set `JOURNAL_TEST_DATABASE_URL` and `FACTS_TEST_NATS_URL`.
 
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::time::Duration;
 
 use async_nats::jetstream::consumer::PullConsumer;
@@ -18,7 +18,7 @@ use link::Link;
 
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// A stream of this test's own, and what the node's brokers were asked to acknowledge.
+/// A stream of this test's own, and what passes through the node's brokers.
 struct Jet {
     server: String,
     js: JetStream,
@@ -28,13 +28,19 @@ struct Jet {
     /// Acknowledgements still to fail without reaching the server.
     refused: Arc<AtomicU32>,
     attempts: Arc<AtomicU32>,
+    /// Keep every delivery from the node.
+    held: Arc<AtomicBool>,
+    /// Deliveries the node has received.
+    received: Arc<AtomicU32>,
 }
 
-/// The node's broker, with a hand on its acknowledgements.
+/// The node's broker, with a hand on its deliveries and acknowledgements.
 struct Tapped {
     nats: NatsBroker,
     refused: Arc<AtomicU32>,
     attempts: Arc<AtomicU32>,
+    held: Arc<AtomicBool>,
+    received: Arc<AtomicU32>,
 }
 
 impl Broker for Tapped {
@@ -42,7 +48,14 @@ impl Broker for Tapped {
     type Error = <NatsBroker as Broker>::Error;
 
     fn poll_delivery(&mut self, context: &mut Context<'_>) -> Poll<Received<Self::Handle>> {
-        self.nats.poll_delivery(context)
+        if self.held.load(Ordering::SeqCst) {
+            return Poll::Pending;
+        }
+        let delivery = self.nats.poll_delivery(context);
+        if delivery.is_ready() {
+            self.received.fetch_add(1, Ordering::SeqCst);
+        }
+        delivery
     }
 
     fn poll_lost(&mut self, context: &mut Context<'_>) -> Poll<()> {
@@ -76,6 +89,8 @@ impl Jet {
             ack_wait,
             refused: Arc::default(),
             attempts: Arc::default(),
+            held: Arc::default(),
+            received: Arc::default(),
         }
     }
 
@@ -121,6 +136,23 @@ impl Wire for Jet {
         self.publish(subject, payload).await;
         settle(driver, before + 1).await;
     }
+
+    async fn admit(&self, driver: &mut Full<Tapped>, subject: &'static str, payload: Vec<u8>) {
+        self.publish(subject, payload).await;
+        let bridge = driver.inbound.as_mut().unwrap();
+        let mut sources = Sources::default();
+        timeout(LIMIT, async {
+            loop {
+                bridge.wait_with(&mut driver.runner, &mut sources).await;
+                let turned = bridge.turn_with(&mut driver.runner, &mut sources).await;
+                if turned.unwrap() != Turned::Idle {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the delivery was not admitted");
+    }
 }
 
 impl Node<Jet> {
@@ -133,6 +165,8 @@ impl Node<Jet> {
             nats,
             refused: self.stream.refused.clone(),
             attempts: self.stream.attempts.clone(),
+            held: self.stream.held.clone(),
+            received: self.stream.received.clone(),
         }
     }
 
@@ -355,8 +389,17 @@ async fn the_broker_s_wrong_poisoned_and_conflicting_deliveries_are_parked() {
 async fn parking_left_unresolved_is_recovered_before_the_redelivery() {
     let mut node = Node::jetstream(2_000).await;
     let payload = envelope("not-a-decision", "approvals", fee());
-    node.stream.publish("facts.approvals", payload.clone()).await;
     let mut driver = node.start().await;
+    let mut sources = Sources::default();
+    run(&mut driver, &mut sources).await;
+    node.stream.publish("facts.approvals", payload.clone()).await;
+    timeout(LIMIT, async {
+        while node.stream.received.load(Ordering::SeqCst) == 0 {
+            driver.wait(&mut sources).await.unwrap();
+        }
+    })
+    .await
+    .expect("the delivery did not reach the node");
     // What a process leaves that ends between parking and the fault's commit.
     driver
         .runner
@@ -374,15 +417,24 @@ async fn parking_left_unresolved_is_recovered_before_the_redelivery() {
     driver.runner.into_journal().close().await.unwrap();
     drop(driver.inbound);
 
+    assert_eq!(node.consumer().await, (1, 0));
+
+    // With the redelivery kept from the node, the fault is the recovery's own.
+    node.stream.held.store(true, Ordering::SeqCst);
     let mut driver = node.start().await;
-    settle(&mut driver, 1).await;
-    assert_eq!(outcomes(&mut driver), [Acknowledgement::Parked]);
+    run(&mut driver, &mut Sources::default()).await;
+    assert!(outcomes(&mut driver).is_empty());
     assert_eq!(faults(&journal(&node, &mut driver).await), [APPROVALS]);
     assert!(faulted(&driver));
     assert_eq!(
         node.parked("approvals", &payload).await,
         ("unknown_type".into(), true)
     );
+
+    node.stream.held.store(false, Ordering::SeqCst);
+    settle(&mut driver, 1).await;
+    assert_eq!(outcomes(&mut driver), [Acknowledgement::Parked]);
+    assert_eq!(faults(&journal(&node, &mut driver).await), [APPROVALS]);
     assert_eq!(node.consumer().await, (0, 1));
     driver.runner.into_journal().close().await.unwrap();
     node.close().await;

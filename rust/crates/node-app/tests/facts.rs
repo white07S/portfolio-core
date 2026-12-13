@@ -99,6 +99,9 @@ trait Wire {
 
     /// Publish one delivery and run the node until it has acknowledged it.
     async fn deliver(&self, driver: &mut Full<Self::Broker>, subject: &'static str, payload: Vec<u8>);
+
+    /// Publish one delivery and run the one turn that admits it, without its dispatch.
+    async fn admit(&self, driver: &mut Full<Self::Broker>, subject: &'static str, payload: Vec<u8>);
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +231,15 @@ impl Wire for Arc<Mutex<Stream>> {
     async fn deliver(&self, driver: &mut Full, subject: &'static str, payload: Vec<u8>) {
         self.publish(subject, payload).await;
         run(driver, &mut Sources::default()).await;
+    }
+
+    async fn admit(&self, driver: &mut Full, subject: &'static str, payload: Vec<u8>) {
+        self.publish(subject, payload).await;
+        let bridge = driver.inbound.as_mut().unwrap();
+        bridge
+            .turn_with(&mut driver.runner, &mut Sources::default())
+            .await
+            .unwrap();
     }
 }
 
@@ -465,18 +477,8 @@ impl<W: Wire> Node<W> {
             principal: 2,
             expires_at_ns: NOW + 60_000_000_000,
         });
-        self.stream
-            .publish("facts.approvals", envelope("approval-1", "approvals", decision))
-            .await;
-        let bridge = driver.inbound.as_mut().unwrap();
-        let mut sources = Sources::default();
-        loop {
-            bridge.wait_with(&mut driver.runner, &mut sources).await;
-            let turned = bridge.turn_with(&mut driver.runner, &mut sources).await;
-            if turned.unwrap() != Turned::Idle {
-                break;
-            }
-        }
+        let decision = envelope("approval-1", "approvals", decision);
+        self.stream.admit(&mut driver, "facts.approvals", decision).await;
         let status = driver.runner.node().read(|state| {
             let execution = state.get().views().execution;
             let order = execution.get().order(&ClientOrderId::new("order-1").unwrap());
