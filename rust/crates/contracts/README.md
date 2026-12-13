@@ -12,11 +12,15 @@ processing time in Unix milliseconds. Inside `data`, a numeric `source` identifi
 the market feed. Observation times are integer Unix nanoseconds. Read them with
 an integer type that preserves all 64 bits.
 
+Admissions, quality changes and recoveries share one `DataStream` key. It names
+the source, instrument and kind. The kind is `"quote"`, `"trade"` or a bar with
+its configured interval ID. Compare the keys with `==` to match a quality change
+or recovery to the observations it affects.
+
 ### Admitted
 
 This daily bar closes at `event_time_ns`. The node received it one nanosecond
-later. The stream key combines the feed, instrument, observation kind and, for
-bars, the configured interval ID. The observation travels under its kind.
+later. The interval appears only in the stream key.
 
 ```json
 {
@@ -28,16 +32,12 @@ bars, the configured interval ID. The observation travels under its kind.
   "subject": "events.test",
   "data": {
     "kind": "admitted",
-    "stream": {
-      "source": 7,
-      "instrument": "EXAMPLE",
-      "kind": {
-        "bar": {
-          "interval": 3,
-          "open_time_ns": 1699976600000000000,
-          "open": "25.01", "high": "26", "low": "24",
-          "close": "25.123456789", "volume": "100.50"
-        }
+    "stream": {"source": 7, "instrument": "EXAMPLE", "kind": {"bar": {"interval": 3}}},
+    "observation": {
+      "bar": {
+        "open_time_ns": 1699976600000000000,
+        "open": "25.01", "high": "26", "low": "24",
+        "close": "25.123456789", "volume": "100.50"
       }
     },
     "revision": 1,
@@ -53,8 +53,14 @@ bars, the configured interval ID. The observation travels under its kind.
 }
 ```
 
+In `NodeData::Admitted { sample, .. }`, read the key with `sample.stream()` and
+the value with `sample.observation()`. Both `StreamObservation::new` and the
+decoder check that the observation matches the stream kind. A trade on a quote
+stream fails construction with `MismatchedObservation` and decoding with
+`DecodeError::InvalidData`.
+
 Prices and sizes are exact decimal strings. The decoder preserves the text and
-rejects JSON numbers. For quotes and trades, `stream.kind` takes these forms.
+rejects JSON numbers. For quotes and trades, `observation` takes these forms.
 
 - `{"quote":{"bid":{"price":"25.0100","quantity":"1.5"},"ask":null}}` carries
   each side as a price and quantity pair. Either side can be absent.
@@ -63,8 +69,6 @@ rejects JSON numbers. For quotes and trades, `stream.kind` takes these forms.
 
 The source assigns `native` sequence numbers. With `ingress_counter`, the adapter
 assigns them. A `missing` range includes both endpoints and is `null` when absent.
-
-The remaining examples show just the envelope's `data` field.
 
 ### Refused
 
@@ -75,28 +79,43 @@ and the input has no position.
 
 ```json
 {
-  "kind": "refused",
-  "source": 7,
-  "instrument": "EXAMPLE",
-  "known_instrument": false,
-  "position": null,
-  "reason": "unknown_instrument"
+  "id": "evt-2",
+  "type": "node.data",
+  "version": 1,
+  "occurred_at_ms": 1700000000124,
+  "source": "gateway-a",
+  "subject": "events.test",
+  "data": {
+    "kind": "refused",
+    "source": 7,
+    "instrument": "EXAMPLE",
+    "known_instrument": false,
+    "position": null,
+    "reason": "unknown_instrument"
+  }
 }
 ```
 
 ### Quality
 
 Quality can change without a new observation. This example reports the remaining
-defects after a bar missed its deadline. For quality and recovery, `stream.kind`
-is `"quote"`, `"trade"` or a bar with its interval ID.
+defects after a bar missed its deadline.
 
 ```json
 {
-  "kind": "quality",
-  "stream": {"source": 7, "instrument": "EXAMPLE", "kind": {"bar": {"interval": 3}}},
-  "freshness": "stale",
-  "defects": ["gap", "missing_bar"],
-  "missing": {"first": 5, "last": 6}
+  "id": "evt-3",
+  "type": "node.data",
+  "version": 1,
+  "occurred_at_ms": 1700000000125,
+  "source": "gateway-a",
+  "subject": "events.test",
+  "data": {
+    "kind": "quality",
+    "stream": {"source": 7, "instrument": "EXAMPLE", "kind": {"bar": {"interval": 3}}},
+    "freshness": "stale",
+    "defects": ["gap", "missing_bar"],
+    "missing": {"first": 5, "last": 6}
+  }
 }
 ```
 
@@ -107,11 +126,19 @@ the defects that recovery cleared.
 
 ```json
 {
-  "kind": "recovered",
-  "stream": {"source": 7, "instrument": "EXAMPLE", "kind": {"bar": {"interval": 3}}},
-  "generation": 3,
-  "sequence": 10,
-  "cleared": ["gap", "missing_bar"]
+  "id": "evt-4",
+  "type": "node.data",
+  "version": 1,
+  "occurred_at_ms": 1700000000126,
+  "source": "gateway-a",
+  "subject": "events.test",
+  "data": {
+    "kind": "recovered",
+    "stream": {"source": 7, "instrument": "EXAMPLE", "kind": {"bar": {"interval": 3}}},
+    "generation": 3,
+    "sequence": 10,
+    "cleared": ["gap", "missing_bar"]
+  }
 }
 ```
 

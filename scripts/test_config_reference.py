@@ -128,6 +128,13 @@ class ConfigReference(unittest.TestCase):
         self.assertEqual(self.documented(block, "rust/crates/approval-http/README.md"), [])
         self.assertTrue(self.documented(block))
 
+    def test_only_event_envelopes_are_exempt_in_the_contracts_readme(self):
+        path = "rust/crates/contracts/README.md"
+        event = '```json\n{"occurred_at_ms": 1, "data": {"kind": "admitted"}}\n```\n'
+        self.assertEqual(self.documented(event, path), [])
+        self.assertTrue(self.documented(event))
+        self.assertTrue(self.documented('```json\n{"data": {"streams": 1}}\n```\n', path))
+
     def test_a_table_of_options_is_reported(self):
         table = "| Option | Default |\n|---|---|\n| `data.streams[].skew` | `0` |\n"
         self.assertEqual(self.documented(table), [

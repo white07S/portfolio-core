@@ -86,6 +86,6 @@ pub use ids::{
 };
 pub use name::{EventId, InvalidName, Source, Subject};
 pub use node_data::{
-    Aggressor, Continuity, DataDefect, DataRefusal, DataStream, Freshness, MissingRange, NodeData,
-    Observation, QuoteLevel, StreamKind, StreamPosition,
+    Aggressor, Continuity, DataDefect, DataRefusal, DataStream, Freshness, MismatchedObservation,
+    MissingRange, NodeData, Observation, QuoteLevel, StreamKind, StreamObservation, StreamPosition,
 };

@@ -11,11 +11,11 @@ use contracts::{
     AccountId, AccountScope, Aggressor, ApprovalDecided, ApprovalScope, ClientOrderId, CommandId, Continuity,
     DataDefect, DataRefusal, DataStream, DecodeError, Envelope, Event, EventId, EvidenceId, ExecutionId,
     ExecutionPhase, FeeId, Freshness, GatewayLoginChanged, HoldReason, HoldSource, InstrumentId, LoginState,
-    LogoutReason, MissingRange, NodeData, Observation, OperatorCommand, OperatorCommanded, OperatorScope,
-    OrderAcknowledged, OrderCancel, OrderCancelled, OrderFee, OrderFilled, OrderModified, OrderModify,
-    OrderPlace, OrderRejected, OrderSide, QuoteLevel, RejectCode, SequenceNumbers, SessionLogon,
-    SessionLogout, SessionPeerDead, SessionPeerStatusChanged, Source, StreamKind, StreamPosition, Subject,
-    VenueId,
+    LogoutReason, MismatchedObservation, MissingRange, NodeData, Observation, OperatorCommand,
+    OperatorCommanded, OperatorScope, OrderAcknowledged, OrderCancel, OrderCancelled, OrderFee, OrderFilled,
+    OrderModified, OrderModify, OrderPlace, OrderRejected, OrderSide, QuoteLevel, RejectCode,
+    SequenceNumbers, SessionLogon, SessionLogout, SessionPeerDead, SessionPeerStatusChanged, Source,
+    StreamKind, StreamObservation, StreamPosition, Subject, VenueId,
 };
 
 fn cmd(raw: &str) -> CommandId {
@@ -372,11 +372,9 @@ fn node_data_cases() -> Vec<(Event, String)> {
     vec![
         (
             Event::NodeData(NodeData::Admitted {
-                stream: DataStream {
-                    source: 7,
-                    instrument,
-                    kind: Observation::Bar {
-                        interval: 3,
+                sample: StreamObservation::new(
+                    bar,
+                    Observation::Bar {
                         open_time_ns: 1_699_976_600_000_000_000,
                         open: "25.01".into(),
                         high: "26".into(),
@@ -384,7 +382,8 @@ fn node_data_cases() -> Vec<(Event, String)> {
                         close: "25.123456789".into(),
                         volume: "100.50".into(),
                     },
-                },
+                )
+                .unwrap(),
                 revision: 1,
                 generation: 2,
                 sequence: 7,
@@ -398,8 +397,8 @@ fn node_data_cases() -> Vec<(Event, String)> {
             golden(
                 "node.data",
                 concat!(
-                    r#"{"kind":"admitted","stream":{"source":7,"instrument":"EXAMPLE","kind":{"bar":{"interval":3,"#,
-                    r#""open_time_ns":1699976600000000000,"open":"25.01","high":"26","low":"24","close":"25.123456789","volume":"100.50"}}},"#,
+                    r#"{"kind":"admitted","stream":{"source":7,"instrument":"EXAMPLE","kind":{"bar":{"interval":3}}},"#,
+                    r#""observation":{"bar":{"open_time_ns":1699976600000000000,"open":"25.01","high":"26","low":"24","close":"25.123456789","volume":"100.50"}},"#,
                     r#""revision":1,"generation":2,"sequence":7,"event_time_ns":1700000000000000000,"receive_time_ns":1700000000000000001,"#,
                     r#""continuity":"native","freshness":"current","defects":["gap"],"missing":{"first":5,"last":6}}"#,
                 ),
@@ -407,17 +406,21 @@ fn node_data_cases() -> Vec<(Event, String)> {
         ),
         (
             Event::NodeData(NodeData::Admitted {
-                stream: DataStream {
-                    source: 0,
-                    instrument,
-                    kind: Observation::Quote {
+                sample: StreamObservation::new(
+                    DataStream {
+                        source: 0,
+                        instrument,
+                        kind: StreamKind::Quote,
+                    },
+                    Observation::Quote {
                         bid: Some(QuoteLevel {
                             price: "25.0100".into(),
                             quantity: "1.5".into(),
                         }),
                         ask: None,
                     },
-                },
+                )
+                .unwrap(),
                 revision: 1,
                 generation: 2,
                 sequence: 8,
@@ -431,7 +434,8 @@ fn node_data_cases() -> Vec<(Event, String)> {
             golden(
                 "node.data",
                 concat!(
-                    r#"{"kind":"admitted","stream":{"source":0,"instrument":"EXAMPLE","kind":{"quote":{"bid":{"price":"25.0100","quantity":"1.5"},"ask":null}}},"#,
+                    r#"{"kind":"admitted","stream":{"source":0,"instrument":"EXAMPLE","kind":"quote"},"#,
+                    r#""observation":{"quote":{"bid":{"price":"25.0100","quantity":"1.5"},"ask":null}},"#,
                     r#""revision":1,"generation":2,"sequence":8,"event_time_ns":10,"receive_time_ns":11,"#,
                     r#""continuity":"ingress_counter","freshness":"closed","defects":["one_sided"],"missing":null}"#,
                 ),
@@ -439,15 +443,19 @@ fn node_data_cases() -> Vec<(Event, String)> {
         ),
         (
             Event::NodeData(NodeData::Admitted {
-                stream: DataStream {
-                    source: 7,
-                    instrument,
-                    kind: Observation::Trade {
+                sample: StreamObservation::new(
+                    DataStream {
+                        source: 7,
+                        instrument,
+                        kind: StreamKind::Trade,
+                    },
+                    Observation::Trade {
                         price: "10.5".into(),
                         quantity: "1".into(),
                         aggressor: Aggressor::Sell,
                     },
-                },
+                )
+                .unwrap(),
                 revision: 1,
                 generation: 2,
                 sequence: 9,
@@ -461,7 +469,8 @@ fn node_data_cases() -> Vec<(Event, String)> {
             golden(
                 "node.data",
                 concat!(
-                    r#"{"kind":"admitted","stream":{"source":7,"instrument":"EXAMPLE","kind":{"trade":{"price":"10.5","quantity":"1","aggressor":"sell"}}},"#,
+                    r#"{"kind":"admitted","stream":{"source":7,"instrument":"EXAMPLE","kind":"trade"},"#,
+                    r#""observation":{"trade":{"price":"10.5","quantity":"1","aggressor":"sell"}},"#,
                     r#""revision":1,"generation":2,"sequence":9,"event_time_ns":12,"receive_time_ns":13,"#,
                     r#""continuity":"native","freshness":"current","defects":[],"missing":null}"#,
                 ),
@@ -524,6 +533,34 @@ fn node_data_cases() -> Vec<(Event, String)> {
 }
 
 #[test]
+fn a_quote_stream_cannot_carry_a_trade() {
+    let (sample, json) = node_data_cases()
+        .into_iter()
+        .find_map(|(event, json)| {
+            let Event::NodeData(NodeData::Admitted { sample, .. }) = event else {
+                return None;
+            };
+            (sample.stream().kind == StreamKind::Trade).then_some((sample, json))
+        })
+        .unwrap();
+    let quote = DataStream {
+        kind: StreamKind::Quote,
+        ..sample.stream()
+    };
+    assert_eq!(
+        StreamObservation::new(quote, sample.observation().clone()),
+        Err(MismatchedObservation)
+    );
+
+    let mut wire: serde_json::Value = serde_json::from_str(&json).unwrap();
+    *wire.pointer_mut("/data/stream").unwrap() = serde_json::to_value(quote).unwrap();
+    assert!(matches!(
+        Envelope::decode(&serde_json::to_vec(&wire).unwrap()),
+        Err(DecodeError::InvalidData { event_type, .. }) if event_type == "node.data"
+    ));
+}
+
+#[test]
 fn node_data_refuses_an_unknown_version_before_reading_the_payload() {
     let json = golden_v2("node.data", "{}");
     assert!(matches!(
@@ -566,12 +603,13 @@ fn node_data_refuses_unknown_kinds_and_codes_partial_pairs_and_numeric_amounts()
     for (path, invalid) in [
         ("/data/kind", json!("other")),
         ("/data/stream/kind", json!("other")),
+        ("/data/observation", json!({"other": {}})),
         ("/data/stream/kind/bar/interval", Value::Null),
-        ("/data/stream/kind/bar/close", json!(1)),
-        ("/data/stream/kind/bar/volume", json!(1)),
-        ("/data/stream/kind/quote/bid", json!({"price": "25"})),
-        ("/data/stream/kind/trade/price", json!(1)),
-        ("/data/stream/kind/trade/aggressor", json!("other")),
+        ("/data/observation/bar/close", json!(1)),
+        ("/data/observation/bar/volume", json!(1)),
+        ("/data/observation/quote/bid", json!({"price": "25"})),
+        ("/data/observation/trade/price", json!(1)),
+        ("/data/observation/trade/aggressor", json!("other")),
         ("/data/position", json!({"sequence": 9})),
         ("/data/reason", json!("other")),
         ("/data/cleared", json!(["other"])),
