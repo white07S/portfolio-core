@@ -137,16 +137,19 @@ impl Wire for Jet {
         settle(driver, before + 1).await;
     }
 
+    /// Turns run until the delivery's acknowledgement is tried. Nothing here dispatches, so
+    /// it does not matter what wakes the node before the delivery has arrived.
     async fn admit(&self, driver: &mut Full<Tapped>, subject: &'static str, payload: Vec<u8>) {
+        let before = outcomes(driver).len();
         self.publish(subject, payload).await;
-        let bridge = driver.inbound.as_mut().unwrap();
         let mut sources = Sources::default();
         timeout(LIMIT, async {
-            loop {
+            while outcomes(driver).len() == before {
+                let bridge = driver.inbound.as_mut().unwrap();
                 bridge.wait_with(&mut driver.runner, &mut sources).await;
-                let turned = bridge.turn_with(&mut driver.runner, &mut sources).await;
-                if turned.unwrap() != Turned::Idle {
-                    break;
+                match bridge.turn_with(&mut driver.runner, &mut sources).await {
+                    Ok(_) | Err(BridgeError::Acknowledge(_)) => {}
+                    Err(error) => panic!("{error:?}"),
                 }
             }
         })
@@ -241,7 +244,9 @@ async fn a_fill_and_its_fee_are_booked_once_through_the_broker() {
     let receipts = node.count("inbox_receipt").await;
     let acknowledged = outcomes(&mut driver).len();
     let fill = envelope("fill-1", "connector", fill("USD"));
-    node.stream.deliver(&mut driver, "facts.connector", fill).await;
+    // In its own turn, before any dispatch: shadow delivery would record the order as never
+    // sent, and the fill would not be booked.
+    node.stream.admit(&mut driver, "facts.connector", fill).await;
     for id in ["fee-a", "fee-b"] {
         let fee = envelope(id, "connector", fee());
         node.stream
@@ -282,9 +287,8 @@ async fn a_restart_before_the_acknowledgement_gives_the_original_turn() {
     let (_, floor) = node.consumer().await;
     node.stream.refused.store(1, Ordering::SeqCst);
     let delivery = envelope("fill-1", "connector", fill("USD"));
-    node.stream
-        .deliver(&mut driver, "facts.connector", delivery)
-        .await;
+    // As above, before any dispatch. Its acknowledgement is the one that fails.
+    node.stream.admit(&mut driver, "facts.connector", delivery).await;
     let original = recorded(&journal(&node, &mut driver).await, |input| {
         matches!(input, Input::Venue(VenueFact::Execution(_)))
     });
