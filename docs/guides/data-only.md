@@ -88,11 +88,20 @@ Source 2 supplies closes on the same adjustment basis, so both ACME bar streams 
    restart, and at least three attempts for the same gap notice ID. The audit hold's
    placement and release have their own notice IDs on each run.
 
-If the connector starts after the close, it requests all three bars together.
-The missing bar holds back the whole range. When Start runs past the grace
-deadline, it records the miss itself, so there is no separate timer report.
-On restart the connector fetches all three bars again. Expect six reads in
-total, three before restart, and the same gap notice ID across both runs.
+If the client attaches after the close, it requests all three bars together.
+The missing bar holds back the whole range. The miss recorded at Start stays
+open even if Start runs during grace. On restart the client fetches all three
+bars again. Expect six reads in total, three before restart.
+
+If the client attaches before the close but Start runs after grace, the two
+historical bars still arrive separately from the third. Their baseline clears
+the initial miss too late for the grace timer, so the next Start records the
+outstanding close before the third bar arrives.
+
+If the bar is still unavailable on restart and the miss remains open, the ACME
+halt stays in force, the journal records no new miss and the receiver gets the
+pending notice again with its original ID. The node is ready for input and
+`Status::last_input_fault` reports `NoBar` for the missing close.
 
 ## Inspect the results
 
@@ -129,9 +138,10 @@ arrived together after restart). The startup hold is placed and halted,
 turn can leave a cursor just behind the journal end.
 
 The [acceptance tests](../../rust/tests/data_only.rs) also check the audit chain and
-reject any command request. One test puts the close in the past to exercise a late
-start on every run. Both run in the database job. To run them on fresh schemas in
-this cluster, use the same shell.
+reject any command request. They cover attachment before and after the close,
+Start before and after the grace deadline, and a restart with the bar still
+missing. They run in the database job. To run them on fresh schemas in this
+cluster, use the same shell.
 
 ```sh
 JOURNAL_TEST_DATABASE_URL="postgres://postgres@localhost:5432/postgres?host=$work" \

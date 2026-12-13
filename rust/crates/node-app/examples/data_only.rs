@@ -48,7 +48,7 @@ pub(crate) const BAR_DURATION: Duration = Duration::from_secs(5);
 pub(crate) const GRACE: Duration = Duration::from_millis(100);
 const LIMIT: Duration = Duration::from_secs(30);
 // The holds control in minimal.json records an ingress gap as finding 3.
-const GAP: Reason = Reason::Finding {
+pub(crate) const GAP: Reason = Reason::Finding {
     control: 4,
     number: Some(3),
 };
@@ -125,7 +125,7 @@ fn document(
     dir: &Path,
     endpoint: &str,
     urls: [&str; 3],
-    calendar_clock: &impl Clock,
+    scenario: &Scenario<'_>,
 ) -> Result<(Vec<u8>, String, Timestamp)> {
     let mut doc: Value = serde_json::from_str(include_str!("minimal.json"))?;
     doc.as_object_mut().ok_or("expected an object")?.remove("notify");
@@ -144,7 +144,7 @@ fn document(
     doc["data_client"]["streams"][0]["date_offset_minutes"] = json!(0);
     doc["node"]["shutdown_secs"] = json!(2);
 
-    let now = calendar_clock.now();
+    let now = scenario.calendar_clock.now();
     let close = now.plus(BAR_DURATION);
     let tomorrow = close.plus(Duration::from_secs(86400));
     let date = jiff::Timestamp::from_nanosecond(i128::from(close.unix_nanos()))?
@@ -161,7 +161,7 @@ fn document(
     bars.push(
         json!({"start": close.plus(Duration::from_secs(1)).unix_nanos(), "end": tomorrow.unix_nanos()}),
     );
-    doc["data"]["streams"][0]["bar_grace"] = json!(GRACE.as_nanos());
+    doc["data"]["streams"][0]["bar_grace"] = json!(scenario.grace.as_nanos());
 
     let file = dir.join("closes.csv");
     fs::write(&file, format!("instrument,date,close\nACME,{date},10\n"))?;
@@ -204,7 +204,16 @@ pub(crate) async fn journal(db: &mut PgConnection) -> Result<Vec<node::DurableTu
         .collect()
 }
 
+pub(crate) struct Scenario<'a> {
+    pub(crate) calendar_clock: &'a dyn Clock,
+    pub(crate) grace: Duration,
+    pub(crate) start_at: Option<Timestamp>,
+    pub(crate) supply_bar: bool,
+}
+
 pub(crate) struct Report {
+    #[cfg(test)]
+    pub(crate) restart_status: (bool, Option<InputFault>),
     #[cfg(test)]
     pub(crate) config: Config,
     pub(crate) received: Received,
@@ -213,7 +222,7 @@ pub(crate) struct Report {
     pub(crate) attempts_before_restart: usize,
 }
 
-pub(crate) async fn run(urls: [&str; 3], calendar_clock: &impl Clock) -> Result<Report> {
+pub(crate) async fn run(urls: [&str; 3], scenario: Scenario<'_>) -> Result<Report> {
     let [_, current, audit] = urls;
     let mut reader = PgConnection::connect(current)
         .await
@@ -243,19 +252,19 @@ pub(crate) async fn run(urls: [&str; 3], calendar_clock: &impl Clock) -> Result<
             Err("session acceptor stopped".into())
         },
         _ = messages.changed() => Err("unexpected session message".into()),
-        result = scenario(dir.path(), urls, calendar_clock, &mut reader, &mut verifier) => result,
+        result = run_twice(dir.path(), urls, &scenario, &mut reader, &mut verifier) => result,
     }
 }
 
-async fn scenario(
+async fn run_twice(
     dir: &Path,
     urls: [&str; 3],
-    calendar_clock: &impl Clock,
+    scenario: &Scenario<'_>,
     reader: &mut PgConnection,
     verifier: &mut PgConnection,
 ) -> Result<Report> {
     let connector = history().await?;
-    let (bytes, date, close) = document(dir, connector.endpoint(), urls, calendar_clock)?;
+    let (bytes, date, close) = document(dir, connector.endpoint(), urls, scenario)?;
     let received = Arc::new(Mutex::new(Received::default()));
     let poster = |lose_reply| Recorder {
         received: received.clone(),
@@ -264,9 +273,13 @@ async fn scenario(
 
     let running = start_with_poster(Config::from_document(&bytes)?, vec![], poster(true)).await?;
     let mut status = running.status();
+    // The client has selected its history range. Start runs on the first poll of run_until.
+    if let Some(at) = scenario.start_at {
+        tokio::time::sleep(at.since(clock::RealClock::new().now())).await;
+    }
     let mut observation = Ok(());
     let shutdown = async {
-        observation = wait_for_miss(&mut status, reader, &received, close).await;
+        observation = wait_for_miss(&mut status, reader, &received, close, scenario.grace).await;
     };
     let result = timeout(LIMIT, running.run_until(shutdown)).await?;
     observation?;
@@ -277,17 +290,29 @@ async fn scenario(
     }
     let reads_before_restart = connector.requests().await.len();
     let attempts_before_restart = received.lock().await.attempts.len();
-    add_bar(&connector, &date).await?;
+    if scenario.supply_bar {
+        add_bar(&connector, &date).await?;
+    }
     let running = start_with_poster(Config::from_document(&bytes)?, vec![], poster(false)).await?;
     let mut status = running.status();
     let mut observation = Ok(());
+    #[cfg(test)]
+    let mut restart_status = (false, None);
     let shutdown = async {
-        observation = wait_for_recovery(&mut status, reader, verifier, &date).await;
+        let recovery_date = scenario.supply_bar.then_some(date.as_str());
+        observation = wait_for_projections(&mut status, reader, verifier, recovery_date).await;
+        #[cfg(test)]
+        {
+            let current = status.borrow();
+            restart_status = (current.ready(), current.last_input_fault);
+        }
     };
     timeout(LIMIT, running.run_until(shutdown)).await??;
     observation?;
     let received = std::mem::take(&mut *received.lock().await);
     Ok(Report {
+        #[cfg(test)]
+        restart_status,
         #[cfg(test)]
         config: Config::from_document(&bytes)?,
         received,
@@ -304,6 +329,13 @@ pub(crate) fn missed_bar(turn: &node::DurableTurn<CommandData>) -> bool {
     })
 }
 
+fn recovered_bar(turn: &node::DurableTurn<CommandData>, sequence: u64) -> bool {
+    turn.outputs().iter().any(|r| {
+        matches!(r.payload(), OutputData::Fact(Fact::Data(DataFact::Recovered(f)))
+            if f.stream.source.get() == 1 && f.sequence == sequence)
+    })
+}
+
 // Ignore the miss for overdue history before this close. Normally the grace
 // timer records the next miss, but a late Start can already cover all three bars.
 async fn wait_for_miss(
@@ -311,6 +343,7 @@ async fn wait_for_miss(
     reader: &mut PgConnection,
     received: &Mutex<Received>,
     close: Timestamp,
+    grace: Duration,
 ) -> Result<()> {
     status.wait_for(Status::ready).await?;
     println!("Ready for data. Trading remains halted.");
@@ -326,40 +359,45 @@ async fn wait_for_miss(
             let log = received.lock().await;
             log.attempts.len() > log.notices.len()
         };
-        if retried
-            && let Some(turn) = journal(reader)
-                .await?
+        if retried {
+            let turns = journal(reader).await?;
+            // A history baseline committed at or after the deadline clears
+            // the initial defect too late to arm a timer for this close.
+            if turns
                 .iter()
-                .find(|turn| turn.input().now() >= close && missed_bar(turn))
-        {
-            if matches!(turn.input().payload().0, node::Input::Timer(_)) {
-                println!("The grace timer recorded the miss.");
-            } else {
-                println!("The miss was recorded without a timer turn.");
+                .any(|t| t.input().now() >= close.plus(grace) && recovered_bar(t, 2))
+            {
+                println!("History arrived after the grace deadline.");
+                return Ok(());
             }
-            return Ok(());
+            if let Some(turn) = turns.iter().find(|t| t.input().now() >= close && missed_bar(t)) {
+                if matches!(turn.input().payload().0, node::Input::Timer(_)) {
+                    println!("The grace timer recorded the miss.");
+                } else {
+                    println!("The miss was recorded without a timer turn.");
+                }
+                return Ok(());
+            }
         }
         status.changed().await?;
     }
 }
 
-// Stop only after both projectors have applied the recovered bar. Stop itself
+// Stop only after both projectors have caught up after restart. Stop itself
 // adds another turn, which a projector may pick up on the next run.
-async fn wait_for_recovery(
+async fn wait_for_projections(
     status: &mut watch::Receiver<Status>,
     reader: &mut PgConnection,
     verifier: &mut PgConnection,
-    date: &str,
+    recovery_date: Option<&str>,
 ) -> Result<()> {
-    status.wait_for(Status::ready).await?;
+    status
+        .wait_for(|s| s.ready() && (recovery_date.is_some() || s.last_input_fault.is_some()))
+        .await?;
     println!("Ready again. Checking the journal and projections.");
     loop {
         let turns = journal(reader).await?;
-        let recovered = turns.iter().flat_map(|t| t.outputs()).any(|r| {
-            matches!(r.payload(), OutputData::Fact(Fact::Data(DataFact::Recovered(f)))
-                    if f.stream.source.get() == 1 && f.sequence == 3)
-        });
-        if recovered {
+        if recovery_date.is_none() || turns.iter().any(|t| recovered_bar(t, 3)) {
             let end = turns.last().ok_or("missing turns")?.footer().end.get();
             let cursor: Option<i64> = sqlx::query_scalar("SELECT applied_end FROM projection_cursor")
                 .fetch_optional(&mut *reader)
@@ -368,7 +406,9 @@ async fn wait_for_recovery(
                 .fetch_optional(&mut *verifier)
                 .await?;
             if cursor == Some(i64::try_from(end)?) && head == cursor {
-                println!("Recovered {date}. Both projections reached position {end}.");
+                if let Some(date) = recovery_date {
+                    println!("Recovered {date}. Both projections reached position {end}.");
+                }
                 return Ok(());
             }
         }
@@ -386,7 +426,12 @@ async fn main() -> Result<()> {
             &connection("CURRENT_URL")?,
             &connection("AUDIT_URL")?,
         ],
-        &clock::RealClock::new(),
+        Scenario {
+            calendar_clock: &clock::RealClock::new(),
+            grace: GRACE,
+            start_at: None,
+            supply_bar: true,
+        },
     )
     .await?;
     println!(

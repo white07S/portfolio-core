@@ -45,6 +45,9 @@ with up to 500 daily bars.
 - **Fixed:** The [data-only example](docs/guides/data-only.md) and its acceptance test
   now recognize a missed bar recorded at startup when the close has already passed.
   No library behaviour changes.
+- The [data-only tests](rust/tests/data_only.rs) cover all four startup timings
+  around a bar's close and grace deadline, and a restart while the bar is still
+  missing. No library behaviour changes.
 
 ## [0.5.1]
 
