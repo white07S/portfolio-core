@@ -5,15 +5,20 @@ node with the shipped adapters. The [data-only slices D1–D12](#first-data-only
 include configuration, PostgreSQL migrations, restore, inputs, projections, audit checks,
 notice delivery, supervised shutdown and a [runnable example](../guides/data-only.md).
 
-The library validates both profiles and the optional publication settings. Startup
-accepts only data-only configurations without publication. Two parts of the
-[plan](#optional-publication-and-the-full-profile) are [not built yet](../architecture.md#not-built-yet).
+**In v0.5.1** [`Config::open_reader`](../../rust/crates/node-app/README.md#read-a-stopped-nodes-journal)
+also reads a stopped node's committed turns. The library validates both profiles and the
+optional publication settings. Startup still accepts only data-only configurations without
+publication. The [plan](#optional-publication-and-the-full-profile) covers four items in
+[Not built yet](../architecture.md#not-built-yet).
 
-- **Data publication in `node-app` (P1–P2).** The `node.data` wire event, mapping data
-  facts into the outbox and running the JetStream relay.
-- **The full profile in `node-app` (F1–F6).** Merging broker and local inputs, wiring
-  venue facts and signed endpoints, driving queries and accounting files, and running
-  strategies with shadow or live order delivery.
+- **A replay guard (R).** Refuse a stream written under different or unknown replay rules
+  before loading a snapshot.
+- **Longer daily history (H).** Fetch more than 100 expected bars in bounded requests.
+- **Data publication in `node-app` (P1–P2).** Define `node.data`, map committed data facts
+  into the outbox and run the JetStream relay.
+- **The full profile in `node-app` (F1–F6).** Merge broker and local inputs, wire venue facts
+  and signed endpoints, drive queries and accounting files, then run strategies in shadow
+  before enabling live order delivery.
 
 ## What the caller supplies
 
@@ -56,7 +61,7 @@ no strategy instances. No setting can switch it to the full profile while it run
   default `node.orders` value of `shadow`. Omit the orders client, inbound broker, signed
   endpoints and accounting files. Optional `closes` adds a second source. With `publication`
   absent, PostgreSQL is the only external service the example needs.
-- **Full.** Add registrations and the `orders_client`, `facts`, `approval` and `operator`
+- **Full.** Add registrations, `node.query_source` and the `orders_client`, `facts`, `approval` and `operator`
   sections together. The inbound broker and signed endpoints require JetStream even if
   outgoing data publication is absent. Add `movements`, `adoptions` and `classifications`
   independently. Start with `shadow` and read-only queries. Require **both**
@@ -207,11 +212,8 @@ result, a timer deadline, supervisor work or shutdown. It backs off on a retryab
 or a clock behind the journal. Unknown commits go through the runner's read-back
 procedure. A stopped runner or lost writer session requires a fresh restore.
 
-The planned full profile adds query answers, accounting inputs and broker deliveries.
-[`Bridge`](../../rust/crates/node-runtime/README.md#inbox-admission) needs to merge
-local arrivals fairly with one broker delivery while retaining its receipt until commit
-and acknowledgement. Both gap paths and end latches must survive the merge. A separate
-call to `Runner::turn` must never consume the queued delivery behind the bridge's back.
+[F1](#f1-merge-local-and-broker-inputs) extends this loop to accept broker deliveries
+alongside local arrivals. The data-only loop continues to work without a broker.
 
 ## What leaves the journal
 
@@ -226,19 +228,8 @@ without publication obligations, a relay connection or a data publisher.
 The [journal](../../rust/crates/journal-postgres/README.md#delivery) fixes the choice on
 first open and refuses a change on restart.
 
-**Publication is planned (P1–P2).** The wire contract is missing. [`contracts::Event`](../../rust/crates/contracts/src/events.rs)
-has no bar or quality event. Add `node.data` version 1 for the production data facts
-`Admitted`, `Refused`, `Quality` and `Recovered`. Use a closed variant per kind, carrying
-the corresponding fact's fields, with decimal text for amounts and integer nanoseconds for
-bar times. When configured, publish precisely these outputs in either profile. Other records
-stay available in the journal. Keep the wire types independent of the engines.
-
-For that destination use `PostgresJournal::open_publishing` with a pure mapping from the
-stored output to that event. A mapping failure fails the append.
-The outbox row commits with the turn. Only `outbox::Relay` publishes it, in order, to a
-JetStream stream disjoint from all inbound subjects. Consumers deduplicate by the event id
-derived from stream and sequence even after the broker's duplicate window. Report parked
-rows through the relay's alert hook. They block later publication without placing a node hold.
+[P1 and P2](#p1-define-the-data-event) specify the future wire event, which outputs
+will be published and what consumers can rely on across retries.
 
 ### Notices
 
@@ -276,60 +267,6 @@ projector step checks only the tail. Report the first bad position. A recorded b
 the monitor through the head and stops audit writes. On a check error or
 `Broken { recorded: false, .. }`, withdraw readiness and stop the run, since the monitor
 cannot be relied on to see the failure. Never rebuild automatically.
-
-## What the full profile adds
-
-This section describes F1–F6. The individual adapters ship separately. Connecting them
-to the runner in `node-app` is planned.
-
-**Orders and queries.** Require one venue across session, books and execution and at most
-16 distinct books. Check each registration against the books, instrument definitions,
-contract mappings and baseline risk policies. Require matching venue behaviour in execution
-and the client. Before sending, `OrdersClient::connect` must also confirm write access at
-the connector. A mismatch fails startup. Keep `ShadowOrders` in the full shadow run.
-
-Use the [guarded dispatch path](../../rust/crates/node-runtime/README.md#dispatch) in both
-cases. The runtime checks committed state, time and the stop latch immediately before the
-call. The order id and command id survive delivery. A transport success says nothing about a
-fill. A lost answer, a panicked send task or a command owed across restart may mean the venue
-acted. Let the runtime and execution engine record uncertainty and keep the reservation.
-Never send an old record again.
-
-For each committed `Fact::VenueQuery`, call `QueryClient::ask` through `VenueQueries`,
-even while halted. Track the command or report request id. Poll each answer part into the
-merge as `Input::Venue` under the query tag, retaining its observation cutoff where carried
-by the fact. Drain `QueryFault`, report lost faults and notify on increases of
-`QueryLoad::limit_reached`. A timeout, dropped answer or inconclusive lookup proves no
-absence. Only the client's configured final absence proof counts. After a crash reissue
-outstanding read-only command lookups by their original ids. Obtain a fresh report by
-operator request for each book in turn. Never infer agreement from a partial report.
-
-**Signed inputs and venue facts.** Read pending approval ids, scopes and terms from committed
-approval facts in the audit projection. Serve `approval-http` and `operator-http` on separate
-loopback listeners. Bind distinct keys, principal tags, scopes, publisher credentials and
-exclusive broker subjects. Use `NatsPublisher` for each and acknowledge HTTP success only
-after JetStream confirms storage. The endpoints verify signatures, freshness and scope.
-They never call the node directly. Require configured principals with the roles to reconcile,
-release, halt, cancel and grant the approvals the policy requires.
-
-Bind `NatsBroker` and `FactsInbound` to one durable consumer. Route by authenticated publisher
-tag with the envelope source checked. Use `approval_input`, `operator_input` and
-`connector_client::order_event_input` with the permitted scopes, instrument set and cash
-currencies. The last maps version 2 order events including fills and version 1 fees. Bind
-the connector tag to each relevant book for fees. Park wrong publishers, undecodable or
-unsupported events, including session and login envelopes. Liveness comes over the Unix
-socket. Only the bridge acknowledges deliveries after durable admission or resolved parking.
-
-**Accounting and activation.** Validate each `accounting-file` source's book, currencies,
-tag and allowed kinds. Admit the finite, prevalidated adoption file in order during opening,
-before accepting a release. Poll movements (including conversions) and classifications,
-leaving future movements to the source and duplicate decisions to the book.
-
-The library never requests release itself. An authorized, fresh operator release still needs
-the [production evidence](../../rust/crates/node/README.md#the-production-chain), including
-post-hold reconciliation and matching execution reports for all books, no unknown orders,
-usable or closed references, a connected session, required activation approvals and a
-healthy audit reading since start. An approval for an order still goes through risk's recheck.
 
 ## Migrations and row security
 
@@ -439,9 +376,9 @@ P2 calls for a separate JetStream test of publication and event ids across retri
 
 ## Implementation slices
 
-The tables retain the original work breakdown and acceptance criteria. PG means
+The first table records what shipped. The second gives the proposed order. PG means
 PostgreSQL and JS means NATS with JetStream. Connector tests use fakes. A dash means
-no dependency or no external service. File paths in the plan are relative to
+no dependency or no external service. File paths in the first table are relative to
 `rust/crates/<crate>/` unless they start with `/` (repository root).
 
 ### First data-only release
@@ -466,16 +403,481 @@ covers the resulting API and test commands.
 
 ### Optional publication and the full profile
 
-**P1–P2 and F1–F6 are not built yet.** These two parts can proceed independently.
-The full profile needs a broker for inputs even when it publishes no data.
+**Everything below is proposed.** Each row is a separately testable change. Rows with
+the same prerequisites can proceed together. Publication and trading are independent.
+A full node always needs JetStream for incoming facts, even if it publishes nothing.
+See the [release plan](#release-plan) for which changes can ship together.
 
-| Slice | Size | Crate and change | Files | Acceptance test | Needs | Services |
-|---|---|---|---|---|---|---|
-| P1 | M | `contracts` — define `node.data` version 1 and update the envelope codec. | `src/{events,envelope,lib}.rs`, `tests/events.rs`, `README.md` | Round-trip all four kinds, preserve exact prices and reject unknown versions. | D12 | — |
-| P2 | M | `node-app` — map data outputs, open the publishing journal and supervise the relay. | `Cargo.toml`, `/rust/Cargo.lock`, `src/{store,deliveries}.rs`, `src/store/publication.rs`, `tests/publication.rs`, `/.github/workflows/ci.yml` | Reject changing publication on reopen. Roll back an invalid mapping. Republish after a lost acknowledgement with the same id and no second outbox row. | P1 | PG, JS |
-| F1 | M | `node-runtime` — extend bridge polling and waiting to merge local arrivals. | `src/bridge.rs`, `tests/bridge/mod.rs` | Interleave timers, local inputs, poison, gaps and broker redelivery. Acknowledge only the matching committed delivery. | D12 | — |
-| F2 | M | `node-app` — wire inbound subjects and the three translations through the bridge. | `src/inbound.rs`, `src/inbound/tests.rs` | Admit a fill and duplicate fee once, park a wrong publisher and latch a dead reader. | F1 | PG, JS |
-| F3 | M | `node-app` — serve both signed endpoints with separate publishers. | `src/inbound.rs`, `src/inbound/endpoints.rs`, `src/inbound/endpoints/tests.rs` | Reject bad signatures, expired releases and unauthorized scopes. Commit a valid decision once. | F2 | PG, JS |
-| F4 | M | `node-app` — route committed queries, merge answers and report query pressure. | `src/queries.rs`, `src/queries/tests.rs` | Check multipart reports, a failed lookup, bounded concurrency and recovery of an unresolved lookup. | D12 | PG |
-| F5 | M | `node-app` — attach opening adoptions, movements, conversions and classifications. | `src/accounting.rs`, `src/accounting/tests.rs` | Reject an invalid opening, replay a duplicate and hold a future row until effective. | D12 | PG |
-| F6 | M | `node-app`, `adapter-acceptance` — enable full shadow and explicit send with the guarded client. | `src/{start,runner,orders,lib}.rs`, `/rust/tests/{Cargo.toml,full.rs}` | Refuse access mismatch, block a held place, compare shadow and send after authorized release, then lose an answer and reconcile without resending. | F3, F4, F5 | PG, JS |
+| Slice | Needs | Public change | Test services |
+|---|---|---|---|
+| [R](#r-check-replay-rules-before-restore) | D12 | Reject incompatible manifests at open | PG |
+| [H](#h-fetch-a-longer-daily-window) | D12 | Raise `data_client.streams[].history` maximum | PG |
+| [P1](#p1-define-the-data-event) | D12 | Add `contracts::Event::NodeData` version 1 | — |
+| [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | None. Select and encode outputs inside the writer | PG |
+| [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) | P2a | Accept `publication` at startup and report stalled delivery | PG, JS |
+| [F1](#f1-merge-local-and-broker-inputs) | D12 | Add local arrivals to `Bridge` polling and waiting | — |
+| [F2](#f2-admit-venue-facts-and-signed-messages) | F1 | Report inbound failure through `Status` | PG, JS |
+| [F3](#f3-serve-both-signed-endpoints) | F2 | Serve the configured approval and operator routes | PG, JS |
+| [F4a](#f4a-drive-read-only-queries) | D12 | Report query load and faults | PG |
+| [F4b](#f4b-recover-queries-without-repeating-commands) | F4a | Recover outstanding lookups internally | PG |
+| [F5a](#f5a-open-the-books-and-adopt-existing-positions) | D12 | Check the opening before allowing full startup | PG |
+| [F5b](#f5b-follow-movements-and-classifications) | F5a | Report movement and classification faults | PG |
+| [F6a](#f6a-run-strategies-in-shadow) | R, F3, F4b, F5b | Add full-profile entry points for shadow | PG, JS |
+| [F6b](#f6b-send-through-the-guarded-connector) | F6a | Accept explicit send mode through those entry points | PG, JS |
+
+Keep the full startup refusal through F5. Exercise the parts through private assembly
+until F6a. H is needed only for a longer warm-up. Test optional publication in both
+full modes once P2b is available.
+
+**Test setup.** Extend the [production tests](../../rust/tests/production.rs) with a
+controlled clock and [`SimVenue`](../../rust/crates/sim-venue/README.md). Drive orders and
+queries through `SimOrders` in memory. Its reports cover orders and executions only.
+Use that incomplete report to test refusal. For successful reconciliation, have the
+test connector supply independently scripted cash and position rows for each book.
+For service tests, put the venue behind that connector speaking `connector-wire`,
+publish its due facts on JetStream and use the data-only example's session peer
+and recording notice receiver. Count command requests
+at the connector. No test needs a broker account. Use disposable schemas with migrated
+runtime roles and isolated streams and consumers. Inspect committed turns, receipts,
+obligations and resulting state after restart as well as replies. PG-only rows exercise
+local sources or injected inputs. Run F2–F5 together over PG and JS in F6a.
+
+### R. Check replay rules before restore
+
+In v0.5.1 the caller chooses `node.build`. The same document can produce the same manifest
+under two different libraries. For example, [v0.5.0 added hold notices](../../CHANGELOG.md#050).
+Replaying a v0.4.0 turn then yields extra outputs. With a snapshot at the committed end
+there is no turn to compare, so an incompatible writer could append unnoticed.
+
+Add a library-owned **replay revision** to `node-app`'s manifest configuration. Compile
+the revision into the library and write it at first open. There is no JSON setting or
+override. Bump it whenever the same manifest and input can change state, output bytes,
+order, disposition or delivery selection, or old snapshots cease to mean the same thing.
+Keep it stable for compatible changes. Strategy identity, state schema and build still
+have to match independently. A caller changing strategy behaviour must change its identity.
+
+Use the existing exact manifest comparison under the stream lock for both journal opens
+and `Config::open_reader`. Reject a missing, newer or different revision before snapshot
+selection, replay, `Start` or delivery. Expose a manifest mismatch at startup and retain
+`ReaderError::ManifestMismatch` for offline reading. No new turn or SQL schema is needed.
+Keep the original binary and configuration to read or finish an old stream. To upgrade
+incompatibly, follow the [new stream procedure](#release-plan). Never stamp an old
+manifest with the new revision.
+
+**Proof.** Keep a released manifest, inputs, exact outputs and final state as a replay
+fixture. Fail CI on divergence under the same revision. On PG try matching, unstamped
+and differently stamped streams with the same build, both from genesis and with a
+snapshot at the head. Only a match may resume. Check the refused stream's end,
+snapshot and obligations are unchanged. State migration remains separate.
+
+### H. Fetch a longer daily window
+
+The [data client](../../rust/crates/connector-client/README.md#history) currently allows
+`MAX_HISTORY = 100` expected bars per stream. The standalone default is zero and
+`node-app` requires at least one. A strategy keeps its own observations. For example,
+a crossover with `slow = 200` needs 200 closes to establish the comparison and another
+to detect a crossing. Increasing strategy state alone cannot fetch them.
+
+Propose a maximum of **500** with the same defaults and minimums. Keep both validators
+on `MAX_HISTORY`. Update the connector settings schema, examples and reference together.
+Keep the existing 64 KiB answer bound. Split the newest requested missing dates after the restored close into disjoint
+ranges of at most 100 expected bars per request. Use the calendar, contract checks,
+pacing, retry policy and one catch-up deadline. Validate all ranges before emitting
+anything. A missing date, malformed page or exhausted deadline faults the batch.
+Feed the combined result through the existing catch-up path oldest first, with continuous
+sequence numbers and just one recovery in the next generation at the end.
+
+**Proof.** Check 100, 101, 500 and refusal of 501 against a fake connector. Break the
+second page and assert zero inputs. On PG restart after the 100th committed bar of 201.
+Compare admitted closes and the final recovery with an uninterrupted run. In F6a
+also compare strategy state and verify no decision on a non-current bar. The strategy
+still sizes its state and decides when it has enough observations. No extra history
+store or intraday source is required.
+
+### P1. Define the data event
+
+Add `Event::NodeData(NodeData)` and the matching `Envelope` encoder and decoder in
+`contracts`. Use type `node.data`, version 1, with a closed `data.kind` and the fields
+below. Keep the wire types independent of `node` and the engines. A stream key names
+the market source tag, instrument and kind, including the interval id for bars.
+
+| Output of `Fact::Data` | Wire kind | Contents |
+|---|---|---|
+| `Admitted` | `admitted` | Stream key, revision, generation, sequence, event and receive times, observation value, continuity, freshness, defects and optional inclusive missing range |
+| `Refused` | `refused` | Actual source tag, instrument, whether known, optional generation and sequence pair, refusal reason |
+| `Quality` | `quality` | Stream key, freshness, remaining defects and optional inclusive missing range |
+| `Recovered` | `recovered` | Stream key, new generation, baseline sequence and cleared defects |
+
+Preserve the typed observation. For a daily bar the event time is the close. Include
+open time, open, high, low, close and volume. Quotes retain optional bid and ask
+price and quantity pairs. Trades retain price, quantity and aggressor. Use exact decimal
+strings for prices and sizes, integer Unix nanoseconds for observation times and
+stable names for codes. The envelope's `occurred_at_ms` is the record's processing
+time in Unix milliseconds. Its `source` is the publisher, distinct from a market source.
+
+**Proof.** Round-trip fixtures for each kind, including a fractional price, a missing
+range and a refusal without a position. Reject unknown versions, unknown kinds and
+missing required fields. Keep existing envelope fixtures readable. P1 changes no
+journal record and sends nothing. Consumers matching `Event` exhaustively need a new arm.
+
+### P2a. Commit the publication with the turn
+
+Extend `store::Committed`'s `Release::destination` to select exactly the four outputs
+above when publication is configured. Reserve destination 3, separate from commands
+(1) and notices (2). Inputs, revision selections, bare-value rejections and other
+facts stay local to their existing paths. A recovery can yield several outputs.
+Publish each selected record separately, including quality changes on a timer.
+
+Use `PostgresJournal::open_publishing` with `Publication::new`, the configured publisher
+and a pure mapping to the configured subject. Decode the stored payload as
+`OutputData<CommandData>` and use the same selection rule. A mismatch or failed mapping
+returns `None`, failing the append with `InvalidObligations`. The turn, end, any inbox
+receipt, obligations and one outbox row per selected output commit together. The
+journal marks those obligations projected. Only the relay owns their progress.
+
+**Proof.** On PG compare the outbox against outputs for history, a refusal, a missed bar
+and recovery. Force a bad mapping and verify rollback of every write. Resolve a lost
+commit reply and retry the append without a second row. Refuse enabling, disabling or
+rerouting on reopen. Keep the unpublished path's empty-outbox test. P2b starts delivery.
+
+### P2b. Run the relay and define what a reader sees
+
+Enable the existing `publication` section on both data-only entry points. Require the
+relay grants, a separate relay pool on the same schema and a JetStream stream that
+captures the destination and excludes **all** inbound subjects. Check the converse too.
+The full profile's durable consumer reads its entire stream. Validate credentials and
+connections at startup, failing startup on connection failure. Never fall back to
+local-only mode. Start [`outbox::Relay`](../../rust/crates/outbox/README.md) after
+`Start`, including for rows owed before this run. Finish the current cycle within
+the shutdown budget or leave uncommitted marks for recovery.
+
+- The relay publishes in journal order for one stream. Positions can skip because
+  only selected outputs travel. There is no order across streams. A quality change
+  or a refusal carries no new price. Readers need the admission to obtain the bar.
+- Delivery is **at least once**. Use `event_id(stream, seq)` (32 hex digits, a hyphen
+  and the decimal journal position) as both envelope id and `Nats-Msg-Id`. Wait for
+  JetStream acknowledgement before marking sent. A lost reply or crash before the
+  mark commits can repeat a whole batch. Deduplicate by id in the transaction applying
+  each effect, even beyond the broker's duplicate window.
+- During a broker outage the writer keeps committing locally. Retry the oldest unsent
+  row with capped backoff. In a full run, loss of the inbound connection separately
+  triggers the F2 gap path. At the default 20 failures the row parks and blocks all later
+  rows in that outbox, including other streams. Expose coded overdue and parked
+  indications via `Status` from the relay's budget alert, without broker error text.
+  Repair the destination and [reset the parked row](../../rust/crates/outbox/README.md#how-it-works)
+  to resume. Restart alone preserves attempts. Backlog places no trading hold.
+  A relay task exit remains a supervision failure.
+
+**Proof.** On PG and JS stop the broker mid-run, commit two more observations, restore
+the link and compare delivered ids and order to the journal. Lose an acknowledgement
+and restart after publish but before settlement. Force a retry outside the duplicate
+window and count one consumer effect. Exercise parking, alert, restart and reset.
+No input publication, backfill of old streams or automatic hold is part of P2.
+
+## What the full profile adds
+
+The adapters and production chain exist today. F1–F6 will connect them in `node-app`.
+One owner still drives the runner and writer. The engines decide what an input means.
+The adapters can supply inputs and carry committed outputs, never grant permission.
+
+### F1. Merge local and broker inputs
+
+Add `Bridge::turn_with` and `Bridge::wait_with` taking the runner and a mutable local
+`Arrivals`. Keep `turn` and `wait` for broker-only callers. Rotate between ready local
+inputs and the bridge's one held delivery. Keep the existing rotation within local
+sources. Poll gaps independently even at full ingress, propagate either permanent end
+latch and wake on either source or send results. The driver still waits separately
+for the next timer deadline.
+
+Only the bridge drives turns while attached. Keep the message, receipt and source key
+through retries and unrelated timer, local or dispatch turns. Commit the original bytes
+and receipt with the translated input, disposition and outputs. Acknowledge only the
+matching committed key or its recorded original, including `NotApplied`. A shutdown
+that leaves a receipt unacknowledged relies on redelivery.
+
+**Proof.** Extend the in-memory bridge tests with simultaneous ready sources, a full
+queue, timer, send result, gap and permanent loss from either side. Fail an append,
+cancel a wait and redeliver. Assert both sources progress, no unrelated commit
+acknowledges the message and the matching receipt admits it once. F2 adds transport.
+
+### F2. Admit venue facts and signed messages
+
+Connect `NatsBroker` and `FactsInbound` to one durable consumer with one outstanding
+delivery. Require broker permissions exclusive to each publisher's subject tree.
+Match subject to tag and check the envelope source before choosing a translator.
+Use the existing `facts` settings and expose a permanent reader loss via
+`Status::source_ended`. No new caller-supplied decoder is needed.
+
+| Translator | Journal input | Evidence to inspect |
+|---|---|---|
+| `connector_client::order_event_input` | Version 2 order events as `Input::Venue`, version 1 `order.fee` as `Input::Accounting` | Order changes, fills booked by portfolio, reservations adjusted by risk, fees or refusals |
+| `approval_input` | `Input::Approval` | Approval decision, recheck or refusal |
+| `operator_input` | `Input::Operator` | Holds, queries, cancels or operator refusal |
+
+Restrict the connector to the configured accounts, instruments and cash currencies.
+Bind its tag for fees on each book. Park bad bytes, unsupported versions, unknown or
+wrong publishers and session or login messages. Commit `LifecycleInput::InputFault`
+and its halt and notice before resolving parking and acknowledging. A recorded id
+with different bytes stops the runner and is parked without acknowledgement.
+Liveness still comes from the Unix session.
+
+**Proof.** Feed simulated fills and fees through a fake inbound, then through JS and
+PG. Restart after commit before acknowledgement. Check one receipt per original
+delivery, one booking per fill and no second debit for the same fee under another envelope id.
+Exercise wrong subject, wrong currency, poison, conflicting bytes and recovery of
+unresolved parking. Disconnect and then end the reader. Check journalled gaps and
+the permanent block on placements until restart. F3 supplies real signed requests.
+
+### F3. Serve both signed endpoints
+
+Supervise `approval-http` at `POST /approvals` and `operator-http` at `POST /commands`
+on separate loopback listeners. Reuse the validated distinct keys, principal tags,
+scopes, subjects and publisher credentials. Give each endpoint its own `NatsPublisher`.
+Read pending approval ids, terms and scopes from committed approval facts in the audit
+projection. The endpoints verify signature, nonce, freshness and permitted scope.
+HTTP success means JetStream confirmed storage. Only F2 admits the request and only
+controls judges roles, expiry and current state. Keep HTTP exchanges out of the journal.
+
+**Proof.** With recording publishers, refuse a changed signed body, stale timestamp,
+reused nonce and disallowed scope before publication. With PG and JS withhold the
+publish acknowledgement and require no HTTP success. Redeliver a valid decision and
+check one effect. Deliver a release after expiry and one from a principal without the
+role. Expect `OperatorRefused` and unchanged holds. F6 tests successful activation.
+
+### F4a. Drive read-only queries
+
+Start `QueryClient` with the configured contracts, instruments, cash currencies and
+clock. Pass every committed `Fact::VenueQuery` through `VenueQueries::ask`, including
+while halted. Take queries directly from the released turn. A watch of the latest
+position can skip intervening turns. Poll answers as local `Input::Venue` under
+`node.query_source`, retaining ids and observation cutoffs. Let execution and portfolio
+record reconciliation, book reports, differences and holds.
+
+Expose `QueryLoad` and the last coded `QueryFault` through status. Notify watchers on
+increases in `limit_reached` or `faults_lost`. Keep draining answers and faults even
+when idle. The configured limit bounds concurrent reads. Waiting queries can accumulate.
+A timeout, dropped part or failed lookup supplies no absence proof.
+
+**Proof.** Compare `SimOrders` with a fake HTTP connector on multipart reports and
+lookups. Commit consecutive questions on PG, saturate the limit and check all ids,
+load and fault reporting. Omit a report part and fail a lookup. Neither may establish
+agreement. Accept `CommandNotFound` only with configured final absence and test that
+an observation earlier than the unknown outcome cannot settle it. F4b handles crashes.
+
+### F4b. Recover queries without repeating commands
+
+After restore and committed `Start`, use the execution partition's tracked orders and
+issued command ids to reconstruct unresolved command lookups. Include places still
+awaiting acknowledgement and unknown places and cancels. Let the dispatcher return
+outstanding delivery obligations as unknown through the normal turn first. Coalesce lookups by command id so a new query from that
+turn is asked only once. Reissue reads with the original scope, command and client order
+ids. Journal the new answers through F4a. Never run external calls during replay.
+
+Do not continue a partial report with new rows from a different cutoff. Require an
+operator to request a fresh report per book, waiting for both comparisons to finish
+before the next request. Execution compares one report at a time.
+
+**Proof.** Crash before asking, after asking and midway through a report. Restore
+from PG with and without a snapshot. Check the simulated venue sees the outstanding
+lookup, no resolved lookup and zero repeated commands. A partial or pre-restart report
+cannot release startup. No new public API, automatic report scheduler or resend.
+
+### F5a. Open the books and adopt existing positions
+
+Use the manifest's `portfolio.books[].opening_cash` once at genesis. Check unique
+books, currency scales, representable amounts and capacities with `PortfolioState`.
+Start flat. Include even a zero balance for currencies needed by movements. Opening
+cash is a starting balance, never a deposit input.
+
+For configured `adoptions`, use `accounting_file::read_adoptions`, the reader behind
+`AdoptionsSource::start`, to validate the entire file against a scratch book and
+the selected instruments. Check each owner against its registered account and
+instrument. Bind the ordered terms to the stream by including a SHA-256 digest of
+the canonical adoption inputs in the full manifest.
+Unlike v0.5.1, loading a configuration with `adoptions` will read the file.
+Compute the digest there and retain those same rows for admission. Keep the opening
+file with the configuration for reopening and offline reading. A changed opening
+requires a new stream.
+
+After `Start`, before ordinary arrivals or any release, drain the finite source in
+file order as `Input::Accounting`. Each evidence id and numbered part identifies
+up to seven FIFO lots. Require an applied `Fact::Adoption` or an identical duplicate
+for each part. Stop opening on conflict, other refusal or a failed turn. Portfolio
+adds lots without spending cash or booking a fill. Risk attributes only owned lots.
+Reconcile quantities against venue reports. The operator must verify costs separately.
+
+**Proof.** On PG refuse malformed cash, an unregistered owner, an off-grid lot and a
+bad final row before admitting any part. Interrupt a holding of eight lots between
+its two commits. While still opening, redeliver in order and check one duplicate,
+eight lots, one total attribution and unchanged cash. The saved `startup_released`
+flag closes adoption forever on first startup release. Skip the file's admission
+after that, even though a restart places another startup hold. Test changed terms
+and a late adoption. F5b handles ongoing files.
+
+### F5b. Follow movements and classifications
+
+Join `MovementsSource` and `ClassificationsSource` to local arrivals after opening.
+Use the runner's clock. Bind each source tag to its book and permitted kinds. Add
+coded file faults to `Status`. A bad file or row reported only by the reader is
+outside the journal. Record each admitted accounting input and the resulting
+movement, conversion, refusal, report difference or hold as applicable.
+
+A conversion changes both currencies atomically. The source retains future movements
+until effective. A classification supplies evidence that a foreign execution is
+excluded or pre-adopted. It books nothing and cannot excuse a cash or position difference.
+Restart readers from their files. The restored book decides duplicates and conflicts.
+
+**Proof.** On PG advance time through a future movement, repeat a conversion after
+restart and change a used id. Check the balances and refusal evidence. Classify a
+foreign execution in a simulated report and leave a cash difference. Agreement must
+still fail. End a reader and check its terminal fault. This slice adds no general
+correction input or statement importer.
+
+### F6a. Run strategies in shadow
+
+Add `start_full<S: Strategy>` and `start_full_with_poster` accepting the configuration
+and `Vec<Implementation<S>>`, with the same notice binding rules as today. Return a
+running handle with `status` and `run_until`. Keep the data-only signatures so
+`start(config, vec![])` still infers its types. Reuse `Config::compose` and the
+existing registration checks. Require one venue, at most 16 books, matching contracts
+and baseline risk policies. Apply the [account restriction](#prerequisites-for-trading).
+
+Accept only `shadow` with `read_only`. Use the real query path and only `ShadowOrders`
+for dispatch. The same production chain processes bars, strategy callbacks, approvals,
+holds, risk reservations and execution. Record order facts, refusals, evidence, notices
+and committed commands. A withheld place returns as `DeliveryCheck(ShadowWithheld)`
+in a later turn. Execution closes it as never sent and risk releases the reservation.
+Cancels return `NotSent`. There is no command transport or runtime mode switch.
+
+**Proof.** Reject missing or mismatched implementations and write access. Run the
+[refusal tests](#proof-before-a-place-leaves) on PG and JS. After valid reconciliation,
+approval and release, drive a strategy with a bar. Check the command, withholding,
+freed reservation and zero connector command requests, including on a cancel.
+Crash before withholding commits and verify recovery treats the owed record as unknown.
+F6b alone enables sending.
+
+### F6b. Send through the guarded connector
+
+Allow `node.orders = send` only with `orders_client.access = read_write`. Require the
+client and execution to agree on venue behaviour. Before starting, require
+`OrdersClient::connect` to confirm that access at `GET /v1/access`. Fail closed on
+a mismatch or failed check. Use that client as the dispatcher's only orders port.
+No caller gets the client or can substitute a guard.
+
+After commit, run `Production::dispatch_guard` against the record, current committed
+views, send time and stop latch. Call the port immediately on eligibility, with no
+intervening turn. A guard refusal comes back as a journalled `DeliveryCheck`.
+The connector gets one `POST /v1/commands` with the original command id as idempotency
+key. A successful call is evidence of transport only. Journal `VenueFact::CommandDelivery`
+for a call, then process venue acknowledgements, fills and fees through F2.
+
+A lost answer or failed send task means unknown. Even `NotSent` and an owed record
+left at restart take the conservative path through `DeliveryFailed`. Keep the
+reservation, halt the affected account and look up the command through F4. A late
+fill can still settle it. Never resend a committed record, even if the connector
+advertises idempotence.
+
+**Proof.** Run the same strategy and inputs as F6a on a fresh stream with PG and JS.
+After the checks below, expect one matching request. Lose the answer after the
+simulated venue acts, restart, recover the fill by lookup and redeliver it over JS.
+Assert one booking, one fee, no second send and no premature release. Also test a
+crash after command commit before the call. Order modification and retries remain
+outside the profile.
+
+### Proof before a place leaves
+
+Run each case from a passing fixture, changing one condition at a time. Check the
+startup error or journal evidence and **zero placement calls** at a recording port
+in memory. Repeat externally reachable cases at the test connector in F6b. Test
+changes to immutable settings such as a rule version with mismatched views in the
+guard tests. In shadow, also check whether clearance reached withholding.
+A refusal before staging produces no place command. A guard refusal after staging
+leaves the committed command and records its disposition in a later turn.
+
+| Boundary | Refusal tests and expected evidence |
+|---|---|
+| Startup | Omit a strategy, mismatch access in either direction, contradict venue guarantees or return read-only access to a send client. Startup fails before dispatch. |
+| Reconciliation | Ask for startup release before a report, with one book missing, with an old cutoff, incomplete rows, differing positions, a pending or mismatched execution comparison, or an unknown order. The hold stays. Require fresh agreement by both engines on the same request per book after the hold. For a failed turn also require reports requested strictly after that failure. |
+| Activation | Omit the connected reading since start, healthy audit reading, usable or closed reference, or a required activation grant in turn. Each blocks startup release. Break audit health after activation and check the audit hold. |
+| Operator | Try an expired, unauthorized or wrongly targeted release. Place two distinct holds and release one by source, scope and reason. Verify the other still blocks the affected scope. Neither readiness nor reconciliation issues a release. |
+| Liveness and gaps | Drop the session, reconnect, then present a report requested before or at reconnect. Keep the session hold until a later reconciliation and authorized release. Repeat for a gap using the last gap time. End the broker reader and verify even a release cannot clear the running process's stop latch. |
+| Risk | Exceed a limit, exhaust reservation capacity, or propose an increase under reduce-only. Check refusal evidence or a failed turn and fault hold on exhaustion. Change exposure while approval waits and require a failed risk recheck on grant. |
+| Controls | Deny, omit or expire per-order approval. Cross a session entry cutoff or lose a required price. Apply a halt before command release. Verify no clearance survives a failed barrier. |
+| Dispatch | After staging, invalidate the reservation generation, rule, instrument or book revision, change the order, let approval lapse, expire the command, lose calendar coverage or let the reference go stale for an increasing order. Inject a restriction even if later lifted. Check the guard's rejection code in each case. |
+| Runtime | Leave the append unresolved, move the clock behind, or request shutdown. No dispatch starts. Restore any unsettled command as unknown. |
+
+The positive control reconciles every book, obtains the required activation grants,
+releases each eligible operator-controlled hold with a fresh authorized command and
+submits an in-session order with a current reference. Grant any per-order approval
+against the resulting request. Risk must pass and reserve, controls must clear it and
+execution must stage the same terms. Dispatch verifies those proofs. It does not
+rerun the risk calculation. Test a still-staged, unexpired **cancel** separately.
+A halt or gap permits it through the guard. An expired or stale cancel fails.
+Shadow never sends either.
+
+### Prerequisites for trading
+
+The [remaining work](../architecture.md#not-built-yet) limits which configurations
+can safely use this first full profile.
+
+- **Attribution for each account** is required before one strategy can trade the same
+  instrument across accounts. Today risk attributes by strategy and instrument.
+  For F6a and F6b reject registrations spanning multiple accounts and test that
+  refusal, including an attempted reduction against another book's adopted lots.
+  Separate single-account registrations can share a node.
+- **A broker connector and gateway** must exist for real delivery. A user can supply
+  one behind the shipped contracts. Require compatible client order ids, the liveness
+  link, complete account reads and publication of missed executions and fees after
+  reconnect. The operator must check id limits until the library can check them.
+  A bundled connector, translation of session and login envelopes, other feeds, FIX
+  and additional transports can wait. The simulator proves the composition only.
+- **Booking a trade made by hand** can wait only for accounts where outside trades
+  do not change tracked positions. Start with known cash and holdings and map all
+  held contracts. Require reliable execution times and fees already effective
+  on arrival. Use cash movements for credits. The source holds future file rows.
+  Generic time bounds, deferred connector fees, rebates, statements and corrections
+  can wait because discrepancies and incomplete reports prevent agreement.
+- **Periodic or start-up reconciliation** and a report timeout can wait while an
+  operator requests each report. An incomplete report never grants permission.
+  Explicit holds, conservative unknown outcomes and one-shot sends also let hold ids,
+  proven non-delivery, resends, modification and a second risk calculation wait.
+  Strategy callbacks confer no permission, so a pre-callback check, configurable
+  subscriptions, reservation notifications and a dedicated fill callback are
+  independent work.
+- **State and capacity migration** can wait if the operator sizes the books, ledgers
+  and snapshots up front and can open a fresh stream. A failed turn stays recorded.
+  Resolve the underlying difference before release. Richer failure codes, rejection
+  text, hot loading, compaction, batching, metrics, publication holds, audit input
+  publication, faster execution and backtest extensions add no required evidence.
+
+### Release plan
+
+These are proposed release boundaries. Publish a journal compatibility statement for
+**every** release, including patches. Name the replay revision, which earlier streams
+can be read and resumed, schema steps and snapshot compatibility, any changes to
+record counts or limits and the upgrade and rollback procedure. Verify those claims
+with the R fixtures before tagging.
+
+| Proposed release | Slices | Existing journals |
+|---|---|---|
+| v0.6.0 | R, H, P1, P2a–P2b. Data-only with optional publication | First stamped revision. Refuse all unstamped v0.4 and v0.5 streams, even at a snapshot head. Keep their matching binaries. Document the new event variant and relay grants. |
+| v0.7.0 | F1–F5 including both query and accounting steps, then F6a. Full shadow | Preserve v0.6 data-only replay if revision and manifest match. Full shadow starts a new stream. |
+| v0.8.0 | F6b. Explicit live delivery | Preserve compatible data-only and shadow streams in their original modes. Send always starts a separate stream. |
+
+If replay changes, bump the revision and require a new stream even where this table
+expects compatibility. A change to history, publication, strategy, mode or another
+manifest value also requires a fresh stream. For a compatible restart restore the
+latest valid snapshot and replay the suffix, or replay from genesis. Restore input
+cursors, timers, strategy bytes, reservations, holds, approvals, order ids and ledger,
+book balances, FIFO lots, accounting identities, waiting fees and report state.
+Resume durable receipts and delivery progress from PG. Require fresh startup evidence.
+
+**New stream procedure.** Halt new placements, settle old obligations and reconcile
+working or unknown orders with the original version. Close out outstanding orders
+before switching, since adoption transfers only positions. Stop the node and preserve the old
+journal and its configuration. Choose fresh stream and manifest ids, identify the
+new build and avoid reusing command or client order ids. Isolate the new inbox and
+consumer from old deliveries. Set opening cash and adopt verified holdings as of the
+same cutoff. Reconcile again before release. Rolling back means returning to a
+compatible binary and journal with reconciled books. Never splice histories or edit
+stored manifests.

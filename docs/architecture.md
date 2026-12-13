@@ -3757,14 +3757,18 @@ since moved to version 2 (see [the translation](#the-venue-link-in-the-slow-prof
 ## Not built yet
 
 The following work is outside v0.5.1. The [node library design](design/node-library.md#optional-publication-and-the-full-profile)
-describes the remaining publication and full-profile slices. Both configurations can
-be validated, but startup refuses them.
+gives the proposed order, tests and release plan. Startup still refuses publication
+and the full profile. See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
+for how the remaining limits affect the first full profile.
 
-- **Data publication in `node-app` (P1–P2).** The `node.data` wire event, mapping data
-  facts into the outbox and running the JetStream relay.
-- **The full profile in `node-app` (F1–F6).** Merging broker and local inputs, wiring
-  venue facts and signed endpoints, driving queries and accounting files, and running
-  strategies with shadow or live order delivery.
+- **A replay guard (R).** Refuse a stream written under different or unknown replay rules
+  before loading a snapshot.
+- **Longer daily history (H).** Fetch more than 100 expected bars in bounded requests.
+- **Data publication in `node-app` (P1–P2).** Define `node.data`, map committed data facts
+  into the outbox and run the JetStream relay.
+- **The full profile in `node-app` (F1–F6).** Merge broker and local inputs, wire venue facts
+  and signed endpoints, drive queries and accounting files, then run strategies in shadow
+  before enabling live order delivery.
 - **Attribution for each account.** A strategy's attributed position is kept for the strategy and
   the instrument, over all its accounts, so a strategy's order can be a proven reduction on an
   account whose holding the strategy never built or adopted.
