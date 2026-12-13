@@ -84,6 +84,15 @@ pub struct StuckEvent {
     pub last_error: Option<String>,
 }
 
+/// Why the oldest unsent row is holding back delivery, without the broker's error text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stall {
+    /// Unsent for longer than [`RelayConfig::budget`]; the relay still tries it.
+    Overdue,
+    /// Its attempts are used up: it and the rows behind it wait for a reset.
+    Parked,
+}
+
 /// Publishes outbox rows to JetStream.
 pub struct Relay {
     pool: PgPool,
@@ -168,11 +177,7 @@ impl Relay {
     /// records the failure and its next attempt time, and ends the cycle so later rows do not
     /// overtake it.
     pub async fn run_once(&self) -> Result<usize, Error> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SELECT set_config('outbox.relay', 'on', true)")
-            .persistent(false)
-            .execute(&mut *tx)
-            .await?;
+        let mut tx = self.begin().await?;
         let locked: bool = // One lock per outbox table (its oid), so services sharing a database do not contend.
         sqlx::query_scalar("SELECT pg_try_advisory_xact_lock('outbox'::regclass::oid::bigint)")
             .persistent(false)
@@ -221,6 +226,40 @@ impl Relay {
         }
         tx.commit().await?;
         Ok(sent)
+    }
+
+    /// What holds the outbox back now, judged by the oldest unsent row, or `None`. Unlike the
+    /// alert hook, which is called once for a row, this answers from the table every time: a row
+    /// that parks after its alert, or before this process started, is still reported. It needs a
+    /// second connection of the pool while a cycle is running.
+    pub async fn stall(&self) -> Result<Option<Stall>, Error> {
+        let mut tx = self.begin().await?;
+        let oldest: Option<(i32, bool)> = sqlx::query_as(
+            "SELECT attempts, now() - created_at > ($1::bigint)::float8 * interval '1 millisecond' \
+             FROM outbox WHERE sent_at IS NULL ORDER BY seq LIMIT 1",
+        )
+        .bind(millis(self.config.budget))
+        .persistent(false)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(oldest.and_then(|(attempts, overdue)| {
+            if u32::try_from(attempts).unwrap_or(0) >= self.config.max_attempts {
+                Some(Stall::Parked)
+            } else {
+                overdue.then_some(Stall::Overdue)
+            }
+        }))
+    }
+
+    /// A transaction that row-level security lets read and update the outbox.
+    async fn begin(&self) -> Result<Transaction<'_, Postgres>, Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('outbox.relay', 'on', true)")
+            .persistent(false)
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
     }
 
     /// Calls the hook for every unsent row past its budget that has not been alerted yet, wherever

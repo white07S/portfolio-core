@@ -49,7 +49,7 @@
 mod relay;
 mod write;
 
-pub use relay::{Relay, RelayConfig, StuckEvent};
+pub use relay::{Relay, RelayConfig, Stall, StuckEvent};
 pub use write::insert;
 
 /// The SQL that creates the `outbox` table, its index and its row-level security policies.

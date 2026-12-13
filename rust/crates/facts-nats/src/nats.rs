@@ -39,8 +39,23 @@ async fn connect(
     secret_file: Option<&str>,
     on_event: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Client, ConnectError> {
-    let tls = requires_tls(urls)?;
     let secret = secret_file.map(read_secret).transpose()?;
+    dial(urls, user, secret, on_event).await
+}
+
+/// A client under this crate's connection rules (TLS unless loopback, no discovered servers),
+/// for a caller that holds the token itself. A connection that fails is an error, not retried.
+pub async fn connect_with_token(urls: &[String], token: Option<&str>) -> Result<Client, ConnectError> {
+    dial(urls, None, token.map(str::to_owned), |_| {}).await
+}
+
+async fn dial(
+    urls: &[String],
+    user: Option<&str>,
+    secret: Option<String>,
+    on_event: impl Fn(Event) + Send + Sync + 'static,
+) -> Result<Client, ConnectError> {
+    let tls = requires_tls(urls)?;
     let options = match (user, secret) {
         (Some(user), Some(password)) => ConnectOptions::with_user_and_password(user.to_owned(), password),
         (None, Some(token)) => ConnectOptions::with_token(token),

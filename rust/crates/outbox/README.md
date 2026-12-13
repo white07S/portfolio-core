@@ -42,7 +42,9 @@ outage you accept, and have consumers deduplicate by event id: delivery is at le
 A failed publish records the error and a retry time (exponential backoff, capped) and stops the
 cycle, so later rows do not overtake it. After `max_attempts` failures the row is parked: it and
 the rows behind it wait. Every unsent row older than `RelayConfig::budget`, parked or waiting
-behind a parked one, calls your alert hook (at least once). To resume a parked row after fixing
+behind a parked one, calls your alert hook (at least once). `Relay::stall` asks the table at any
+time whether the oldest unsent row is overdue or parked, for a health reading that survives a
+restart. To resume a parked row after fixing
 the cause, run as the relay's role:
 
 ```sql
