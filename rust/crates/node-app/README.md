@@ -84,23 +84,27 @@ yet**: `start` refuses the full profile, so no run of yours admits the adoptions
 The node opens the books in this order:
 
 1. It commits `Start`, which places the start-up hold.
-2. It admits the kept rows in the file's order, one turn each, under `adoptions.source_tag`. A
-   holding of more than seven lots is several rows. Meanwhile it takes no delivery and no other
-   input, so nothing can release the hold.
-3. Once the books hold every row, it goes on to its other inputs.
+2. It admits the adoptions under `adoptions.source_tag`, in the file's order. The rows of one
+   holding are one adoption of up to seven lots, and a larger holding is several. An adoption
+   takes one turn.
+3. Once the books hold every adoption, it goes on to its other inputs.
 
-A row must be adopted, or be an identical duplicate of an earlier turn. A conflict, any other
-refusal and a failed turn stop the opening: the rest of the file is not admitted, nothing else
-is either, and the node stays held. `Status::opening_stopped` then has the code of the reason,
-without a lot or an account. The journal has the refused row and the rows adopted before it.
-A restart sends the same rows and stops the same way while the cause remains. A wrong adoption
-is not corrected in its stream: open a new one.
+During the opening, and after it has stopped, the node takes no delivery and no other arrival
+from outside, so nothing from outside can release the hold. A timer that falls due and an
+engine's own continuation can still take a turn.
+
+An adoption must be applied, or be an identical duplicate of an earlier turn. A conflict, any
+other refusal and a failed turn stop the opening: the rest of the file is not admitted, and the
+node stays held. `Status::opening_stopped` then has the code of the reason, without a lot or an
+account. The journal has the refused adoption and those applied before it. A restart sends the
+same adoptions and stops the same way while the cause remains. A wrong adoption is not
+corrected in its stream: open a new one.
 
 A process that ends during the opening leaves the stream still opening. The next start sends the
-rows again from the first: those already adopted are duplicates and the rest are adopted once.
-So does any later start, until the **first release of the start-up hold**, which closes the
-opening for good. No start after it admits anything of the file, although every restart places
-a new start-up hold. An adoption that arrives after that release is refused as
+adoptions again from the first: those already applied are duplicates and the rest are applied
+once. So does any later start, until the **first release of the start-up hold**, which closes
+the opening for good. No start after it admits anything of the file, although every restart
+places a new start-up hold. An adoption that arrives after that release is refused as
 `adoption_outside_opening` and changes nothing.
 
 Reconcile the adopted quantities against the venue's reports before you release the hold.
