@@ -17,7 +17,7 @@ use serde::{Deserialize, Deserializer};
 use timers::{BarIntervals, BarScheduleId, Calendar, Interval, Listing, SessionIntervals};
 use zeroize::Zeroizing;
 
-use crate::{accounting, inbound, queries};
+use crate::{accounting, inbound, queries, relay};
 
 pub(crate) mod chain;
 pub(crate) mod reader;
@@ -108,10 +108,13 @@ impl Config {
 
     pub(crate) fn startup(&self) -> Result<crate::start::Settings<'_>> {
         let runtime = self.runtime()?.0;
-        if self.publication.is_some() {
-            return Err(Invalid("publication"));
-        }
         let d = &self.document;
+        let publication = d
+            .publication
+            .as_ref()
+            .zip(self.publication.as_ref())
+            .map(|(p, (_, subject))| p.settings(subject, d.facts.as_ref()))
+            .transpose()?;
         let n = &d.node;
         Ok(crate::start::Settings {
             runtime,
@@ -129,6 +132,7 @@ impl Config {
             shutdown: Duration::from_secs(n.shutdown_secs.get()),
             current: n.current.resolve("node.current")?,
             audit: n.audit.resolve("node.audit")?,
+            publication,
         })
     }
 
@@ -895,6 +899,24 @@ impl Document {
 }
 
 impl Publication {
+    fn settings<'a>(
+        &self,
+        subject: &'a contracts::Subject,
+        inbound: Option<&'a facts_nats::Settings>,
+    ) -> Result<relay::Settings<'a>> {
+        Ok(relay::Settings {
+            database: self.relay.resolve("publication.relay")?,
+            urls: self.urls.clone(),
+            token: self
+                .credential
+                .as_ref()
+                .map(|secret| secret.resolve("publication.credential"))
+                .transpose()?,
+            subject,
+            inbound,
+        })
+    }
+
     fn validate(
         &self,
         facts: Option<&facts_nats::Settings>,

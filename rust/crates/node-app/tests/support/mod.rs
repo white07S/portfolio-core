@@ -20,7 +20,8 @@ impl Database {
         let schema = format!("audit_test_{pid}");
         let setup = format!(
             "CREATE SCHEMA {schema}; SET search_path = {schema};
-             CREATE ROLE {schema}_writer; CREATE ROLE {schema}_current; CREATE ROLE {schema}_audit"
+             CREATE ROLE {schema}_writer; CREATE ROLE {schema}_current; CREATE ROLE {schema}_audit;
+             CREATE ROLE {schema}_relay"
         );
         owner.execute(setup.as_str()).await.unwrap();
         migrate(
@@ -29,7 +30,7 @@ impl Database {
                 writer: &format!("{schema}_writer"),
                 current: &format!("{schema}_current"),
                 audit: &format!("{schema}_audit"),
-                relay: None,
+                relay: Some(&format!("{schema}_relay")),
             },
         )
         .await
@@ -50,7 +51,7 @@ impl Database {
     pub(crate) async fn close(mut self) {
         let schema = self.schema;
         let cleanup = format!(
-            "DROP SCHEMA {schema} CASCADE; DROP ROLE {schema}_writer, {schema}_current, {schema}_audit"
+            "DROP SCHEMA {schema} CASCADE; DROP ROLE {schema}_writer, {schema}_current, {schema}_audit, {schema}_relay"
         );
         self.owner.execute(cleanup.as_str()).await.unwrap();
     }

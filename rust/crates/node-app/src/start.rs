@@ -1,7 +1,7 @@
 //! Assemble a restored data-only node. The caller drives the single writer
 //! future. The adapter handles and task sets belong to that same run.
 
-use std::{num::NonZeroU64, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, pin::Pin, sync::Arc, time::Duration};
 
 use journal::{Codec, Disposition, StoreError};
 use node::{CommandData, DurableTurn, Input, LifecycleInput, SourceTag, VenueFact};
@@ -10,12 +10,13 @@ use notify_http::{Notifier, PostError};
 use sqlx::{Connection, PgConnection};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Sleep, sleep, timeout};
 use zeroize::Zeroizing;
 
 use crate::runner::{self, Driver, SharedClock, Sources};
 use crate::{
-    Config, ConfigError, Implementation, NoStrategy, NoticePoster, audit, data, deliveries, notices,
+    Config, ConfigError, Implementation, NoStrategy, NoticePoster, PublicationStall, audit, data, deliveries,
+    notices, relay,
 };
 
 /// Latest observations, without documents, connection strings or credentials.
@@ -34,6 +35,9 @@ pub struct Status {
     pub last_post_error: Option<PostError>,
     /// The runner is backing off. A commit clears this indication.
     pub retry: Option<RunError>,
+    /// Publication is behind: its oldest unsent event is overdue or parked. The node keeps
+    /// committing and stays ready. Always `None` without publication.
+    pub publication_stall: Option<PublicationStall>,
 }
 
 impl Status {
@@ -98,6 +102,8 @@ pub enum Error {
     Delivery(#[from] notices::Error),
     #[error("cannot connect to {0}")]
     Connection(&'static str),
+    #[error(transparent)]
+    Publication(#[from] relay::Error),
     #[error("supervised task ended unexpectedly")]
     TaskEnded,
     #[error("shutdown deadline expired")]
@@ -121,6 +127,7 @@ pub(crate) struct Settings<'a> {
     pub(crate) shutdown: Duration,
     pub(crate) current: Zeroizing<String>,
     pub(crate) audit: Zeroizing<String>,
+    pub(crate) publication: Option<relay::Settings<'a>>,
 }
 
 /// Restore with the document's required HTTP notice destination.
@@ -157,6 +164,11 @@ async fn assemble<P: NoticePoster>(
     poster: P,
 ) -> Result<Running<P>, Error> {
     let settings = config.startup()?;
+    // Before the journal is opened: a stream's first open fixes whether it publishes.
+    let publication = match settings.publication {
+        Some(publication) => Some(relay::connect(publication, &config.writer_url()?).await?),
+        None => None,
+    };
     let clock = SharedClock(Arc::new(clock::RealClock::new()));
     let driver = Driver::restore(&config, clock.clone(), strategies).await?;
     let projections = audit::start(
@@ -180,7 +192,9 @@ async fn assemble<P: NoticePoster>(
         poster,
         driver.status.clone(),
     );
+    let relay = relay::Task::start(publication, driver.status.clone());
     Ok(Running {
+        relay,
         sources: Sources::new(inputs, projections.monitor),
         drains,
         tasks: projections.tasks,
@@ -203,6 +217,7 @@ pub struct Running<P: NoticePoster> {
     lag: watch::Receiver<Option<u64>>,
     shutdown: Duration,
     notices: notices::Notices<P>,
+    relay: relay::Task,
     driver: Driver,
 }
 
@@ -219,6 +234,7 @@ impl<P: NoticePoster> Running<P> {
         let result = tokio::select! {
             biased;
             error = supervise(&mut self.tasks, &mut self.drains, &mut self.broken_at, &mut self.lag, &status) => Err(error),
+            error = self.relay.failed() => Err(error.into()),
             () = shutdown => Ok(()),
             result = drive(&mut self.driver, &mut self.sources, &mut self.notices) => result,
         };
@@ -228,6 +244,9 @@ impl<P: NoticePoster> Running<P> {
                 s.broken_at = Some(*position);
             }
         });
+        // The relay finishes its cycle while the writer stops, on the same budget.
+        let mut deadline = std::pin::pin!(sleep(self.shutdown));
+        self.relay.stop();
         // A stopped runner or a lost writer can only be restored. Do not
         // relaunch a failed poster during drain. Its record stays pending.
         let stopped = if matches!(result, Err(Error::Runner(_))) {
@@ -238,8 +257,9 @@ impl<P: NoticePoster> Running<P> {
             } else {
                 Some(&mut self.notices)
             };
-            stop(&mut self.driver, drain, self.shutdown).await
+            stop(&mut self.driver, drain, deadline.as_mut()).await
         };
+        self.relay.join(deadline).await;
         self.notices.stop().await;
         self.drains.shutdown().await;
         self.tasks.shutdown().await;
@@ -318,9 +338,8 @@ async fn drive(
 async fn stop(
     driver: &mut Driver,
     mut notices: Option<&mut notices::Notices<impl NoticePoster>>,
-    budget: Duration,
+    mut deadline: Pin<&mut Sleep>,
 ) -> Result<(), Error> {
-    let mut deadline = std::pin::pin!(sleep(budget));
     loop {
         let mut drained = Ok(());
         let report = driver

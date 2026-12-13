@@ -1973,6 +1973,7 @@ version = "0.5.1"
 dependencies = [
  "accounting-file",
  "approval-http",
+ "async-nats",
  "cache",
  "clock",
  "closes-file",

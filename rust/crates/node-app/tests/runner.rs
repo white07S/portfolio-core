@@ -106,7 +106,7 @@ fn load(document: &serde_json::Value) -> Config {
 }
 
 #[tokio::test]
-async fn refuses_publication_and_rechecks_writer_credentials_before_open() {
+async fn an_unreachable_relay_fails_startup_and_credentials_are_rechecked_before_open() {
     let secret = tempfile::NamedTempFile::new().unwrap();
     fs::write(secret.path(), "invalid:example-secret").unwrap();
     let mut document = minimal(secret.path());
@@ -119,14 +119,17 @@ async fn refuses_publication_and_rechecks_writer_credentials_before_open() {
     let publishing = load(&document);
     document.as_object_mut().unwrap().remove("notify");
     let custom = load(&document);
+    // Publication never falls back to a local-only run.
+    assert!(matches!(
+        crate::start_with_poster(custom, vec![], Accept).await,
+        Err(crate::Error::Publication(crate::PublicationError::Connection(
+            "publication.relay"
+        )))
+    ));
     drop(secret);
     assert!(matches!(
         crate::start(publishing, vec![]).await,
-        Err(crate::Error::Config(ConfigError::Invalid("publication")))
-    ));
-    assert!(matches!(
-        crate::start_with_poster(custom, vec![], Accept).await,
-        Err(crate::Error::Config(ConfigError::Invalid("publication")))
+        Err(crate::Error::Config(ConfigError::Secret("publication.relay")))
     ));
     assert!(matches!(
         Driver::restore(&config, clock, vec![]).await,

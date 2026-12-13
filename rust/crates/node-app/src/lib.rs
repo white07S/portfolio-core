@@ -9,6 +9,7 @@ mod inbound;
 mod migrate;
 mod notices;
 mod queries;
+mod relay;
 mod runner;
 mod start;
 mod store;
@@ -25,5 +26,7 @@ pub use config::{
 pub use data::{Error as InputError, Fault as InputFault};
 pub use migrate::{MigrationError, Roles, migrate};
 pub use notices::{Error as DeliveryError, NoticePoster};
+pub use outbox::Stall as PublicationStall;
+pub use relay::Error as PublicationError;
 pub use runner::Error as RunnerError;
 pub use start::{Error, Running, Status, start, start_with_poster};

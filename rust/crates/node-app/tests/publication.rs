@@ -7,11 +7,7 @@ use node::{DataFact, Fact, InputData, MarketData, OutputData};
 use serde_json::Value;
 
 async fn publishing() -> (Database, tempfile::TempDir, Value) {
-    let (mut db, secrets, mut doc) = data_only().await;
-    db.owner
-        .execute(format!("GRANT INSERT ON outbox TO {}_writer", db.schema).as_str())
-        .await
-        .unwrap();
+    let (db, secrets, mut doc) = data_only().await;
     doc["publication"] = json!({
         "relay": doc["node"]["writer"], "urls": ["nats://127.0.0.1:4222"],
         "publisher": "example", "subject": "data.example"
