@@ -30,6 +30,7 @@ Each entry gives the steps under **Migration**.
 - `node-app` starts a data-only configuration with `publication`, which v0.5.1 refused at startup.
 - `node-app` writes a larger manifest, so a configuration just within `node.manifest_bytes` is now refused.
 - `contracts` adds the variant `NodeData` to `Event`.
+- `contracts` exports new names at its root, some of which make a glob import beside `data-engine` or `market-data` ambiguous.
 - `inbox`, `journal-postgres`: `InboxStore::hold` takes the source tag as a new first argument.
 - `journal-postgres` records a held receipt only for the input with its source tag and key.
 - `data-engine`: a recovery keeps or records a missing bar that is past its grace, which changes replay of a journal with a recovery input.
@@ -65,8 +66,12 @@ Each entry gives the steps under **Migration**.
 - **Breaking:** `contracts` reads and writes [`node.data` version 1](rust/crates/contracts/README.md)
   for admitted observations, refusals, quality changes and recoveries, as the new variant
   `Event::NodeData`. Existing wire formats are unchanged, and an earlier release does not
-  decode the new event. **Migration** Add an `Event::NodeData(_)` arm to exhaustive matches,
-  and upgrade a consumer before it subscribes to these events.
+  decode the new event. The crate also exports the types of these events at its root. Some share
+  a name with a type of another crate: `Continuity`, `Freshness`, `MissingRange`, `Observation`
+  and `StreamKind` with `data-engine`, and `Aggressor` with `market-data`. **Migration** Add an
+  `Event::NodeData(_)` arm to exhaustive matches, and upgrade a consumer before it subscribes to
+  these events. A caller that glob-imports `contracts` with either crate and uses one of these
+  names must name it by its path.
 - **Breaking:** `inbox::InboxStore::hold` now takes the publisher's mapped source tag (`u16`)
   as its first argument after `self`. `journal-postgres` implements the new signature and
   `node-runtime::Bridge` supplies the tag from `Inbound::source`. No database migration is

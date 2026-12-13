@@ -885,11 +885,12 @@ crates are free of I/O and async runtimes.
                           signed-http
   # application
   node-app             -> accounting-file, approval-http, cache, clock, closes-file,
-                          connector-client, controls-engine, data-engine, execution-engine,
-                          facts-nats, ids, inbox, instruments, journal, journal-postgres,
-                          money, node, node-runtime, notify-http, operator-http, orders,
-                          outbox, portfolio-engine, projections-postgres, risk-engine,
-                          session, signed-http, strategy-engine, timers
+                          connector-client, contracts, controls-engine, data-engine,
+                          execution-engine, facts-nats, ids, inbox, instruments, journal,
+                          journal-postgres, market-data, money, node, node-runtime,
+                          notify-http, operator-http, orders, outbox, portfolio-engine,
+                          projections-postgres, risk-engine, session, signed-http,
+                          strategy-engine, timers
   # proof
   venue-contract       -> clock, contracts, ids, money, orders
   sim-venue            -> clock, contracts, ids, instruments, journal, market-data, money,
