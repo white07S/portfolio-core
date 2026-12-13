@@ -183,7 +183,7 @@ where
 
 type Live<S> = Runner<ProductionChain, Production<S>, PostgresJournal, SharedClock, Sending>;
 
-/// A data-only node has no broker, and the public startup accepts no other profile.
+/// A data-only node has no strategy and no broker.
 pub(crate) struct Driver<S: Strategy = NoStrategy, B: Broker = NatsBroker> {
     pub(crate) runner: Live<S>,
     /// Present in the full profile. It alone then drives turns.

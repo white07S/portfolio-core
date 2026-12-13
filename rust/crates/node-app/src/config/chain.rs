@@ -192,25 +192,29 @@ impl Strategy for NoStrategy {
 }
 
 impl Config {
-    fn bind<S>(&self, implementations: Vec<Implementation<S>>) -> Result<Vec<(StrategyTag, S)>> {
+    /// Whether `implementations` are those of the registrations, one each in their order.
+    pub(crate) fn check_implementations<S>(&self, implementations: &[Implementation<S>]) -> Result<()> {
         let registrations = self.registrations();
-        if registrations.len() != implementations.len() {
-            return Err(Invalid("strategy.registrations"));
+        let matches = registrations.len() == implementations.len()
+            && registrations.iter().zip(implementations).all(|(r, supplied)| {
+                r.tag == supplied.tag
+                    && r.implementation == supplied.implementation
+                    && r.version == supplied.version
+                    && r.state_schema_version == supplied.state_schema_version
+            });
+        if matches {
+            Ok(())
+        } else {
+            Err(Invalid("strategy.registrations"))
         }
-        registrations
-            .iter()
-            .zip(implementations)
-            .map(|(r, supplied)| {
-                if r.tag != supplied.tag
-                    || r.implementation != supplied.implementation
-                    || r.version != supplied.version
-                    || r.state_schema_version != supplied.state_schema_version
-                {
-                    return Err(Invalid("strategy.registrations"));
-                }
-                Ok((StrategyTag(r.tag), supplied.strategy))
-            })
-            .collect()
+    }
+
+    fn bind<S>(&self, implementations: Vec<Implementation<S>>) -> Result<Vec<(StrategyTag, S)>> {
+        self.check_implementations(&implementations)?;
+        Ok(implementations
+            .into_iter()
+            .map(|supplied| (StrategyTag(supplied.tag), supplied.strategy))
+            .collect())
     }
 
     pub(crate) fn compose<S: Strategy>(

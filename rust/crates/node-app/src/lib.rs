@@ -41,4 +41,4 @@ pub use outbox::Stall as PublicationStall;
 pub use queries::QueryFaultCode;
 pub use relay::Error as PublicationError;
 pub use runner::Error as RunnerError;
-pub use start::{Error, Running, Status, start, start_with_poster};
+pub use start::{Error, Running, Status, start, start_full, start_full_with_poster, start_with_poster};

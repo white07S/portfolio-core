@@ -1,5 +1,5 @@
 //! Venue facts and signed messages through the private driver, over a broker in memory, while
-//! public startup still refuses the full profile.
+//! the data-only entry points refuse the full profile.
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::disallowed_methods,
@@ -52,6 +52,8 @@ mod jetstream;
 mod opening;
 #[path = "queries.rs"]
 mod queries;
+#[path = "shadow.rs"]
+mod shadow;
 
 const CONNECTOR: u16 = 20;
 const OPERATORS: u16 = 21;
@@ -373,22 +375,10 @@ impl<W: Wire> Node<W> {
     /// record the order as never sent, and no venue could then fill it.
     async fn trading_on(&self, driver: Full<W::Broker>) -> Full<W::Broker> {
         let (mut driver, request) = self.awaiting_approval(driver).await;
-        let account = contracts::AccountScope {
-            venue: VenueId::new("XNAS").unwrap(),
-            account: AccountId::new("main").unwrap(),
-        };
         let decision = Event::ApprovalDecided(ApprovalDecided {
             request_id: request.request_id,
             approved: true,
-            scope: match request.scope {
-                node::Scope::Node => ApprovalScope::Node {},
-                node::Scope::Account(_) => ApprovalScope::Account {
-                    venue: account.venue,
-                    account: account.account,
-                },
-                node::Scope::Strategy(tag) => ApprovalScope::Strategy { strategy: tag.0 },
-                node::Scope::Instrument(instrument) => ApprovalScope::Instrument { instrument },
-            },
+            scope: approval_scope(request.scope),
             principal: 2,
             expires_at_ns: NOW + 60_000_000_000,
         });
@@ -541,6 +531,19 @@ impl<W: Wire> Node<W> {
     }
 }
 
+/// The scope of a request, as its decision names it.
+fn approval_scope(scope: node::Scope) -> ApprovalScope {
+    match scope {
+        node::Scope::Node => ApprovalScope::Node {},
+        node::Scope::Account(account) => ApprovalScope::Account {
+            venue: account.venue(),
+            account: account.account(),
+        },
+        node::Scope::Strategy(tag) => ApprovalScope::Strategy { strategy: tag.0 },
+        node::Scope::Instrument(instrument) => ApprovalScope::Instrument { instrument },
+    }
+}
+
 /// The full profile's example, with the database of `data` and made-up secrets in `secrets`.
 /// The endpoints listen on two loopback addresses, each on a port of its own choosing.
 fn full_profile(data: &Value, secrets: &std::path::Path) -> Value {
@@ -595,7 +598,7 @@ fn order_status<B: Broker>(driver: &Full<B>) -> Option<orders::Status> {
     })
 }
 
-async fn run<B: Broker>(driver: &mut Full<B>, sources: &mut Sources) {
+async fn run<S: Strategy, B: Broker>(driver: &mut Driver<S, B>, sources: &mut Sources) {
     for _ in 0..100 {
         if driver.step(sources).await.unwrap() == Turned::Idle {
             return;
@@ -637,7 +640,10 @@ async fn shown(driver: &Full, expected: impl Fn(&crate::Status) -> bool) {
 }
 
 /// Every committed turn.
-async fn journal<W: Wire>(node: &Node<W>, driver: &mut Full<W::Broker>) -> Vec<DurableTurn<CommandData>> {
+async fn journal<W: Wire, S: Strategy>(
+    node: &Node<W>,
+    driver: &mut Driver<S, W::Broker>,
+) -> Vec<DurableTurn<CommandData>> {
     let codec = Codec::new(node.config().drive().unwrap().0.limits);
     let (mut bytes, mut scratch) = (vec![0; 1 << 20], vec![0; 1 << 20]);
     let mut frames = [journal::Frame::default(); 8];
@@ -676,7 +682,7 @@ fn recorded(turns: &[DurableTurn<CommandData>], of: impl Fn(&Input) -> bool) -> 
 }
 
 /// What this node acknowledged its deliveries with.
-fn outcomes<B: Broker>(driver: &mut Full<B>) -> Vec<Acknowledgement> {
+fn outcomes<S: Strategy, B: Broker>(driver: &mut Driver<S, B>) -> Vec<Acknowledgement> {
     let bridge = driver.inbound.as_mut().unwrap();
     bridge.inbound_mut().acknowledged.clone()
 }
@@ -1257,7 +1263,7 @@ async fn a_failed_inbox_store_backs_off_shows_and_recovers() {
 
 #[tokio::test]
 #[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
-async fn startup_still_refuses_the_full_profile() {
+async fn the_data_only_entry_points_refuse_the_full_profile() {
     let node = Node::new().await;
     let refused = |error| {
         matches!(

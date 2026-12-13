@@ -1,4 +1,4 @@
-//! Assemble a restored data-only node. The caller drives the single writer
+//! Assemble a restored node of either profile. The caller drives the single writer
 //! future. The adapter handles and task sets belong to that same run.
 
 use std::{num::NonZeroU64, pin::Pin, sync::Arc, time::Duration};
@@ -176,25 +176,65 @@ pub(crate) struct Settings<'a> {
     pub(crate) publication: Option<relay::Settings<'a>>,
 }
 
-/// Restore with the document's required HTTP notice destination.
+/// Restore a data-only node with the document's required HTTP notice destination.
 pub async fn start(
     config: Config,
     strategies: Vec<Implementation<NoStrategy>>,
 ) -> Result<Running<Notifier>, Error> {
-    let poster = Notifier::new(config.notify().ok_or(ConfigError::Invalid("notify"))?)?;
-    assemble(config, strategies, poster).await
+    let poster = configured(&config)?;
+    let runtime = config.runtime()?.0;
+    assemble(config, runtime, strategies, poster).await
 }
 
-/// Restore with one custom destination. Omit the document's `notify` section.
+/// Restore a data-only node with one custom destination. Omit the document's `notify` section.
 pub async fn start_with_poster<P: NoticePoster>(
     config: Config,
     strategies: Vec<Implementation<NoStrategy>>,
     poster: P,
 ) -> Result<Running<P>, Error> {
+    unconfigured(&config)?;
+    let runtime = config.runtime()?.0;
+    assemble(config, runtime, strategies, poster).await
+}
+
+/// Restore a node of the full profile in shadow, with the document's required HTTP notice
+/// destination. It runs `strategies`, one for each registration in ascending tag order, and sends
+/// no order command: it has no transport for one.
+///
+/// It takes `node.orders` of `shadow` with `orders_client.access` of `read_only`, and
+/// registrations of one account each.
+pub async fn start_full<S: Strategy>(
+    config: Config,
+    strategies: Vec<Implementation<S>>,
+) -> Result<Running<Notifier, S>, Error> {
+    let runtime = config.full()?.0;
+    let poster = configured(&config)?;
+    assemble(config, runtime, strategies, poster).await
+}
+
+/// [`start_full`] with one custom destination. Omit the document's `notify` section.
+pub async fn start_full_with_poster<S: Strategy, P: NoticePoster>(
+    config: Config,
+    strategies: Vec<Implementation<S>>,
+    poster: P,
+) -> Result<Running<P, S>, Error> {
+    let runtime = config.full()?.0;
+    unconfigured(&config)?;
+    assemble(config, runtime, strategies, poster).await
+}
+
+/// The destination of the document's `notify` section.
+fn configured(config: &Config) -> Result<Notifier, Error> {
+    let settings = config.notify().ok_or(ConfigError::Invalid("notify"))?;
+    Ok(Notifier::new(settings)?)
+}
+
+/// A caller's own destination takes the place of the section.
+fn unconfigured(config: &Config) -> Result<(), Error> {
     if config.notify().is_some() {
         return Err(ConfigError::Invalid("notify").into());
     }
-    assemble(config, strategies, poster).await
+    Ok(())
 }
 
 async fn connect(key: &'static str, url: &str) -> Result<PgConnection, Error> {
@@ -204,12 +244,15 @@ async fn connect(key: &'static str, url: &str) -> Result<PgConnection, Error> {
         .map_err(|_| Error::Connection(key))
 }
 
-async fn assemble<P: NoticePoster>(
+async fn assemble<S: Strategy, P: NoticePoster>(
     config: Config,
-    strategies: Vec<Implementation<NoStrategy>>,
+    runtime: node_runtime::Config,
+    strategies: Vec<Implementation<S>>,
     poster: P,
-) -> Result<Running<P>, Error> {
-    let settings = config.startup()?;
+) -> Result<Running<P, S>, Error> {
+    // Before any connection: a broker's consumer is created as it is connected.
+    config.check_implementations(&strategies)?;
+    let settings = config.startup(runtime)?;
     // Before the journal is opened: a stream's first open fixes whether it publishes.
     let (writer, publication) = match settings.publication {
         Some(publication) => {
@@ -221,7 +264,7 @@ async fn assemble<P: NoticePoster>(
         None => (store::connect(&config).await?, None),
     };
     let clock = SharedClock(Arc::new(clock::RealClock::new()));
-    // `Config::startup` refuses the full profile, the only one with a broker.
+    // The full profile alone has a broker and signed endpoints.
     let broker = match config.inbound() {
         Some(settings) => Some(facts::connect(settings).await?),
         None => None,
@@ -279,7 +322,7 @@ async fn assemble<P: NoticePoster>(
 /// A single run. Dropping the handle or cancelling `run_until` requires a
 /// fresh restore. The writer is deliberately the last resource released.
 #[must_use]
-pub struct Running<P: NoticePoster> {
+pub struct Running<P: NoticePoster, S: Strategy = NoStrategy> {
     sources: Sources,
     drains: JoinSet<()>,
     tasks: JoinSet<audit::Error>,
@@ -289,10 +332,10 @@ pub struct Running<P: NoticePoster> {
     notices: notices::Notices<P>,
     relay: relay::Task,
     pub(crate) endpoints: endpoints::Tasks,
-    driver: Driver,
+    driver: Driver<S>,
 }
 
-impl<P: NoticePoster> Running<P> {
+impl<P: NoticePoster, S: Strategy> Running<P, S> {
     #[must_use]
     pub fn status(&self) -> watch::Receiver<Status> {
         self.driver.status.subscribe()
@@ -348,7 +391,7 @@ impl<P: NoticePoster> Running<P> {
     }
 }
 
-impl<P: NoticePoster> Drop for Running<P> {
+impl<P: NoticePoster, S: Strategy> Drop for Running<P, S> {
     fn drop(&mut self) {
         // Cancellation must not leave the receiver's final value ready.
         self.driver
@@ -382,8 +425,8 @@ async fn supervise(
     }
 }
 
-async fn drive(
-    driver: &mut Driver,
+async fn drive<S: Strategy>(
+    driver: &mut Driver<S>,
     sources: &mut Sources,
     notices: &mut notices::Notices<impl NoticePoster>,
 ) -> Result<(), Error> {

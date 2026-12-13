@@ -1,9 +1,11 @@
 # node-app
 
-Validate a node configuration, prepare the PostgreSQL schema, run a data-only node on Tokio
-and read a stopped node's journal offline.
-A data-only node can also [publish its data facts](#data-publication) to NATS JetStream.
-Startup refuses the full profile. There is no order transport.
+Validate a node configuration, prepare the PostgreSQL schema, run a node on Tokio and read a
+stopped node's journal offline.
+A node is [data-only](#run-a-data-only-node) or runs the
+[full profile in shadow](#run-the-full-profile-in-shadow), where its strategies run and no order
+command is sent. It can also [publish its data facts](#data-publication) to NATS JetStream.
+There is no order transport.
 
 ## Configuration
 
@@ -24,7 +26,8 @@ them with a required orders client.
   signed endpoint and one for the connector. Authorize the connector for fees on each
   book. Add movements, adoptions and classifications independently with matching book
   authorizations. Shadow requires read-only access. Only the combination of `send` and
-  `read_write` describes a sending configuration. Validation grants no trading permission.
+  `read_write` describes a sending configuration, which no start method takes. Validation
+  grants no trading permission.
 - Either profile can omit `publication` to keep data local. Use `notify` for the HTTP
   destination. Omission reserves the destination for a caller-supplied poster at startup.
 
@@ -78,8 +81,7 @@ The manifest holds a SHA-256 digest of the adoptions read, in the file's order, 
 digested are the ones the configuration keeps. **Keep the file with the configuration**:
 loading it again, to reopen the stream or to
 [read it offline](#read-a-stopped-nodes-journal), needs the file. A changed opening (a lot,
-the order of the rows, a balance) needs a new stream. **Startup does not reach the opening
-yet**: `start` refuses the full profile, so no run of yours admits the adoptions.
+the order of the rows, a balance) needs a new stream.
 
 The node opens the books in this order:
 
@@ -114,8 +116,6 @@ Reconcile the adopted quantities against the venue's reports before you release 
 
 With `movements` or `classifications`, a node of the full profile reads that
 [file](../accounting-file/README.md) every `poll_interval` on the clock the node runs on.
-**Startup does not reach the files yet**: `start` refuses the full profile, so no run of yours
-follows them. Tests drive them over PostgreSQL.
 
 The rows join the node's local arrivals once the books hold every adoption, never before; a
 stream without `adoptions` takes them after `Start`. Each row is one accounting input under its
@@ -184,7 +184,7 @@ required too. Create the stream before starting the node, for example with the N
 `nats stream add NODE_DATA --subjects data.example --dupe-window 1h --defaults`, and
 [migrate](#migrations) with a relay role.
 
-Both `start` and `start_with_poster` check this before they open the journal:
+Every start method checks this before it opens the journal:
 
 - the writer can insert into the outbox, and the relay can read and update the same table;
 - the relay reaches the writer's database on the same running server, which it shows by seeing
@@ -195,8 +195,7 @@ A failed check fails startup. The node never runs local-only instead.
 
 With inbound publishers (`facts`), the destination stream must also take no inbound message, and
 startup is refused when more streams take one inbound publisher's subjects than the server names
-in one answer. Both apply only with inbound publishers, which no configuration that v0.6.0
-starts has: they belong to the full profile.
+in one answer. Both apply only with inbound publishers, which the full profile has.
 
 The writer stores one [`node.data` version 1](../contracts/README.md) event per admitted
 observation, refusal, quality change or recovery. For example, a recovery that admits a
@@ -337,9 +336,78 @@ async fn run(stop: impl Future<Output = ()>) -> Result<(), node_app::Error> {
 }
 ```
 
-### Restore and run turns
+## Run the full profile in shadow
 
-The data-only runner opens the ordinary PostgreSQL journal on one dedicated writer
+`start_full` starts a node of the full profile with your strategies, and
+`start_full_with_poster` does the same with your own [`NoticePoster`](#notice-delivery). The
+notice destination binds as for a data-only node. Supply one `Implementation` for each
+registration, in ascending tag order, with the registration's tag, name, version and state
+schema version. An enum can hold strategies of several kinds. Run [migrations](#migrations)
+first.
+
+```rust,no_run
+use node_app::{Config, Implementation};
+use strategy_engine::Strategy;
+
+async fn run<S: Strategy>(strategy: S, stop: impl Future<Output = ()>) -> Result<(), node_app::Error> {
+    let config = Config::load("node.json")?;
+    let implementation = Implementation {
+        tag: 1,
+        implementation: "mean-reversion".into(),
+        version: 1,
+        state_schema_version: 1,
+        strategy,
+    };
+    let running = node_app::start_full(config, vec![implementation]).await?;
+    running.run_until(stop).await
+}
+```
+
+Set `node.orders` to `shadow` and `orders_client.access` to `read_only`. A node also needs
+PostgreSQL, JetStream, the connector's data, read and liveness links and the two
+[signed endpoints](#signed-endpoints).
+
+**An order clears only in a listed phase.** Give each schedule of the last entry of
+`node.calendars` its execution `phases`: the `occurrence` and `phase` (`continuous` or
+`closing_auction`) that a strategy's order names, with the schedule's `id` as its session, the
+`execution` and `entry` times and the `cut_off`. See the
+[all-options manifest](../../../docs/guides/example-manifest.json) and the
+[calendar's rules](../timers/README.md). Without a phase every order is refused.
+
+**What shadow does.** The production chain runs as it would for a sending node: bars reach the
+strategies, the operator releases holds, approvals are asked for and given, risk reserves, the
+venue is asked over the read path, and the journal records facts, refusals, evidence, notices
+and committed commands. A place that clears is committed as a command. A later turn returns it
+as `DeliveryCheck` with `shadow_withheld`: execution closes the order as never sent and risk
+frees its reservation.
+
+**What shadow does not do.** It sends no order command: the node has no command transport, and
+no setting or call turns sending on. A place is withheld, and a cancel returns `NotSent`, which
+the journal records as an unknown outcome of the cancel. So the venue knows none of the node's
+orders, and they fill nothing and move no position. Sending is a later slice.
+
+A process that ends between a place's commit and its withholding restarts with the command
+still owed. It returns as unknown, because the node cannot tell from the record that nothing
+was sent: the node [asks the venue](#after-a-restart) about it, and the order stays open with its
+reservation until an answer settles it.
+
+**Each registration has one account.** A strategy's position is attributed to the strategy and
+the instrument, not to an account, so a strategy of two accounts could reduce on one against
+lots held on the other. Startup refuses it. Registrations of one account each may share a node.
+
+**Startup refuses**, naming the setting, before it opens the journal: a configuration without
+registrations (`strategy.registrations`), an implementation that is missing or does not match
+its registration (`strategy.registrations`), a registration of several accounts
+(`strategy.registrations.accounts`) and `send` (`strategy.registrations/node.orders`).
+Loading the configuration already refuses write access in shadow, more than one venue, more
+than 16 books, contracts that do not match and missing baseline risk policies.
+
+A stream of the full profile is a new stream: a data-only stream cannot be continued with
+strategies.
+
+## Restore and run turns
+
+The runner opens the ordinary PostgreSQL journal on one dedicated writer
 connection. It checks the manifest, restores the latest valid snapshot and replays the
 remaining turns without delivering them. A changed manifest, including another
 [replay revision](#replay-revision), requires a new stream. A lost
@@ -351,14 +419,14 @@ it waits for input, a dispatch result or the next committed timer deadline. The 
 guard checks commands and `ShadowOrders` has no transport. A watch channel carries the
 latest committed position so a slow reader cannot block the writer.
 
-### Readiness and shutdown
+## Readiness and shutdown
 
-Both entry points return after restore, the initial audit check and adapter assembly.
+Every start method returns after restore, the initial audit check and adapter assembly.
 Drive `run_until` while watching the Tokio watch receiver. It carries the latest status,
 so copy the fields you need and drop the borrow before awaiting. Readiness requires an
 applied start, connected session and healthy audit readings from this run. Losing either
 reading, a broken chain, a permanent source failure or shutdown withdraws readiness.
-A ready node still holds the startup halt.
+A node that has just become ready still holds the startup halt.
 
 `Status::retry` and `Status::inbox_retry` withdraw readiness on the first failed attempt. For `NotCommitted`,
 inspect the store error and check writer grants, availability or capacity. For
@@ -385,7 +453,7 @@ search path. The role needs schema `USAGE` and `SELECT` on `journal_schema`,
 connection across transactions.
 
 The reader uses the validated configuration's exact manifest and journal limits.
-It works for every profile, including those that `start` refuses. Loading a configuration
+It works for every profile, including a sending one, which no start method takes. Loading a configuration
 still checks its secret references and reads the [adoptions file](#how-the-books-open), so a
 missing or refused file is the same `ConfigError` as for the node, and a changed one is
 `ReaderError::ManifestMismatch`. Opening the reader resolves no secrets, creates no stream
@@ -421,9 +489,7 @@ A failed page leaves the cursor unchanged.
 ## Venue facts and signed messages
 
 A node of the full profile admits deliveries from the three publishers in `facts`, one at a
-time, through [`node_runtime::Bridge`](../node-runtime/README.md#inbox-admission). **Startup
-does not reach this yet**: `start` and `start_with_poster` refuse the full profile, so no run
-connects the broker. Tests drive it over JetStream and PostgreSQL.
+time, through [`node_runtime::Bridge`](../node-runtime/README.md#inbox-admission).
 
 The broker is the [JetStream consumer](../facts-nats/README.md) of the `facts` settings.
 `facts.secret_file` is held to the same rules as the other secret files. A broker that cannot
@@ -494,9 +560,7 @@ successful connection says nothing about it. What it does check:
 
 A node of the full profile serves [`approval-http`](../approval-http/README.md) at
 `POST /approvals` on `approval.listen` and [`operator-http`](../operator-http/README.md) at
-`POST /commands` on `operator.listen`, both on loopback and in plain HTTP. **Startup does not
-reach them yet**: `start` and `start_with_poster` refuse the full profile, so no run binds a
-listener. Tests drive them over HTTP, JetStream and PostgreSQL.
+`POST /commands` on `operator.listen`, both on loopback and in plain HTTP.
 
 - Each endpoint publishes with a connection and broker account of its own, from its `broker`
   settings. Its `secret_file` is held to the same rules as the other secret files. A broker
@@ -560,10 +624,8 @@ follows the journal, so a request just made or decided can be a moment behind.
 ## Venue queries
 
 A node of the full profile asks the venue what its committed turns want to know, for example when
-a command's outcome is unknown or an operator asks for a reconciliation. **Startup does not reach
-this yet**: `start` and `start_with_poster` refuse the full profile, so no run asks a venue. Tests
-drive it over PostgreSQL, against the simulated venue and a fake connector.
-Their journal comparison takes each turn's source tag, input payload and output payloads from the
+a command's outcome is unknown or an operator asks for a reconciliation. Tests drive the queries
+over PostgreSQL, against the simulated venue and a fake connector. Their journal comparison takes each turn's source tag, input payload and output payloads from the
 turns after the order is set up, without the turn's metadata or disposition and with the venue's own
 id of the order normalised.
 
@@ -593,8 +655,7 @@ start is `Error::Queries`, which names the setting.
 ### After a restart
 
 A shutdown or a crash can leave a question unasked or unanswered. The restored execution state
-still knows which commands those are, so the next run asks about them. **Startup does not reach
-this yet** either.
+still knows which commands those are, so the next run asks about them.
 
 - After `Start`, the dispatcher first returns the commands still owed as unknown, each through an
   ordinary turn. The node then asks about every place that still waits for the venue's
@@ -680,5 +741,6 @@ disposable PostgreSQL database. Run these commands from the Rust workspace.
 | Movements and classifications files | `cargo test --locked -p node-app --lib files:: -- --include-ignored` |
 | Audit failure and shutdown | `cargo test --locked -p node-app --lib audit:: -- --include-ignored` |
 | HTTP and custom posters | `cargo test --locked -p node-app --lib notices:: -- --include-ignored` |
+| Full shadow: refusals, withholding and a run through `start_full_with_poster` (also set `FACTS_TEST_NATS_URL`) | `cargo test --locked -p node-app --lib shadow:: -- --include-ignored --test-threads=1` |
 | Startup, readiness, shutdown and offline reading | `cargo test --locked -p node-app --test lifecycle -- --include-ignored` |
 | Read the example's committed turns with SELECT only | `cargo test --locked -p adapter-acceptance --test data_only -- --ignored` |

@@ -163,7 +163,7 @@ impl Node<Jet> {
         Self::on(Jet::new(ack_wait).await).await
     }
 
-    fn tapped(&self, nats: NatsBroker) -> Tapped {
+    pub(super) fn tapped(&self, nats: NatsBroker) -> Tapped {
         Tapped {
             nats,
             refused: self.stream.refused.clone(),
@@ -213,7 +213,7 @@ impl Node<Jet> {
 }
 
 /// Run the node until it has tried to acknowledge `count` deliveries in all.
-pub(super) async fn settle<B: Broker>(driver: &mut Full<B>, count: usize) {
+pub(super) async fn settle<S: Strategy, B: Broker>(driver: &mut Driver<S, B>, count: usize) {
     let mut sources = Sources::default();
     timeout(LIMIT, async {
         while outcomes(driver).len() < count {

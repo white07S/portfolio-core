@@ -53,7 +53,7 @@ Adapters and Base types are the contracts in full, and the other four are short.
 | [Not built yet](#not-built-yet) | what is missing in v0.6.0 |
 
 This page describes [v0.6.0](../CHANGELOG.md#060). See [Not built yet](#not-built-yet)
-for the remaining work, including the full profile in `node-app`.
+for the remaining work, including live order delivery in `node-app`.
 The original design is in [#6](https://github.com/white07S/portfolio-core/issues/6).
 
 ## The node and its parts
@@ -3767,13 +3767,13 @@ since moved to version 2 (see [the translation](#the-venue-link-in-the-slow-prof
 ## Not built yet
 
 The following work is outside v0.6.0. The [node library design](design/node-library.md#optional-publication-and-the-full-profile)
-gives the proposed order, tests and release plan. Startup still refuses the full profile.
+gives the proposed order, tests and release plan. `node-app` starts the full profile in shadow
+only.
 See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
 for how the remaining limits affect the first full profile.
 
-- **The full profile in `node-app` (F2–F6).** Wire venue facts
-  and signed endpoints, drive queries and accounting files, then run strategies in shadow
-  before enabling live order delivery.
+- **Live order delivery in `node-app` (F6b).** The full profile runs in shadow and sends no
+  order command.
 - **Attribution for each account.** A strategy's attributed position is kept for the strategy and
   the instrument, over all its accounts, so a strategy's order can be a proven reduction on an
   account whose holding the strategy never built or adopted.

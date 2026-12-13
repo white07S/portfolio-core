@@ -93,10 +93,24 @@ impl Config {
         document.validate(bytes)
     }
 
-    /// The runner's settings for a profile that startup accepts.
+    /// The runner's settings for the data-only entry points.
     pub(crate) fn runtime(&self) -> Result<(node_runtime::Config, NonZeroUsize)> {
         if !self.registrations().is_empty() {
             return Err(Invalid("strategy.registrations/node.orders"));
+        }
+        self.drive()
+    }
+
+    /// The runner's settings for the full profile's entry points. Each registration is of one
+    /// account: risk attributes a position by strategy and instrument, not by account, so one of
+    /// several accounts could reduce one account's position against another's lots.
+    pub(crate) fn full(&self) -> Result<(node_runtime::Config, NonZeroUsize)> {
+        let registrations = self.registrations();
+        if registrations.is_empty() {
+            return Err(Invalid("strategy.registrations"));
+        }
+        if registrations.iter().any(|r| r.accounts.len() > 1) {
+            return Err(Invalid("strategy.registrations.accounts"));
         }
         self.drive()
     }
@@ -217,8 +231,8 @@ impl Config {
         self.document.notify.as_ref()
     }
 
-    pub(crate) fn startup(&self) -> Result<crate::start::Settings<'_>> {
-        let runtime = self.runtime()?.0;
+    /// What a run is assembled from, under the runner's settings of its profile.
+    pub(crate) fn startup(&self, runtime: node_runtime::Config) -> Result<crate::start::Settings<'_>> {
         let d = &self.document;
         let publication = d
             .publication

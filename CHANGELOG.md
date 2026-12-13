@@ -6,9 +6,20 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Additive:** `node-app` [starts a node of the full profile in shadow](rust/crates/node-app/README.md#run-the-full-profile-in-shadow)
+  with `start_full` and `start_full_with_poster`. It runs your strategies and sends no order
+  command: it has no command transport, a place that clears is withheld and closed as never
+  sent, a cancel returns `NotSent`, and no setting or call turns sending on. A registration of
+  several accounts is refused. `start` and `start_with_poster` keep their signatures and still
+  refuse the full profile. Sending is a later slice.
+- **Additive:** `node-app`'s `Running` has a second type parameter for the strategy, which
+  defaults to `NoStrategy`.
+- **Additive:** a `node-app` calendar schedule takes
+  [execution `phases`](rust/crates/node-app/README.md#run-the-full-profile-in-shadow). An order
+  clears only in a phase listed there.
 - **Additive:** a `node-app` node of the full profile
   [follows its movements and classifications files](rust/crates/node-app/README.md#following-movements-and-classifications)
-  once its books have opened. Startup still refuses the full profile.
+  once its books have opened.
 - **BREAKING:** `node-app`'s `Status` has two new fields, `last_movements_fault` and
   `last_classifications_fault`. Code that builds a `Status` from all its fields must add them.
 - **BREAKING:** `node-app`'s `Error` has two new variants, `Movements` and `Classifications`, for
@@ -18,13 +29,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 - **Additive:** a `node-app` node of the full profile
   [adopts its opening positions](rust/crates/node-app/README.md#how-the-books-open) after
   `Start`, before any arrival from outside, until the first release of the start-up hold.
-  Startup still refuses the full profile.
 - **BREAKING:** `node-app`'s `Status` has a new field, `opening_stopped`, the code of what stopped
   the opening. Code that builds a `Status` from all its fields must add it.
 - **BREAKING:** loading a `node-app` configuration with `adoptions` now
   [reads the file](rust/crates/node-app/README.md#how-the-books-open) and refuses one the books
   cannot take, or an owner that is not registered for it. The manifest names what was read, so a
-  changed file needs a new stream. Startup still refuses the full profile.
+  changed file needs a new stream.
 - **BREAKING:** `node-app`'s `ConfigError` has a new variant, `Adoptions`. Add an arm to
   exhaustive matches.
 - **Additive:** `node-app` exports `AdoptionsStartError` and `AdoptionsFaultKind`.
@@ -34,21 +44,20 @@ no stable API: a minor version may change any public item, and the entry says ho
 - **BREAKING:** `node-app`'s `Status` has a new field, `inbox_retry`, set while a failed
   inbox store is retried. Code that builds a `Status` from all its fields must add it.
 - **Additive:** `node-app` can [admit venue facts and signed messages](rust/crates/node-app/README.md#venue-facts-and-signed-messages)
-  from the JetStream consumer of its `facts` settings. Startup still refuses the full profile.
+  from the JetStream consumer of its `facts` settings.
 - **BREAKING:** `node-app` now refuses a configuration in which two of the broker accounts
   (`facts`, `approval.broker`, `operator.broker` and `publication.credential`) have the same
   secret, even in different files, or the same user name. Give each account a secret of its own.
 - **BREAKING:** `node-app`'s `Error` has a new variant, `Listen`, for a listener that cannot be
   bound. Add an arm to exhaustive matches.
 - **Additive:** `node-app` builds, serves and supervises the full profile's
-  [signed endpoints](rust/crates/node-app/README.md#signed-endpoints). Startup still refuses the
-  full profile.
+  [signed endpoints](rust/crates/node-app/README.md#signed-endpoints).
 - **Additive:** `node-app` [asks the venue's read-only queries](rust/crates/node-app/README.md#venue-queries)
   of the full profile and gives each answer back to the node. It exports `QueryLoad`,
-  `QueryFaultCode` and `QueryConnectError`. Startup still refuses the full profile.
+  `QueryFaultCode` and `QueryConnectError`.
 - **Additive:** a restored `node-app` node of the full profile
   [asks again about the commands](rust/crates/node-app/README.md#after-a-restart) it had no answer
-  for, each once, and sends none again. Startup still refuses the full profile.
+  for, each once, and sends none again.
 - **BREAKING:** `node-app`'s `Status` has new fields, `query_load` and `last_query_fault`. Code
   that builds a `Status` from all its fields must add them.
 - **BREAKING:** `node-app`'s `Error` has a new variant, `Queries`, for a query client that cannot

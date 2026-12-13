@@ -21,9 +21,9 @@ still accepts only data-only configurations.
 The [plan](#optional-publication-and-the-full-profile) covers one item in
 [Not built yet](../architecture.md#not-built-yet).
 
-- **The full profile in `node-app` (F2–F6).** Wire venue facts
-  and signed endpoints, drive queries and accounting files, then run strategies in shadow
-  before enabling live order delivery.
+- **Live order delivery in `node-app` (F6b).** F2–F6a, built since v0.6.0, start the full
+  profile in [shadow](../../rust/crates/node-app/README.md#run-the-full-profile-in-shadow),
+  which sends no order command.
 
 ## What the caller supplies
 
@@ -44,9 +44,10 @@ JSON bytes so a duplicate key cannot disappear into an intermediate map. Resolve
 file references from the process working directory in both cases.
 
 The planned full profile links one implementation per registration in ascending tag
-order, matching tag, implementation name, version and state schema version. As in
+order, matching tag, implementation name, version and state schema version, through
+`start_full` and `start_full_with_poster`, which run it in shadow. As in
 [`Production<S>`](../../rust/crates/node/README.md#the-production-chain), an enum can
-represent several kinds. The released start methods accept only `NoStrategy`.
+represent several kinds. `start` and `start_with_poster` accept only `NoStrategy`.
 
 `start` builds the default HTTP notice destination. A caller that needs a different document
 or transport calls `node_app::start_with_poster(config, vec![], poster)` with its own
@@ -90,6 +91,7 @@ settings. See the [minimal](../../rust/crates/node-app/examples/minimal.json) an
   for example arrays of sixteen 1s and sixteen 2s), `node.build` (nonempty linked build id,
   e.g. `example-1`), `node.instruments` and `node.calendars` (nonempty arrays of versioned
   definitions, e.g. one ACME equity revision and a calendar with one daily bar schedule).
+  A schedule may list execution `phases`; an order clears only in a listed one.
   Require distinct unsigned 16-bit source tags for runtime and audit, e.g. 10 and 11,
   and for query answers in the full profile, e.g. 12. Reject collisions across all inputs,
   including the broker's unknown publisher tag when configured. Reserve `audit-log` for the monitor.
@@ -110,7 +112,7 @@ settings. See the [minimal](../../rust/crates/node-app/examples/minimal.json) an
   `["nats://127.0.0.1:4222"]`), publisher name and subject (strings, e.g. `example` and
   `data.example`). A broker credential reference is optional for anonymous loopback.
   Apply the broker transport checks of `facts-nats`. The relay uses its default retry and
-  parking settings. Startup of the full profile is not built yet.
+  parking settings.
 - **Notices.** Require exactly one destination even with no strategies. Use the existing
   `notify` section for `start`. Omit it for `start_with_poster`, where the caller supplies
   a configured destination. Reject a missing or double binding before opening the journal.
