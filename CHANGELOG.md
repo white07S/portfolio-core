@@ -6,6 +6,17 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+A node no longer resumes a stream written under other replay rules.
+
+- **BREAKING:** `node-app` writes a [replay revision](rust/crates/node-app/README.md#replay-revision)
+  into each stream's manifest. **Every stream written by v0.4 and v0.5 is refused, also
+  one with a snapshot at its committed end.** Keep the program and configuration that wrote
+  an old stream to read or finish it. To upgrade, start a new stream with new
+  `node.stream` and `node.manifest` ids, as the
+  [new stream procedure](docs/design/node-library.md#release-plan) describes. Nothing
+  migrates or restamps an old stream. A refused stream is left as it was.
+- **BREAKING:** `RunnerError` has a new `ManifestMismatch` variant. Startup returns it for
+  a manifest mismatch instead of `RunnerError::Store(StoreError::WrongStream)`.
 - **Fixed:** `journal-postgres` binds a held receipt to its input by source tag and
   key. A local turn with the same key under another tag can no longer take it.
 - **Breaking:** `inbox::InboxStore::hold` and `lookup` now take the publisher's mapped

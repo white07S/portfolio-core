@@ -12,6 +12,9 @@ use sqlx::{Connection, Executor, PgConnection};
 use url::Url;
 
 use super::*;
+use crate::config::chain::REPLAY_REVISION;
+
+use crate::support::Database;
 
 struct Feed {
     tag: SourceTag,
@@ -230,7 +233,7 @@ async fn restore_suffix_gap_under_load_and_timer() {
     document["node"]["build"] = json!("example-2");
     assert!(matches!(
         Driver::restore(&load(&document), clock.clone(), vec![]).await,
-        Err(Error::Store(StoreError::WrongStream))
+        Err(Error::ManifestMismatch)
     ));
     // A replay from genesis would now fail. Keep the snapshot's turn
     // boundary intact and make only its original payload unreadable.
@@ -303,4 +306,175 @@ async fn restore_suffix_gap_under_load_and_timer() {
     ));
     drop(driver);
     db.execute("DROP SCHEMA runner_test CASCADE; DROP ROLE runner_owner, runner_writer, runner_current, runner_audit").await.unwrap();
+}
+
+struct Accept;
+
+impl crate::NoticePoster for Accept {
+    async fn post(
+        &self,
+        _: notify_http::NoticeAt,
+        _: &node::Notice,
+    ) -> Result<notify_http::Posted, notify_http::PostError> {
+        Ok(notify_http::Posted::Delivered)
+    }
+}
+
+/// Everything a refused open must leave alone: the manifest, the committed end, the snapshot
+/// and the obligations.
+async fn stored(db: &mut PgConnection) -> [String; 3] {
+    let mut found: [String; 3] = Default::default();
+    for (table, rows) in ["journal_stream", "journal_snapshot", "journal_obligation"]
+        .iter()
+        .zip(&mut found)
+    {
+        let query = format!("SELECT coalesce(string_agg(t::text, ';' ORDER BY t::text), '') FROM {table} t");
+        *rows = sqlx::query_scalar(&query).fetch_one(&mut *db).await.unwrap();
+    }
+    found
+}
+
+/// A writable database for a data-only node with no notice destination, and its document.
+/// The secret files live as long as the returned directory.
+async fn data_only() -> (Database, tempfile::TempDir, serde_json::Value) {
+    let db = Database::new().await;
+    let secrets = tempfile::tempdir().unwrap();
+    let secret = |role: &str| {
+        let file = tempfile::NamedTempFile::new_in(secrets.path()).unwrap();
+        fs::write(file.path(), db.url(role).as_str()).unwrap();
+        file.keep().unwrap().1
+    };
+    let mut document = minimal(&secret("writer"));
+    document["node"]["current"] = json!({"file": secret("current")});
+    document["node"]["audit"] = json!({"file": secret("audit")});
+    document.as_object_mut().unwrap().remove("notify");
+    (db, secrets, document)
+}
+
+/// Startup and the offline reader both report a manifest mismatch, and neither changes a row.
+async fn assert_refused(db: &mut Database, config: impl Fn() -> Config, case: &str) {
+    let before = stored(&mut db.owner).await;
+    let started = crate::start_with_poster(config(), vec![], Accept).await;
+    assert!(
+        matches!(started, Err(crate::Error::Runner(Error::ManifestMismatch))),
+        "startup, {case}"
+    );
+    assert_eq!(stored(&mut db.owner).await, before, "startup, {case}");
+    let reader = PgConnection::connect(db.url("writer").as_str()).await.unwrap();
+    assert!(
+        matches!(
+            config().open_reader(reader).await,
+            Err(crate::ReaderError::ManifestMismatch)
+        ),
+        "reader, {case}"
+    );
+    assert_eq!(stored(&mut db.owner).await, before, "reader, {case}");
+}
+
+async fn set_manifest(db: &mut PgConnection, manifest: &[u8]) {
+    sqlx::query("UPDATE journal_stream SET manifest = $1")
+        .bind(manifest)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn only_a_stream_of_the_same_replay_revision_resumes() {
+    for snapshot in [false, true] {
+        let (mut db, _secrets, document) = data_only().await;
+        let config = load(&document);
+        let clock = SharedClock(Arc::new(Manual(AtomicI64::new(57_600_000_000_000))));
+
+        let mut driver = Driver::restore(&config, clock.clone(), vec![]).await.unwrap();
+        let end = applied(driver.step(&mut Sources::default()).await.unwrap(), 10);
+        if snapshot {
+            driver.runner.store_snapshot().await.unwrap();
+        }
+        driver.runner.into_journal().close().await.unwrap();
+        let pending: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM journal_obligation WHERE NOT acknowledged")
+                .fetch_one(&mut db.owner)
+                .await
+                .unwrap();
+        assert!(pending > 0);
+        let snapshots: i64 = sqlx::query_scalar("SELECT count(*) FROM journal_snapshot")
+            .fetch_one(&mut db.owner)
+            .await
+            .unwrap();
+        assert_eq!(snapshots, i64::from(snapshot));
+
+        let matching: Vec<u8> = sqlx::query_scalar("SELECT manifest FROM journal_stream")
+            .fetch_one(&mut db.owner)
+            .await
+            .unwrap();
+        let text = String::from_utf8(matching.clone()).unwrap();
+        let field = |revision: u32| format!("\"replay_revision\":{revision},");
+        let own = field(REPLAY_REVISION);
+        assert_eq!(text.matches(&own).count(), 1);
+        let parse = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+        assert_eq!(
+            parse(&matching)["data"]["configuration"]["replay_revision"],
+            json!(REPLAY_REVISION),
+            "the revision is not at data.configuration.replay_revision"
+        );
+        // No revision (as v0.4 and v0.5 wrote it), an older one and a newer one. Editing the
+        // bytes gives exactly what an earlier library wrote.
+        for revision in [None, Some(REPLAY_REVISION - 1), Some(REPLAY_REVISION + 1)] {
+            let case = format!("revision {revision:?}");
+            let edited = text.replace(&own, &revision.map(&field).unwrap_or_default());
+            let mut expected = parse(&matching);
+            let configuration = expected["data"]["configuration"].as_object_mut().unwrap();
+            match revision {
+                Some(revision) => configuration.insert("replay_revision".into(), json!(revision)),
+                None => configuration.remove("replay_revision"),
+            };
+            assert_eq!(
+                parse(edited.as_bytes()),
+                expected,
+                "the edit changed more than data.configuration.replay_revision: {case}"
+            );
+            set_manifest(&mut db.owner, edited.as_bytes()).await;
+            assert_refused(&mut db, || load(&document), &case).await;
+        }
+
+        set_manifest(&mut db.owner, &matching).await;
+        let driver = Driver::restore(&config, clock, vec![]).await.unwrap();
+        assert_eq!(*driver.commits.borrow(), end);
+        driver.runner.into_journal().close().await.unwrap();
+        db.close().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn another_replay_revision_is_refused_while_a_writer_holds_the_stream() {
+    let (mut db, _secrets, document) = data_only().await;
+    let config = load(&document);
+    let clock = SharedClock(Arc::new(Manual(AtomicI64::new(57_600_000_000_000))));
+    let mut holder = Driver::restore(&config, clock.clone(), vec![]).await.unwrap();
+    applied(holder.step(&mut Sources::default()).await.unwrap(), 10);
+    // The lock is held: an open under the same revision gets as far as asking for it.
+    assert!(matches!(
+        Driver::restore(&config, clock, vec![]).await,
+        Err(Error::WriterBusy)
+    ));
+
+    // The configuration as a library with the next replay revision builds it.
+    let newer = || {
+        let mut config = load(&document);
+        let mut manifest = serde_json::to_value(&config.manifest).unwrap();
+        manifest["data"]["configuration"]["replay_revision"] = json!(REPLAY_REVISION + 1);
+        config.manifest = serde_json::from_value(manifest).unwrap();
+        config
+    };
+    assert_refused(&mut db, newer, "held stream").await;
+
+    let mut sources = Sources::default();
+    sources.sources.push(Box::new(Feed::new(4)));
+    let end = applied(holder.step(&mut sources).await.unwrap(), 4);
+    assert_eq!(*holder.commits.borrow(), end);
+    holder.runner.into_journal().close().await.unwrap();
+    db.close().await;
 }

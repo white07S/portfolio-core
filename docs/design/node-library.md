@@ -8,11 +8,14 @@ notice delivery, supervised shutdown and a [runnable example](../guides/data-onl
 **In v0.5.1** [`Config::open_reader`](../../rust/crates/node-app/README.md#read-a-stopped-nodes-journal)
 also reads a stopped node's committed turns. The library validates both profiles and the
 optional publication settings. Startup still accepts only data-only configurations without
-publication. The [plan](#optional-publication-and-the-full-profile) covers four items in
+publication.
+
+**Built and not yet released:** the [replay guard (R)](#r-check-replay-rules-before-restore)
+refuses a stream written under different or unknown replay rules before loading a snapshot.
+
+The [plan](#optional-publication-and-the-full-profile) covers three items in
 [Not built yet](../architecture.md#not-built-yet).
 
-- **A replay guard (R).** Refuse a stream written under different or unknown replay rules
-  before loading a snapshot.
 - **Longer daily history (H).** Fetch more than 100 expected bars in bounded requests.
 - **Data publication in `node-app` (P1–P2).** Define `node.data`, map committed data facts
   into the outbox and run the JetStream relay.
@@ -310,6 +313,9 @@ The following sequence applies to data-only runs in v0.5.1.
    verifies the expected versions and needs no owner credentials or DDL rights.
 2. **Restore.** Validate settings, bindings and strategy identities. Open the journal without
    publication on a dedicated Postgres session, acquiring its single writer lock.
+   The open compares the stored manifest, including the
+   [replay revision](#r-check-replay-rules-before-restore) (unreleased), byte for byte
+   immediately before it takes that lock. A mismatch is refused without taking it.
    Construct the node and engines from the manifest with fresh emitters. Use
    [`node_runtime::restore`](../../rust/crates/node-runtime/README.md#lifecycle) with the
    runner's config. Load the latest valid snapshot or start at genesis, replay the suffix
@@ -403,14 +409,14 @@ covers the resulting API and test commands.
 
 ### Optional publication and the full profile
 
-**Everything below is proposed.** Each row is a separately testable change. Rows with
+**R is built and not yet released. Everything else below is proposed.** Each row is a separately testable change. Rows with
 the same prerequisites can proceed together. Publication and trading are independent.
 A full node always needs JetStream for incoming facts, even if it publishes nothing.
 See the [release plan](#release-plan) for which changes can ship together.
 
 | Slice | Needs | Public change | Test services |
 |---|---|---|---|
-| [R](#r-check-replay-rules-before-restore) | D12 | Reject incompatible manifests at open | PG |
+| [R](#r-check-replay-rules-before-restore) | D12 | Built: reject incompatible manifests at open | PG |
 | [H](#h-fetch-a-longer-daily-window) | D12 | Raise `data_client.streams[].history` maximum | PG |
 | [P1](#p1-define-the-data-event) | D12 | Add `contracts::Event::NodeData` version 1 | — |
 | [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | None. Select and encode outputs inside the writer | PG |
@@ -444,31 +450,37 @@ local sources or injected inputs. Run F2–F5 together over PG and JS in F6a.
 
 ### R. Check replay rules before restore
 
-In v0.5.1 the caller chooses `node.build`. The same document can produce the same manifest
-under two different libraries. For example, [v0.5.0 added hold notices](../../CHANGELOG.md#050).
-Replaying a v0.4.0 turn then yields extra outputs. With a snapshot at the committed end
-there is no turn to compare, so an incompatible writer could append unnoticed.
+**Built, not yet released.** The caller chooses `node.build`. In v0.4 and v0.5 the same
+document can produce the same manifest under two different libraries. For example,
+[v0.5.0 added hold notices](../../CHANGELOG.md#050). Replaying a v0.4.0 turn then yields
+extra outputs. With a snapshot at the committed end there is no turn to compare, so an
+incompatible writer could append unnoticed.
 
-Add a library-owned **replay revision** to `node-app`'s manifest configuration. Compile
-the revision into the library and write it at first open. There is no JSON setting or
-override. Bump it whenever the same manifest and input can change state, output bytes,
+`node-app`'s manifest configuration now holds a library-owned **replay revision**. It is
+compiled into the library and written at first open. There is no JSON setting or
+override. It rises whenever the same manifest and input can change state, output bytes,
 order, disposition or delivery selection, or old snapshots cease to mean the same thing.
-Keep it stable for compatible changes. Strategy identity, state schema and build still
+It stays for compatible changes. Strategy identity, state schema and build still
 have to match independently. A caller changing strategy behaviour must change its identity.
 
-Use the existing exact manifest comparison under the stream lock for both journal opens
-and `Config::open_reader`. Reject a missing, newer or different revision before snapshot
-selection, replay, `Start` or delivery. Expose a manifest mismatch at startup and retain
-`ReaderError::ManifestMismatch` for offline reading. No new turn or SQL schema is needed.
+Both journal opens and `Config::open_reader` compare the manifests byte for byte immediately
+before they take the writer lock. A mismatch is refused without taking the lock, so a process
+holding the stream is not disturbed and the caller learns that the stream is not its own, not
+that it is busy. This is safe because a stream's manifest is written once, when the stream is
+created, and nothing rewrites it: the comparison gives the same answer just before the lock as
+under it. A missing, newer or different revision is refused before snapshot selection, replay,
+`Start` or delivery. Startup returns `RunnerError::ManifestMismatch`
+and offline reading `ReaderError::ManifestMismatch`. No new turn or SQL schema is needed.
 Keep the original binary and configuration to read or finish an old stream. To upgrade
 incompatibly, follow the [new stream procedure](#release-plan). Never stamp an old
 manifest with the new revision.
 
-**Proof.** Keep a released manifest, inputs, exact outputs and final state as a replay
-fixture. Fail CI on divergence under the same revision. On PG try matching, unstamped
-and differently stamped streams with the same build, both from genesis and with a
-snapshot at the head. Only a match may resume. Check the refused stream's end,
-snapshot and obligations are unchanged. State migration remains separate.
+**Proof.** The [replay fixture](../../rust/crates/node-app/tests/fixtures/replay/README.md)
+keeps a manifest, inputs, exact outputs and final state, and fails on divergence under the
+same revision. A PostgreSQL test tries matching, unstamped and differently stamped streams
+with the same build, both from genesis and with a snapshot at the head. Only a match
+resumes. The refused stream's end, snapshot and obligations stay unchanged. State
+migration remains separate.
 
 ### H. Fetch a longer daily window
 

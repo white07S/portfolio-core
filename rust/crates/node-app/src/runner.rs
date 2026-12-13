@@ -26,6 +26,10 @@ pub enum Error {
     Connect,
     #[error("another reader or writer owns the stream")]
     WriterBusy,
+    /// The stream's stored manifest differs from the configuration's manifest, which
+    /// includes the library's replay revision.
+    #[error("the stored manifest differs from the configuration")]
+    ManifestMismatch,
     #[error("unsupported journal schema version")]
     SchemaVersion,
     #[error("journal requires fsync and full_page_writes")]

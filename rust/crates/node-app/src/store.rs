@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use journal::{Codec, Destination, RecordSeq};
+use journal::{Codec, Destination, RecordSeq, StoreError};
 use journal_postgres::{Error as OpenError, PostgresJournal};
 use node::{CommandData, DurableTurn, OutputData};
 use node_runtime::Release;
@@ -24,6 +24,7 @@ pub(crate) async fn open(config: &Config, codec: Codec) -> Result<PostgresJourna
         .await
         .map_err(|error| match error {
             OpenError::WriterBusy => Error::WriterBusy,
+            OpenError::Store(StoreError::WrongStream) => Error::ManifestMismatch,
             OpenError::UnsafeDurability => Error::UnsafeDurability,
             OpenError::SchemaVersion => Error::SchemaVersion,
             OpenError::Store(_)
