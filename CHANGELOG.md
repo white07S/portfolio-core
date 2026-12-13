@@ -18,6 +18,11 @@ with up to 500 daily bars.
   migrates or restamps an old stream. A refused stream is left as it was.
 - **BREAKING:** `RunnerError` has a new `ManifestMismatch` variant. Startup returns it for
   a manifest mismatch instead of `RunnerError::Store(StoreError::WrongStream)`.
+- **Fixed:** `journal-postgres` binds a held receipt to its input by source tag and
+  key. A local turn with the same key under another tag can no longer take it.
+- **Breaking:** `inbox::InboxStore::hold` now takes the publisher's mapped
+  source tag (`u16`) as its first argument after `self`. `node-runtime::Bridge` supplies
+  it from `Inbound::source`. No database migration is needed.
 - **Additive:** [`node-runtime`](rust/crates/node-runtime/README.md#inbox-admission) adds
   `Bridge::turn_with` and `Bridge::wait_with` to take local arrivals alongside broker
   deliveries. Broker-only callers can keep using `turn` and `wait`.

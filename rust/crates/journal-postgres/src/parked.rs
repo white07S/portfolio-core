@@ -80,10 +80,16 @@ impl InboxStore for PostgresJournal {
     type Key = SourceKey;
     type Original = (TurnId, RecordSeq);
 
-    fn hold(&mut self, reference: ReceiptRef, delivery: Delivery<'_>) -> Result<SourceKey, Error> {
+    fn hold(
+        &mut self,
+        source_tag: u16,
+        reference: ReceiptRef,
+        delivery: Delivery<'_>,
+    ) -> Result<SourceKey, Error> {
         let key = source_key(reference)?;
         self.held = Some(Arc::new(Held {
             key,
+            source_tag,
             reference,
             source: delivery.source.clone(),
             delivery_id: delivery.delivery_id.clone(),

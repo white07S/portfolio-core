@@ -23,10 +23,11 @@ pub fn source_key(reference: ReceiptRef) -> Result<SourceKey, journal::StoreErro
     SourceKey::new(&encoded).map_err(|_| journal::StoreError::InvalidBatch)
 }
 
-/// An owned [`InputReceipt`] and the source key that names it.
+/// An owned [`InputReceipt`] and the source tag and key that identify its input.
 #[derive(Debug)]
 pub(crate) struct Held {
     pub key: SourceKey,
+    pub source_tag: u16,
     pub reference: ReceiptRef,
     pub source: Source,
     pub delivery_id: EventId,

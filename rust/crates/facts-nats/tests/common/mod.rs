@@ -223,7 +223,12 @@ impl InboxStore for Store {
     type Key = SourceKey;
     type Original = (TurnId, RecordSeq);
 
-    fn hold(&mut self, reference: ReceiptRef, delivery: Delivery<'_>) -> Result<SourceKey, StoreError> {
+    fn hold(
+        &mut self,
+        _source_tag: u16,
+        reference: ReceiptRef,
+        delivery: Delivery<'_>,
+    ) -> Result<SourceKey, StoreError> {
         // The stream sequence is enough to tell this test's references apart.
         let sequence = u64::from_be_bytes(reference.0[..8].try_into().unwrap());
         let key = SourceKey::new(&sequence.to_string()).unwrap();

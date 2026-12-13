@@ -430,7 +430,7 @@ impl<I: Inbound> Bridge<I> {
         let state = match decoded {
             Ok(input) => {
                 let key = store
-                    .hold(self.inbound.reference(message), delivery)
+                    .hold(source.get(), self.inbound.reference(message), delivery)
                     .map_err(BridgeError::Store)?;
                 admitted(source, key, input)
             }

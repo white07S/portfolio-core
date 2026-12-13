@@ -289,9 +289,8 @@ impl Journal for PostgresJournal {
         Ok(len)
     }
 
-    /// Records the receipt of the input that carries the key of the delivery given to
-    /// `inbox::InboxStore::hold`. Other inputs with a source key are refused: use
-    /// `append_with_receipts` for those.
+    /// Records the held receipt only for the input with its source tag and key.
+    /// Other keyed inputs require their own receipts through `append_with_receipts`.
     async fn append<I: Serialize + Sync, O: Serialize + Sync>(
         &mut self,
         append: Append<'_, I, O>,
@@ -299,10 +298,10 @@ impl Journal for PostgresJournal {
         // Shared, not taken, so that a dropped call keeps it for the retry.
         let held = self.held.clone();
         let receipt = held.as_deref().and_then(|held| {
-            let index = append
-                .turns
-                .iter()
-                .position(|turn| turn.input().source_key() == Some(held.key))?;
+            let index = append.turns.iter().position(|turn| {
+                let input = turn.input();
+                input.source().get() == held.source_tag && input.source_key() == Some(held.key)
+            })?;
             Some(held.receipt(index))
         });
         self.append_with_receipts(append, receipt.as_slice())

@@ -48,10 +48,15 @@ pub trait InboxStore: PoisonHandler {
     /// What a receipt says its input resulted in.
     type Original;
 
-    /// Keep this original for the appends of the input that carries the returned key. It
+    /// Keep this original for the input with the mapped `source_tag` and returned key. It
     /// replaces the one held before and stays until the next call, so that a retried append
     /// records the same receipt.
-    fn hold(&mut self, reference: ReceiptRef, delivery: Delivery<'_>) -> Result<Self::Key, Self::Error>;
+    fn hold(
+        &mut self,
+        source_tag: u16,
+        reference: ReceiptRef,
+        delivery: Delivery<'_>,
+    ) -> Result<Self::Key, Self::Error>;
 
     /// Look up the receipt under this identity and compare its bytes with the delivery's, as
     /// [`crate::record`] does. It writes nothing and does not decode.
