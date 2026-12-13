@@ -6,7 +6,7 @@ use ids::PrincipalTag;
 use risk_engine::RiskScope;
 use signed_http::{BrokerSettings, Principal, ScopeSettings};
 
-use crate::config::{ConfigError, ConfigError::Invalid, Result, Sources, check_file};
+use crate::config::{ConfigError, ConfigError::Invalid, Result, Sources};
 use crate::queries::loopback;
 
 pub(crate) fn broker(urls: &[String], authenticated: bool, key: &'static str) -> Result<()> {
@@ -40,8 +40,7 @@ fn publisher(
         return Err(Invalid(key));
     }
     broker(&settings.urls, true, key)?;
-    let path = settings.secret_file.as_deref().ok_or(Invalid(key))?;
-    check_file(path, key)
+    settings.secret_file.as_ref().map(drop).ok_or(Invalid(key))
 }
 
 fn principal(
@@ -131,9 +130,6 @@ pub(crate) fn validate(
         .validate()
         .map_err(|e| ConfigError::Document(e.to_string()))?;
     broker(&facts.urls, facts.secret_file.is_some(), "facts.urls/secret_file")?;
-    if let Some(path) = &facts.secret_file {
-        check_file(path, "facts.secret_file")?;
-    }
     sources.bind(facts.unknown_source_tag, "facts.unknown_source_tag")?;
     for p in &facts.publishers {
         sources.bind(p.source_tag, "facts.publishers.source_tag")?;
@@ -163,18 +159,8 @@ pub(crate) fn validate(
         &o.broker,
         "operator.publisher/subject/broker.secret_file/urls",
     )?;
-    if a.publisher == o.publisher
-        || a.broker.secret_file == o.broker.secret_file
-        || (a.broker.user.is_some() && a.broker.user == o.broker.user)
-    {
-        return Err(Invalid("approval.broker/operator.broker"));
-    }
-    // With a publisher's account, the consumer could publish as that endpoint.
-    for endpoint in [&a.broker, &o.broker] {
-        if facts.secret_file == endpoint.secret_file || (facts.user.is_some() && facts.user == endpoint.user)
-        {
-            return Err(Invalid("facts.secret_file/user"));
-        }
+    if a.publisher == o.publisher {
+        return Err(Invalid("approval.publisher/operator.publisher"));
     }
     let [connector, ..] = publishers(facts, a, o)?;
     let akey = "approval.principals.key_file/principal_tag/scopes";

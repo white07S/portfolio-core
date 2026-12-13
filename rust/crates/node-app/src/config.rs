@@ -692,8 +692,9 @@ impl Document {
         let publication = self
             .publication
             .as_ref()
-            .map(|p| p.validate(self.facts.as_ref(), self.broker_secrets()))
+            .map(|p| p.validate(self.facts.as_ref()))
             .transpose()?;
+        self.validate_broker_accounts()?;
         n.writer.check("node.writer")?;
         n.current.check("node.current")?;
         n.audit.check("node.audit")?;
@@ -709,19 +710,52 @@ impl Document {
         })
     }
 
-    /// The secret files of the accounts the full profile connects to a broker with.
-    fn broker_secrets(&self) -> impl Iterator<Item = &str> {
-        [
-            self.facts.as_ref().and_then(|f| f.secret_file.as_deref()),
-            self.approval
-                .as_ref()
-                .and_then(|a| a.broker.secret_file.as_deref()),
-            self.operator
-                .as_ref()
-                .and_then(|o| o.broker.secret_file.as_deref()),
-        ]
-        .into_iter()
-        .flatten()
+    /// The broker accounts of a configuration are those of `facts`, `approval.broker`,
+    /// `operator.broker` and `publication`. No two have the same secret, compared by content as
+    /// a connection reads it, since a token names its account by itself. No two have the same
+    /// user name.
+    fn validate_broker_accounts(&self) -> Result<()> {
+        let facts = self.facts.as_ref();
+        let approval = self.approval.as_ref().map(|a| &a.broker);
+        let operator = self.operator.as_ref().map(|o| &o.broker);
+        let mut users = BTreeSet::new();
+        for (user, setting) in [
+            (facts.and_then(|f| f.user.as_deref()), "facts.user"),
+            (approval.and_then(|b| b.user.as_deref()), "approval.broker.user"),
+            (operator.and_then(|b| b.user.as_deref()), "operator.broker.user"),
+        ] {
+            if user.is_some_and(|user| !users.insert(user)) {
+                return Err(Invalid(setting));
+            }
+        }
+        let mut secrets: Vec<Zeroizing<String>> = Vec::new();
+        let mut own = |secret: Zeroizing<String>, setting| {
+            if secrets.iter().any(|other| other.trim() == secret.trim()) {
+                return Err(Invalid(setting));
+            }
+            secrets.push(secret);
+            Ok(())
+        };
+        for (path, setting) in [
+            (facts.and_then(|f| f.secret_file.as_deref()), "facts.secret_file"),
+            (
+                approval.and_then(|b| b.secret_file.as_deref()),
+                "approval.broker.secret_file",
+            ),
+            (
+                operator.and_then(|b| b.secret_file.as_deref()),
+                "operator.broker.secret_file",
+            ),
+        ] {
+            if let Some(path) = path {
+                own(read_file(path, setting)?, setting)?;
+            }
+        }
+        if let Some(secret) = self.publication.as_ref().and_then(|p| p.credential.as_ref()) {
+            let setting = "publication.credential";
+            own(secret.resolve(setting)?, setting)?;
+        }
+        Ok(())
     }
 
     fn validate_engines(&self, venue: VenueId) -> Result<(risk_engine::Config, controls_engine::Config)> {
@@ -1053,10 +1087,9 @@ impl Publication {
         })
     }
 
-    fn validate<'a>(
+    fn validate(
         &self,
         facts: Option<&facts_nats::Settings>,
-        broker_secrets: impl Iterator<Item = &'a str>,
     ) -> Result<(contracts::Source, contracts::Subject)> {
         let route = signed_http::check_publisher(&self.publisher, &self.subject)
             .map_err(|_| Invalid("publication.publisher/subject"))?;
@@ -1077,13 +1110,7 @@ impl Publication {
             "publication.urls/credential",
         )?;
         if let Some(secret) = &self.credential {
-            let token = secret.resolve("publication.credential")?;
-            // By content, so another reference to the same secret is refused too.
-            for path in broker_secrets {
-                if read_file(path, "publication.credential")?.trim() == token.trim() {
-                    return Err(Invalid("publication.credential"));
-                }
-            }
+            secret.check("publication.credential")?;
         }
         self.relay.check("publication.relay")?;
         Ok(route)
@@ -1186,6 +1213,62 @@ mod tests {
             fs::set_permissions("secrets/current", fs::Permissions::from_mode(0o644)).unwrap();
             rejected(&serde_json::to_vec(&minimal).unwrap(), "current");
         });
+    }
+
+    /// Every pair of the broker accounts, with the secret files of `with_examples`.
+    fn broker_account_rejections(full: &Value) {
+        let accounts = [
+            ("facts", "/facts", "facts.secret_file"),
+            ("approval", "/approval/broker", "approval.broker.secret_file"),
+            ("operator", "/operator/broker", "operator.broker.secret_file"),
+            ("relay", "/publication", "publication.credential"),
+        ];
+        let secret = |doc: &mut Value, at: &str, value: Value| {
+            let key = if at == "/publication" {
+                "credential"
+            } else {
+                "secret_file"
+            };
+            doc.pointer_mut(at).unwrap()[key] = value;
+        };
+        let file = |at: &str, path: &str| match at {
+            "/publication" => json!({ "file": path }),
+            _ => json!(path),
+        };
+        let mut rest = &accounts[..];
+        while let Some((&(first, first_at, _), later)) = rest.split_first() {
+            rest = later;
+            for &(second, second_at, setting) in later {
+                // The other account's file, and a copy of it.
+                fs::write("secrets/copy", format!("  private-value-{first}")).unwrap();
+                fs::set_permissions("secrets/copy", fs::Permissions::from_mode(0o600)).unwrap();
+                for path in [format!("secrets/{first}"), "secrets/copy".into()] {
+                    let mut same = full.clone();
+                    secret(&mut same, second_at, file(second_at, &path));
+                    rejected(&serde_json::to_vec(&same).unwrap(), setting);
+                }
+                // Publication has no user name.
+                if second != "relay" {
+                    let mut same = full.clone();
+                    same.pointer_mut(first_at).unwrap()["user"] = json!("shared");
+                    same.pointer_mut(second_at).unwrap()["user"] = json!("shared");
+                    let setting = setting.replace("secret_file", "user");
+                    rejected(&serde_json::to_vec(&same).unwrap(), &setting);
+                }
+            }
+        }
+        for (_, at, setting) in accounts {
+            let mut unreadable = full.clone();
+            secret(&mut unreadable, at, file(at, "secrets/missing"));
+            rejected(&serde_json::to_vec(&unreadable).unwrap(), setting);
+        }
+        // A variable is compared by what it holds.
+        let mut same = full.clone();
+        secret(&mut same, "/publication", json!({"env": "JOURNAL_URL"}));
+        fs::write("secrets/facts", "private-value\n").unwrap();
+        rejected(&serde_json::to_vec(&same).unwrap(), "publication.credential");
+        fs::write("secrets/facts", "private-value-facts\n").unwrap();
+        Config::from_document(&serde_json::to_vec(&same).unwrap()).unwrap();
     }
 
     #[test]
@@ -1358,19 +1441,6 @@ mod tests {
         change(full, "/strategy/registrations", json!([]), "registrations");
         change(full, "/orders_client/access", json!("read_write"), "access");
         change(full, "/facts/unknown_source_tag", json!(11), "unknown_source_tag");
-        for endpoint in ["approval", "operator"] {
-            let secret = &full[endpoint]["broker"]["secret_file"];
-            change(
-                full,
-                "/facts/secret_file",
-                secret.clone(),
-                "facts.secret_file/user",
-            );
-            let mut shared = full.clone();
-            shared["facts"]["user"] = json!("shared");
-            shared[endpoint]["broker"]["user"] = json!("shared");
-            rejected(&serde_json::to_vec(&shared).unwrap(), "facts.secret_file/user");
-        }
         change(
             full,
             "/approval/principals/0/key_file",
@@ -1379,30 +1449,7 @@ mod tests {
         );
         change(full, "/movements/source_tag", json!(12), "source_tag");
         change(full, "/publication/urls", json!(["nats://example.com"]), "urls");
-        // The secret of another account: by its file, a copy of it or a variable that holds it.
-        for account in ["facts", "approval", "operator"] {
-            let file = format!("secrets/{account}");
-            change(
-                full,
-                "/publication/credential",
-                json!({ "file": file }),
-                "publication.credential",
-            );
-            fs::write("secrets/copy", format!("  private-value-{account}")).unwrap();
-            fs::set_permissions("secrets/copy", fs::Permissions::from_mode(0o600)).unwrap();
-            change(
-                full,
-                "/publication/credential",
-                json!({"file": "secrets/copy"}),
-                "publication.credential",
-            );
-        }
-        let mut same = full.clone();
-        same["publication"]["credential"] = json!({"env": "JOURNAL_URL"});
-        fs::write("secrets/facts", "private-value\n").unwrap();
-        rejected(&serde_json::to_vec(&same).unwrap(), "publication.credential");
-        fs::write("secrets/facts", "private-value-facts\n").unwrap();
-        Config::from_document(&serde_json::to_vec(&same).unwrap()).unwrap();
+        broker_account_rejections(full);
         change(
             full,
             "/publication/subject",

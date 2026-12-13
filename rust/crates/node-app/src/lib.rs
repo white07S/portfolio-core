@@ -8,6 +8,9 @@ mod deliveries;
 mod endpoints;
 mod facts;
 mod inbound;
+#[cfg(test)]
+#[path = "../tests/support/logon.rs"]
+mod logon;
 mod migrate;
 mod notices;
 mod queries;

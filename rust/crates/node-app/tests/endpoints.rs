@@ -5,17 +5,20 @@ use std::net::SocketAddr;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use contracts::OperatorCommand as Command;
-use node::{OperatorRefusal, RequiredRole};
+use journal::{Append, Journal as _, Record, RecordSeq, Turn};
+use node::{ApprovalFact, ApprovalStatus, InputData, OperatorRefusal, RequiredRole, Scope, StrategyTag};
 use projections_postgres::AuditProjector;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use signed_http::{Publish, PublishError};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UnixListener};
 
 use super::jetstream::link::Link;
 use super::jetstream::{Jet, settle};
 use super::*;
 use crate::endpoints::{Bound, Tasks};
+use crate::logon;
+
+const LIMIT: Duration = Duration::from_secs(30);
 
 // The signing keys, by seed. The first credential of each endpoint signs with these.
 pub(super) const APPROVER: u8 = 1;
@@ -116,18 +119,16 @@ impl Http {
             To::Operators => (operators, "/commands", "operator"),
         };
         let signature = STANDARD.encode(key(seed).sign(signed.to_string().as_bytes()));
-        let body = body.to_string();
-        let request = format!(
-            "POST {path} HTTP/1.1\r\nhost: node\r\nconnection: close\r\n\
-             {prefix}-credential: {credential}\r\n{prefix}-signature: {signature}\r\n\
-             content-length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        let mut stream = TcpStream::connect(address).await.unwrap();
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).await.unwrap();
-        answer.split(' ').nth(1).unwrap().parse().unwrap()
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let answer = client
+            .post(format!("http://{address}{path}"))
+            .header(format!("{prefix}-credential"), credential)
+            .header(format!("{prefix}-signature"), signature)
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        answer.status().as_u16()
     }
 
     async fn post(&self, to: To, credential: &str, seed: u8, body: &Value) -> u16 {
@@ -288,23 +289,73 @@ async fn a_broker_or_a_listener_that_fails_names_its_setting() {
 
 #[tokio::test]
 #[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
-async fn an_endpoint_that_ends_stops_the_node_and_a_shutdown_closes_both() {
-    let (db, _secrets, data) = data_only().await;
+async fn one_ended_endpoint_stops_the_node_and_a_shutdown_closes_both() {
+    let (db, _secrets, mut data) = data_only().await;
+    // A node is ready with a session and a data source that stays alive.
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = dir.path().join("session.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    data["session"]["endpoint"] = json!(socket);
+    let now = clock::RealClock::new().now();
+    let end = now.plus(Duration::from_secs(86_400)).unix_nanos();
+    let calendar = &mut data["node"]["calendars"][0];
+    calendar["coverage"]["end"] = json!(end);
+    calendar["schedules"][0]["bars"] = json!([{"start": now.unix_nanos(), "end": end}]);
     let (_keys, full) = unstarted();
     let full = load(&full);
     let start = || crate::start_with_poster(load(&data), vec![], Accept);
     let clock = Arc::new(Manual(AtomicI64::new(NOW)));
+    let requests = [
+        (
+            To::Approvals,
+            "approval",
+            APPROVER,
+            decision("id-1", &account(), 1),
+        ),
+        (
+            To::Operators,
+            "operator",
+            OPERATOR,
+            command("id-1", &release_startup(), 1),
+        ),
+    ];
 
-    let mut running = start().await.unwrap();
-    let (tasks, _, _) = recording(&full, clock.clone()).await;
-    // End both while the node runs.
-    tasks.stop();
-    running.endpoints = tasks;
-    let status = running.status();
-    let ended = running.run_until(std::future::pending()).await;
-    assert!(matches!(ended, Err(crate::Error::TaskEnded)), "{ended:?}");
-    assert!(status.borrow().stopping);
-    assert!(!status.borrow().ready());
+    for lost in [0, 1] {
+        let kept = 1 - lost;
+        let mut running = start().await.unwrap();
+        let (tasks, http, _) = recording(&full, clock.clone()).await;
+        let endpoint = tasks.aborts[lost].clone();
+        running.endpoints = tasks;
+        let mut status = running.status();
+        let mut run = std::pin::pin!(running.run_until(std::future::pending()));
+        let ready = async {
+            let peer = logon::accept(&listener).await;
+            status.wait_for(crate::Status::ready).await.unwrap();
+            peer
+        };
+        let _peer = tokio::select! {
+            ended = &mut run => panic!("{ended:?}"),
+            peer = tokio::time::timeout(LIMIT, ready) => peer.unwrap(),
+        };
+
+        // The run is not polled here, so the node cannot yet have seen the loss.
+        endpoint.abort();
+        while !endpoint.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(TcpStream::connect(http.0[lost]).await.is_err());
+        let (to, name, seed, body) = &requests[kept];
+        assert_eq!(http.post(*to, name, *seed, body).await, 200);
+        assert!(status.borrow().ready());
+
+        let ended = tokio::time::timeout(LIMIT, run)
+            .await
+            .expect("one ended endpoint stops the node");
+        assert!(matches!(ended, Err(crate::Error::TaskEnded)), "{ended:?}");
+        assert!(status.borrow().stopping);
+        assert!(!status.borrow().ready());
+        assert!(TcpStream::connect(http.0[kept]).await.is_err());
+    }
 
     let mut running = start().await.unwrap();
     let (tasks, Http(addresses), _) = recording(&full, clock).await;
@@ -348,7 +399,9 @@ fn refusals(turns: &[DurableTurn<CommandData>]) -> Vec<OperatorRefusal> {
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn without_the_publish_acknowledgement_there_is_no_http_success() {
     let mut node = Node::jetstream(30_000).await;
-    let link = Link::to(node.stream.server.trim_start_matches("nats://").to_owned()).await;
+    let server = url::Url::parse(&node.stream.server).unwrap();
+    let port = server.port().unwrap_or(4222);
+    let link = Link::to(format!("{}:{port}", server.host_str().unwrap())).await;
     node.document["operator"]["broker"]["urls"] = json!([format!("nats://127.0.0.1:{}", link.port)]);
     node.document["operator"]["publish_timeout"] = json!(500);
     let mut driver = node.start().await;
@@ -536,4 +589,91 @@ async fn the_readme_query_gives_what_a_decision_names() {
     assert!(pending.is_empty());
     driver.runner.into_journal().close().await.unwrap();
     node.close().await;
+}
+
+/// The README's query turns each kind of scope, as the audit projection writes it, into the
+/// form a signed request names.
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn the_readme_query_names_every_kind_of_scope() {
+    let (db, _secrets, document) = data_only().await;
+    let config = load(&document);
+    let runtime = config.drive().unwrap().0;
+    let scopes = [
+        (Scope::Node, json!({"scope": "node"})),
+        (
+            Scope::Account(orders::Scope::new("XNAS", "main").unwrap()),
+            account(),
+        ),
+        (
+            Scope::Strategy(StrategyTag(1)),
+            json!({"scope": "strategy", "strategy": 1}),
+        ),
+        (
+            Scope::Instrument(InstrumentId::new("ACME").unwrap()),
+            json!({"scope": "instrument", "instrument": "ACME"}),
+        ),
+    ];
+
+    let input = Record::input(
+        runtime.stream,
+        RecordSeq::FIRST,
+        Timestamp::from_unix_nanos(NOW),
+        runtime.source,
+        None,
+        InputData(Input::Lifecycle(LifecycleInput::Start)),
+    )
+    .unwrap();
+    let outputs = (0..)
+        .zip(&scopes)
+        .map(|(index, (scope, _))| {
+            let fact = ApprovalFact {
+                request_id: CommandId::new(format!("request-{index}")).unwrap(),
+                scope: *scope,
+                order: None,
+                status: ApprovalStatus::Pending,
+                epoch: 1,
+                expires_at: Timestamp::from_unix_nanos(NOW + 1),
+            };
+            let payload = OutputData::Fact(Fact::Approval(fact));
+            Record::output(&input, index, runtime.source, payload).unwrap()
+        })
+        .collect();
+    let turn: DurableTurn<CommandData> =
+        Turn::new(runtime.manifest, input, outputs, Disposition::Applied).unwrap();
+    let writer = crate::store::connect(&config).await.unwrap();
+    let mut journal = crate::store::open(writer, &config, Codec::new(runtime.limits))
+        .await
+        .unwrap();
+    journal
+        .append(Append {
+            expected_end: RecordSeq::BEFORE_FIRST,
+            turns: &[turn],
+            obligations: &[],
+        })
+        .await
+        .unwrap();
+
+    let audit = || async { PgConnection::connect(db.url("audit").as_str()).await.unwrap() };
+    let settings = serde_json::from_value(document["projections-postgres"].clone()).unwrap();
+    let codec = Codec::new(runtime.limits);
+    AuditProjector::open(audit().await, codec, runtime.stream, settings)
+        .await
+        .unwrap()
+        .catch_up()
+        .await
+        .unwrap();
+    let stream: [u8; 16] = serde_json::from_value(document["node"]["stream"].clone()).unwrap();
+    let rows = sqlx::query(pending_query())
+        .bind(stream.as_slice())
+        .fetch_all(&mut audit().await)
+        .await
+        .unwrap();
+    let named: Vec<Value> = rows
+        .iter()
+        .map(|row| row.get::<sqlx::types::Json<Value>, _>("scope").0)
+        .collect();
+    assert_eq!(named, scopes.map(|(_, named)| named));
+    journal.close().await.unwrap();
+    db.close().await;
 }

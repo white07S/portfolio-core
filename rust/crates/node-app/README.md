@@ -381,13 +381,13 @@ make the broker enforce that:
 **The node checks no broker permission**: it cannot see what other accounts may do, and a
 successful connection says nothing about it. What it does check:
 
-- the configuration is refused when publisher names repeat, one publisher's subject contains
-  another's, or two of `facts`, `approval.broker` and `operator.broker` share a secret file or
-  user name;
-- it is refused when `publication.credential` is the secret of one of those three accounts,
-  compared by content, so a copy of the file or a variable that holds the same value counts.
-  It cannot tell that two different secrets or user names open one account at the broker, nor
-  see a secret that is changed after the configuration was loaded;
+- the configuration is refused when publisher names repeat or one publisher's subject
+  contains another's;
+- it has four broker accounts: `facts`, `approval.broker`, `operator.broker` and
+  `publication.credential`. It is refused when two of them have the same secret, compared by
+  content, so a copy of a file or a variable that holds the same value counts, or the same user
+  name. It cannot tell that two different secrets or user names open one account at the broker,
+  nor see a secret that is changed after the configuration was loaded;
 - a delivery's `source` must be the name of its subject's publisher. This catches a
   misdirected message, not an account that may publish on another's subject;
 - with `publication`, startup refuses a destination stream that takes a publisher's subject.

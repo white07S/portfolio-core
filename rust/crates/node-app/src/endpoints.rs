@@ -91,14 +91,20 @@ impl<P: Publish> Bound<P> {
         let stopped = tasks.stopped();
         // An `Err` is a listener off loopback, which the settings refuse. Either way the task
         // ends, and that is what the supervisor sees.
-        tasks.serving.spawn(async move {
+        let approval = tasks.serving.spawn(async move {
             let _ = endpoint.serve(listener, stopped).await;
         });
         let (endpoint, listener) = self.operator;
         let stopped = tasks.stopped();
-        tasks.serving.spawn(async move {
+        let operator = tasks.serving.spawn(async move {
             let _ = endpoint.serve(listener, stopped).await;
         });
+        #[cfg(test)]
+        {
+            tasks.aborts = vec![approval, operator];
+        }
+        #[cfg(not(test))]
+        let _ = (approval, operator);
         tasks
     }
 }
@@ -109,6 +115,9 @@ impl<P: Publish> Bound<P> {
 pub(crate) struct Tasks {
     stop: watch::Sender<bool>,
     serving: JoinSet<()>,
+    /// Ends one endpoint alone, in the order of `serve`.
+    #[cfg(test)]
+    pub(crate) aborts: Vec<tokio::task::AbortHandle>,
 }
 
 impl Tasks {

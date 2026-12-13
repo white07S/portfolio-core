@@ -2002,6 +2002,7 @@ dependencies = [
  "portfolio",
  "portfolio-engine",
  "projections-postgres",
+ "reqwest",
  "ring",
  "risk-engine",
  "rust_decimal",

@@ -507,13 +507,14 @@ fn full_profile(data: &Value, secrets: &std::path::Path) -> Value {
     let token = secret("token", "example");
     document["data_client"]["auth"]["token_file"] = json!(token);
     document["orders_client"]["auth"]["token_file"] = json!(token);
-    document["facts"]["secret_file"] = json!(token);
+    // Each broker account has a secret of its own.
+    document["facts"]["secret_file"] = json!(secret("facts", "example-facts"));
     for (endpoint, listen, seed) in [
         ("approval", "127.0.0.1:0", endpoints::APPROVER),
         ("operator", "127.0.0.2:0", endpoints::OPERATOR),
     ] {
         document[endpoint]["listen"] = json!(listen);
-        document[endpoint]["broker"]["secret_file"] = json!(secret(endpoint, "example"));
+        document[endpoint]["broker"]["secret_file"] = json!(secret(endpoint, &format!("example-{endpoint}")));
         let key = secret(&format!("{endpoint}.pub"), &endpoints::public_key(seed));
         document[endpoint]["principals"][0]["key_file"] = json!(key);
     }

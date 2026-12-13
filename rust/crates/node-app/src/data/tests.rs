@@ -25,11 +25,8 @@ use tokio::time::timeout;
 use url::Url;
 
 use super::*;
-use crate::{Config, config::chain::NoStrategy, runner::Driver};
+use crate::{Config, config::chain::NoStrategy, logon, runner::Driver};
 use node::SourceTag;
-
-#[path = "../../tests/support/logon.rs"]
-mod logon;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const LAST: i64 = 230_400_000_000_000;
