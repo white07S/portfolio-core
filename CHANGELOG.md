@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Additive:** `contracts` reads and writes [`node.data` version 1](rust/crates/contracts/README.md)
+  for admitted observations, refusals, quality changes and recoveries. Consumers matching
+  `Event` exhaustively need a new `Event::NodeData(_)` arm. Existing wire formats are unchanged.
+
 ## [0.5.1]
 
 You can now use a stopped node's validated configuration to read its journal.

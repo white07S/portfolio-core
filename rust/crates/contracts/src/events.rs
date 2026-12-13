@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::NodeData;
 use ids::{
     AccountId, ClientOrderId, CommandId, EvidenceId, ExecutionId, ExecutionPhase, FeeId, InstrumentId,
     VenueId,
@@ -377,8 +378,10 @@ pub enum Event {
     OrderFee(OrderFee),
     ApprovalDecided(ApprovalDecided),
     OperatorCommand(OperatorCommanded),
+    NodeData(NodeData),
 }
 
+pub(crate) const NODE_DATA: &str = "node.data";
 pub(crate) const APPROVAL_DECIDED: &str = "approval.decided";
 pub(crate) const OPERATOR_COMMAND: &str = "operator.command";
 pub(crate) const GATEWAY_LOGIN_CHANGED: &str = "gateway.login_state_changed";
@@ -417,6 +420,7 @@ impl Event {
             Self::OrderFee(_) => ORDER_FEE,
             Self::ApprovalDecided(_) => APPROVAL_DECIDED,
             Self::OperatorCommand(_) => OPERATOR_COMMAND,
+            Self::NodeData(_) => NODE_DATA,
         }
     }
 
@@ -439,7 +443,8 @@ impl Event {
             | Self::OrderCancel(_)
             | Self::OrderFee(_)
             | Self::ApprovalDecided(_)
-            | Self::OperatorCommand(_) => 1,
+            | Self::OperatorCommand(_)
+            | Self::NodeData(_) => 1,
         }
     }
 }
@@ -464,6 +469,7 @@ impl Serialize for Event {
             Self::OrderFee(e) => e.serialize(serializer),
             Self::ApprovalDecided(e) => e.serialize(serializer),
             Self::OperatorCommand(e) => e.serialize(serializer),
+            Self::NodeData(e) => e.serialize(serializer),
         }
     }
 }
