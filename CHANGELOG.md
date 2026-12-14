@@ -117,10 +117,11 @@ library code changed, and no public function of `node-app` changed its signature
   [reset it](rust/crates/node-app/README.md#data-publication).
 - **Breaking:** `node-app` now refuses a configuration in which two of the broker accounts
   (`facts`, `approval.broker`, `operator.broker` and `publication.credential`) have the same
-  secret, even in different files, or two of `facts`, `approval.broker` and `operator.broker`
-  with the same user name. **Migration** Give each account a secret of its own, and each of
-  `facts`, `approval.broker` and `operator.broker` a user name of its own. `publication` has no
-  user name setting.
+  secret, even in different files, or in which two of `facts`, `approval.broker` and
+  `operator.broker` state the same user name. **Migration** Give each account a secret of its own.
+  A user name is optional: an account without one keeps using its secret as a token, and stating
+  one makes that secret a password. Where `facts`, `approval.broker` or `operator.broker` states a
+  user name, no other of them may state the same one. `publication` has no user name setting.
 - **Breaking:** `node-app` names other settings for some configurations that v0.6.0 already
   refused. Two signed endpoints with one publisher now name
   `approval.publisher/operator.publisher`, and a shared or unprotected secret or a shared user
