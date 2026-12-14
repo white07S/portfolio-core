@@ -185,10 +185,8 @@ async fn exposure_that_grows_past_its_limit_while_an_order_waits_withdraws_its_r
     stored.close().await;
 
     // Ten shares at 12 are exactly the limit.
-    let (mut stored, request) = repriced_while_waiting("12", exposure_of_at_most_120).await;
-    stored.approve(request).await;
-    stored.run().await;
-    stored.withheld().await;
+    let (stored, request) = repriced_while_waiting("12", exposure_of_at_most_120).await;
+    stored.places_approved(request).await;
 }
 
 #[tokio::test]
@@ -216,8 +214,6 @@ async fn the_grant_s_recheck_refuses_an_order_whose_price_left_the_collar() {
     stored.close().await;
 
     // Five from the limit price is the collar itself.
-    let (mut stored, request) = repriced_while_waiting("15", |_| {}).await;
-    stored.approve(request).await;
-    stored.run().await;
-    stored.withheld().await;
+    let (stored, request) = repriced_while_waiting("15", |_| {}).await;
+    stored.places_approved(request).await;
 }

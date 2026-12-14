@@ -1893,8 +1893,16 @@ impl Stored {
     /// The order the strategy now proposes is approved, committed and withheld.
     async fn places(mut self) {
         let request = self.order().await;
+        self.places_approved(request).await;
+    }
+
+    /// The order waiting on `request` is approved, and it is the one committed and withheld.
+    async fn places_approved(mut self, request: node::ApprovalFact) {
+        let order = request.order.expect("an order's request").client_order_id;
+        let before = self.turns().await.len();
         self.approve(request).await;
         self.run().await;
+        assert_eq!(closed_as_never_sent(&self.turns().await[before..]), [order]);
         self.withheld().await;
     }
 
