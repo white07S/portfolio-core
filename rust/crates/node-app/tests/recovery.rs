@@ -110,11 +110,6 @@ async fn turns_only(
     panic!("the node never committed it");
 }
 
-/// The commands this process gave its orders port.
-fn given(driver: &mut Full) -> Vec<CommandId> {
-    driver.runner.release_mut().port_mut().given.clone()
-}
-
 fn cancel(node: &Node, id: &str) {
     let command = OperatorCommand::Cancel {
         client_order_id: ClientOrderId::new("order-1").unwrap(),

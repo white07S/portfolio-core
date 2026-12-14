@@ -566,6 +566,11 @@ fn decisions<'a>(turns: impl IntoIterator<Item = &'a DurableTurn<CommandData>>) 
         .collect()
 }
 
+/// The commands this process gave its orders port.
+fn given<S: Strategy, B: Broker>(driver: &mut Driver<S, B>) -> Vec<CommandId> {
+    driver.runner.release_mut().port_mut().given.clone()
+}
+
 /// The operator's release of the start-up hold.
 fn release_startup() -> OperatorCommand {
     OperatorCommand::ReleaseHold {

@@ -292,17 +292,12 @@ impl Stored {
         );
     }
 
-    /// The commands this process gave its orders port.
-    fn given(&mut self) -> Vec<CommandId> {
-        self.driver.runner.release_mut().port_mut().given.clone()
-    }
-
     /// Since this process started no place command is committed, its port was given nothing and
     /// the connector counted none.
     async fn assert_nothing_cleared(&mut self) {
         let turns = self.turns().await;
         assert_eq!(issued(&turns[self.since..]), []);
-        assert_eq!(self.given(), []);
+        assert_eq!(given(&mut self.driver), []);
         nothing_written(&self.connector).await;
     }
 
@@ -322,7 +317,7 @@ impl Stored {
         let turns = self.turns().await;
         let placed = issued(&turns[self.since..]);
         assert_eq!(placed.len(), 1, "{:?}", super::held(&self.driver));
-        assert_eq!(self.given(), placed);
+        assert_eq!(given(&mut self.driver), placed);
         let [withheld, _] = returned(&turns[self.since..]);
         assert_eq!(withheld, [(placed[0], node::Code::ShadowWithheld)]);
         assert_eq!(never_sent(&turns, placed[0]).len(), 1);
@@ -519,7 +514,7 @@ async fn no_release_on_a_report_whose_position_differs() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
-async fn no_release_on_a_comparison_of_the_order_report_that_does_not_match() {
+async fn no_release_on_an_order_report_with_an_order_the_node_never_placed() {
     let mut stored = Stored::new().await;
     stored.ready().await;
     let rows = vec![cash(10_000), strange_order()];
@@ -879,6 +874,14 @@ async fn an_audit_reading_that_turns_unhealthy_after_the_release_holds_the_node(
     stored.approve(request).await;
     stored.run().await;
     let turns = stored.turns().await;
+    let placed = turns[before..]
+        .iter()
+        .flat_map(|turn| turn.outputs())
+        .any(|output| {
+            matches!(output.payload(), OutputData::Fact(Fact::Hold(change))
+            if change.placed && change.hold.reason == node::Reason::AuditLog)
+        });
+    assert!(placed, "the journal records no placing of the audit hold");
     // The reading places the hold, which withdraws the request; the approval then finds it gone.
     assert_eq!(
         decisions(&turns[before..]),

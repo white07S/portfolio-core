@@ -559,7 +559,7 @@ async fn a_cleared_place_is_withheld_closed_as_never_sent_and_freed() {
         assert_eq!(cancels, issued[1..]);
         assert_eq!(order_status(&driver), Some(orders::Status::NeverSent));
         assert_eq!(reservations(&driver), 0);
-        assert_eq!(driver.runner.release_mut().port_mut().given, issued);
+        assert_eq!(given(&mut driver), issued);
         nothing_written(&connector).await;
         driver.runner.into_journal().close().await.unwrap();
         node.close().await;
@@ -584,7 +584,7 @@ async fn a_place_owed_when_the_process_ends_returns_as_unknown() {
     // Its outcome is unknown, so the order stays open and keeps its reservation.
     assert_eq!(order_status(&driver), Some(orders::Status::PendingNew));
     assert_eq!(reservations(&driver), 1);
-    assert_eq!(driver.runner.release_mut().port_mut().given, []);
+    assert_eq!(given(&mut driver), []);
     nothing_written(&connector).await;
     driver.runner.into_journal().close().await.unwrap();
     node.close().await;
