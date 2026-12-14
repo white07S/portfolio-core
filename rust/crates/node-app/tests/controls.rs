@@ -148,10 +148,12 @@ async fn a_halt_after_the_clearance_leaves_no_command() {
     let before = stored.turns().await.len();
     stored.next_proposal().await;
     let turns = stored.turns().await;
-    assert_eq!(
-        decisions(&turns[before..]),
-        [DecisionCode::Permitted, DecisionCode::Held]
-    );
+    let deciding: Vec<_> = turns[before..]
+        .iter()
+        .map(|turn| decisions(std::slice::from_ref(turn)))
+        .filter(|codes| !codes.is_empty())
+        .collect();
+    assert_eq!(deciding, [[DecisionCode::Permitted, DecisionCode::Held]]);
     assert_eq!(closed_as_never_sent(&turns), [order_id(1)]);
     assert_eq!(reservations(&stored.driver), 0);
     stored.assert_nothing_cleared().await;
