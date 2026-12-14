@@ -93,14 +93,6 @@ fn command(id: &str, command: &Command, nonce: u32) -> Value {
     })
 }
 
-fn release_startup() -> Command {
-    Command::ReleaseHold {
-        source: HoldSource::Kernel,
-        scope: OperatorScope::Node,
-        reason: HoldReason::Startup,
-    }
-}
-
 #[derive(Clone, Copy)]
 enum To {
     Approvals,
@@ -316,7 +308,7 @@ async fn one_ended_endpoint_stops_the_node_and_a_shutdown_closes_both() {
             To::Operators,
             "operator",
             OPERATOR,
-            command("id-1", &release_startup(), 1),
+            command("id-1", &release_of(HoldReason::Startup), 1),
         ),
     ];
 
@@ -483,7 +475,7 @@ async fn a_late_release_and_one_without_the_role_are_refused() {
         "{holds:?}"
     );
 
-    let body = command("release-1", &release_startup(), 1);
+    let body = command("release-1", &release_of(HoldReason::Startup), 1);
     assert_eq!(http.post(To::Operators, "halter", HALTER, &body).await, 200);
     let before = journal(&node, &mut driver).await.len();
     settle(&mut driver, 1).await;
@@ -494,7 +486,7 @@ async fn a_late_release_and_one_without_the_role_are_refused() {
     );
     assert_eq!(held(&driver), holds);
 
-    let body = command("release-2", &release_startup(), 2);
+    let body = command("release-2", &release_of(HoldReason::Startup), 2);
     assert_eq!(http.post(To::Operators, "operator", OPERATOR, &body).await, 200);
     // It reaches the node after it has expired.
     node.clock.0.store(NOW + 31_000_000_000, Ordering::SeqCst);

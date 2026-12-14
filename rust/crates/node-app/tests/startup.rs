@@ -234,7 +234,7 @@ async fn no_release_while_the_comparison_of_the_order_report_is_pending() {
     // The node holds the release before its next turn, and takes turns with the comparison.
     let release = operator_until(
         "release-pending",
-        release_startup(),
+        release_of(HoldReason::Startup),
         stored.now() / 1_000_000 + 1_000,
     );
     let before = outcomes(&mut stored.driver).len();
@@ -365,35 +365,22 @@ async fn after_a_failed_turn_only_a_report_asked_for_after_it_counts() {
     // No room for a second halt: its turn fails.
     let scope = OperatorScope::Strategy(1);
     let halt = stored.command(OperatorCommand::Halt { scope }).await;
-    let turns = stored.turns().await;
-    let failed = turns
-        .iter()
-        .find(|turn| matches!(turn.input().payload().0, Input::Operator(input) if input.command_id == halt))
-        .unwrap();
+    let failed = &stored.turns_of(halt).await[0];
     assert_eq!(failed.footer().disposition, journal::Disposition::NotApplied);
     let fault = Reason::Fault(node::Code::CapacityReached as u16);
     assert!(holds(&stored.driver, fault), "{:?}", held(&stored.driver));
 
     // Its cutoff is after the failure, and it was asked for before.
     stored.pass_time(1_000_000);
-    let cutoff = Timestamp::from_unix_nanos(stored.now());
-    let answer = report_answer(
-        earlier,
-        of_account("main"),
-        vec![cash(10_000)],
-        cutoff,
-        node::Completeness::ALL,
-    );
-    stored.feed(answer).await;
+    let rows = vec![cash(10_000)];
+    stored
+        .answer(earlier, "main", rows, node::Completeness::ALL)
+        .await;
     assert_eq!(
         stored.results(earlier).await,
         (Some(BooksResult::Agreed), Some(OrdersResult::Agreed))
     );
-    let release_fault = OperatorCommand::ReleaseHold {
-        source: HoldSource::Kernel,
-        scope: OperatorScope::Node,
-        reason: HoldReason::Fault("capacity_reached".into()),
-    };
+    let release_fault = release_of(HoldReason::Fault("capacity_reached".into()));
     let release = stored.command(release_fault.clone()).await;
     assert_eq!(
         stored.decisions(release).await,
@@ -500,13 +487,8 @@ async fn an_audit_reading_that_turns_unhealthy_after_the_release_holds_the_node(
     stored.approve(request).await;
     stored.run().await;
     let turns = stored.turns().await;
-    let placed = turns[before..]
-        .iter()
-        .flat_map(|turn| turn.outputs())
-        .any(|output| {
-            matches!(output.payload(), OutputData::Fact(Fact::Hold(change))
-            if change.placed && change.hold.reason == node::Reason::AuditLog)
-        });
+    let placed = hold_changes(&turns[before..])
+        .any(|change| change.placed && change.hold.reason == node::Reason::AuditLog);
     assert!(placed, "the journal records no placing of the audit hold");
     // The reading places the hold, which withdraws the request; the approval then finds it gone.
     assert_eq!(

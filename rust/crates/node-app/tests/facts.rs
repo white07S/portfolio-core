@@ -27,8 +27,8 @@ use ids::{
 use inbox::PoisonHandler;
 use money::{Currency, Price, Quantity};
 use node::{
-    CommandData, DecisionCode, DurableTurn, Fact, LifecycleInput, MarketData, OperatorRefusal, OutputData,
-    ReconciliationResult as OrdersResult, ReconciliationRow, decode_turn,
+    CommandData, DecisionCode, DurableTurn, Fact, HoldChange, LifecycleInput, MarketData, OperatorRefusal,
+    OutputData, ReconciliationResult as OrdersResult, ReconciliationRow, decode_turn,
 };
 use node_runtime::Acknowledgement;
 use orders::{ExecutionPhase, PhaseId, Status};
@@ -474,7 +474,7 @@ impl<W: Wire> Node<W> {
             .deliver(
                 &mut driver,
                 "facts.operators",
-                operator("release-1", release_startup()),
+                operator("release-1", release_of(HoldReason::Startup)),
             )
             .await;
         // The instrument is still held for the bar that was missed before the recovery.
@@ -579,13 +579,26 @@ fn given<S: Strategy, B: Broker>(driver: &mut Driver<S, B>) -> Vec<CommandId> {
     driver.runner.release_mut().port_mut().given.clone()
 }
 
-/// The operator's release of the start-up hold.
-fn release_startup() -> OperatorCommand {
+/// The operator's release of the kernel's hold on the node for `reason`.
+fn release_of(reason: HoldReason) -> OperatorCommand {
     OperatorCommand::ReleaseHold {
         source: HoldSource::Kernel,
         scope: OperatorScope::Node,
-        reason: HoldReason::Startup,
+        reason,
     }
+}
+
+/// The holds these turns record as placed or released.
+fn hold_changes<'a>(
+    turns: impl IntoIterator<Item = &'a DurableTurn<CommandData>>,
+) -> impl Iterator<Item = HoldChange> {
+    turns
+        .into_iter()
+        .flat_map(|turn| turn.outputs())
+        .filter_map(|output| match output.payload() {
+            OutputData::Fact(Fact::Hold(change)) => Some(*change),
+            _ => None,
+        })
 }
 
 /// The operator's release of the hold for the bar that was missed before the first recovery.
@@ -1114,10 +1127,7 @@ async fn what_is_not_admitted_is_parked_and_faulted_before_it_is_acknowledged() 
             Input::Lifecycle(LifecycleInput::InputFault { source: from, .. }) if from.get() == source
         ));
         // The hold and the notice are those of this turn.
-        assert!(added[0].outputs().iter().any(|output| matches!(
-            output.payload(),
-            OutputData::Fact(Fact::Hold(change)) if matches!(change.hold.reason, node::Reason::Fault(_))
-        )));
+        assert!(hold_changes(added).any(|change| matches!(change.hold.reason, node::Reason::Fault(_))));
         assert!(notices(&added[0]) > 0);
         assert!(faulted(&driver));
         // Its envelope's id, or else its place in the stream, which in this broker is also its time.
@@ -1672,7 +1682,20 @@ impl Stored {
         self.command(OperatorCommand::Reconcile { scope }).await
     }
 
-    /// A report of `name` that the venue observes now and ends at once.
+    /// The venue answers `request`, about `name`, with what it observes now, and ends at once.
+    async fn answer(
+        &mut self,
+        request: CommandId,
+        name: &str,
+        rows: Vec<ReconciliationRow>,
+        complete: node::Completeness,
+    ) {
+        let cutoff = Timestamp::from_unix_nanos(self.now());
+        let answer = report_answer(request, of_account(name), rows, cutoff, complete);
+        self.feed(answer).await;
+    }
+
+    /// A report of `name` that the operator asks for and the venue answers.
     async fn report_of(
         &mut self,
         name: &str,
@@ -1680,9 +1703,7 @@ impl Stored {
         complete: node::Completeness,
     ) -> CommandId {
         let request_id = self.ask(name).await;
-        let cutoff = Timestamp::from_unix_nanos(self.now());
-        let answer = report_answer(request_id, of_account(name), rows, cutoff, complete);
-        self.feed(answer).await;
+        self.answer(request_id, name, rows, complete).await;
         request_id
     }
 
@@ -1717,15 +1738,22 @@ impl Stored {
         (books, orders)
     }
 
-    /// What the journal records about the operator's command `id`.
+    /// The journal's turns of the operator's command `id`.
+    async fn turns_of(&mut self, id: CommandId) -> Vec<DurableTurn<CommandData>> {
+        let mut turns = self.turns().await;
+        turns.retain(
+            |turn| matches!(turn.input().payload().0, Input::Operator(input) if input.command_id == id),
+        );
+        turns
+    }
+
+    /// What controls decided about the operator's command `id`.
     async fn decisions(&mut self, id: CommandId) -> Vec<DecisionCode> {
-        let turns = self.turns().await;
-        let of_command = |turn: &&DurableTurn<CommandData>| matches!(turn.input().payload().0, Input::Operator(input) if input.command_id == id);
-        decisions(turns.iter().filter(of_command))
+        decisions(&self.turns_of(id).await)
     }
 
     async fn release(&mut self) -> Vec<DecisionCode> {
-        self.decided(release_startup()).await
+        self.decided(release_of(HoldReason::Startup)).await
     }
 
     /// What the journal records about `command`, sent now.
@@ -1808,25 +1836,20 @@ impl Stored {
     /// journal names it.
     async fn release_findings(&mut self) {
         let mut found = Vec::new();
-        for turn in self.turns().await {
-            for output in turn.outputs() {
-                let OutputData::Fact(Fact::Hold(change)) = output.payload() else {
-                    continue;
-                };
-                let hold = change.hold;
-                if !matches!(hold.reason, node::Reason::Finding { .. } | node::Reason::Fault(_))
-                    || hold.source == node::Engine::Kernel
-                {
-                    continue;
-                }
-                // As the journal writes a hold: the names are those of an operator's command.
-                let written = serde_json::to_value(OutputData::<CommandData>::HoldRequest(hold)).unwrap();
-                let named = &written["hold_request"];
-                let release = json!({"release_hold":
-                    {"source": named["source"], "scope": named["scope"], "reason": named["reason"]}});
-                if change.placed && !found.contains(&release) {
-                    found.push(release);
-                }
+        for change in hold_changes(&self.turns().await) {
+            let hold = change.hold;
+            if !matches!(hold.reason, node::Reason::Finding { .. } | node::Reason::Fault(_))
+                || hold.source == node::Engine::Kernel
+            {
+                continue;
+            }
+            // As the journal writes a hold: the names are those of an operator's command.
+            let written = serde_json::to_value(OutputData::<CommandData>::HoldRequest(hold)).unwrap();
+            let named = &written["hold_request"];
+            let release = json!({"release_hold":
+                {"source": named["source"], "scope": named["scope"], "reason": named["reason"]}});
+            if change.placed && !found.contains(&release) {
+                found.push(release);
             }
         }
         for release in found {

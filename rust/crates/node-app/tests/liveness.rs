@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use clock::Timestamp;
-use contracts::{HoldReason, HoldSource, OperatorCommand, OperatorScope};
+use contracts::HoldReason;
 use ids::PrincipalTag;
 use node::{DecisionCode, ReconciliationResult as OrdersResult};
 use portfolio_engine::ReportResult as BooksResult;
@@ -27,25 +27,12 @@ async fn released_from(mut stored: Stored) -> Stored {
     stored
 }
 
-fn release_of(reason: HoldReason) -> OperatorCommand {
-    OperatorCommand::ReleaseHold {
-        source: HoldSource::Kernel,
-        scope: OperatorScope::Node,
-        reason,
-    }
-}
-
 /// The venue answers `request` now with the opening cash, and both comparisons agree.
-async fn answer(stored: &mut Stored, request: CommandId) {
-    let cutoff = Timestamp::from_unix_nanos(stored.now());
-    let answer = report_answer(
-        request,
-        of_account("main"),
-        vec![cash(10_000)],
-        cutoff,
-        node::Completeness::ALL,
-    );
-    stored.feed(answer).await;
+async fn answer_agreeing(stored: &mut Stored, request: CommandId) {
+    let rows = vec![cash(10_000)];
+    stored
+        .answer(request, "main", rows, node::Completeness::ALL)
+        .await;
     assert_eq!(
         stored.results(request).await,
         (Some(BooksResult::Agreed), Some(OrdersResult::Agreed))
@@ -53,14 +40,14 @@ async fn answer(stored: &mut Stored, request: CommandId) {
 }
 
 /// The report `request` agrees and was asked for too early: the authorized release is refused and
-/// the hold stays. A report asked for now, and a release, lift it.
+/// the hold stays. A report asked for now lifts nothing by itself, and a release then does.
 async fn lifted_only_by_a_later_report(
     mut stored: Stored,
     request: CommandId,
     reason: Reason,
     named: HoldReason,
 ) {
-    answer(&mut stored, request).await;
+    answer_agreeing(&mut stored, request).await;
     assert_eq!(
         stored.decided(release_of(named.clone())).await,
         [DecisionCode::ReleaseInterruptionNotReconciled]
@@ -68,6 +55,7 @@ async fn lifted_only_by_a_later_report(
     stored.kept(reason).await;
 
     stored.report("main").await;
+    stored.kept(reason).await;
     assert_eq!(
         stored.decided(release_of(named)).await,
         [DecisionCode::HoldReleased]
@@ -201,7 +189,8 @@ async fn no_release_clears_the_stop_latch_once_the_broker_s_reader_ended() {
         scope: of_account("main"),
     };
     let request = command_locally(&mut stored, reconcile).await;
-    answer(&mut stored, request).await;
+    answer_agreeing(&mut stored, request).await;
+    stored.kept(Reason::IngressGap).await;
     let release_gap = node::OperatorCommand::ReleaseHold {
         source: node::Engine::Kernel,
         scope: node::Scope::Node,

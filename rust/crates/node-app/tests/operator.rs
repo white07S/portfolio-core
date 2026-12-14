@@ -3,7 +3,9 @@
 //! why the hold stays.
 
 use contracts::{AccountScope, HoldReason, HoldSource, OperatorCommand, OperatorScope};
-use node::{DecisionCode, Fact, OperatorRefusal, OutputData, RequiredRole};
+use node::{
+    DecisionCode, Fact, OperatorRefusal, OutputData, ReconciliationResult as OrdersResult, RequiredRole,
+};
 use portfolio_engine::ReportResult as BooksResult;
 
 use super::*;
@@ -21,11 +23,9 @@ async fn reconciled(configure: impl FnOnce(&mut Value)) -> Stored {
 
 /// The facts the journal records for the operator's command `id`.
 async fn recorded_for(stored: &mut Stored, id: CommandId) -> Vec<Fact> {
-    let turns = stored.turns().await;
-    let of_command = turns
+    let turns = stored.turns_of(id).await;
+    turns
         .iter()
-        .filter(|turn| matches!(turn.input().payload().0, Input::Operator(input) if input.command_id == id));
-    of_command
         .flat_map(|turn| turn.outputs())
         .filter_map(|output| match output.payload() {
             OutputData::Fact(fact) => Some(*fact),
@@ -53,7 +53,9 @@ async fn assert_operator_refused(
 async fn an_expired_release_is_refused() {
     let mut stored = reconciled(|_| {}).await;
     let expired = stored.now() / 1_000_000;
-    let id = stored.command_as(1, expired, release_startup()).await;
+    let id = stored
+        .command_as(1, expired, release_of(HoldReason::Startup))
+        .await;
     assert_operator_refused(&mut stored, id, OperatorRefusal::Expired, &[]).await;
     stored.passes().await;
 }
@@ -67,7 +69,9 @@ async fn a_release_by_a_principal_without_the_release_role_is_refused() {
     })
     .await;
     let expires = stored.now() / 1_000_000 + 1_000;
-    let id = stored.command_as(HALTER, expires, release_startup()).await;
+    let id = stored
+        .command_as(HALTER, expires, release_of(HoldReason::Startup))
+        .await;
     let missing = OperatorRefusal::MissingRole(RequiredRole::ReleaseHold);
     // Controls judges the release too, and refuses it for the same principal.
     let judged = [DecisionCode::ReleaseNotAuthorised];
@@ -155,18 +159,17 @@ async fn readiness_and_an_agreeing_report_release_nothing_without_the_operator()
     stored.ready().await;
     let request = stored.report("main").await;
     assert!(stored.driver.status.borrow().ready());
-    assert_eq!(stored.results(request).await.0, Some(BooksResult::Agreed));
+    assert_eq!(
+        stored.results(request).await,
+        (Some(BooksResult::Agreed), Some(OrdersResult::Agreed))
+    );
     stored.kept(Reason::Startup).await;
     let turns = stored.turns().await;
     // The one hold that is released without a command is the audit log's, which its own healthy
     // reading clears.
-    let released: Vec<_> = turns
-        .iter()
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Fact(Fact::Hold(change)) if !change.placed => Some(change.hold.reason),
-            _ => None,
-        })
+    let released: Vec<_> = hold_changes(&turns)
+        .filter(|change| !change.placed)
+        .map(|change| change.hold.reason)
         .collect();
     assert_eq!(released, [node::Reason::AuditLog]);
     // The start-up hold and the missed bar's are both still there.
