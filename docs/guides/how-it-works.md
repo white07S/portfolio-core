@@ -10,10 +10,12 @@ flowchart LR
   data --> strategy --> risk --> controls --> execution --> portfolio
 ```
 
-In v0.6.0, [`node-app`](../../rust/crates/node-app/README.md) runs this chain without
-strategies or order transport, and can
-[publish the data facts](../../rust/crates/node-app/README.md#data-publication). [Collect bars with PostgreSQL](data-only.md) to see how
-it recovers from a missed close. To exercise a strategy, backtest an
+In v0.7.0, [`node-app`](../../rust/crates/node-app/README.md) runs this chain for a data-only
+node, without strategies, which can
+[publish the data facts](../../rust/crates/node-app/README.md#data-publication), and for your
+strategies in [shadow](../../rust/crates/node-app/README.md#run-the-full-profile-in-shadow),
+where no order command is sent. [Collect bars with PostgreSQL](data-only.md) to see how it
+recovers from a missed close. To exercise a strategy without a venue, backtest an
 [example strategy](../../rust/crates/example-strategies/README.md) against the simulated
 venue. Trading at a real venue still requires your own program and a **connector**,
 a separate process that holds the broker's session.

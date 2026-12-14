@@ -15,15 +15,24 @@ expected bars. [P1](#p1-define-the-data-event) defines `node.data` version 1 and
 [P2a](#p2a-commit-the-publication-with-the-turn) stores each selected event with its turn.
 [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) accepts `publication` on data-only
 startup and runs the relay. [F1](#f1-merge-local-and-broker-inputs) lets `node-runtime` take
-local arrivals beside broker deliveries. The library validates both profiles, and startup
-still accepts only data-only configurations.
+local arrivals beside broker deliveries. In that release the library validated both profiles,
+and startup accepted only data-only configurations.
+
+**Released in v0.7.0:** the full profile in shadow. It
+[admits venue facts and signed messages](#f2-admit-venue-facts-and-signed-messages),
+[serves both signed endpoints](#f3-serve-both-signed-endpoints),
+[asks read-only queries](#f4a-drive-read-only-queries) and
+[asks them again after a restart](#f4b-recover-queries-without-repeating-commands),
+[opens the books](#f5a-open-the-books-and-adopt-existing-positions),
+[follows movements and classifications](#f5b-follow-movements-and-classifications) and
+[runs strategies](#f6a-run-strategies-in-shadow).
 
 The [plan](#optional-publication-and-the-full-profile) covers one item in
 [Not built yet](../architecture.md#not-built-yet).
 
-- **Live order delivery in `node-app` (F6b).** F2–F6a, built since v0.6.0, start the full
-  profile in [shadow](../../rust/crates/node-app/README.md#run-the-full-profile-in-shadow),
-  which sends no order command.
+- **Live order delivery in `node-app` (F6b).** The full profile runs in
+  [shadow](../../rust/crates/node-app/README.md#run-the-full-profile-in-shadow),
+  which sends no order command. Sending is not built.
 
 ## What the caller supplies
 
@@ -43,7 +52,7 @@ strict decoder and validator and return the same opaque configuration. Decode di
 JSON bytes so a duplicate key cannot disappear into an intermediate map. Resolve relative
 file references from the process working directory in both cases.
 
-The planned full profile links one implementation per registration in ascending tag
+The full profile links one implementation per registration in ascending tag
 order, matching tag, implementation name, version and state schema version, through
 `start_full` and `start_full_with_poster`, which run it in shadow. As in
 [`Production<S>`](../../rust/crates/node/README.md#the-production-chain), an enum can
@@ -73,7 +82,7 @@ no strategy instances. No setting can switch it to the full profile while it run
   independently. Start with `shadow` and read-only queries. Require **both**
   `"orders": "send"` in `node` and `orders_client.access` set to `read_write` to send.
   Reject incomplete combinations, write access in shadow, and sending without a strategy.
-  In v0.6.0 validation covers this profile and startup refuses it.
+  In v0.7.0 startup runs this profile in shadow only. Sending is not built.
 
 ### Configuration contract
 
@@ -310,7 +319,7 @@ on the schema and apply these rules before commit.
 
 ## Lifecycle
 
-The following sequence applies to data-only runs in v0.6.0.
+The following sequence applies to data-only runs in v0.7.0.
 
 1. **Check the schema.** Run migrations separately before startup. The running process
    verifies the expected versions and needs no owner credentials or DDL rights.
@@ -348,7 +357,7 @@ The following sequence applies to data-only runs in v0.6.0.
 Keep draining fault channels while the runner waits. Report codes without credentials or
 payloads. Distinguish an adapter's own reconnect or read retry from replacing a dead task.
 Never restart a dead source inside the same runner. The broker reader, query and send
-calls, accounting files and signed endpoints apply to the planned full profile only.
+calls, accounting files and signed endpoints apply to the full profile only.
 A relay task that ends is a supervision failure.
 
 | Source | What the program observes and does |
@@ -377,7 +386,7 @@ ids across retries with PostgreSQL and JetStream.
 
 ## Maintainer decisions
 
-| Decision | v0.6.0 | Reason |
+| Decision | v0.7.0 | Reason |
 |---|---|---|
 | Crate | `node-app` | One place above the adapters keeps their dependencies out of the engines and reusable runtime. |
 | Migrations | Explicit `migrate` library call, also offered as `node-migrate` | Callers can supply the owner connection. The writer never needs the owner's privileges. |
@@ -414,7 +423,7 @@ covers the resulting API and test commands.
 
 ### Optional publication and the full profile
 
-**R, H, P1, P2a, P2b and F1 shipped in v0.6.0.** The remaining rows are proposed.
+**R, H, P1, P2a, P2b and F1 shipped in v0.6.0, and F2 to F6a in v0.7.0.** F6b is proposed.
 Each row is a separately testable change. Rows with the same prerequisites can proceed
 together. Publication and trading are independent.
 A full node always needs JetStream for incoming facts, even if it publishes nothing.
@@ -428,16 +437,16 @@ See the [release plan](#release-plan) for which changes can ship together.
 | [P2a](#p2a-commit-the-publication-with-the-turn) | P1 | Released: the transactional outbox write inside the writer | PG |
 | [P2b](#p2b-run-the-relay-and-define-what-a-reader-sees) | P2a | Released: accept `publication` at startup and report stalled delivery | PG, JS |
 | [F1](#f1-merge-local-and-broker-inputs) | D12 | Released: local arrivals in `Bridge` polling and waiting | — |
-| [F2](#f2-admit-venue-facts-and-signed-messages) | F1 | Report inbound failure through `Status` | PG, JS |
-| [F3](#f3-serve-both-signed-endpoints) | F2 | Serve the configured approval and operator routes | PG, JS |
-| [F4a](#f4a-drive-read-only-queries) | D12 | Report query load and faults | PG |
-| [F4b](#f4b-recover-queries-without-repeating-commands) | F4a | Recover outstanding lookups internally | PG |
-| [F5a](#f5a-open-the-books-and-adopt-existing-positions) | D12 | Check the opening before allowing full startup | PG |
-| [F5b](#f5b-follow-movements-and-classifications) | F5a | Report movement and classification faults | PG |
-| [F6a](#f6a-run-strategies-in-shadow) | R, F3, F4b, F5b | Add full-profile entry points for shadow | PG, JS |
+| [F2](#f2-admit-venue-facts-and-signed-messages) | F1 | Released: report inbound failure through `Status` | PG, JS |
+| [F3](#f3-serve-both-signed-endpoints) | F2 | Released: serve the configured approval and operator routes | PG, JS |
+| [F4a](#f4a-drive-read-only-queries) | D12 | Released: report query load and faults | PG |
+| [F4b](#f4b-recover-queries-without-repeating-commands) | F4a | Released: recover outstanding lookups internally | PG |
+| [F5a](#f5a-open-the-books-and-adopt-existing-positions) | D12 | Released: check the opening before allowing full startup | PG |
+| [F5b](#f5b-follow-movements-and-classifications) | F5a | Released: report movement and classification faults | PG |
+| [F6a](#f6a-run-strategies-in-shadow) | R, F3, F4b, F5b | Released: add full-profile entry points for shadow | PG, JS |
 | [F6b](#f6b-send-through-the-guarded-connector) | F6a | Accept explicit send mode through those entry points | PG, JS |
 
-Keep the full startup refusal through F5. Exercise the parts through private assembly
+The full startup refusal stayed through F5, and the parts were exercised through private assembly
 until F6a. H is needed only for a longer warm-up. Test optional publication in both
 full modes when they are built.
 
@@ -507,8 +516,8 @@ next generation at the end.
 
 **Proof.** A fake connector serves 100, 101 and 500, 501 is refused, and a broken second
 page gives no input. On PostgreSQL a node restarted after the 100th committed bar of 201
-admits the same closes and the same final recovery as an uninterrupted run. F6a will also
-compare strategy state and verify no decision on a non-current bar. The strategy still
+admits the same closes and the same final recovery as an uninterrupted run. This proof
+does not compare strategy state or check that no decision is made on a non-current bar. The strategy still
 sizes its state and decides when it has enough observations. No extra history store or
 intraday source is required.
 
@@ -607,13 +616,14 @@ No input publication, backfill of old streams or automatic hold is part of P2.
 
 ## What the full profile adds
 
-The adapters and production chain exist today. F2–F6 will connect them in `node-app`.
+F2 to F6a connect the adapters and the production chain in `node-app`. F6b, which adds sending,
+is not built.
 One owner still drives the runner and writer. The engines decide what an input means.
 The adapters can supply inputs and carry committed outputs, never grant permission.
 
 ### F1. Merge local and broker inputs
 
-**Released in v0.6.0** in `node-runtime`. `node-app` does not use it yet.
+**Released in v0.6.0** in `node-runtime`. `node-app`'s full profile uses it since v0.7.0.
 
 Add `Bridge::turn_with` and `Bridge::wait_with` taking the runner and a mutable local
 `Arrivals`. Keep `turn` and `wait` for broker-only callers. Rotate between ready local
@@ -727,7 +737,7 @@ For configured `adoptions`, use `accounting_file::read_adoptions`, the reader be
 the selected instruments. Check each owner against its registered account and
 instrument. Bind the ordered terms to the stream by including a SHA-256 digest of
 the canonical adoption inputs in the full manifest.
-Unlike v0.6.0, loading a configuration with `adoptions` will read the file.
+Since v0.7.0, loading a configuration with `adoptions` reads the file.
 Compute the digest there and retain those same rows for admission. Keep the opening
 file with the configuration for reopening and offline reading. A changed opening
 requires a new stream.
@@ -889,7 +899,7 @@ can safely use this first full profile.
 
 ### Release plan
 
-v0.6.0 is released. The later rows are proposed release boundaries. Publish a journal compatibility statement for
+v0.6.0 and v0.7.0 are released. The last row is a proposed release boundary. Publish a journal compatibility statement for
 **every** release, including patches. Name the replay revision, which earlier streams
 can be read and resumed, schema steps and snapshot compatibility, any changes to
 record counts or limits and the upgrade and rollback procedure. Verify those claims
@@ -898,7 +908,7 @@ with the R fixtures before tagging.
 | Release | Slices | Existing journals |
 |---|---|---|
 | v0.6.0, released | R, H, P1, P2a–P2b, F1. Data-only with optional publication | First stamped revision. Refuse all unstamped v0.4 and v0.5 streams, even at a snapshot head. Keep their matching binaries. Document the new event variant and relay grants. |
-| v0.7.0 | F2–F5 including both query and accounting steps, then F6a. Full shadow | Preserve v0.6 data-only replay if revision and manifest match. Full shadow starts a new stream. |
+| v0.7.0, released | F2–F5 including both query and accounting steps, then F6a. Full shadow | Revision 3, as in v0.6.0: a v0.6.0 data-only stream with a matching manifest resumes. Full shadow starts a new stream. |
 | v0.8.0 | F6b. Explicit live delivery | Preserve compatible data-only and shadow streams in their original modes. Send always starts a separate stream. |
 
 If replay changes, bump the revision and require a new stream even where this table

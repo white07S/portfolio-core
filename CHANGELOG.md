@@ -6,50 +6,59 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+## [0.7.0]
+
+`node-app` now runs the full profile in shadow: your strategies run through the whole chain and
+no order command is sent. It admits venue facts and signed messages, serves the two signed
+endpoints, asks the venue's read-only queries and asks again after a restart, opens the books with
+adopted positions and follows movements and classifications files.
+
+**A data-only stream that v0.6.0 wrote is read and resumed.** The replay revision is still 3.
+Keep the same configuration, `node.build` included. The exception is a configuration that states
+one currency code with two scales: v0.7.0 refuses it, and correcting it changes the manifest, so
+its stream cannot be resumed. A stream of the full profile is a new stream: v0.6.0 started no
+such node, and a data-only stream cannot be continued with strategies.
+[Journal compatibility](#journal-compatibility-of-v070) has the details.
+
+**A configuration you have not changed can now be refused at startup:** for one currency code
+stated with two scales, for two broker accounts that share a secret or a user name, or for an
+adoptions file that the books cannot take. Only the currency rule reaches a data-only
+configuration: it has at most one broker account, that of `publication`, and takes no adoptions.
+
+**Shadow sends nothing.** Sending orders is a later release. See
+[what shadow does](#shadow-in-v070).
+
+### Breaking changes from v0.6.0
+
+Match the items below to the **Breaking:** entries in [Changes in v0.7.0](#changes-in-v070).
+Each entry gives the steps under **Migration**. All of them are in `node-app`: no other crate's
+library code changed, and no public function of `node-app` changed its signature.
+
+- `node-app` adds the fields `last_movements_fault`, `last_classifications_fault`, `inbox_retry`, `query_load`, `last_query_fault` and `opening_stopped` to `Status`.
+- `node-app` adds the variants `Queries`, `Movements`, `Classifications` and `Listen` to `Error`.
+- `node-app` adds the variant `Adoptions` to `ConfigError`.
+- `node-app` adds a type parameter for the strategy to `Running`, which defaults to `NoStrategy`.
+- `node-app` refuses one currency code stated with two scales, naming `node.instruments.definitions.currency/scale`, `portfolio.books.opening_cash.scale` or `risk.policies.notional.scale`.
+- `node-app` refuses two broker accounts with the same secret, naming `approval.broker.secret_file`, `operator.broker.secret_file` or `publication.credential`, or with the same user name, naming `approval.broker.user` or `operator.broker.user`.
+- `node-app` reads the adoptions file when it loads a configuration and refuses one the books cannot take with `ConfigError::Adoptions`, or with `adoptions.owner/strategy.registrations` for an owner not registered for its row.
+- `node-app` names other settings for some broker accounts that v0.6.0 already refused.
+
+### Changes in v0.7.0
+
 - **Additive:** `node-app` [starts a node of the full profile in shadow](rust/crates/node-app/README.md#run-the-full-profile-in-shadow)
   with `start_full` and `start_full_with_poster`. It runs your strategies and sends no order
-  command: it has no command transport, a place that clears is withheld and closed as never
-  sent, a cancel returns `NotSent`, and no setting or call turns sending on. A registration of
-  several accounts is refused. `start` and `start_with_poster` keep their signatures and still
-  refuse the full profile. Sending is a later slice.
-- **Additive:** `node-app`'s `Running` has a second type parameter for the strategy, which
-  defaults to `NoStrategy`.
+  command. A registration of several accounts is refused. `start` and `start_with_poster` keep
+  their signatures and still refuse the full profile.
+- **Breaking:** `node-app`'s `Running` has a second type parameter, for the strategy. It
+  defaults to `NoStrategy`, so `Running<P>` still names the handle of a data-only node.
+  **Migration** Where your code must also take the handle of a full node, add a parameter
+  `S: Strategy` and write `Running<P, S>`.
 - **Additive:** a `node-app` calendar schedule takes
   [execution `phases`](rust/crates/node-app/README.md#run-the-full-profile-in-shadow). An order
-  clears only in a phase listed there.
-- **Additive:** a `node-app` node of the full profile
-  [follows its movements and classifications files](rust/crates/node-app/README.md#following-movements-and-classifications)
-  once its books have opened.
-- **BREAKING:** `node-app`'s `Status` has two new fields, `last_movements_fault` and
-  `last_classifications_fault`. Code that builds a `Status` from all its fields must add them.
-- **BREAKING:** `node-app`'s `Error` has two new variants, `Movements` and `Classifications`, for
-  a reader that cannot start. Add arms to exhaustive matches.
-- **Additive:** `node-app` exports `MovementsFault`, `MovementsFaultKind`, `MovementsStartError`,
-  `ClassificationsFault`, `ClassificationsFaultKind` and `ClassificationsStartError`.
-- **Additive:** a `node-app` node of the full profile
-  [adopts its opening positions](rust/crates/node-app/README.md#how-the-books-open) after
-  `Start`, before any arrival from outside, until the first release of the start-up hold.
-- **BREAKING:** `node-app`'s `Status` has a new field, `opening_stopped`, the code of what stopped
-  the opening. Code that builds a `Status` from all its fields must add it.
-- **BREAKING:** loading a `node-app` configuration with `adoptions` now
-  [reads the file](rust/crates/node-app/README.md#how-the-books-open) and refuses one the books
-  cannot take, or an owner that is not registered for it. The manifest names what was read, so a
-  changed file needs a new stream.
-- **BREAKING:** `node-app`'s `ConfigError` has a new variant, `Adoptions`. Add an arm to
-  exhaustive matches.
-- **Additive:** `node-app` exports `AdoptionsStartError` and `AdoptionsFaultKind`.
-- **BREAKING:** `node-app` now refuses a configuration that states one currency code with two
-  scales among the opening cash, the instrument definitions and the risk policies' value caps.
-  State each currency with one scale.
-- **BREAKING:** `node-app`'s `Status` has a new field, `inbox_retry`, set while a failed
-  inbox store is retried. Code that builds a `Status` from all its fields must add it.
+  clears only in a phase listed there. The calendars are part of the manifest, so adding
+  `phases` to a configuration needs a new stream.
 - **Additive:** `node-app` can [admit venue facts and signed messages](rust/crates/node-app/README.md#venue-facts-and-signed-messages)
   from the JetStream consumer of its `facts` settings.
-- **BREAKING:** `node-app` now refuses a configuration in which two of the broker accounts
-  (`facts`, `approval.broker`, `operator.broker` and `publication.credential`) have the same
-  secret, even in different files, or the same user name. Give each account a secret of its own.
-- **BREAKING:** `node-app`'s `Error` has a new variant, `Listen`, for a listener that cannot be
-  bound. Add an arm to exhaustive matches.
 - **Additive:** `node-app` builds, serves and supervises the full profile's
   [signed endpoints](rust/crates/node-app/README.md#signed-endpoints).
 - **Additive:** `node-app` [asks the venue's read-only queries](rust/crates/node-app/README.md#venue-queries)
@@ -58,12 +67,106 @@ no stable API: a minor version may change any public item, and the entry says ho
 - **Additive:** a restored `node-app` node of the full profile
   [asks again about the commands](rust/crates/node-app/README.md#after-a-restart) it had no answer
   for, each once, and sends none again.
-- **BREAKING:** `node-app`'s `Status` has new fields, `query_load` and `last_query_fault`. Code
-  that builds a `Status` from all its fields must add them.
-- **BREAKING:** `node-app`'s `Error` has a new variant, `Queries`, for a query client that cannot
-  start. Add an arm to exhaustive matches.
+- **Additive:** a `node-app` node of the full profile
+  [adopts its opening positions](rust/crates/node-app/README.md#how-the-books-open) after
+  `Start`, before any arrival from outside, until the first release of the start-up hold.
+- **Additive:** a `node-app` node of the full profile
+  [follows its movements and classifications files](rust/crates/node-app/README.md#following-movements-and-classifications)
+  once its books have opened.
+- **Additive:** `node-app` exports `AdoptionsStartError`, `AdoptionsFaultKind`, `MovementsFault`,
+  `MovementsFaultKind`, `MovementsStartError`, `ClassificationsFault`, `ClassificationsFaultKind`
+  and `ClassificationsStartError`.
+- **Breaking:** `node_app::Status` has six new fields: `last_movements_fault`,
+  `last_classifications_fault`, `inbox_retry`, set while a failed inbox store is retried,
+  `query_load`, `last_query_fault` and `opening_stopped`, the code of what stopped the opening.
+  **Migration** Add the fields or `..` in patterns, and the fields or `..Default::default()` in
+  literals.
+- **Breaking:** `node_app::Error` has four new variants: `Queries`, `Movements` and
+  `Classifications`, for a query client or a file reader that cannot start, and `Listen`, for a
+  listener that cannot be bound. **Migration** Add arms to exhaustive matches.
+- **Breaking:** loading a `node-app` configuration with `adoptions` now
+  [reads the file](rust/crates/node-app/README.md#how-the-books-open), in `Config::load` and
+  `Config::from_document`. It refuses a file the books cannot take with the new variant
+  `ConfigError::Adoptions`, which names the fault and, where one line is at fault, its number.
+  It refuses an owner that is not registered for its row with
+  `adoptions.owner/strategy.registrations`. The manifest names what was read, so a changed file
+  needs a new stream. **Migration** Add an arm to exhaustive matches on `ConfigError`, and keep
+  the file with the configuration.
+- **Breaking:** `node-app` now refuses a configuration that states one currency code with two
+  scales among the opening cash, the instrument definitions and the risk policies' value caps.
+  This also applies to data-only nodes. **Migration** State each currency with one scale, and
+  start a new stream.
+- **Breaking:** `node-app` now refuses a configuration in which two of the broker accounts
+  (`facts`, `approval.broker`, `operator.broker` and `publication.credential`) have the same
+  secret, even in different files, or the same user name. **Migration** Give each account a
+  secret and a user name of its own.
+- **Breaking:** `node-app` names other settings for some configurations that v0.6.0 already
+  refused. Two signed endpoints with one publisher now name
+  `approval.publisher/operator.publisher`, and a shared or unprotected secret or a shared user
+  name names the account's own setting, where v0.6.0 named `approval.broker/operator.broker` or
+  the endpoint's publisher settings. **Migration** Update code that matches on these names.
 - **Fixed:** loading a `node-app` configuration reads `publication.credential` once instead of
   twice.
+- Tests with stored nodes now cover the refusals of the design's
+  [proof before a place leaves](docs/design/node-library.md#proof-before-a-place-leaves) and
+  several refusals at startup. No library behaviour changes.
+
+### Shadow in v0.7.0
+
+The production chain runs as it would for a sending node. A place that clears is committed as a
+command. A later turn returns it as `DeliveryCheck` with `shadow_withheld`: execution closes the
+order as never sent and risk frees its reservation. The node sends no order command: it has no
+command transport, a place is withheld, a cancel returns `NotSent`, which the journal records as
+an unknown outcome of the cancel, and no setting or call turns sending on. The node's README has
+[the whole of it](rust/crates/node-app/README.md#run-the-full-profile-in-shadow).
+
+Before you add accounts, know two limits:
+
+- **Each registration has one account.** A strategy's position is attributed to the strategy and
+  the instrument, not to an account, so startup refuses a registration of several accounts.
+  Registrations of one account each may share a node.
+- **A risk rule binds the scope it is written for.** A long-only rule of the node counts the
+  node's whole position in an instrument, so with several accounts on a node it does not keep one
+  account from selling what only another account holds. Give each account, or each strategy, its
+  own rule.
+
+### Journal compatibility of v0.7.0
+
+**Replay revision.** 3, as in v0.6.0.
+
+**Earlier streams.** A data-only stream of v0.6.0 is read and resumed by a data-only node with
+the same configuration, with or without `publication`. A configuration that v0.7.0 refuses for
+its currency scales cannot resume its stream. v0.6.0 wrote no stream of the full profile. Streams
+of v0.4 and v0.5 are refused, as by v0.6.0.
+
+**What v0.6.0 stored.**
+
+| Stored by v0.6.0 | In v0.7.0 |
+|---|---|
+| A data-only stream and its manifest | Read and resumed. No step. |
+| Its snapshots | Loaded. No step. |
+| The inbox, journal, snapshot and delivery tables | Used as they are. No schema step. |
+| The projection, fee and audit tables | Used as they are. No schema step. |
+| The outbox table | Used as it is. No schema step. |
+| The migration history table | Used as it is. No schema step. |
+| Outbox rows | Format unchanged. Unsent rows are sent as before. |
+
+**Schema and roles.** There is no new migration step and no new grant.
+
+**What a manifest binds.** A full-profile manifest now also holds a SHA-256 digest of the
+adoptions read from the `adoptions` file, in the file's order. A manifest without `adoptions`
+leaves the field out and keeps its bytes.
+
+**Limits and record counts.** No limit changed and a data-only node records what it did before. A
+manifest with `adoptions` is longer: raise `node.manifest_bytes` if loading refuses its size. A
+full node records venue facts, signed messages, adoptions, accounting inputs and query answers,
+and the turns they cause.
+
+**Upgrade.** Stop the node. Start v0.7.0 with the same configuration on the same schema. A full
+node needs a new stream, with new `node.stream` and `node.manifest` ids.
+
+**Going back.** Stop the node and start v0.6.0 with the same configuration on the same schema: it
+resumes a data-only stream, with the turns v0.7.0 added. It starts no full node.
 
 ## [0.6.0]
 
@@ -1831,7 +1934,8 @@ First release of the Rust workspace in `rust/`.
 
 Depend on the crates from this repository at this tag (see the README's quick start). Minimum Rust version 1.97.
 
-[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.7.0
 [0.6.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.6.0
 [0.5.1]: https://github.com/white07S/portfolio-core/releases/tag/v0.5.1
 [0.5.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.5.0

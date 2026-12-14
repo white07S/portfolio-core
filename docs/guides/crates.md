@@ -1,7 +1,7 @@
 # The crates
 
 A **crate** is one Rust library or program of this project. All of those below are part of
-v0.6.0. [How it works](how-it-works.md) shows how they fit together.
+v0.7.0. [How it works](how-it-works.md) shows how they fit together.
 
 ## Trading words used here
 
@@ -53,8 +53,8 @@ decided).
 - `node-runtime`: runs the node: a bounded queue of inputs, one turn at a time, and the new state and
   outputs released only after the journal has stored the turn; sends committed order commands
   after a last check; replays recorded inputs and compares outputs and state ([API and examples](../../rust/crates/node-runtime/README.md));
-- [`node-app`](../../rust/crates/node-app/README.md) runs a data-only node with the shipped
-  adapters. It validates configuration, migrates PostgreSQL schemas and supervises inputs,
+- [`node-app`](../../rust/crates/node-app/README.md) runs a data-only node, or the full profile
+  in shadow, with the shipped adapters. It validates configuration, migrates PostgreSQL schemas and supervises inputs,
   projections, audit checks and notices, and can
   [publish the data facts](../../rust/crates/node-app/README.md#data-publication). Use the
   validated configuration to
