@@ -111,12 +111,16 @@ library code changed, and no public function of `node-app` changed its signature
   **Migration** Keep v0.6.0 with the unchanged configuration to read or finish the stream and to
   send what it owes first. Then state each currency with one scale, and start a new stream with
   new `node.stream` and `node.manifest` ids. A node of the new stream posts none of the old
-  stream's notices; the relay of its `publication`, on the same schema, sends every unsent row
-  there, the old stream's included.
+  stream's notices; the relay of its `publication`, on the same schema, sends the unsent rows
+  there in order, the old stream's included. It does not pass a row parked after 20 failed
+  attempts: that row and every row behind it wait, across restarts, until you
+  [reset it](rust/crates/node-app/README.md#data-publication).
 - **Breaking:** `node-app` now refuses a configuration in which two of the broker accounts
   (`facts`, `approval.broker`, `operator.broker` and `publication.credential`) have the same
-  secret, even in different files, or the same user name. **Migration** Give each account a
-  secret and a user name of its own.
+  secret, even in different files, or two of `facts`, `approval.broker` and `operator.broker`
+  with the same user name. **Migration** Give each account a secret of its own, and each of
+  `facts`, `approval.broker` and `operator.broker` a user name of its own. `publication` has no
+  user name setting.
 - **Breaking:** `node-app` names other settings for some configurations that v0.6.0 already
   refused. Two signed endpoints with one publisher now name
   `approval.publisher/operator.publisher`, and a shared or unprotected secret or a shared user
@@ -175,7 +179,7 @@ wrote no stream of the full profile. Streams of v0.4 and v0.5 are refused, as by
 | The projection, fee and audit tables | Used as they are. No schema step. |
 | The outbox table | Used as it is. No schema step. |
 | The migration history table | Used as it is. No schema step. |
-| Outbox rows | Format unchanged. Unsent rows are sent as before. |
+| Outbox rows | Format unchanged. Unsent rows are sent as before; a parked row and those behind it wait until [reset](rust/crates/node-app/README.md#data-publication). |
 
 **Schema and roles.** There is no new migration step and no new grant.
 
@@ -196,7 +200,10 @@ and to send its pending notices and unsent outbox rows. Then correct the scales 
 stream.
 
 **Going back.** Stop the node and start v0.6.0 with the same configuration on the same schema: it
-resumes a data-only stream, with the turns v0.7.0 added. It starts no full node.
+resumes a data-only stream that v0.6.0 wrote, with the turns v0.7.0 added. v0.6.0 does not load a
+calendar schedule that states `phases`, even as an empty list, and the manifest holds the
+calendars, so removing the field does not help: v0.6.0 cannot resume a stream whose configuration
+states it. It starts no full node.
 
 ## [0.6.0]
 
