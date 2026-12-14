@@ -13,19 +13,24 @@ no order command is sent. It admits venue facts and signed messages, serves the 
 endpoints, asks the venue's read-only queries and asks again after a restart, opens the books with
 adopted positions and follows movements and classifications files.
 
-**A data-only stream that v0.6.0 wrote is read and resumed.** The replay revision is still 3.
-Keep the same configuration, `node.build` included. The exception is a configuration that states
-one currency code with two scales: v0.7.0 refuses it, and correcting it changes the manifest, so
-its stream cannot be resumed. A stream of the full profile is a new stream: v0.6.0 started no
-such node, and a data-only stream cannot be continued with strategies.
+**A data-only stream that v0.6.0 wrote is read and resumed.** The replay revision is still 3. Keep
+the same configuration, `node.build` included. The exception is a configuration that states one
+currency code with two scales. v0.7.0 refuses it when it loads it, so it neither resumes nor reads
+that stream, and posts none of its pending notices and sends none of its unsent outbox rows with it.
+Keep v0.6.0 with the unchanged configuration to read or finish the stream and to send what it owes
+first, then correct the scales and start a new stream. A stream of the full profile is a new stream:
+v0.6.0 started no such node, and a data-only stream cannot be continued with strategies.
 [Journal compatibility](#journal-compatibility-of-v070) has the details.
 
 **A configuration you have not changed can now be refused at startup:** for one currency code
-stated with two scales, for two broker accounts that share a secret or a user name, or for an
-adoptions file that the books cannot take. Only the currency rule reaches a data-only
-configuration: it has at most one broker account, that of `publication`, and takes no adoptions.
+stated with two scales, for two broker accounts that share a secret or a user name, for an
+adoptions file that is missing, cannot be read or that the books cannot take, or for a manifest
+that its adoptions make longer than `node.manifest_bytes`. v0.6.0 never opened the adoptions
+file. The shipped `examples/full.json` needs `adoptions.csv` in the working directory. Only the
+currency rule reaches a data-only configuration: it has at most one broker account, that of
+`publication`, and takes no adoptions.
 
-**Shadow sends nothing.** Sending orders is a later release. See
+**Shadow sends no order command.** Sending orders is a later release. See
 [what shadow does](#shadow-in-v070).
 
 ### Breaking changes from v0.6.0
@@ -40,8 +45,9 @@ library code changed, and no public function of `node-app` changed its signature
 - `node-app` adds a type parameter for the strategy to `Running`, which defaults to `NoStrategy`.
 - `node-app` refuses one currency code stated with two scales, naming `node.instruments.definitions.currency/scale`, `portfolio.books.opening_cash.scale` or `risk.policies.notional.scale`.
 - `node-app` refuses two broker accounts with the same secret, naming `approval.broker.secret_file`, `operator.broker.secret_file` or `publication.credential`, or with the same user name, naming `approval.broker.user` or `operator.broker.user`.
-- `node-app` reads the adoptions file when it loads a configuration and refuses one the books cannot take with `ConfigError::Adoptions`, or with `adoptions.owner/strategy.registrations` for an owner not registered for its row.
-- `node-app` names other settings for some broker accounts that v0.6.0 already refused.
+- `node-app` reads the adoptions file when it loads a configuration and refuses one that is missing, cannot be read or that the books cannot take with `ConfigError::Adoptions`, or with `adoptions.owner/strategy.registrations` for an owner not registered for its row.
+- `node-app` writes a longer manifest for a configuration with `adoptions`, so one just within `node.manifest_bytes` is now refused.
+- `node-app` names other settings for some configurations that v0.6.0 already refused.
 
 ### Changes in v0.7.0
 
@@ -86,16 +92,26 @@ library code changed, and no public function of `node-app` changed its signature
   listener that cannot be bound. **Migration** Add arms to exhaustive matches.
 - **Breaking:** loading a `node-app` configuration with `adoptions` now
   [reads the file](rust/crates/node-app/README.md#how-the-books-open), in `Config::load` and
-  `Config::from_document`. It refuses a file the books cannot take with the new variant
-  `ConfigError::Adoptions`, which names the fault and, where one line is at fault, its number.
-  It refuses an owner that is not registered for its row with
-  `adoptions.owner/strategy.registrations`. The manifest names what was read, so a changed file
-  needs a new stream. **Migration** Add an arm to exhaustive matches on `ConfigError`, and keep
-  the file with the configuration.
+  `Config::from_document`. v0.6.0 never opened it. It refuses a file that is missing, cannot be read
+  or that the books cannot take with the new variant `ConfigError::Adoptions`, which names the fault
+  and, where one line is at fault, its number. It refuses an owner that is not registered for its
+  row with `adoptions.owner/strategy.registrations`. The manifest names what was read, so a changed
+  file needs a new stream. **Migration** Add an arm to exhaustive matches on `ConfigError`, and keep
+  the file with the configuration. The shipped `examples/full.json` needs
+  [`adoptions.csv`](rust/crates/node-app/examples/adoptions.csv) in the working directory.
+- **Breaking:** a `node-app` configuration with `adoptions` has a longer manifest, which holds
+  their digest, so one just within `node.manifest_bytes` is refused at load, naming that
+  setting. **Migration** Raise `node.manifest_bytes`.
 - **Breaking:** `node-app` now refuses a configuration that states one currency code with two
   scales among the opening cash, the instrument definitions and the risk policies' value caps.
-  This also applies to data-only nodes. **Migration** State each currency with one scale, and
-  start a new stream.
+  This also applies to data-only nodes. The refusal is at load, so v0.7.0 neither resumes nor
+  reads a stream of such a configuration. With it, v0.7.0 posts none of the stream's pending
+  notices, sends none of its unsent outbox rows and applies no further turn to its projections.
+  **Migration** Keep v0.6.0 with the unchanged configuration to read or finish the stream and to
+  send what it owes first. Then state each currency with one scale, and start a new stream with
+  new `node.stream` and `node.manifest` ids. A node of the new stream posts none of the old
+  stream's notices; the relay of its `publication`, on the same schema, sends every unsent row
+  there, the old stream's included.
 - **Breaking:** `node-app` now refuses a configuration in which two of the broker accounts
   (`facts`, `approval.broker`, `operator.broker` and `publication.credential`) have the same
   secret, even in different files, or the same user name. **Migration** Give each account a
@@ -105,8 +121,6 @@ library code changed, and no public function of `node-app` changed its signature
   `approval.publisher/operator.publisher`, and a shared or unprotected secret or a shared user
   name names the account's own setting, where v0.6.0 named `approval.broker/operator.broker` or
   the endpoint's publisher settings. **Migration** Update code that matches on these names.
-- **Fixed:** loading a `node-app` configuration reads `publication.credential` once instead of
-  twice.
 - Tests with stored nodes now cover the refusals of the design's
   [proof before a place leaves](docs/design/node-library.md#proof-before-a-place-leaves) and
   several refusals at startup. No library behaviour changes.
@@ -115,9 +129,15 @@ library code changed, and no public function of `node-app` changed its signature
 
 The production chain runs as it would for a sending node. A place that clears is committed as a
 command. A later turn returns it as `DeliveryCheck` with `shadow_withheld`: execution closes the
-order as never sent and risk frees its reservation. The node sends no order command: it has no
-command transport, a place is withheld, a cancel returns `NotSent`, which the journal records as
-an unknown outcome of the cancel, and no setting or call turns sending on. The node's README has
+order as never sent and risk frees its reservation. A process that ends between a place's commit and
+its withholding restarts with the command still owed. It returns as unknown, because the node cannot
+tell from the record that nothing was sent: the node
+[asks the venue](rust/crates/node-app/README.md#after-a-restart) about it, and the order stays open
+with its reservation until an answer settles it.
+
+The node sends no order command: it has no command transport, a place is withheld, a cancel returns
+`NotSent`, which the journal records as an unknown outcome of the cancel, and no setting or call
+turns sending on. The node's README has
 [the whole of it](rust/crates/node-app/README.md#run-the-full-profile-in-shadow).
 
 Before you add accounts, know two limits:
@@ -134,10 +154,12 @@ Before you add accounts, know two limits:
 
 **Replay revision.** 3, as in v0.6.0.
 
-**Earlier streams.** A data-only stream of v0.6.0 is read and resumed by a data-only node with
-the same configuration, with or without `publication`. A configuration that v0.7.0 refuses for
-its currency scales cannot resume its stream. v0.6.0 wrote no stream of the full profile. Streams
-of v0.4 and v0.5 are refused, as by v0.6.0.
+**Earlier streams.** A data-only stream of v0.6.0 is read and resumed by a data-only node with the
+same configuration, with or without `publication`. A configuration that v0.7.0 refuses for its
+currency scales is refused when it is loaded, so v0.7.0 neither resumes nor reads its stream, and
+delivers nothing that stream still owes. Keep v0.6.0 with the unchanged configuration to read or
+finish it and to send what it owes first, then correct the scales and start a new stream. v0.6.0
+wrote no stream of the full profile. Streams of v0.4 and v0.5 are refused, as by v0.6.0.
 
 **What v0.6.0 stored.**
 
@@ -163,7 +185,11 @@ full node records venue facts, signed messages, adoptions, accounting inputs and
 and the turns they cause.
 
 **Upgrade.** Stop the node. Start v0.7.0 with the same configuration on the same schema. A full
-node needs a new stream, with new `node.stream` and `node.manifest` ids.
+node needs a new stream, with new `node.stream` and `node.manifest` ids. If v0.7.0 refuses the
+configuration for its currency scales, it neither resumes nor reads the stream and posts or sends
+nothing with that configuration: first run v0.6.0 with it unchanged, to read or finish the stream
+and to send its pending notices and unsent outbox rows. Then correct the scales and start a new
+stream.
 
 **Going back.** Stop the node and start v0.6.0 with the same configuration on the same schema: it
 resumes a data-only stream, with the turns v0.7.0 added. It starts no full node.

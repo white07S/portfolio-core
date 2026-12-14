@@ -356,8 +356,9 @@ The following sequence applies to data-only runs in v0.7.0.
 
 Keep draining fault channels while the runner waits. Report codes without credentials or
 payloads. Distinguish an adapter's own reconnect or read retry from replacing a dead task.
-Never restart a dead source inside the same runner. The broker reader, query and send
-calls, accounting files and signed endpoints apply to the full profile only.
+Never restart a dead source inside the same runner. The broker reader, query calls,
+accounting files and signed endpoints apply to the full profile only, as send calls will
+when sending is built.
 A relay task that ends is a supervision failure.
 
 | Source | What the program observes and does |
@@ -447,8 +448,10 @@ See the [release plan](#release-plan) for which changes can ship together.
 | [F6b](#f6b-send-through-the-guarded-connector) | F6a | Accept explicit send mode through those entry points | PG, JS |
 
 The full startup refusal stayed through F5, and the parts were exercised through private assembly
-until F6a. H is needed only for a longer warm-up. Test optional publication in both
-full modes when they are built.
+until F6a. H is needed only for a longer warm-up. Optional publication is tested today on
+data-only nodes, and its destination check against inbound publishers on its own. A full
+configuration with `publication` is loaded by tests, but none runs a full node with it.
+Testing it in both full modes waits for sending (F6b).
 
 **Test setup.** Extend the [production tests](../../rust/tests/production.rs) with a
 controlled clock and [`SimVenue`](../../rust/crates/sim-venue/README.md). Drive orders and
