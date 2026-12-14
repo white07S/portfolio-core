@@ -22,11 +22,25 @@ pub(super) fn bar(
     generation: u32,
     sequence: u64,
 ) -> data_engine::Observation {
+    bar_at(open, close, received, generation, sequence, "10.25")
+}
+
+/// The same bar, which closed at the price `last`.
+pub(super) fn bar_at(
+    open: i64,
+    close: i64,
+    received: i64,
+    generation: u32,
+    sequence: u64,
+    last: &str,
+) -> data_engine::Observation {
+    let above = last.parse::<rust_decimal::Decimal>().unwrap() > rust_decimal::Decimal::from(11);
+    let high = if above { last } else { "11" };
     let InputData(Input::Market(MarketData::Observation(observation))) = serde_json::from_value(json!({
         "market": {"observation": {
             "value": {"bar": [{
                 "header": {"source": 1, "instrument": "ACME", "event_time": close, "receive_time": received},
-                "open_time": open, "open": "10", "high": "11", "low": "9", "close": "10.25", "volume": "5"
+                "open_time": open, "open": "10", "high": high, "low": "9", "close": last, "volume": "5"
             }, 1]},
             "revision": 1, "generation": generation, "sequence": sequence
         }}

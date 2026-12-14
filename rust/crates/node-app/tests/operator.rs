@@ -3,9 +3,7 @@
 //! why the hold stays.
 
 use contracts::{AccountScope, HoldReason, HoldSource, OperatorCommand, OperatorScope};
-use node::{
-    DecisionCode, Fact, OperatorRefusal, OutputData, ReconciliationResult as OrdersResult, RequiredRole,
-};
+use node::{DecisionCode, Fact, OperatorRefusal, ReconciliationResult as OrdersResult, RequiredRole};
 use portfolio_engine::ReportResult as BooksResult;
 
 use super::*;
@@ -15,7 +13,7 @@ const HALTER: u16 = 4;
 
 /// A node ready for its start-up release, whose strategy proposes under the hold too.
 async fn reconciled(configure: impl FnOnce(&mut Value)) -> Stored {
-    let mut stored = Stored::running(BuyEachBar { while_halted: true }, configure).await;
+    let mut stored = Stored::running(PROPOSING_WHILE_HALTED, configure).await;
     stored.ready().await;
     stored.report("main").await;
     stored
@@ -23,15 +21,7 @@ async fn reconciled(configure: impl FnOnce(&mut Value)) -> Stored {
 
 /// The facts the journal records for the operator's command `id`.
 async fn recorded_for(stored: &mut Stored, id: CommandId) -> Vec<Fact> {
-    let turns = stored.turns_of(id).await;
-    turns
-        .iter()
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Fact(fact) => Some(*fact),
-            _ => None,
-        })
-        .collect()
+    facts_of(&stored.turns_of(id).await).copied().collect()
 }
 
 /// The command `id` was refused for `refusal`, controls decided `decisions` about it, and the
@@ -155,7 +145,7 @@ async fn the_release_of_one_of_two_holds_leaves_the_other() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn readiness_and_an_agreeing_report_release_nothing_without_the_operator() {
-    let mut stored = Stored::running(BuyEachBar { while_halted: true }, |_| {}).await;
+    let mut stored = Stored::running(PROPOSING_WHILE_HALTED, |_| {}).await;
     stored.ready().await;
     let request = stored.report("main").await;
     assert!(stored.driver.status.borrow().ready());

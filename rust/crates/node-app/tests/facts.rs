@@ -20,9 +20,11 @@ use contracts::{
     LoginState, OperatorCommand, OperatorCommanded, OperatorScope, OrderFee, OrderFilled, OrderSide,
     SequenceNumbers, SessionLogon, Source, Subject,
 };
+use controls_engine::ApprovalStatus;
 use facts_nats::Received;
 use ids::{
-    AccountId, ClientOrderId, CommandId, EvidenceId, ExecutionId, FeeId, InstrumentId, SessionId, VenueId,
+    AccountId, ClientOrderId, CommandId, EvidenceId, ExecutionId, FeeId, InstrumentId, SessionId,
+    StrategyTag, VenueId,
 };
 use inbox::PoisonHandler;
 use money::{Currency, Price, Quantity};
@@ -34,6 +36,7 @@ use node_runtime::Acknowledgement;
 use orders::{ExecutionPhase, PhaseId, Status};
 use portfolio::{Balance, ReportedPosition};
 use portfolio_engine::ReportResult as BooksResult;
+use risk_engine::{Check, RiskScope};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::Row;
@@ -43,10 +46,12 @@ use strategy_engine::{
 
 use self::jetstream::{Jet, Tapped, settle};
 use self::shadow::{never_sent, nothing_written, returned, writable};
-use super::publication::bar;
+use super::publication::{bar, bar_at};
 use super::*;
 use crate::Implementation;
 
+#[path = "controls.rs"]
+mod controls;
 #[path = "endpoints.rs"]
 mod endpoints;
 #[path = "files.rs"]
@@ -61,6 +66,8 @@ mod opening;
 mod operator;
 #[path = "queries.rs"]
 mod queries;
+#[path = "risk.rs"]
+mod risk;
 #[path = "shadow.rs"]
 mod shadow;
 #[path = "startup.rs"]
@@ -355,9 +362,12 @@ impl<W: Wire> Node<W> {
         ]);
     }
 
+    /// The document's configuration. Without phases of its own it takes orders in every bar.
     fn config(&self) -> Config {
         let mut config = load(&self.document);
-        config.add_continuous_phases();
+        if self.document["node"]["calendars"][0]["schedules"][0]["phases"].is_null() {
+            config.add_continuous_phases();
+        }
         config
     }
 
@@ -520,15 +530,40 @@ impl<W: Wire> Node<W> {
     }
 }
 
+/// Half a second after the node starts.
+const HALF_PAST: i64 = NOW + 500_000_000;
+
+/// When the second session of the example's calendar ends.
+const SECOND_CLOSE: i64 = 144_000_000_000_000;
+
+/// Give the calendar one continuous phase from `open` to the second session's close, which cuts
+/// off entry at `cut_off`.
+fn one_phase(document: &mut Value, open: i64, cut_off: i64) {
+    let session = json!({"start": open, "end": SECOND_CLOSE});
+    document["node"]["calendars"][0]["schedules"][0]["phases"] = json!([{
+        "occurrence": 2, "phase": "continuous",
+        "execution": session, "entry": session, "cut_off": cut_off,
+    }]);
+}
+
+/// Let the calendar's second bar close at [`HALF_PAST`], so that a strategy can be handed one more
+/// bar while its node runs, and take orders from then on. The next bar starts there, and keeps the
+/// date of its close: the data client's calendar takes one bar a date.
+fn bar_closing_soon(document: &mut Value) {
+    let bars = &mut document["node"]["calendars"][0]["schedules"][0]["bars"];
+    bars[1]["end"] = json!(HALF_PAST);
+    bars[2]["start"] = json!(HALF_PAST);
+    one_phase(document, HALF_PAST, SECOND_CLOSE);
+}
+
 /// The newest closed bar, as the data client gives it after a recovery of this generation.
 fn newest_bar(generation: u32) -> Input {
-    Input::Market(MarketData::Recovery(bar(
-        32_400_000_000_000,
-        57_600_000_000_000,
-        NOW,
-        generation,
-        1,
-    )))
+    Input::Market(MarketData::Recovery(newest_record(generation, "10.25")))
+}
+
+/// The record of the newest closed bar, which closed at `close`.
+fn newest_record(generation: u32, close: &str) -> data_engine::Observation {
+    bar_at(32_400_000_000_000, 57_600_000_000_000, NOW, generation, 1, close)
 }
 
 /// The connector's answer to the reconciliation `request_id`: its rows, then its end marker.
@@ -615,9 +650,14 @@ fn release_missed_bar() -> OperatorCommand {
 
 /// The approver's grant of `request`, as its endpoint publishes it.
 fn granted(id: &str, request: node::ApprovalFact, expires_at_ns: i64) -> Vec<u8> {
+    decided(id, request, true, expires_at_ns)
+}
+
+/// The approver's grant or denial of `request`.
+fn decided(id: &str, request: node::ApprovalFact, approved: bool, expires_at_ns: i64) -> Vec<u8> {
     let decision = Event::ApprovalDecided(ApprovalDecided {
         request_id: request.request_id,
-        approved: true,
+        approved,
         scope: approval_scope(request.scope),
         principal: 2,
         expires_at_ns,
@@ -1456,6 +1496,8 @@ async fn a_stream_refuses_a_changed_adoptions_file() {
 struct BuyEachBar {
     /// Propose while halted too, where the strategy engine refuses it, until it is not halted.
     while_halted: bool,
+    /// Ask for this hold of itself in the callback that proposes its first order.
+    asks: Option<strategy_engine::Hold>,
 }
 
 impl Strategy for BuyEachBar {
@@ -1501,12 +1543,22 @@ impl Strategy for BuyEachBar {
                     },
                     deadline: Timestamp::from_unix_nanos(context.now.unix_nanos() + 600_000_000_000),
                 })?;
+                if state[0] == 1
+                    && let Some(hold) = self.asks
+                {
+                    out.request_hold(hold)?;
+                }
             }
             _ => {}
         }
         Ok(())
     }
 }
+
+const PROPOSING_WHILE_HALTED: BuyEachBar = BuyEachBar {
+    while_halted: true,
+    asks: None,
+};
 
 fn of_account(account: &str) -> orders::Scope {
     orders::Scope::new("XNAS", account).unwrap()
@@ -1548,7 +1600,11 @@ impl Stored {
 
     /// The same with `configure` applied to the document.
     async fn with(configure: impl FnOnce(&mut Value)) -> Self {
-        Self::running(BuyEachBar { while_halted: false }, configure).await
+        let strategy = BuyEachBar {
+            while_halted: false,
+            asks: None,
+        };
+        Self::running(strategy, configure).await
     }
 
     /// The same with `strategy` as the node's one registration.
@@ -1605,8 +1661,23 @@ impl Stored {
         next
     }
 
+    /// The operator releases the start-up hold of this node, once it is ready and reconciled.
+    async fn released(mut self) -> Self {
+        self.ready().await;
+        self.report("main").await;
+        assert_eq!(self.release().await, [DecisionCode::HoldReleased]);
+        self.release_findings().await;
+        self
+    }
+
     async fn run(&mut self) {
         run(&mut self.driver, &mut Sources::default()).await;
+    }
+
+    /// Long enough for the strategy's next proposal, had it one to make.
+    async fn next_proposal(&mut self) {
+        self.pass_time(600_000_000);
+        self.run().await;
     }
 
     async fn feed(&mut self, feed: Box<Feed>) {
@@ -1641,6 +1712,15 @@ impl Stored {
     async fn bar(&mut self) {
         self.bars += 1;
         self.feed(local(1, [newest_bar(self.bars)])).await;
+    }
+
+    /// The data client recovers the bar of [`bar_closing_soon`], once it has closed, at `price`.
+    async fn next_bar(&mut self, price: &str) {
+        self.bars += 1;
+        let open = 118_800_000_000_000;
+        let record = bar_at(open, HALF_PAST, self.now(), self.bars, 1, price);
+        self.feed(local(1, [Input::Market(MarketData::Recovery(record))]))
+            .await;
     }
 
     /// A connected session, a healthy audit log and a reference.
@@ -1765,9 +1845,7 @@ impl Stored {
     /// The release is refused for `why`, the hold stays and nothing is cleared.
     async fn refused(&mut self, why: DecisionCode) {
         assert_eq!(self.release().await, [why], "{:?}", held(&self.driver));
-        // Long enough for the strategy to have ordered, had the node let it.
-        self.pass_time(600_000_000);
-        self.run().await;
+        self.next_proposal().await;
         self.assert_start_up_hold();
         self.assert_nothing_cleared().await;
     }
@@ -1776,9 +1854,7 @@ impl Stored {
     /// is refused for it, and nothing is cleared.
     async fn kept(&mut self, reason: Reason) {
         let before = self.turns().await.len();
-        // Long enough for the strategy's next proposal.
-        self.pass_time(600_000_000);
-        self.run().await;
+        self.next_proposal().await;
         assert!(holds(&self.driver, reason), "{:?}", held(&self.driver));
         let turns = self.turns().await;
         assert!(
@@ -1819,7 +1895,11 @@ impl Stored {
         let request = self.order().await;
         self.approve(request).await;
         self.run().await;
+        self.withheld().await;
+    }
 
+    /// Since this process started one place was committed, given to the port and withheld.
+    async fn withheld(mut self) {
         let turns = self.turns().await;
         let placed = issued(&turns[self.since..]);
         assert_eq!(placed.len(), 1, "{:?}", held(&self.driver));
@@ -1862,8 +1942,7 @@ impl Stored {
         let before = self.turns().await.len();
         // After a restart the strategy first hears of its earlier order, a change at a time.
         for _ in 0..10 {
-            self.pass_time(600_000_000);
-            self.run().await;
+            self.next_proposal().await;
             let turns = self.turns().await;
             if let Some(request) = approval_requests(&turns[before..]).next() {
                 return request;
@@ -1873,12 +1952,19 @@ impl Stored {
     }
 
     async fn approve(&mut self, request: node::ApprovalFact) {
+        self.decide(request, true).await;
+    }
+
+    /// The approver's decision on `request`, over the broker, and the turns it gave.
+    async fn decide(&mut self, request: node::ApprovalFact, approved: bool) -> Vec<DurableTurn<CommandData>> {
+        let since = self.turns().await.len();
         self.commands += 1;
         let id = format!("approval-{}", self.commands);
-        let decision = granted(&id, request, self.now() + 60_000_000_000);
+        let decision = decided(&id, request, approved, self.now() + 60_000_000_000);
         let before = outcomes(&mut self.driver).len();
         self.node.stream.publish("facts.approvals", decision).await;
         settle(&mut self.driver, before + 1).await;
+        self.turns().await.split_off(since)
     }
 
     async fn close(self) {
@@ -1887,26 +1973,97 @@ impl Stored {
     }
 }
 
-fn approval_requests(turns: &[DurableTurn<CommandData>]) -> impl Iterator<Item = node::ApprovalFact> {
+/// The facts these turns record.
+fn facts_of<'a>(
+    turns: impl IntoIterator<Item = &'a DurableTurn<CommandData>>,
+) -> impl Iterator<Item = &'a Fact> {
     turns
-        .iter()
+        .into_iter()
         .flat_map(|turn| turn.outputs())
         .filter_map(|output| match output.payload() {
-            OutputData::Fact(Fact::Approval(request))
-                if request.status == controls_engine::ApprovalStatus::Pending =>
-            {
-                Some(*request)
-            }
+            OutputData::Fact(fact) => Some(fact),
             _ => None,
         })
 }
 
-fn refusals(turns: &[DurableTurn<CommandData>]) -> Vec<OperatorRefusal> {
+fn approval_requests(turns: &[DurableTurn<CommandData>]) -> impl Iterator<Item = node::ApprovalFact> {
+    facts_of(turns).filter_map(|fact| match fact {
+        Fact::Approval(request) if request.status == ApprovalStatus::Pending => Some(*request),
+        _ => None,
+    })
+}
+
+/// The orders that the risk check refused: whose, with which check and at which rule's scope.
+fn risk_refusals(
+    turns: &[DurableTurn<CommandData>],
+) -> Vec<(StrategyTag, ClientOrderId, Check, Option<RiskScope>)> {
+    facts_of(turns)
+        .filter_map(|fact| match fact {
+            Fact::RiskRefused {
+                strategy,
+                client_order_id,
+                refusal,
+            } => Some((*strategy, *client_order_id, refusal.check, refusal.scope)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The orders that execution closed as never sent.
+fn closed_as_never_sent(turns: &[DurableTurn<CommandData>]) -> Vec<ClientOrderId> {
+    facts_of(turns)
+        .filter_map(|fact| match fact {
+            Fact::Order(change) if change.status == orders::Status::NeverSent => Some(change.client_order_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The orders that controls refused before execution recorded them, each with the decision and the
+/// scope that the refusing turn records.
+fn unplaced(turns: &[DurableTurn<CommandData>]) -> Vec<(ClientOrderId, DecisionCode, node::Scope)> {
     turns
         .iter()
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Fact(Fact::OperatorRefused { refusal, .. }) => Some(*refusal),
+        .filter_map(|turn| {
+            let id = facts_of([turn]).find_map(|fact| match fact {
+                Fact::Unplaced { client_order_id } => Some(*client_order_id),
+                _ => None,
+            })?;
+            let evidence = facts_of([turn]).find_map(|fact| match fact {
+                Fact::Evidence(evidence) => Some(evidence),
+                _ => None,
+            })?;
+            Some((id, evidence.decision, evidence.scope))
+        })
+        .collect()
+}
+
+/// What became of each approval request, in order.
+fn approval_statuses(turns: &[DurableTurn<CommandData>]) -> Vec<ApprovalStatus> {
+    facts_of(turns)
+        .filter_map(|fact| match fact {
+            Fact::Approval(request) => Some(request.status),
+            _ => None,
+        })
+        .collect()
+}
+
+fn order_id(number: u8) -> ClientOrderId {
+    ClientOrderId::new(format!("order-{number}")).unwrap()
+}
+
+/// How many reservations risk holds.
+fn reservations<S: Strategy, B: Broker>(driver: &Driver<S, B>) -> usize {
+    driver
+        .runner
+        .node()
+        .read(|state| state.get().views().risk.get().reservations().len())
+}
+
+fn refusals(turns: &[DurableTurn<CommandData>]) -> Vec<OperatorRefusal> {
+    facts_of(turns)
+        .filter_map(|fact| match fact {
+            Fact::OperatorRefused { refusal, .. } => Some(*refusal),
             _ => None,
         })
         .collect()

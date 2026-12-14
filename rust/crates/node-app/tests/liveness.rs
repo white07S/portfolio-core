@@ -15,16 +15,8 @@ use super::*;
 /// A node that was released, whose strategy proposes under a later hold too and has not yet
 /// ordered.
 async fn released() -> Stored {
-    released_from(Stored::running(BuyEachBar { while_halted: true }, |_| {}).await).await
-}
-
-/// The same from the fixture of a started node.
-async fn released_from(mut stored: Stored) -> Stored {
-    stored.ready().await;
-    stored.report("main").await;
-    assert_eq!(stored.release().await, [DecisionCode::HoldReleased]);
-    stored.release_findings().await;
-    stored
+    let stored = Stored::running(PROPOSING_WHILE_HALTED, |_| {}).await;
+    stored.released().await
 }
 
 /// The venue answers `request` now with the opening cash, and both comparisons agree.
@@ -162,11 +154,14 @@ async fn a_report_asked_for_between_two_gaps_keeps_the_gap_hold() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn no_release_clears_the_stop_latch_once_the_broker_s_reader_ended() {
-    let strategy = BuyEachBar { while_halted: true };
+    let strategy = PROPOSING_WHILE_HALTED;
     let (node, connector) = Stored::prepare(|_| {}).await;
     let (runtime, broker) = node.connect_apart().await;
     let driver = node.restore_with(broker, strategy).await;
-    let mut stored = released_from(Stored::on(node, connector, strategy, driver).await).await;
+    let mut stored = Stored::on(node, connector, strategy, driver)
+        .await
+        .released()
+        .await;
     assert!(!stored.driver.runner.sending_blocked());
 
     let before = gaps(&stored.turns().await).len();

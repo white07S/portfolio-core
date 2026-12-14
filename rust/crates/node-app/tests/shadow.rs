@@ -7,8 +7,6 @@ use clock::{Clock as _, RealClock};
 use connector_client::fake::{FakeConnector, FakeDataConnector};
 use connector_wire::data::DailyBar;
 use connector_wire::execution::{AccountLedger, CurrencyLedger};
-use ids::StrategyTag;
-use risk_engine::{Check, RiskScope};
 use strategy_engine::Trading;
 use tokio::net::UnixListener;
 use venue_access::Access;
@@ -434,19 +432,9 @@ async fn neither_sells_the_others_lots(keys: &Value, narrow: RiskScope) {
         .collect();
     assert_eq!(requests.len(), 1, "{requests:?}");
     // The other strategy holds none of them: its own rule refuses its sale.
-    let refused: Vec<_> = outputs()
-        .filter_map(|output| match output {
-            OutputData::Fact(Fact::RiskRefused {
-                strategy,
-                client_order_id,
-                refusal,
-            }) => Some((*strategy, *client_order_id, refusal.check, refusal.scope)),
-            _ => None,
-        })
-        .collect();
     let order = ClientOrderId::new("order-second").unwrap();
     assert_eq!(
-        refused,
+        risk_refusals(&turns),
         [(StrategyTag(2), order, Check::PositionRule, Some(narrow))]
     );
     let reserved: Vec<_> = driver.runner.node().read(|state| {
@@ -457,13 +445,6 @@ async fn neither_sells_the_others_lots(keys: &Value, narrow: RiskScope) {
     assert!(!outputs().any(|output| matches!(output, OutputData::Command(_))));
     driver.runner.into_journal().close().await.unwrap();
     node.close().await;
-}
-
-fn reservations<B: Broker>(driver: &Full<B>) -> usize {
-    driver
-        .runner
-        .node()
-        .read(|state| state.get().views().risk.get().reservations().len())
 }
 
 /// The command and code of every turn that says a command was not sent, and of every one that

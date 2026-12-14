@@ -192,13 +192,9 @@ async fn fill_in_parts(stored: &mut Stored, parts: &[i64]) -> Vec<Reconciliation
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn no_release_while_the_comparison_of_the_order_report_is_pending() {
     // One row or order to a turn.
-    let mut stored =
-        Stored::with(|document| document["execution"]["capacity"]["report_step"] = json!(1)).await;
+    let stored = Stored::with(|document| document["execution"]["capacity"]["report_step"] = json!(1)).await;
     // An order filled before the restart gives the next report something to compare.
-    stored.ready().await;
-    stored.report("main").await;
-    assert_eq!(stored.release().await, [DecisionCode::HoldReleased]);
-    stored.release_findings().await;
+    let mut stored = stored.released().await;
     let request = stored.order().await;
     // The turn that commits the command is driven without its dispatch: shadow delivery would
     // close the order as never sent, and no venue could then fill it.
@@ -282,11 +278,7 @@ fn comparing(driver: &Driver<BuyEachBar, Tapped>) -> bool {
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn no_release_with_an_order_of_unknown_outcome() {
-    let mut stored = Stored::new().await;
-    stored.ready().await;
-    stored.report("main").await;
-    assert_eq!(stored.release().await, [DecisionCode::HoldReleased]);
-    stored.release_findings().await;
+    let mut stored = Stored::new().await.released().await;
     let request = stored.order().await;
     let decision = granted("approval-lost", request, stored.now() + 60_000_000_000);
     stored
@@ -470,11 +462,7 @@ async fn no_release_without_a_required_activation_grant() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn an_audit_reading_that_turns_unhealthy_after_the_release_holds_the_node() {
-    let mut stored = Stored::new().await;
-    stored.ready().await;
-    stored.report("main").await;
-    assert_eq!(stored.release().await, [DecisionCode::HoldReleased]);
-    stored.release_findings().await;
+    let mut stored = Stored::new().await.released().await;
     let request = stored.order().await;
     let before = stored.turns().await.len();
 
