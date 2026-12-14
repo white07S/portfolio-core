@@ -7,14 +7,16 @@ use node_runtime::{BridgeError, RunError, ShutdownError};
 
 use super::*;
 
-/// A released node with its order's command committed and not yet sent.
-async fn staged() -> (Stored, orders::PlaceOrder) {
-    let mut stored = Stored::new().await.released().await;
-    let place = stored.stage().await;
-    (stored, place)
-}
-
 impl Stored {
+    /// Run `statement` as the owner of the database.
+    async fn as_owner(&mut self, statement: String) {
+        let executed = self.node.db.owner.execute(statement.as_str());
+        tokio::time::timeout(LIMIT, executed)
+            .await
+            .expect("the statement did not end")
+            .unwrap();
+    }
+
     /// No dispatch starts: the port gets nothing, the journal records no disposition and the
     /// order stays open with its reservation.
     async fn starts_no_dispatch(&mut self, place: &orders::PlaceOrder) {
@@ -32,7 +34,7 @@ impl Stored {
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn no_dispatch_starts_while_the_clock_reads_behind() {
-    let (mut stored, place) = staged().await;
+    let (mut stored, place) = Stored::staged(|_| {}).await;
     // The clock has not moved since the last committed turn.
     let last = stored.now();
     stored.pass_time(-1);
@@ -47,10 +49,11 @@ async fn no_dispatch_starts_while_the_clock_reads_behind() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn no_dispatch_starts_while_an_append_is_unresolved() {
-    let (mut stored, place) = staged().await;
+    let (mut stored, place) = Stored::staged(|_| {}).await;
     let writer = format!("{}_writer", stored.node.db.schema);
-    let revoke = format!("REVOKE INSERT ON journal_turn FROM {writer}");
-    stored.node.db.owner.execute(revoke.as_str()).await.unwrap();
+    stored
+        .as_owner(format!("REVOKE INSERT ON journal_turn FROM {writer}"))
+        .await;
     let mut sources = Sources::default();
     sources.sources.push(local(4, [session("XNAS")]));
     let bridge = stored.driver.inbound.as_mut().unwrap();
@@ -63,8 +66,9 @@ async fn no_dispatch_starts_while_an_append_is_unresolved() {
     );
     stored.starts_no_dispatch(&place).await;
 
-    let grant = format!("GRANT INSERT ON journal_turn TO {writer}");
-    stored.node.db.owner.execute(grant.as_str()).await.unwrap();
+    stored
+        .as_owner(format!("GRANT INSERT ON journal_turn TO {writer}"))
+        .await;
     stored.turn(&mut Sources::default()).await;
     stored.sends(&place).await;
 }
@@ -74,7 +78,7 @@ async fn no_dispatch_starts_while_an_append_is_unresolved() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn no_dispatch_starts_after_shutdown_was_requested() {
-    let (mut stored, place) = staged().await;
+    let (mut stored, place) = Stored::staged(|_| {}).await;
     let requested = stored
         .driver
         .runner
@@ -94,6 +98,6 @@ async fn no_dispatch_starts_after_shutdown_was_requested() {
     stored.starts_no_dispatch(&place).await;
     stored.close().await;
 
-    let (stored, place) = staged().await;
+    let (stored, place) = Stored::staged(|_| {}).await;
     stored.sends(&place).await;
 }

@@ -133,12 +133,7 @@ async fn the_release_of_one_of_two_holds_leaves_the_other() {
     assert!(!holds(&stored.driver, Reason::Startup));
     stored.kept(Reason::Operator).await;
 
-    let second = OperatorCommand::ReleaseHold {
-        source: HoldSource::Controls,
-        scope: OperatorScope::Node,
-        reason: HoldReason::Operator,
-    };
-    assert_eq!(stored.decided(second).await, [DecisionCode::HoldReleased]);
+    assert_eq!(stored.decided(release_halt()).await, [DecisionCode::HoldReleased]);
     stored.places().await;
 }
 

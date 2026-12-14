@@ -45,7 +45,7 @@ use strategy_engine::{
 };
 
 use self::jetstream::{Jet, Tapped, settle};
-use self::shadow::{never_sent, nothing_written, returned, writable};
+use self::shadow::{nothing_written, returned, writable};
 use super::publication::{bar, bar_at};
 use super::*;
 use crate::Implementation;
@@ -628,6 +628,15 @@ fn release_of(reason: HoldReason) -> OperatorCommand {
         source: HoldSource::Kernel,
         scope: OperatorScope::Node,
         reason,
+    }
+}
+
+/// The operator's release of the halt it placed on the node.
+fn release_halt() -> OperatorCommand {
+    OperatorCommand::ReleaseHold {
+        source: HoldSource::Controls,
+        scope: OperatorScope::Node,
+        reason: HoldReason::Operator,
     }
 }
 
@@ -1972,7 +1981,8 @@ impl Stored {
         assert_eq!(given(&mut self.driver), [place.command_id]);
         let [withheld, _] = returned(&turns[self.since..]);
         assert_eq!(withheld, [(place.command_id, node::Code::ShadowWithheld)]);
-        assert_eq!(never_sent(&turns, place.command_id), [order]);
+        let closed = closed_on_check(&turns, place.command_id, node::Code::ShadowWithheld);
+        assert_eq!(closed, [order]);
         nothing_written(&self.connector).await;
         self.close().await;
     }
@@ -2051,6 +2061,13 @@ impl Stored {
 
     async fn stage(&mut self) -> orders::PlaceOrder {
         self.stage_for(60_000_000_000).await
+    }
+
+    /// A released node with its order's command committed and not yet sent.
+    async fn staged(configure: impl FnOnce(&mut Value)) -> (Self, orders::PlaceOrder) {
+        let mut stored = Self::with(configure).await.released().await;
+        let place = stored.stage().await;
+        (stored, place)
     }
 
     /// Ask the node to send the next command it committed, with no turn before: what it does
@@ -2133,6 +2150,29 @@ fn closed_as_never_sent(turns: &[DurableTurn<CommandData>]) -> Vec<ClientOrderId
             Fact::Order(change) if change.status == orders::Status::NeverSent => Some(change.client_order_id),
             _ => None,
         })
+        .collect()
+}
+
+/// The orders closed as never sent by the turn that records that the guard answered `code` about
+/// `command_id`.
+fn closed_on_check(
+    turns: &[DurableTurn<CommandData>],
+    command_id: CommandId,
+    code: node::Code,
+) -> Vec<ClientOrderId> {
+    turns
+        .iter()
+        .filter(|turn| {
+            matches!(
+                turn.input().payload().0,
+                Input::Lifecycle(LifecycleInput::DeliveryCheck {
+                    command_id: checked,
+                    code: answered,
+                    ..
+                }) if (checked, answered) == (command_id, code)
+            )
+        })
+        .flat_map(|turn| closed_as_never_sent(std::slice::from_ref(turn)))
         .collect()
 }
 

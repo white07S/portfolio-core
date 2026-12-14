@@ -3,7 +3,7 @@
 //! changes one condition before the node is asked to send it, and reads from the journal what the
 //! guard answered.
 
-use contracts::{ClientOrderId, OperatorCommand, OperatorScope};
+use contracts::{OperatorCommand, OperatorScope};
 use ids::{EvidenceId, MovementId};
 use node::{AccountingInput, Code};
 use portfolio::{CashMovement, MovementKind};
@@ -36,35 +36,13 @@ impl Stored {
         self.refuses(place.command_id, code).await;
         assert_eq!(given(&mut self.driver), []);
         assert_eq!(
-            closed_on_check(&self.turns().await, place.command_id),
+            closed_on_check(&self.turns().await, place.command_id, code),
             [place.client_order_id]
         );
         assert_eq!(order_status(&self.driver), Some(Status::NeverSent));
         assert_eq!(reservations(&self.driver), 0);
         self.close().await;
     }
-}
-
-/// The orders closed as never sent by the turn that records what the guard answered about
-/// `command_id`.
-fn closed_on_check(turns: &[DurableTurn<CommandData>], command_id: CommandId) -> Vec<ClientOrderId> {
-    let checks = turns.iter().filter(|turn| {
-        matches!(
-            turn.input().payload().0,
-            Input::Lifecycle(LifecycleInput::DeliveryCheck { command_id: checked, .. })
-                if checked == command_id
-        )
-    });
-    checks
-        .flat_map(|turn| closed_as_never_sent(std::slice::from_ref(turn)))
-        .collect()
-}
-
-/// A released node with its order's command committed and not yet sent.
-async fn staged(configure: impl FnOnce(&mut Value)) -> (Stored, orders::PlaceOrder) {
-    let mut stored = Stored::with(configure).await.released().await;
-    let place = stored.stage().await;
-    (stored, place)
 }
 
 #[tokio::test]
@@ -93,7 +71,7 @@ async fn a_place_whose_approval_lapsed_before_its_dispatch_is_refused() {
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn a_place_whose_deadline_passed_before_its_dispatch_is_refused() {
     for early in [0, 1] {
-        let (stored, place) = staged(|_| {}).await;
+        let (stored, place) = Stored::staged(|_| {}).await;
         let at = place.deadline_ms * 1_000_000 - early;
         stored.node.clock.0.store(at, Ordering::SeqCst);
         if early == 0 {
@@ -110,7 +88,7 @@ async fn a_place_whose_deadline_passed_before_its_dispatch_is_refused() {
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn an_increasing_place_whose_reference_went_stale_before_its_dispatch_is_refused() {
     for early in [0, 1] {
-        let (stored, place) = staged(bar_closing_soon).await;
+        let (stored, place) = Stored::staged(bar_closing_soon).await;
         let at = HALF_PAST + 2 * SECOND - early;
         assert!(stored.now() < at && at < place.deadline_ms * 1_000_000);
         stored.node.clock.0.store(at, Ordering::SeqCst);
@@ -126,19 +104,14 @@ async fn an_increasing_place_whose_reference_went_stale_before_its_dispatch_is_r
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn a_place_under_a_restriction_that_was_lifted_again_is_refused() {
     for restricted in [true, false] {
-        let (mut stored, place) = staged(|_| {}).await;
+        let (mut stored, place) = Stored::staged(|_| {}).await;
         if !restricted {
             stored.sends(&place).await;
             continue;
         }
         let scope = OperatorScope::Node;
         stored.admit_command(OperatorCommand::Halt { scope }).await;
-        let release = OperatorCommand::ReleaseHold {
-            source: HoldSource::Controls,
-            scope: OperatorScope::Node,
-            reason: HoldReason::Operator,
-        };
-        stored.admit_command(release).await;
+        stored.admit_command(release_halt()).await;
         let turns = stored.turns().await;
         let changes: Vec<_> = hold_changes(&turns)
             .filter(|change| change.hold.reason == node::Reason::Operator)
@@ -155,7 +128,7 @@ async fn a_place_under_a_restriction_that_was_lifted_again_is_refused() {
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn a_place_whose_order_changed_before_its_dispatch_is_refused() {
     for changed in [true, false] {
-        let (mut stored, place) = staged(|_| {}).await;
+        let (mut stored, place) = Stored::staged(|_| {}).await;
         if !changed {
             stored.sends(&place).await;
             continue;
@@ -199,7 +172,7 @@ async fn a_place_whose_book_changed_before_its_dispatch_is_refused() {
         bound.push(json!({"source": MOVEMENTS, "kinds": ["deposit"]}));
     };
     for changed in [true, false] {
-        let (mut stored, place) = staged(takes_deposits).await;
+        let (mut stored, place) = Stored::staged(takes_deposits).await;
         if !changed {
             stored.sends(&place).await;
             continue;
@@ -239,7 +212,7 @@ async fn a_place_whose_instrument_was_revised_before_its_dispatch_is_refused() {
         instruments.push(second);
     };
     for revision in [2, 1] {
-        let (mut stored, place) = staged(second_revision).await;
+        let (mut stored, place) = Stored::staged(second_revision).await;
         let selected = MarketData::InstrumentRevision {
             instrument: place.instrument,
             revision,
@@ -261,7 +234,7 @@ async fn a_place_whose_instrument_was_revised_before_its_dispatch_is_refused() {
 /// A node whose order was cancelled while its place still waited to be sent. The place has since
 /// been sent and withheld, which closed the order; the cancel is committed and not yet sent.
 async fn cancelling() -> (Stored, orders::PlaceOrder, orders::CancelOrder) {
-    let (mut stored, place) = staged(|_| {}).await;
+    let (mut stored, place) = Stored::staged(|_| {}).await;
     let cancel = OperatorCommand::Cancel {
         client_order_id: place.client_order_id,
     };

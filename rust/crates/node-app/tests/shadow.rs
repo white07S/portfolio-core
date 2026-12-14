@@ -468,31 +468,6 @@ pub(super) fn returned(turns: &[DurableTurn<CommandData>]) -> [Vec<(CommandId, n
     found
 }
 
-/// The orders that the journal closes as never sent in the turn that says `command_id` was
-/// withheld.
-pub(super) fn never_sent(turns: &[DurableTurn<CommandData>], command_id: CommandId) -> Vec<ClientOrderId> {
-    turns
-        .iter()
-        .filter(|turn| {
-            matches!(
-                turn.input().payload().0,
-                Input::Lifecycle(LifecycleInput::DeliveryCheck {
-                    command_id: checked,
-                    code: node::Code::ShadowWithheld,
-                    ..
-                }) if checked == command_id
-            )
-        })
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Fact(Fact::Order(change)) if change.status == orders::Status::NeverSent => {
-                Some(change.client_order_id)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 /// A node whose orders client is `connector`, with its order committed and not yet dispatched.
 async fn cleared(connector: &FakeConnector) -> (Node<Jet>, Full<super::jetstream::Tapped>) {
     let mut node = Node::jetstream(30_000).await;
@@ -533,7 +508,7 @@ async fn a_cleared_place_is_withheld_closed_as_never_sent_and_freed() {
         assert_eq!(issued.len(), 1 + usize::from(cancelled));
         let [withheld, unknown] = returned(&turns);
         assert_eq!(withheld, [(issued[0], node::Code::ShadowWithheld)]);
-        let closed = never_sent(&turns, issued[0]);
+        let closed = closed_on_check(&turns, issued[0], node::Code::ShadowWithheld);
         assert_eq!(closed, [ClientOrderId::new("order-1").unwrap()]);
         let cancels: Vec<_> = unknown.iter().map(|(command, _)| *command).collect();
         assert_eq!(cancels, issued[1..]);
@@ -788,7 +763,7 @@ async fn a_started_full_node_runs_its_strategy_and_sends_nothing() {
     let [withheld, unknown] = returned(&turns);
     assert_eq!(withheld, [(issued[0], node::Code::ShadowWithheld)]);
     assert_eq!(unknown, []);
-    let closed = never_sent(&turns, issued[0]);
+    let closed = closed_on_check(&turns, issued[0], node::Code::ShadowWithheld);
     assert_eq!(closed, [ClientOrderId::new("order-main").unwrap()]);
     // The venue was asked over the read path, and no command reached it.
     assert!(!orders.reads().await.is_empty());
