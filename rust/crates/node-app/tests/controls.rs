@@ -170,5 +170,5 @@ async fn a_halt_after_the_clearance_leaves_no_command() {
     };
     assert_eq!(stored.decided(release).await, [DecisionCode::HoldReleased]);
     stored.next_proposal().await;
-    stored.withheld().await;
+    stored.withheld(order_id(3)).await;
 }

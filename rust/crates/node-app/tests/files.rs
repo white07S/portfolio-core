@@ -11,7 +11,6 @@ use tokio::task::JoinSet;
 use super::*;
 use crate::{ClassificationsFaultKind, MovementsFaultKind};
 
-const MOVEMENTS: u16 = 5;
 const CLASSIFICATIONS: u16 = 7;
 const HEADER: &str = "id,kind,currency,amount,effective_at,evidence,counter_currency,counter_amount\n";
 /// Effective long before the node's clock.
@@ -93,18 +92,8 @@ fn moved(turns: &[DurableTurn<CommandData>]) -> Vec<String> {
         .collect()
 }
 
-fn facts(turns: &[DurableTurn<CommandData>]) -> impl Iterator<Item = &Fact> {
-    turns
-        .iter()
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Fact(fact) => Some(fact),
-            _ => None,
-        })
-}
-
 fn refusals(turns: &[DurableTurn<CommandData>]) -> Vec<Refused> {
-    facts(turns)
+    facts_of(turns)
         .filter_map(|fact| match fact {
             Fact::AccountingRefused(refused) => Some(*refused),
             _ => None,
@@ -198,7 +187,7 @@ async fn a_restart_reads_the_files_again_and_the_book_refuses_what_it_holds() {
         ("EUR".into(), Decimal::from(100)),
     ];
     let conversions = |turns: &[DurableTurn<CommandData>]| {
-        facts(turns)
+        facts_of(turns)
             .filter(|fact| matches!(fact, Fact::Conversion(_)))
             .count()
     };
@@ -288,7 +277,7 @@ async fn a_classification_excuses_no_difference_in_cash() {
         let mut driver = node.released_on(driver, rows).await;
 
         let turns = journal(&node, &mut driver).await;
-        let summary: Vec<ReportSummary> = facts(&turns)
+        let summary: Vec<ReportSummary> = facts_of(&turns)
             .filter_map(|fact| match fact {
                 Fact::BookReport(summary) => Some(*summary),
                 _ => None,
@@ -303,13 +292,13 @@ async fn a_classification_excuses_no_difference_in_cash() {
             ReportResult::Differs
         };
         assert_eq!((summary.result, summary.excluded), (expected, 1));
-        let cash_differs = facts(&turns).any(|fact| {
+        let cash_differs = facts_of(&turns).any(|fact| {
             matches!(fact, Fact::BookDifference(finding) if matches!(finding.difference, Difference::Cash { .. }))
         });
         assert_eq!(cash_differs, !agrees);
         // Execution compares the same report with its orders, and no classification speaks to
         // that: the start-up hold stays, whatever the books say.
-        let execution_differs = facts(&turns).any(|fact| {
+        let execution_differs = facts_of(&turns).any(|fact| {
             matches!(
                 fact,
                 Fact::Rejected(error) if error.code == Code::OrderContradiction

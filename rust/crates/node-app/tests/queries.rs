@@ -92,14 +92,7 @@ fn asking(queries: Queries) -> Sources {
 async fn unsettled(node: &Node) -> (orders::Command, usize) {
     let mut driver = node.trading().await;
     let turns = journal(node, &mut driver).await;
-    let command = turns
-        .iter()
-        .flat_map(|turn| turn.outputs())
-        .find_map(|output| match output.payload() {
-            OutputData::Command(command) => Some(command.clone().into()),
-            _ => None,
-        })
-        .expect("a committed command");
+    let command = commands(&turns).remove(0);
     driver.runner.into_journal().close().await.unwrap();
     (command, turns.len())
 }

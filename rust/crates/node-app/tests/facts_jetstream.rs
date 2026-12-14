@@ -16,8 +16,6 @@ use super::*;
 pub(super) mod link;
 use link::Link;
 
-const LIMIT: Duration = Duration::from_secs(60);
-
 /// A stream of this test's own, and what passes through the node's brokers.
 pub(super) struct Jet {
     pub(super) server: String,

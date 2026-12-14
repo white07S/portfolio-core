@@ -845,7 +845,8 @@ submits an in-session order with a current reference. Grant any per-order approv
 against the resulting request. Risk must pass and reserve, controls must clear it and
 execution must stage the same terms. Dispatch verifies those proofs. It does not
 rerun the risk calculation. Test a still-staged, unexpired **cancel** separately.
-A halt or gap permits it through the guard. An expired or stale cancel fails.
+A halt or gap permits it through the guard. An expired cancel fails, and so does one that
+execution no longer holds as staged; the state of its order alone does not fail it.
 Shadow never sends either.
 
 ### Prerequisites for trading

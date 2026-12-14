@@ -82,17 +82,6 @@ async fn end(mut driver: Full, snapshot: bool) {
     driver.runner.into_journal().close().await.unwrap();
 }
 
-/// One turn of a delivery or a local source, with no dispatch after it.
-async fn turn_only(driver: &mut Full, sources: &mut Sources) {
-    driver
-        .inbound
-        .as_mut()
-        .unwrap()
-        .turn_with(&mut driver.runner, sources)
-        .await
-        .unwrap();
-}
-
 /// Such turns, until `done` holds for what is committed.
 async fn turns_only(
     node: &Node,
@@ -159,15 +148,7 @@ async fn a_restored_node_asks_each_unanswered_place_once() {
             let case = format!("{ended:?}, snapshot {snapshot}");
             let node = Node::new().await;
             let mut driver = node.trading().await;
-            let command: orders::Command = journal(&node, &mut driver)
-                .await
-                .iter()
-                .flat_map(|turn| turn.outputs())
-                .find_map(|output| match output.payload() {
-                    OutputData::Command(command) => Some(command.clone().into()),
-                    _ => None,
-                })
-                .expect("a committed command");
+            let command = commands(&journal(&node, &mut driver).await).remove(0);
             let expected = lookup(command.command_id());
             match ended {
                 Owed => end(driver, snapshot).await,

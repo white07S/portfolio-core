@@ -15,7 +15,6 @@ use super::jetstream::{Jet, settle};
 use super::*;
 use crate::logon;
 
-const LIMIT: Duration = Duration::from_secs(60);
 const TOKEN: &str = "example";
 
 /// A connector that would take and count a command request. The fake does either only with write

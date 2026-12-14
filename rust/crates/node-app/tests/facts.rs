@@ -32,7 +32,7 @@ use node::{
     CommandData, DecisionCode, DurableTurn, Fact, HoldChange, LifecycleInput, MarketData, OperatorRefusal,
     OutputData, ReconciliationResult as OrdersResult, ReconciliationRow, decode_turn,
 };
-use node_runtime::Acknowledgement;
+use node_runtime::{Acknowledgement, Dispatched};
 use orders::{ExecutionPhase, PhaseId, Status};
 use portfolio::{Balance, ReportedPosition};
 use portfolio_engine::ReportResult as BooksResult;
@@ -52,6 +52,8 @@ use crate::Implementation;
 
 #[path = "controls.rs"]
 mod controls;
+#[path = "dispatch.rs"]
+mod dispatch;
 #[path = "endpoints.rs"]
 mod endpoints;
 #[path = "files.rs"]
@@ -68,12 +70,18 @@ mod operator;
 mod queries;
 #[path = "risk.rs"]
 mod risk;
+#[path = "runtime.rs"]
+mod runtime;
 #[path = "shadow.rs"]
 mod shadow;
 #[path = "startup.rs"]
 mod startup;
 
+/// How long a test waits for what it asked the node or a service to do.
+const LIMIT: Duration = Duration::from_secs(60);
+
 const CONNECTOR: u16 = 20;
+const MOVEMENTS: u16 = 5;
 const OPERATORS: u16 = 21;
 const APPROVALS: u16 = 22;
 const UNKNOWN: u16 = 0;
@@ -724,7 +732,7 @@ fn full_profile(data: &Value, secrets: &std::path::Path) -> Value {
     document
 }
 
-fn order_status<B: Broker>(driver: &Full<B>) -> Option<orders::Status> {
+fn order_status<S: Strategy, B: Broker>(driver: &Driver<S, B>) -> Option<orders::Status> {
     driver.runner.node().read(|state| {
         let execution = state.get().views().execution;
         let order = execution.get().order(&ClientOrderId::new("order-1").unwrap());
@@ -739,6 +747,20 @@ async fn run<S: Strategy, B: Broker>(driver: &mut Driver<S, B>, sources: &mut So
         }
     }
     panic!("the node never ran out of work");
+}
+
+/// One turn of a delivery or a local source, with no dispatch after it.
+async fn turn_only<S: Strategy, B: Broker<Error: std::fmt::Debug>>(
+    driver: &mut Driver<S, B>,
+    sources: &mut Sources,
+) {
+    driver
+        .inbound
+        .as_mut()
+        .unwrap()
+        .turn_with(&mut driver.runner, sources)
+        .await
+        .unwrap();
 }
 
 /// Run the node until `done` holds for what it has committed.
@@ -821,18 +843,23 @@ fn outcomes<S: Strategy, B: Broker>(driver: &mut Driver<S, B>) -> Vec<Acknowledg
     bridge.inbound_mut().acknowledged.clone()
 }
 
-/// The ids of the commands the whole journal holds: the node's order, then any cancel.
-fn issued(turns: &[DurableTurn<CommandData>]) -> Vec<CommandId> {
+/// The commands the whole journal holds: the node's order, then any cancel.
+fn commands(turns: &[DurableTurn<CommandData>]) -> Vec<orders::Command> {
     turns
         .iter()
         .flat_map(|turn| turn.outputs())
         .filter_map(|output| match output.payload() {
-            OutputData::Command(command) => {
-                let command: orders::Command = command.clone().into();
-                Some(*command.command_id())
-            }
+            OutputData::Command(command) => Some(command.clone().into()),
             _ => None,
         })
+        .collect()
+}
+
+/// Their ids.
+fn issued(turns: &[DurableTurn<CommandData>]) -> Vec<CommandId> {
+    commands(turns)
+        .iter()
+        .map(|command| *command.command_id())
         .collect()
 }
 
@@ -1744,13 +1771,42 @@ impl Stored {
         expires_at_ms: i64,
         command: OperatorCommand,
     ) -> CommandId {
-        self.commands += 1;
-        let id = format!("command-{}", self.commands);
-        let delivery = operator_by(principal, &id, command, expires_at_ms);
+        let (id, delivery) = self.delivery_of(principal, expires_at_ms, command);
         let before = outcomes(&mut self.driver).len();
         self.node.stream.publish("facts.operators", delivery).await;
         settle(&mut self.driver, before + 1).await;
-        CommandId::new(id).unwrap()
+        id
+    }
+
+    /// The next command of `principal` and its delivery, which expires at `expires_at_ms`.
+    fn delivery_of(
+        &mut self,
+        principal: u16,
+        expires_at_ms: i64,
+        command: OperatorCommand,
+    ) -> (CommandId, Vec<u8>) {
+        self.commands += 1;
+        let id = format!("command-{}", self.commands);
+        let delivery = operator_by(principal, &id, command, expires_at_ms);
+        (CommandId::new(id).unwrap(), delivery)
+    }
+
+    /// The approver's next decision on `request`, which lasts `lifetime` nanoseconds.
+    fn decision_of(&mut self, request: node::ApprovalFact, approved: bool, lifetime: i64) -> Vec<u8> {
+        self.commands += 1;
+        let id = format!("approval-{}", self.commands);
+        decided(&id, request, approved, self.now() + lifetime)
+    }
+
+    /// The operator's command, over the broker, with no dispatch after its turn.
+    async fn admit_command(&mut self, command: OperatorCommand) {
+        let (_, delivery) = self.delivery_of(1, self.now() / 1_000_000 + 1_000, command);
+        self.admit("facts.operators", delivery).await;
+    }
+
+    /// One delivery, admitted by a turn with no dispatch after it.
+    async fn admit(&mut self, subject: &'static str, payload: Vec<u8>) {
+        self.node.stream.admit(&mut self.driver, subject, payload).await;
     }
 
     /// The operator asks for a report of `name`.
@@ -1899,22 +1955,24 @@ impl Stored {
     /// The order waiting on `request` is approved, and it is the one committed and withheld.
     async fn places_approved(mut self, request: node::ApprovalFact) {
         let order = request.order.expect("an order's request").client_order_id;
-        let before = self.turns().await.len();
         self.approve(request).await;
         self.run().await;
-        assert_eq!(closed_as_never_sent(&self.turns().await[before..]), [order]);
-        self.withheld().await;
+        self.withheld(order).await;
     }
 
-    /// Since this process started one place was committed, given to the port and withheld.
-    async fn withheld(mut self) {
+    /// Since this process started one place was committed, that of `order`, given to the port
+    /// and withheld, and the turn of its withholding closed that order.
+    async fn withheld(mut self, order: ClientOrderId) {
         let turns = self.turns().await;
-        let placed = issued(&turns[self.since..]);
-        assert_eq!(placed.len(), 1, "{:?}", held(&self.driver));
-        assert_eq!(given(&mut self.driver), placed);
+        let placed = commands(&turns[self.since..]);
+        let [orders::Command::Place(place)] = &placed[..] else {
+            panic!("{placed:?}: {:?}", held(&self.driver));
+        };
+        assert_eq!(place.client_order_id, order);
+        assert_eq!(given(&mut self.driver), [place.command_id]);
         let [withheld, _] = returned(&turns[self.since..]);
-        assert_eq!(withheld, [(placed[0], node::Code::ShadowWithheld)]);
-        assert_eq!(never_sent(&turns, placed[0]).len(), 1);
+        assert_eq!(withheld, [(place.command_id, node::Code::ShadowWithheld)]);
+        assert_eq!(never_sent(&turns, place.command_id), [order]);
         nothing_written(&self.connector).await;
         self.close().await;
     }
@@ -1966,13 +2024,64 @@ impl Stored {
     /// The approver's decision on `request`, over the broker, and the turns it gave.
     async fn decide(&mut self, request: node::ApprovalFact, approved: bool) -> Vec<DurableTurn<CommandData>> {
         let since = self.turns().await.len();
-        self.commands += 1;
-        let id = format!("approval-{}", self.commands);
-        let decision = decided(&id, request, approved, self.now() + 60_000_000_000);
+        let decision = self.decision_of(request, approved, 60_000_000_000);
         let before = outcomes(&mut self.driver).len();
         self.node.stream.publish("facts.approvals", decision).await;
         settle(&mut self.driver, before + 1).await;
         self.turns().await.split_off(since)
+    }
+
+    /// Run until the strategy's order waits for its approval, then approve it for `lifetime`
+    /// nanoseconds. The turn that commits its command is driven without its dispatch, so the
+    /// port has been given nothing. Returns that command.
+    async fn stage_for(&mut self, lifetime: i64) -> orders::PlaceOrder {
+        let request = self.order().await;
+        let decision = self.decision_of(request, true, lifetime);
+        self.admit("facts.approvals", decision).await;
+        let turns = self.turns().await;
+        let placed = commands(&turns[self.since..]);
+        let [orders::Command::Place(place)] = &placed[..] else {
+            panic!("{placed:?}: {:?}", held(&self.driver));
+        };
+        assert_eq!(given(&mut self.driver), []);
+        assert_eq!(order_status(&self.driver), Some(Status::PendingNew));
+        assert_eq!(reservations(&self.driver), 1);
+        place.clone()
+    }
+
+    async fn stage(&mut self) -> orders::PlaceOrder {
+        self.stage_for(60_000_000_000).await
+    }
+
+    /// Ask the node to send the next command it committed, with no turn before: what it does
+    /// after the turn that committed it, however long that turn took.
+    async fn dispatch(&mut self) -> Dispatched {
+        tokio::time::timeout(LIMIT, self.driver.runner.dispatch())
+            .await
+            .expect("the dispatch did not end")
+            .unwrap()
+    }
+
+    /// One turn, with no dispatch after it.
+    async fn turn(&mut self, sources: &mut Sources) {
+        tokio::time::timeout(LIMIT, turn_only(&mut self.driver, sources))
+            .await
+            .expect("the turn did not end");
+    }
+
+    /// The same turn for one input of a local source.
+    async fn turn_of(&mut self, tag: u16, input: Input) {
+        let mut sources = Sources::default();
+        sources.sources.push(local(tag, [input]));
+        self.turn(&mut sources).await;
+    }
+
+    /// The place is given to the port and withheld.
+    async fn sends(mut self, place: &orders::PlaceOrder) {
+        let dispatched = self.dispatch().await;
+        assert!(matches!(dispatched, Dispatched::Sent { .. }), "{dispatched:?}");
+        self.run().await;
+        self.withheld(place.client_order_id).await;
     }
 
     async fn close(self) {
