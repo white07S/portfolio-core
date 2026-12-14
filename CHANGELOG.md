@@ -15,11 +15,12 @@ adopted positions and follows movements and classifications files.
 
 **A data-only stream that v0.6.0 wrote is read and resumed.** The replay revision is still 3. Keep
 the same configuration, `node.build` included. The exception is a configuration that states one
-currency code with two scales. v0.7.0 refuses it when it loads it, so it neither resumes nor reads
-that stream, and posts none of its pending notices and sends none of its unsent outbox rows with it.
-Keep v0.6.0 with the unchanged configuration to read or finish the stream and to send what it owes
-first, then correct the scales and start a new stream. A stream of the full profile is a new stream:
-v0.6.0 started no such node, and a data-only stream cannot be continued with strategies.
+currency code with two scales. v0.7.0 refuses that configuration when it loads it. So v0.7.0
+neither resumes nor reads the stream, posts none of the stream's pending notices and sends none of
+its unsent outbox rows. Keep v0.6.0 with the unchanged configuration to read or finish the stream
+and to send what it owes first, then correct the scales and start a new stream. A stream of the full
+profile is a new stream: v0.6.0 started no such node, and a data-only stream cannot be continued
+with strategies.
 [Journal compatibility](#journal-compatibility-of-v070) has the details.
 
 **A configuration you have not changed can now be refused at startup:** for one currency code
@@ -139,6 +140,9 @@ The node sends no order command: it has no command transport, a place is withhel
 `NotSent`, which the journal records as an unknown outcome of the cancel, and no setting or call
 turns sending on. The node's README has
 [the whole of it](rust/crates/node-app/README.md#run-the-full-profile-in-shadow).
+
+A node of the full profile takes `publication`, and the shipped `examples/full.json` has it. No
+test runs a full node with it: the publication tests run data-only nodes.
 
 Before you add accounts, know two limits:
 
