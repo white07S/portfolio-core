@@ -18,16 +18,18 @@ impl Database {
             .await
             .unwrap();
         let schema = format!("audit_test_{pid}");
+        let mut db = Self { owner, url, schema };
+        let (writer, schema) = (db.writer(), &db.schema);
         let setup = format!(
             "CREATE SCHEMA {schema}; SET search_path = {schema};
-             CREATE ROLE {schema}_writer; CREATE ROLE {schema}_current; CREATE ROLE {schema}_audit;
+             CREATE ROLE {writer}; CREATE ROLE {schema}_current; CREATE ROLE {schema}_audit;
              CREATE ROLE {schema}_relay"
         );
-        owner.execute(setup.as_str()).await.unwrap();
+        db.owner.execute(setup.as_str()).await.unwrap();
         migrate(
-            &mut owner,
+            &mut db.owner,
             &Roles {
-                writer: &format!("{schema}_writer"),
+                writer: &writer,
                 current: &format!("{schema}_current"),
                 audit: &format!("{schema}_audit"),
                 relay: Some(&format!("{schema}_relay")),
@@ -35,7 +37,11 @@ impl Database {
         )
         .await
         .unwrap();
-        Self { owner, url, schema }
+        db
+    }
+
+    pub(crate) fn writer(&self) -> String {
+        format!("{}_writer", self.schema)
     }
 
     pub(crate) fn url(&self, role: &str) -> Url {
@@ -49,9 +55,9 @@ impl Database {
     }
 
     pub(crate) async fn close(mut self) {
-        let schema = self.schema;
+        let (writer, schema) = (self.writer(), self.schema);
         let cleanup = format!(
-            "DROP SCHEMA {schema} CASCADE; DROP ROLE {schema}_writer, {schema}_current, {schema}_audit, {schema}_relay"
+            "DROP SCHEMA {schema} CASCADE; DROP ROLE {writer}, {schema}_current, {schema}_audit, {schema}_relay"
         );
         self.owner.execute(cleanup.as_str()).await.unwrap();
     }

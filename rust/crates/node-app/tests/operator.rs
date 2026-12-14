@@ -126,8 +126,7 @@ async fn a_release_aimed_at_another_reason_is_refused() {
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn the_release_of_one_of_two_holds_leaves_the_other() {
     let mut stored = reconciled(|_| {}).await;
-    let scope = OperatorScope::Node;
-    stored.command(OperatorCommand::Halt { scope }).await;
+    stored.command(halt_node()).await;
     assert_eq!(stored.release().await, [DecisionCode::HoldReleased]);
     stored.release_findings().await;
     assert!(!holds(&stored.driver, Reason::Startup));

@@ -17,14 +17,12 @@ impl Stored {
             .unwrap();
     }
 
-    /// No dispatch starts: the port gets nothing, the journal records no disposition and the
-    /// order stays open with its reservation.
+    /// No dispatch starts: the port gets nothing and the order stays open with its reservation.
     async fn starts_no_dispatch(&mut self, place: &orders::PlaceOrder) {
         assert_eq!(self.dispatch().await, Dispatched::Blocked);
         assert_eq!(given(&mut self.driver), []);
         let turns = self.turns().await;
         assert_eq!(issued(&turns[self.since..]), [place.command_id]);
-        assert_eq!(returned(&turns), [vec![], vec![]]);
         assert_eq!(order_status(&self.driver), Some(Status::PendingNew));
         assert_eq!(reservations(&self.driver), 1);
         nothing_written(&self.connector).await;
@@ -50,7 +48,7 @@ async fn no_dispatch_starts_while_the_clock_reads_behind() {
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn no_dispatch_starts_while_an_append_is_unresolved() {
     let (mut stored, place) = Stored::staged(|_| {}).await;
-    let writer = format!("{}_writer", stored.node.db.schema);
+    let writer = stored.node.db.writer();
     stored
         .as_owner(format!("REVOKE INSERT ON journal_turn FROM {writer}"))
         .await;

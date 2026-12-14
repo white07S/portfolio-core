@@ -508,7 +508,7 @@ impl<W: Wire> Node<W> {
 
     /// Record how many turns the journal holds as each parked input is resolved.
     async fn observe_resolutions(&mut self) {
-        let writer = format!("{}_writer", self.db.schema);
+        let writer = self.db.writer();
         let observe = format!(
             "CREATE TABLE resolution (number serial, turns bigint NOT NULL);
              GRANT INSERT ON resolution TO {writer};
@@ -629,6 +629,17 @@ fn release_of(reason: HoldReason) -> OperatorCommand {
         scope: OperatorScope::Node,
         reason,
     }
+}
+
+fn halt_node() -> OperatorCommand {
+    OperatorCommand::Halt {
+        scope: OperatorScope::Node,
+    }
+}
+
+/// No order waits for an approval: it is cleared in the turn of the callback that proposes it.
+fn unapproved(document: &mut Value) {
+    document["controls"]["approval_policy"] = json!([{"scope": {"scope": "node"}, "policy": "none"}]);
 }
 
 /// The operator's release of the halt it placed on the node.
@@ -907,7 +918,7 @@ fn faulted<S: Strategy, B: Broker>(driver: &Driver<S, B>) -> bool {
 }
 
 /// Cash, the position in ACME and the number of fees booked.
-fn book<B: Broker>(driver: &Full<B>) -> (Decimal, Decimal, usize) {
+fn book<S: Strategy, B: Broker>(driver: &Driver<S, B>) -> (Decimal, Decimal, usize) {
     let scope = orders::Scope::new("XNAS", "main").unwrap();
     driver.runner.node().read(|state| {
         let views = state.get().views();
@@ -1429,7 +1440,7 @@ async fn a_failed_inbox_store_backs_off_shows_and_recovers() {
     node.publish("facts.connector", envelope("fill-1", "connector", fill("USD")));
     let mut driver = node.start().await;
     applied(driver.step(&mut Sources::default()).await.unwrap(), 10);
-    let writer = format!("{}_writer", node.db.schema);
+    let writer = node.db.writer();
     node.db
         .owner
         .execute(format!("REVOKE SELECT ON inbox_receipt FROM {writer}").as_str())
@@ -1983,6 +1994,12 @@ impl Stored {
         assert_eq!(withheld, [(place.command_id, node::Code::ShadowWithheld)]);
         let closed = closed_on_check(&turns, place.command_id, node::Code::ShadowWithheld);
         assert_eq!(closed, [order]);
+        // Its reservation is freed. Another order may still wait with its own.
+        let reserved = self.driver.runner.node().read(|state| {
+            let risk = state.get().views().risk;
+            risk.get().reservation(order).is_some()
+        });
+        assert!(!reserved, "{order:?}");
         nothing_written(&self.connector).await;
         self.close().await;
     }
@@ -2048,6 +2065,23 @@ impl Stored {
         let request = self.order().await;
         let decision = self.decision_of(request, true, lifetime);
         self.admit("facts.approvals", decision).await;
+        let place = self.staged_place().await;
+        let approved = request.order.map(|order| order.client_order_id);
+        assert_eq!(Some(place.client_order_id), approved);
+        place
+    }
+
+    /// The same for an order that waits for no approval, committed by the turn of its proposal.
+    async fn stage_unapproved(&mut self) -> orders::PlaceOrder {
+        self.pass_time(600_000_000);
+        self.turn(&mut Sources::default()).await;
+        assert_eq!(approval_requests(&self.turns().await).count(), 0);
+        self.staged_place().await
+    }
+
+    /// The one place this process has committed: its order is pending with its reservation, and
+    /// the port has been given nothing.
+    async fn staged_place(&mut self) -> orders::PlaceOrder {
         let turns = self.turns().await;
         let placed = commands(&turns[self.since..]);
         let [orders::Command::Place(place)] = &placed[..] else {
@@ -2160,19 +2194,36 @@ fn closed_on_check(
     command_id: CommandId,
     code: node::Code,
 ) -> Vec<ClientOrderId> {
-    turns
-        .iter()
-        .filter(|turn| {
-            matches!(
-                turn.input().payload().0,
-                Input::Lifecycle(LifecycleInput::DeliveryCheck {
-                    command_id: checked,
-                    code: answered,
-                    ..
-                }) if (checked, answered) == (command_id, code)
-            )
-        })
+    checks_of(turns, command_id, code)
         .flat_map(|turn| closed_as_never_sent(std::slice::from_ref(turn)))
+        .collect()
+}
+
+/// The turns that record that the guard answered `code` about `command_id`.
+fn checks_of(
+    turns: &[DurableTurn<CommandData>],
+    command_id: CommandId,
+    code: node::Code,
+) -> impl Iterator<Item = &DurableTurn<CommandData>> {
+    turns.iter().filter(move |turn| {
+        matches!(
+            turn.input().payload().0,
+            Input::Lifecycle(LifecycleInput::DeliveryCheck {
+                command_id: checked,
+                code: answered,
+                ..
+            }) if (checked, answered) == (command_id, code)
+        )
+    })
+}
+
+/// The codes of the refusals these turns record.
+fn rejections<'a>(turns: impl IntoIterator<Item = &'a DurableTurn<CommandData>>) -> Vec<node::Code> {
+    facts_of(turns)
+        .filter_map(|fact| match fact {
+            Fact::Rejected(error) => Some(error.code),
+            _ => None,
+        })
         .collect()
 }
 

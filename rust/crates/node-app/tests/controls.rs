@@ -140,10 +140,6 @@ async fn a_halt_after_the_clearance_leaves_no_command() {
         while_halted: true,
         asks: Some(Hold::Halt),
     };
-    // With no approval to wait for, the order is cleared in the callback's own turn.
-    let unapproved = |document: &mut Value| {
-        document["controls"]["approval_policy"] = json!([{"scope": {"scope": "node"}, "policy": "none"}]);
-    };
     let mut stored = Stored::running(strategy, unapproved).await.released().await;
     let before = stored.turns().await.len();
     stored.next_proposal().await;

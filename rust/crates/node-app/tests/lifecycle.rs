@@ -244,8 +244,8 @@ async fn reports_retained_turn_and_restores_after_stop_deadline() {
     doc["node"]["shutdown_secs"] = json!(1);
     let running = start_with_poster(load(&doc), vec![], Filter).await.unwrap();
     let mut status = running.status();
-    let revoke = format!("REVOKE INSERT ON journal_turn FROM {}_writer", db.schema);
-    let grant = format!("GRANT INSERT ON journal_turn TO {}_writer", db.schema);
+    let revoke = format!("REVOKE INSERT ON journal_turn FROM {}", db.writer());
+    let grant = format!("GRANT INSERT ON journal_turn TO {}", db.writer());
     db.owner.execute(revoke.as_str()).await.unwrap();
     let result = timeout(
         LIMIT,
