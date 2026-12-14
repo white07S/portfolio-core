@@ -16,13 +16,14 @@ mod connector;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cache::State as _;
 use cache::{Read, Write};
 use chain::common::{self, APPROVER, DESK, ELSEWHERE, HALTER, OPERATOR, RELEASER, account, instrument};
 use chain::market::{CONTINUOUS, ns};
 use chain::{
-    GRACE_MS, MONITOR, Setup, compose, controls_config, controls_config_with, data, ms, risk_config,
+    GRACE_MS, MONITOR, Setup, compose, controls_config, controls_config_with, data, ms, policy, risk_config,
     state_config, usd,
 };
 use connector::Connector;
@@ -32,7 +33,8 @@ use controls_engine::{
     Restriction, TradingState,
 };
 use data_engine::DataState;
-use execution_engine::{Command, ExecutionState};
+use execution_engine::{Command, ExecutionState, SendState};
+use ids::SessionId;
 use journal::{Codec, Disposition, Limits, ManifestId, RecordSeq, StreamId, TurnId};
 use market_data::SourceTag;
 use money::{Price, Quantity};
@@ -42,19 +44,21 @@ use node::{
     Engine, Engines, Event, ExecutionEmitter, ExecutionViews, Fact, FillViews, HoldRequest, Input,
     LifecycleInput, MarketData, Node, OperatorCommand, OperatorInput, OperatorRefusal, OrderChange,
     OutputData, Passed, Persist, PortfolioEmitter, PortfolioViews, PrincipalTag, Production, ProductionChain,
-    ProductionError, Reason, ReceivedInput, ReconciliationResult, ReconciliationRow, RequiredRole,
-    RiskEmitter, RiskViews, Scope, Selection, StrategyEmitter, StrategyViews, TurnError, VenueFact, Verdict,
-    Views, decode_snapshot,
+    ProductionError, ProductionGuard, Reason, ReceivedInput, ReconciliationResult, ReconciliationRow,
+    RequiredRole, RiskEmitter, RiskViews, Scope, Selection, StateConfig, StrategyEmitter, StrategyViews,
+    TurnError, VenueFact, Verdict, Views, decode_snapshot,
 };
 use orders::{Execution, Fill, OrderEvent, Status};
 use portfolio::{AdoptedLot, Adoption, Balance, ExecutionFee, ReportedPosition};
 use portfolio_engine::{Classification, ForeignClass, PortfolioState};
-use risk_engine::{Check, Policies, RiskScope, RiskState, RuleId, RuleRefusal};
+use risk_engine::{
+    Check, NewReservation, Policies, RiskScope, RiskState, RuleId, RuleRefusal, SavedReservation,
+};
 use rust_decimal::Decimal;
 use strategy_engine::{
     Context, Emitter as Out, Intent, OrderFact, Proposal, Strategy, StrategyFault, StrategyState,
 };
-use timers::{TimerFired, TimerId};
+use timers::{Calendar, Interval, Listing, PhaseIntervals, SessionIntervals, TimerFired, TimerId};
 
 type Outputs = Vec<OutputData<CommandData>>;
 
@@ -921,14 +925,80 @@ fn a_hold_raised_after_clearance_stops_the_staged_command_and_frees_it() {
 
 /// What the dispatch guard says of `command`, on the committed state, at `now`.
 fn guarded(run: &Run, command: &CommandData, now: i64, stop_latch: bool) -> Result<(), Code> {
-    let guard = run.chain.chain.dispatch_guard();
+    guarded_by(&run.chain.chain.dispatch_guard(), run, command, now, stop_latch)
+}
+
+/// The same, asked of `guard`.
+fn guarded_by(
+    guard: &ProductionGuard,
+    run: &Run,
+    command: &CommandData,
+    now: i64,
+    stop_latch: bool,
+) -> Result<(), Code> {
     let verdict = run
         .node
         .read(|state| guard.check(command, state.get().views(), ms(now), stop_latch));
+    answered(verdict)
+}
+
+fn answered(verdict: Eligibility) -> Result<(), Code> {
     match verdict {
         Eligibility::Eligible => Ok(()),
         Eligibility::NeedsDisposition { code, .. } => Err(code),
     }
+}
+
+/// The guard of a second chain, made like the runs' own but for its `controls` and what `change`
+/// makes of its state configuration.
+fn guard_of(
+    controls: controls_engine::Config,
+    change: impl FnOnce(&mut StateConfig<ProductionChain>),
+) -> ProductionGuard {
+    let (controls, emitters) = controls.issue_emitters();
+    let mut state = state_config(Setup::default(), controls);
+    change(&mut state);
+    let strategies = vec![(common::ME, Scripted::default())];
+    Production::try_new(&state, emitters, strategies, None)
+        .unwrap()
+        .dispatch_guard()
+}
+
+/// A calendar in which ACME trades from 0 until its coverage ends at `end_ms`.
+fn covering_until(end_ms: i64) -> Calendar {
+    let all = Interval {
+        start: ms(0),
+        end: ms(end_ms),
+    };
+    let session = SessionId::new(1);
+    let listing = Listing {
+        venue: account().venue(),
+        instrument: instrument("ACME"),
+        session,
+    };
+    let sessions = vec![SessionIntervals {
+        id: session,
+        intervals: vec![all],
+    }];
+    Calendar::new(1, all, sessions, vec![listing])
+        .unwrap()
+        .with_phases(vec![PhaseIntervals {
+            id: CONTINUOUS,
+            execution: all,
+            entry: all,
+            cut_off: all.end,
+        }])
+        .unwrap()
+}
+
+/// Order `id` is still staged as committed: its place is unsent.
+fn assert_staged(run: &Run, id: &str) {
+    let id = ClientOrderId::new(id).unwrap();
+    run.node.read(|state| {
+        let execution = state.get().views().execution;
+        let place = execution.get().order(&id).and_then(|tracked| tracked.place());
+        assert_eq!(place.map(|issued| issued.send), Some(SendState::Staged));
+    });
 }
 
 /// The one command of `outputs`.
@@ -1017,6 +1087,79 @@ fn the_guard_holds_a_place_after_each_change_to_what_cleared_it() {
     let place = command(&run.answer(asked, true, 200));
     assert_eq!(guarded(&run, &place, 200, false), Ok(()));
     assert_eq!(guarded(&run, &place, 1_200, false), stale);
+}
+
+#[test]
+fn the_guard_holds_a_place_cleared_under_another_rule_version() {
+    let mut run = Run::active();
+    let place = command(&run.propose("a", 1, 200));
+    let later = Policies::new(8, vec![policy()], &risk_config()).unwrap();
+    let guard = guard_of(controls_config_with(Setup::default(), &later), |_| {});
+
+    assert_eq!(guarded(&run, &place, 200, false), Ok(()));
+    assert_staged(&run, "a");
+    assert_eq!(
+        guarded_by(&guard, &run, &place, 200, false),
+        Err(Code::StaleClearance)
+    );
+}
+
+#[test]
+fn the_guard_holds_a_place_whose_reservation_has_another_generation() {
+    let mut run = Run::active();
+    let place = command(&run.propose("a", 1, 200));
+    assert_eq!(guarded(&run, &place, 200, false), Ok(()));
+    assert_staged(&run, "a");
+
+    let guard = run.chain.chain.dispatch_guard();
+    let verdict = run.node.read(|state| {
+        let mut views = state.get().views();
+        // The same terms, released and reserved anew.
+        let id = ClientOrderId::new("a").unwrap();
+        let mut risk = RiskState::try_new(&risk_config()).unwrap();
+        risk.copy_from(views.risk.get());
+        let before = risk.reservation(id).unwrap().saved();
+        risk.release(id).unwrap();
+        risk.reserve(&NewReservation {
+            order: before.order,
+            owner: before.owner,
+            side: before.side,
+            currency: before.currency,
+            quantity: before.terms.remaining.unwrap(),
+            limit_price: before.terms.price,
+        })
+        .unwrap();
+        let after = risk.reservation(id).unwrap().saved();
+        assert_ne!(after.generation, before.generation);
+        assert_eq!(
+            SavedReservation {
+                generation: before.generation,
+                ..after
+            },
+            before
+        );
+        views.risk = Read::new(&risk);
+        guard.check(&place, views, ms(200), false)
+    });
+    assert_eq!(answered(verdict), Err(Code::StaleClearance));
+}
+
+#[test]
+fn the_guard_holds_a_place_its_calendar_no_longer_covers() {
+    let mut run = Run::active();
+    let place = command(&run.propose("a", 1, 200));
+    let guard = guard_of(controls_config(Setup::default()), |state| {
+        state.data.calendar = Arc::new(covering_until(1_000));
+    });
+
+    assert_eq!(guarded_by(&guard, &run, &place, 999, false), Ok(()));
+    assert_staged(&run, "a");
+    assert_eq!(
+        guarded_by(&guard, &run, &place, 1_000, false),
+        Err(Code::CalendarUnavailable)
+    );
+    // The deadline is still ahead: a guard whose calendar covers lets the command go.
+    assert_eq!(guarded(&run, &place, 1_000, false), Ok(()));
 }
 
 #[test]
