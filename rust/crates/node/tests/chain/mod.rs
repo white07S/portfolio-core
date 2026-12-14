@@ -197,7 +197,7 @@ pub(crate) fn policies() -> Policies {
     policies_of(policy())
 }
 
-fn policy() -> risk_engine::Policy {
+pub(crate) fn policy() -> risk_engine::Policy {
     let mut policy = common::policy(1);
     policy.phases.push(ExecutionPhase::ClosingAuction);
     policy.max_exposure.notional = risk_engine::CurrencyCaps(vec![(
