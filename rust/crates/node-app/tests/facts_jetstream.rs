@@ -7,6 +7,7 @@ use std::time::Duration;
 use async_nats::jetstream::consumer::PullConsumer;
 use async_nats::jetstream::{self, Context as JetStream, stream};
 use facts_nats::NatsBroker;
+use tokio::runtime::Runtime;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::*;
@@ -31,6 +32,8 @@ pub(super) struct Jet {
     held: Arc<AtomicBool>,
     /// Deliveries the node has received.
     received: Arc<AtomicU32>,
+    /// Losses of deliveries still to report to the node.
+    lost: Arc<AtomicU32>,
 }
 
 /// The node's broker, with a hand on its deliveries and acknowledgements.
@@ -40,6 +43,7 @@ pub(super) struct Tapped {
     attempts: Arc<AtomicU32>,
     held: Arc<AtomicBool>,
     received: Arc<AtomicU32>,
+    lost: Arc<AtomicU32>,
 }
 
 impl Broker for Tapped {
@@ -58,6 +62,12 @@ impl Broker for Tapped {
     }
 
     fn poll_lost(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let injected = self
+            .lost
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1));
+        if injected.is_ok() {
+            return Poll::Ready(());
+        }
         self.nats.poll_lost(context)
     }
 
@@ -90,6 +100,7 @@ impl Jet {
             attempts: Arc::default(),
             held: Arc::default(),
             received: Arc::default(),
+            lost: Arc::default(),
         }
     }
 
@@ -175,7 +186,31 @@ impl Node<Jet> {
             attempts: self.stream.attempts.clone(),
             held: self.stream.held.clone(),
             received: self.stream.received.clone(),
+            lost: self.stream.lost.clone(),
         }
+    }
+
+    /// A broker whose reader runs on a runtime of its own: shutting that down ends the reader for
+    /// good.
+    pub(super) async fn connect_apart(&self) -> (Runtime, Tapped) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let settings = self.config().inbound().unwrap().clone();
+        let connecting = runtime.spawn(async move { crate::facts::connect(&settings).await });
+        let nats = timeout(LIMIT, connecting)
+            .await
+            .expect("the broker did not connect")
+            .unwrap()
+            .unwrap();
+        (runtime, self.tapped(nats))
+    }
+
+    /// Have the node's broker report that it lost deliveries, once.
+    pub(super) fn lose_deliveries(&self) {
+        self.stream.lost.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Restore a node on a broker connected as the node connects it.
@@ -485,19 +520,8 @@ async fn a_dropped_connection_is_a_gap_of_each_publisher_and_a_lost_reader_block
     let link = Link::to(address).await;
     node.document["facts"]["urls"] = json!([format!("nats://127.0.0.1:{}", link.port)]);
 
-    // The broker's reader on a runtime of its own, which ending ends the reader for good.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let settings = node.config().inbound().unwrap().clone();
-    let nats = runtime
-        .spawn(async move { crate::facts::connect(&settings).await })
-        .await
-        .unwrap()
-        .unwrap();
-    let mut driver = node.restore(node.tapped(nats)).await;
+    let (runtime, nats) = node.connect_apart().await;
+    let mut driver = node.restore(nats).await;
     let mut sources = Sources::default();
     run(&mut driver, &mut sources).await;
     assert!(!driver.runner.sending_blocked());

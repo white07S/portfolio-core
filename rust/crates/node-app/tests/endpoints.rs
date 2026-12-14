@@ -384,17 +384,6 @@ async fn serving(node: &Node<Jet>) -> (Tasks, Http) {
     (bound.serve(), http)
 }
 
-fn refusals(turns: &[DurableTurn<CommandData>]) -> Vec<OperatorRefusal> {
-    turns
-        .iter()
-        .flat_map(|turn| turn.outputs())
-        .filter_map(|output| match output.payload() {
-            OutputData::Fact(Fact::OperatorRefused { refusal, .. }) => Some(*refusal),
-            _ => None,
-        })
-        .collect()
-}
-
 #[tokio::test]
 #[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
 async fn without_the_publish_acknowledgement_there_is_no_http_success() {

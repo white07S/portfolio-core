@@ -14,6 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 
 use clock::Timestamp;
+use connector_client::fake::FakeConnector;
 use contracts::{
     ApprovalDecided, ApprovalScope, Envelope, Event, EventId, GatewayLoginChanged, HoldReason, HoldSource,
     LoginState, OperatorCommand, OperatorCommanded, OperatorScope, OrderFee, OrderFilled, OrderSide,
@@ -26,12 +27,13 @@ use ids::{
 use inbox::PoisonHandler;
 use money::{Currency, Price, Quantity};
 use node::{
-    CommandData, DecisionCode, DurableTurn, Fact, LifecycleInput, MarketData, OutputData, ReconciliationRow,
-    decode_turn,
+    CommandData, DecisionCode, DurableTurn, Fact, LifecycleInput, MarketData, OperatorRefusal, OutputData,
+    ReconciliationResult as OrdersResult, ReconciliationRow, decode_turn,
 };
 use node_runtime::Acknowledgement;
-use orders::{ExecutionPhase, PhaseId};
+use orders::{ExecutionPhase, PhaseId, Status};
 use portfolio::{Balance, ReportedPosition};
+use portfolio_engine::ReportResult as BooksResult;
 use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::Row;
@@ -39,6 +41,8 @@ use strategy_engine::{
     Context as StrategyContext, Emitter, Event as StrategyEvent, Output, Proposal, StrategyFault,
 };
 
+use self::jetstream::{Jet, Tapped, settle};
+use self::shadow::{never_sent, nothing_written, returned, writable};
 use super::publication::bar;
 use super::*;
 use crate::Implementation;
@@ -49,8 +53,12 @@ mod endpoints;
 mod files;
 #[path = "facts_jetstream.rs"]
 mod jetstream;
+#[path = "liveness.rs"]
+mod liveness;
 #[path = "opening.rs"]
 mod opening;
+#[path = "operator.rs"]
+mod operator;
 #[path = "queries.rs"]
 mod queries;
 #[path = "shadow.rs"]
@@ -881,9 +889,14 @@ fn operator(id: &str, command: OperatorCommand) -> Vec<u8> {
 
 /// The same for a node whose clock has moved on.
 fn operator_until(id: &str, command: OperatorCommand, expires_at_ms: i64) -> Vec<u8> {
+    operator_by(1, id, command, expires_at_ms)
+}
+
+/// The same from the principal `principal`.
+fn operator_by(principal: u16, id: &str, command: OperatorCommand, expires_at_ms: i64) -> Vec<u8> {
     let event = Event::OperatorCommand(OperatorCommanded {
         command_id: CommandId::new(id).unwrap(),
-        principal: 1,
+        principal,
         expires_at_ms,
         command,
     });
@@ -891,9 +904,13 @@ fn operator_until(id: &str, command: OperatorCommand, expires_at_ms: i64) -> Vec
 }
 
 fn session(venue: &str) -> Input {
+    session_status(venue, true)
+}
+
+fn session_status(venue: &str, connected: bool) -> Input {
     Input::Venue(VenueFact::SessionStatus {
         venue: VenueId::new(venue).unwrap(),
-        connected: true,
+        connected,
     })
 }
 
@@ -1421,4 +1438,467 @@ async fn a_stream_refuses_a_changed_adoptions_file() {
         .unwrap();
     node.start().await.runner.into_journal().close().await.unwrap();
     node.db.close().await;
+}
+
+/// Buys for the first account, shortly after each bar it sees and after an order of its own is
+/// filled, rejected or never sent, once it is not halted.
+#[derive(Clone, Copy)]
+struct BuyEachBar {
+    /// Propose while halted too, where the strategy engine refuses it, until it is not halted.
+    while_halted: bool,
+}
+
+impl Strategy for BuyEachBar {
+    fn on_event<O: Output>(
+        &self,
+        context: &StrategyContext<'_>,
+        state: &mut [u8],
+        out: &mut Emitter<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        let soon = Timestamp::from_unix_nanos(context.now.unix_nanos() + 500_000_000);
+        match context.event {
+            StrategyEvent::Observation(_) => {
+                out.schedule_timer(0, soon)?;
+            }
+            // A restarted node sees no new bar before the next one closes.
+            StrategyEvent::Order(order)
+                if matches!(
+                    order.status,
+                    Status::Filled | Status::Rejected | Status::NeverSent
+                ) =>
+            {
+                out.schedule_timer(0, soon)?;
+            }
+            StrategyEvent::Timer { .. } => {
+                if context.trading == strategy_engine::Trading::Halted {
+                    out.schedule_timer(0, soon)?;
+                    if !self.while_halted {
+                        return Ok(());
+                    }
+                }
+                state[0] += 1;
+                out.place(Proposal {
+                    client_order_id: ClientOrderId::new(format!("order-{}", state[0])).unwrap(),
+                    account: of_account("main"),
+                    instrument: InstrumentId::new("ACME").unwrap(),
+                    side: OrderSide::Buy,
+                    quantity: Quantity::from_decimal(Decimal::from(10)).unwrap(),
+                    limit: Price::from_decimal(Decimal::from(10)).unwrap(),
+                    phase: PhaseId {
+                        session: SessionId::new(1),
+                        occurrence: 2,
+                        phase: ExecutionPhase::Continuous,
+                    },
+                    deadline: Timestamp::from_unix_nanos(context.now.unix_nanos() + 600_000_000_000),
+                })?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn of_account(account: &str) -> orders::Scope {
+    orders::Scope::new("XNAS", account).unwrap()
+}
+
+fn usd() -> Currency {
+    Currency::new("USD", 2).unwrap()
+}
+
+fn cash(amount: i64) -> ReconciliationRow {
+    ReconciliationRow::Cash(Balance::new(Decimal::from(amount), usd()))
+}
+
+fn position(quantity: i64) -> ReconciliationRow {
+    ReconciliationRow::Position(ReportedPosition {
+        instrument: InstrumentId::new("ACME").unwrap(),
+        quantity: Decimal::from(quantity),
+        currency: usd(),
+    })
+}
+
+/// The run that passes, one step at a time, against a connector that would take a command.
+struct Stored {
+    node: Node<Jet>,
+    driver: Driver<BuyEachBar, Tapped>,
+    strategy: BuyEachBar,
+    connector: FakeConnector,
+    commands: u32,
+    bars: u32,
+    /// The turns before this one were an earlier process's.
+    since: usize,
+}
+
+impl Stored {
+    /// A started node, which holds itself until the operator releases it.
+    async fn new() -> Self {
+        Self::with(|_| {}).await
+    }
+
+    /// The same with `configure` applied to the document.
+    async fn with(configure: impl FnOnce(&mut Value)) -> Self {
+        Self::running(BuyEachBar { while_halted: false }, configure).await
+    }
+
+    /// The same with `strategy` as the node's one registration.
+    async fn running(strategy: BuyEachBar, configure: impl FnOnce(&mut Value)) -> Self {
+        let (node, connector) = Self::prepare(configure).await;
+        let driver = node.start_with(strategy).await;
+        Self::on(node, connector, strategy, driver).await
+    }
+
+    /// A node not yet started, and the connector it asks.
+    async fn prepare(configure: impl FnOnce(&mut Value)) -> (Node<Jet>, FakeConnector) {
+        let connector = writable().await;
+        let mut node = Node::jetstream(30_000).await;
+        node.document["orders_client"]["endpoint"] = json!(connector.endpoint());
+        node.document["orders_client"]["query_endpoint"] = json!(connector.endpoint());
+        configure(&mut node.document);
+        (node, connector)
+    }
+
+    /// The fixture over the started node `driver`.
+    async fn on(
+        node: Node<Jet>,
+        connector: FakeConnector,
+        strategy: BuyEachBar,
+        driver: Driver<BuyEachBar, Tapped>,
+    ) -> Self {
+        let mut stored = Self {
+            node,
+            driver,
+            strategy,
+            connector,
+            commands: 0,
+            bars: 1,
+            since: 0,
+        };
+        stored.run().await;
+        stored.assert_start_up_hold();
+        stored
+    }
+
+    /// The process ends and another one starts from the journal.
+    async fn restart(mut self) -> Self {
+        let since = self.turns().await.len();
+        self.driver.runner.into_journal().close().await.unwrap();
+        drop(self.driver.inbound);
+        let driver = self.node.start_with(self.strategy).await;
+        let mut next = Self {
+            driver,
+            since,
+            ..self
+        };
+        next.run().await;
+        next.assert_start_up_hold();
+        next
+    }
+
+    async fn run(&mut self) {
+        run(&mut self.driver, &mut Sources::default()).await;
+    }
+
+    async fn feed(&mut self, feed: Box<Feed>) {
+        let mut sources = Sources::default();
+        sources.sources.push(feed);
+        run(&mut self.driver, &mut sources).await;
+    }
+
+    fn now(&self) -> i64 {
+        self.node.clock.0.load(Ordering::SeqCst)
+    }
+
+    fn pass_time(&self, nanos: i64) {
+        self.node.clock.0.fetch_add(nanos, Ordering::SeqCst);
+    }
+
+    /// The connector reports its session up.
+    async fn connect(&mut self) {
+        self.feed(local(4, [session("XNAS")])).await;
+    }
+
+    /// The connector reports its session down.
+    async fn disconnect(&mut self) {
+        self.feed(local(4, [session_status("XNAS", false)])).await;
+    }
+
+    async fn audit(&mut self, healthy: bool) {
+        self.feed(local(11, [session_status("audit-log", healthy)])).await;
+    }
+
+    /// The data client recovers the newest closed bar.
+    async fn bar(&mut self) {
+        self.bars += 1;
+        self.feed(local(1, [newest_bar(self.bars)])).await;
+    }
+
+    /// A connected session, a healthy audit log and a reference.
+    async fn ready(&mut self) {
+        self.connect().await;
+        self.audit(true).await;
+        self.bar().await;
+        // A report has to be later than the start-up hold.
+        self.pass_time(1_000_000);
+    }
+
+    /// The operator's command, over the broker.
+    async fn command(&mut self, command: OperatorCommand) -> CommandId {
+        self.command_as(1, self.now() / 1_000_000 + 1_000, command).await
+    }
+
+    /// The command of `principal`, which expires at `expires_at_ms`.
+    async fn command_as(
+        &mut self,
+        principal: u16,
+        expires_at_ms: i64,
+        command: OperatorCommand,
+    ) -> CommandId {
+        self.commands += 1;
+        let id = format!("command-{}", self.commands);
+        let delivery = operator_by(principal, &id, command, expires_at_ms);
+        let before = outcomes(&mut self.driver).len();
+        self.node.stream.publish("facts.operators", delivery).await;
+        settle(&mut self.driver, before + 1).await;
+        CommandId::new(id).unwrap()
+    }
+
+    /// The operator asks for a report of `name`.
+    async fn ask(&mut self, name: &str) -> CommandId {
+        let scope = contracts::AccountScope {
+            venue: VenueId::new("XNAS").unwrap(),
+            account: AccountId::new(name).unwrap(),
+        };
+        self.command(OperatorCommand::Reconcile { scope }).await
+    }
+
+    /// A report of `name` that the venue observes now and ends at once.
+    async fn report_of(
+        &mut self,
+        name: &str,
+        rows: Vec<ReconciliationRow>,
+        complete: node::Completeness,
+    ) -> CommandId {
+        let request_id = self.ask(name).await;
+        let cutoff = Timestamp::from_unix_nanos(self.now());
+        let answer = report_answer(request_id, of_account(name), rows, cutoff, complete);
+        self.feed(answer).await;
+        request_id
+    }
+
+    /// A complete report of the opening cash, which agrees with an untouched book.
+    async fn report(&mut self, name: &str) -> CommandId {
+        self.report_of(name, vec![cash(10_000)], node::Completeness::ALL)
+            .await
+    }
+
+    async fn turns(&mut self) -> Vec<DurableTurn<CommandData>> {
+        journal(&self.node, &mut self.driver).await
+    }
+
+    /// How the books' comparison of a report and execution's of its order report ended.
+    async fn results(&mut self, request: CommandId) -> (Option<BooksResult>, Option<OrdersResult>) {
+        let (mut books, mut orders) = (None, None);
+        for turn in self.turns().await {
+            for output in turn.outputs() {
+                match output.payload() {
+                    OutputData::Fact(Fact::BookReport(summary)) if summary.request_id == request => {
+                        books = Some(summary.result);
+                    }
+                    OutputData::Fact(Fact::Reconciliation { request_id, result })
+                        if *request_id == request =>
+                    {
+                        orders = Some(*result);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (books, orders)
+    }
+
+    /// What the journal records about the operator's command `id`.
+    async fn decisions(&mut self, id: CommandId) -> Vec<DecisionCode> {
+        let turns = self.turns().await;
+        let of_command = |turn: &&DurableTurn<CommandData>| matches!(turn.input().payload().0, Input::Operator(input) if input.command_id == id);
+        decisions(turns.iter().filter(of_command))
+    }
+
+    async fn release(&mut self) -> Vec<DecisionCode> {
+        self.decided(release_startup()).await
+    }
+
+    /// What the journal records about `command`, sent now.
+    async fn decided(&mut self, command: OperatorCommand) -> Vec<DecisionCode> {
+        let id = self.command(command).await;
+        self.decisions(id).await
+    }
+
+    /// The release is refused for `why`, the hold stays and nothing is cleared.
+    async fn refused(&mut self, why: DecisionCode) {
+        assert_eq!(self.release().await, [why], "{:?}", held(&self.driver));
+        // Long enough for the strategy to have ordered, had the node let it.
+        self.pass_time(600_000_000);
+        self.run().await;
+        self.assert_start_up_hold();
+        self.assert_nothing_cleared().await;
+    }
+
+    /// The hold for `reason` is still there. The strategy, which proposes while it is halted,
+    /// is refused for it, and nothing is cleared.
+    async fn kept(&mut self, reason: Reason) {
+        let before = self.turns().await.len();
+        // Long enough for the strategy's next proposal.
+        self.pass_time(600_000_000);
+        self.run().await;
+        assert!(holds(&self.driver, reason), "{:?}", held(&self.driver));
+        let turns = self.turns().await;
+        assert!(
+            !refused_while_halted(&turns[before..]).is_empty(),
+            "no order was proposed: {:?}",
+            held(&self.driver)
+        );
+        self.assert_nothing_cleared().await;
+    }
+
+    fn assert_start_up_hold(&self) {
+        assert!(holds(&self.driver, Reason::Startup), "{:?}", held(&self.driver));
+    }
+
+    /// Since this process started no place command is committed, its port was given nothing and
+    /// the connector counted none.
+    async fn assert_nothing_cleared(&mut self) {
+        let turns = self.turns().await;
+        assert_eq!(issued(&turns[self.since..]), []);
+        assert_eq!(given(&mut self.driver), []);
+        nothing_written(&self.connector).await;
+    }
+
+    /// The release is taken and the order that follows is approved, committed and withheld.
+    async fn passes(mut self) {
+        assert_eq!(
+            self.release().await,
+            [DecisionCode::HoldReleased],
+            "{:?}",
+            held(&self.driver)
+        );
+        self.release_findings().await;
+        self.places().await;
+    }
+
+    /// The order the strategy now proposes is approved, committed and withheld.
+    async fn places(mut self) {
+        let request = self.order().await;
+        self.approve(request).await;
+        self.run().await;
+
+        let turns = self.turns().await;
+        let placed = issued(&turns[self.since..]);
+        assert_eq!(placed.len(), 1, "{:?}", held(&self.driver));
+        assert_eq!(given(&mut self.driver), placed);
+        let [withheld, _] = returned(&turns[self.since..]);
+        assert_eq!(withheld, [(placed[0], node::Code::ShadowWithheld)]);
+        assert_eq!(never_sent(&turns, placed[0]).len(), 1);
+        nothing_written(&self.connector).await;
+        self.close().await;
+    }
+
+    /// An operator releases what was found on the way: the hold of the bar that was missed
+    /// before the first one came, and those of a report that differed. Each is named as the
+    /// journal names it.
+    async fn release_findings(&mut self) {
+        let mut found = Vec::new();
+        for turn in self.turns().await {
+            for output in turn.outputs() {
+                let OutputData::Fact(Fact::Hold(change)) = output.payload() else {
+                    continue;
+                };
+                let hold = change.hold;
+                if !matches!(hold.reason, node::Reason::Finding { .. } | node::Reason::Fault(_))
+                    || hold.source == node::Engine::Kernel
+                {
+                    continue;
+                }
+                // As the journal writes a hold: the names are those of an operator's command.
+                let written = serde_json::to_value(OutputData::<CommandData>::HoldRequest(hold)).unwrap();
+                let named = &written["hold_request"];
+                let release = json!({"release_hold":
+                    {"source": named["source"], "scope": named["scope"], "reason": named["reason"]}});
+                if change.placed && !found.contains(&release) {
+                    found.push(release);
+                }
+            }
+        }
+        for release in found {
+            self.command(serde_json::from_value(release).unwrap()).await;
+        }
+    }
+
+    /// Run until the strategy's order waits for its approval.
+    async fn order(&mut self) -> node::ApprovalFact {
+        let before = self.turns().await.len();
+        // After a restart the strategy first hears of its earlier order, a change at a time.
+        for _ in 0..10 {
+            self.pass_time(600_000_000);
+            self.run().await;
+            let turns = self.turns().await;
+            if let Some(request) = approval_requests(&turns[before..]).next() {
+                return request;
+            }
+        }
+        panic!("no approval request: {:?}", held(&self.driver));
+    }
+
+    async fn approve(&mut self, request: node::ApprovalFact) {
+        self.commands += 1;
+        let id = format!("approval-{}", self.commands);
+        let decision = granted(&id, request, self.now() + 60_000_000_000);
+        let before = outcomes(&mut self.driver).len();
+        self.node.stream.publish("facts.approvals", decision).await;
+        settle(&mut self.driver, before + 1).await;
+    }
+
+    async fn close(self) {
+        self.driver.runner.into_journal().close().await.unwrap();
+        self.node.close().await;
+    }
+}
+
+fn approval_requests(turns: &[DurableTurn<CommandData>]) -> impl Iterator<Item = node::ApprovalFact> {
+    turns
+        .iter()
+        .flat_map(|turn| turn.outputs())
+        .filter_map(|output| match output.payload() {
+            OutputData::Fact(Fact::Approval(request))
+                if request.status == controls_engine::ApprovalStatus::Pending =>
+            {
+                Some(*request)
+            }
+            _ => None,
+        })
+}
+
+fn refusals(turns: &[DurableTurn<CommandData>]) -> Vec<OperatorRefusal> {
+    turns
+        .iter()
+        .flat_map(|turn| turn.outputs())
+        .filter_map(|output| match output.payload() {
+            OutputData::Fact(Fact::OperatorRefused { refusal, .. }) => Some(*refusal),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The orders that the journal says a strategy proposed while it was halted and was refused.
+fn refused_while_halted(turns: &[DurableTurn<CommandData>]) -> Vec<ClientOrderId> {
+    turns
+        .iter()
+        .flat_map(|turn| turn.outputs())
+        .filter_map(|output| match output.payload() {
+            OutputData::Notice(notice) if notice.code == node::Code::TradingHalted => {
+                notice.correlation.client_order_id
+            }
+            _ => None,
+        })
+        .collect()
 }
