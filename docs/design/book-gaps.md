@@ -544,14 +544,14 @@ A stale figure refuses the buy (fail closed): the check treats a missing or old 
 ## Effect on existing streams and replay
 
 All code changes of A, B, C, D and E (E2) change how the same manifest and input replay, or the
-shape of a snapshot. One bump is better than several: in one release the five parts ship under **one new replay
-revision, 4** (with two releases, see [Two boundaries](#two-boundaries), B ships at revision 5). The replay guard ([R](node-library.md#r-check-replay-rules-before-restore))
+shape of a snapshot. One bump is better than several: the five parts ship under **one new replay
+revision, 4**. The replay guard ([R](node-library.md#r-check-replay-rules-before-restore))
 refuses a stream written under another revision before it loads a snapshot.
 
 | Release | Slices | Existing journals |
 |---|---|---|
 | v0.8.0 (proposed in the [release plan](node-library.md#release-plan) for F6b) | F6b only | Unchanged by this page. |
-| v0.9.0 (proposed here; boundary 1 of [Q7](#questions-for-the-maintainer)) | A1–A2, B1–B3, C1–C2, D1, E1 | Revision 4. With boundary 2, the slices D1, C1–C2, E1 and A1–A2 ship earlier at revision 4 and B1–B3 at revision 5. Streams written at revision 3 are **not resumed**: a stream that must continue stays on its v0.7.0 or v0.8.0 binary until it is closed out, and the new one is started by the [new stream procedure](node-library.md#release-plan) with the same opening cash and adoptions (and, with C, the opening times). Snapshots change shape (C), so no snapshot of revision 3 is read. Rollback is the binary and stream of the earlier release. |
+| v0.9.0 (proposed here) | A1–A2, B1–B3, C1–C2, D1, E1 | Revision 4. Streams written at revision 3 are **not resumed**: a stream that must continue stays on its v0.7.0 or v0.8.0 binary until it is closed out, and the new one is started by the [new stream procedure](node-library.md#release-plan) with the same opening cash and adoptions (and, with C, the opening times). Snapshots change shape (C), so no snapshot of revision 3 is read. Rollback is the binary and stream of the earlier release. |
 | later | E2 | A new revision only if E2 is built after v0.9.0. |
 
 **Why not resume.** C changes the shape of a lot, which replay rebuilds from genesis; the
