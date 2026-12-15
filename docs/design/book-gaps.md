@@ -544,14 +544,14 @@ A stale figure refuses the buy (fail closed): the check treats a missing or old 
 ## Effect on existing streams and replay
 
 All code changes of A, B, C, D and E (E2) change how the same manifest and input replay, or the
-shape of a snapshot. One bump is better than several: the five parts ship under **one new replay
-revision, 4**. The replay guard ([R](node-library.md#r-check-replay-rules-before-restore))
+shape of a snapshot. One bump is better than several: in one release the five parts ship under **one new replay
+revision, 4** (with two releases, see [Two boundaries](#two-boundaries), B ships at revision 5). The replay guard ([R](node-library.md#r-check-replay-rules-before-restore))
 refuses a stream written under another revision before it loads a snapshot.
 
 | Release | Slices | Existing journals |
 |---|---|---|
 | v0.8.0 (proposed in the [release plan](node-library.md#release-plan) for F6b) | F6b only | Unchanged by this page. |
-| v0.9.0 (proposed here) | A1–A2, B1–B3, C1–C2, D1, E1 | Revision 4. Streams written at revision 3 are **not resumed**: a stream that must continue stays on its v0.7.0 or v0.8.0 binary until it is closed out, and the new one is started by the [new stream procedure](node-library.md#release-plan) with the same opening cash and adoptions (and, with C, the opening times). Snapshots change shape (C), so no snapshot of revision 3 is read. Rollback is the binary and stream of the earlier release. |
+| v0.9.0 (proposed here; boundary 1 of [Q7](#questions-for-the-maintainer)) | A1–A2, B1–B3, C1–C2, D1, E1 | Revision 4. With boundary 2, the slices D1, C1–C2, E1 and A1–A2 ship earlier at revision 4 and B1–B3 at revision 5. Streams written at revision 3 are **not resumed**: a stream that must continue stays on its v0.7.0 or v0.8.0 binary until it is closed out, and the new one is started by the [new stream procedure](node-library.md#release-plan) with the same opening cash and adoptions (and, with C, the opening times). Snapshots change shape (C), so no snapshot of revision 3 is read. Rollback is the binary and stream of the earlier release. |
 | later | E2 | A new revision only if E2 is built after v0.9.0. |
 
 **Why not resume.** C changes the shape of a lot, which replay rebuilds from genesis; the
@@ -578,11 +578,30 @@ NATS with JetStream, connector tests use fakes.
 | **E2** | E1 | Optional settled-cash check | `connector-wire`, `connector-client`, `risk-engine` | PG |
 
 **Order.** E1, D1, C1 and A1 do not depend on each other and can proceed together. C2 follows
-C1; A2 follows A1; B1 to B3 are a chain. E2 waits for a need. **Proposed boundary:** one release
-(v0.9.0, after sending in v0.8.0) takes every slice but E2, because they share the revision bump;
-splitting them across releases would mean several new streams for a deployment that adopts them
-one by one. A smaller alternative is two releases, one with the revision-neutral part (E1) only,
-which is a patch.
+C1; A2 follows A1; B1 to B3 are a chain. E2 waits for a need.
+
+### Two boundaries
+
+A deployment that runs in shadow meets D1, C1, C2, E1 and, for an account that holds a
+left-out contract, A1 to A2 first: they let a shadow run be judged (a strategy's own record, lot
+ages, a book that does not count a contract it does not trade). None of them depends on
+sending. B1 to B3 matter once orders are placed, and so belong beside sending.
+
+| | Boundary 1: one release, after sending | Boundary 2: a release of its own before sending |
+|---|---|---|
+| Releases | v0.8.0 (F6b, sending) unchanged; v0.9.0 takes A1–A2, B1–B3, C1–C2, D1, E1. | A release before sending takes D1, C1, C2, E1, A1–A2. B1–B3 follow beside sending or after it. |
+| Replay revision | v0.9.0 ships revision 4. | The earlier release ships revision 4. B1–B3 ship revision 5 (they change fills and risk outputs), together with sending if sending bumps the revision itself. |
+| New streams for a deployment that adopts every part, in release order | One, at v0.9.0. | Two: one at the earlier release, one at the release with B. A deployment that waits for the later release and skips the first goes through one. |
+| What a user can do after the release that they could not before | After v0.9.0: every part at once, including a conversion order and a left-out holding, after sending is already available. A shadow run is judged on the old rules until then. | After the earlier release: judge a shadow run with a strategy's record, lot opening times and a left-out contract in the book. After the later one: place a conversion order. |
+
+**Recommendation: boundary 2.** The slices a shadow run needs are independent of sending, so
+waiting for sending to be built, reviewed and released only delays the judgement they exist
+for. The cost is one more new stream for a deployment that adopts both releases in order,
+which the [new stream procedure](node-library.md#release-plan) already covers; the first
+release also takes the part of the revision bump that C needs (the snapshot shape), so B
+adds only output differences. The page's earlier recommendation of one release is withdrawn
+for this reason. The smaller alternative, a revision-neutral patch with E1 only, is rejected
+for both: it leaves everything a shadow run needs until after sending.
 
 ## Questions for the maintainer
 
@@ -594,3 +613,4 @@ which is a patch.
 | Q4 | Is a settled-cash figure (E2) wanted? | (a) Not built; document E1 only. (b) Build E2 behind its setting. | (a) until a venue is named for which the ledger cash is not spendable. |
 | Q5 | Should a conversion also be allowed as an order that a strategy cannot size in base units (an amount in the quote currency)? | (a) No: quantity is always in base. (b) Add an amount-in-quote form. | (a): one convention, no second path to test. |
 | Q6 | May a pair be registered to a strategy that also trades other instruments? | (a) Yes. (b) A pair needs its own registration. | (a): the pair has no position, so the strategy's views are unaffected. |
+| Q7 | Where is the release boundary? | (a) One release after sending (v0.9.0) for every slice but E2. (b) A release before sending for D1, C1, C2, E1, A1–A2 (revision 4), and B1–B3 beside sending or after (revision 5). | (b): a shadow run needs those slices to be judged and they do not depend on sending; the cost is one more new stream for a deployment that adopts both. See [Two boundaries](#two-boundaries). |
