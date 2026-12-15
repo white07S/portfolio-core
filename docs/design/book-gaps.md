@@ -591,13 +591,16 @@ sending. B1 to B3 matter once orders are placed, and so belong beside sending.
 |---|---|---|
 | Releases | v0.8.0 (F6b, sending) unchanged; v0.9.0 takes A1–A2, B1–B3, C1–C2, D1, E1. | A release before sending takes D1, C1, C2, E1, A1–A2. B1–B3 follow beside sending or after it. |
 | Replay revision | v0.9.0 ships revision 4. | The earlier release ships revision 4. B1–B3 ship revision 5 (they change fills and risk outputs), together with sending if sending bumps the revision itself. |
-| New streams for a deployment that adopts every part, in release order | One, at v0.9.0. | Two: one at the earlier release, one at the release with B. A deployment that waits for the later release and skips the first goes through one. |
+| New streams for a deployment that runs in shadow, then sends, and adopts every part | Two: sending starts a separate stream at v0.8.0 ("Send always starts a separate stream", [release plan](node-library.md#release-plan)), and revision 4 starts another at v0.9.0. | Two if B ships with sending: the earlier release starts one (revision 4), and the release with B and sending starts one (revision 5, and sending's own stream is that one). Three if sending is enabled before B: the earlier release, sending, then B. |
+| New streams for a deployment that never sends | One, at v0.9.0. | Two: the earlier release (revision 4) and the release with B (revision 5). A deployment that skips the first goes through one. |
 | What a user can do after the release that they could not before | After v0.9.0: every part at once, including a conversion order and a left-out holding, after sending is already available. A shadow run is judged on the old rules until then. | After the earlier release: judge a shadow run with a strategy's record, lot opening times and a left-out contract in the book. After the later one: place a conversion order. |
 
 **Recommendation: boundary 2.** The slices a shadow run needs are independent of sending, so
 waiting for sending to be built, reviewed and released only delays the judgement they exist
-for. The cost is one more new stream for a deployment that adopts both releases in order,
-which the [new stream procedure](node-library.md#release-plan) already covers; the first
+for. The corrected counts leave the recommendation as it was: for a deployment that shadows, sends and
+adopts every part, boundary 2 costs the same two streams when B ships with sending (three if
+sending comes first), and one more only for a deployment that never sends; and the
+[new stream procedure](node-library.md#release-plan) already covers each stream; the first
 release also takes the part of the revision bump that C needs (the snapshot shape), so B
 adds only output differences. The page's earlier recommendation of one release is withdrawn
 for this reason. The smaller alternative, a revision-neutral patch with E1 only, is rejected
@@ -613,4 +616,4 @@ for both: it leaves everything a shadow run needs until after sending.
 | Q4 | Is a settled-cash figure (E2) wanted? | (a) Not built; document E1 only. (b) Build E2 behind its setting. | (a) until a venue is named for which the ledger cash is not spendable. |
 | Q5 | Should a conversion also be allowed as an order that a strategy cannot size in base units (an amount in the quote currency)? | (a) No: quantity is always in base. (b) Add an amount-in-quote form. | (a): one convention, no second path to test. |
 | Q6 | May a pair be registered to a strategy that also trades other instruments? | (a) Yes. (b) A pair needs its own registration. | (a): the pair has no position, so the strategy's views are unaffected. |
-| Q7 | Where is the release boundary? | (a) One release after sending (v0.9.0) for every slice but E2. (b) A release before sending for D1, C1, C2, E1, A1–A2 (revision 4), and B1–B3 beside sending or after (revision 5). | (b): a shadow run needs those slices to be judged and they do not depend on sending; the cost is one more new stream for a deployment that adopts both. See [Two boundaries](#two-boundaries). |
+| Q7 | Where is the release boundary? | (a) One release after sending (v0.9.0) for every slice but E2. (b) A release before sending for D1, C1, C2, E1, A1–A2 (revision 4), and B1–B3 beside sending or after (revision 5). | (b): a shadow run needs those slices to be judged and they do not depend on sending; a deployment that shadows, sends and adopts every part goes through two new streams under (a), two under (b) when B ships with sending and three when sending comes first; one under (a) and two under (b) if it never sends. See [Two boundaries](#two-boundaries). |
