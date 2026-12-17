@@ -176,7 +176,7 @@ It blocks agreement exactly as `position_mismatch` does.
 | Replay revision | **Raise to 4.** The comparison of a report is part of replay: the same manifest and the same report can now give a different result. |
 | Snapshot | Unchanged: no state is kept. The left-out list is in the manifest's `sections`, nothing in a book. |
 | Manifest | `orders_client.left_out` is part of `sections`. With an empty or absent list the manifest bytes are unchanged (the rule of `adoptions_sha256`). |
-| Earlier streams | Not resumed: revision 4, shared by all parts (see [Effect on existing streams](#effect-on-existing-streams-and-replay)). A stream that uses none of the parts does not keep revision 3 either (Q3): one bump, new streams. |
+| Earlier streams | Not resumed: revision 4, shared by A, C and D, with E1 (B is revision 5; see [Effect on existing streams](#effect-on-existing-streams-and-replay)). A stream that uses none of the parts does not keep revision 3 either (Q3): one bump, new streams. |
 | Rollback | Back to a v0.7.0 binary and its own stream; the stream written at revision 4 is refused by it. |
 
 ### Tests
@@ -465,7 +465,7 @@ the turns after the run and compare codes and values.
 | Replay revision | Raise to 4. A new output kind exists. |
 | Snapshot | Unchanged shape. |
 | Records | A new output kind with its own message version; a reader that does not know it refuses it, as the journal's rule says for unknown tags. |
-| Earlier streams | Not resumed, even where no strategy emits a record: revision 4 is shared by all parts (Q3), so a new stream is started, as in A. |
+| Earlier streams | Not resumed, even where no strategy emits a record: revision 4 is shared by A, C and D (Q3), so a new stream is started, as in A. |
 | Rollback | A binary that does not know the kind refuses a stream that holds one. Rollback needs a new stream. |
 
 ### Tests
@@ -544,16 +544,17 @@ A stale figure refuses the buy (fail closed): the check treats a missing or old 
 ## Effect on existing streams and replay
 
 All code changes of A, B, C, D and E (E2) change how the same manifest and input replay, or the
-shape of a snapshot. One bump is better than several: in one release the five parts ship under **one new replay
-revision, 4**, in a release before sending; B ships later, beside sending or after it, at revision 5
-(see [Two boundaries](#two-boundaries)). The replay guard ([R](node-library.md#r-check-replay-rules-before-restore))
+shape of a snapshot. Revisions are few: A, C and D (with E1, which changes no replay) ship under
+**one new replay revision, 4**, in a release before sending; B ships later, beside sending (F6b) or
+after it, at **revision 5** (see [Two boundaries](#two-boundaries)). Revision 4 comes first, so the
+sending release already runs at revision 4 or 5. The replay guard ([R](node-library.md#r-check-replay-rules-before-restore))
 refuses a stream written under another revision before it loads a snapshot.
 
 | Release | Slices | Existing journals |
 |---|---|---|
-| v0.8.0 (proposed in the [release plan](node-library.md#release-plan) for F6b) | F6b only | Unchanged by this page. |
-| A release before sending (boundary 2 of [Q7](#the-maintainers-answers)) | D1, C1–C2, E1, A1–A2 | Revision 4. Streams written at revision 3 are **not resumed**: a stream that must continue stays on its v0.7.0 or v0.8.0 binary until it is closed out, and the new one is started by the [new stream procedure](node-library.md#release-plan) with the same opening cash and adoptions (and, with C, the opening times). Snapshots change shape (C), so no snapshot of revision 3 is read. Rollback is the binary and stream of the earlier release. |
-| A release beside sending or after it | B1–B3 | Revision 5, because they change fills and risk outputs. Streams written at revision 3 or 4 are not resumed; the [new stream procedure](node-library.md#release-plan) applies as above. Rollback is the binary and stream of the earlier release. |
+| A release before sending (boundary 2 of [Q7](#the-maintainers-answers)) | D1, C1–C2, E1, A1–A2 | Revision 4. Streams written at revision 3 are **not resumed**: a stream that must continue stays on its v0.7.0 binary until it is closed out, and the new one is started by the [new stream procedure](node-library.md#release-plan) with the same opening cash and adoptions (and, with C, the opening times). Snapshots change shape (C), so no snapshot of revision 3 is read. Rollback is the binary and stream of the earlier release. |
+| The sending release (F6b; v0.8.0 in the [release plan](node-library.md#release-plan)), after the release above | F6b, with B1–B3 if they ship with it | Revision 4, or 5 with B. It does not resume a revision 3 stream: a deployment upgrades to the release before sending first, on a new stream, and sending then starts its own separate stream ("Send always starts a separate stream"). |
+| A release after sending | B1–B3 | Revision 5, because they change fills and risk outputs. Streams written at revision 3 or 4 are not resumed; the [new stream procedure](node-library.md#release-plan) applies as above. Rollback is the binary and stream of the earlier release. |
 | later | E2 | Not built now (Q4). A new revision only if it is built later. |
 
 **Why not resume.** C changes the shape of a lot, which replay rebuilds from genesis; the
