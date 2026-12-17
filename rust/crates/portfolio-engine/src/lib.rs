@@ -18,7 +18,7 @@ pub use portfolio::{
 pub use report::{
     Agreement, Classification, Comparing, Defect, Difference, ForeignClass, ReportEnd, ReportFault,
     ReportFinding, ReportResult, ReportRow, ReportState, ReportSummary, SavedReport, Session, report_begin,
-    report_continue, report_end, report_row, report_timer,
+    report_continue, report_end, report_end_with_trade_hold, report_row, report_timer,
 };
 pub use settings::{
     BookSettings, CashSettings, LimitSettings, ReportCapacity, Settings, SettingsError, SourceSettings,

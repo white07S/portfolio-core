@@ -2097,9 +2097,23 @@ check or risk cap. The account's cash is still compared in full.
 A complete report must include one matching position per entry. A missing, repeated or changed
 holding gives `left_out_mismatch`. An execution in that contract gives `left_out_traded` even
 if it has an instrument or its id has a classification. It books nothing. Either finding blocks
-agreement and asks for an account halt. Reconcile a trade or changed quantity outside the node
-and open a new stream with the corrected list. There is no in-stream acknowledgement.
-An unknown holding outside both lists still makes positions incomplete.
+agreement and asks for an account halt. An operator can release the mismatch hold only after
+a later agreeing report for the book. The saved trade hold cannot be released. It keeps later
+comparisons from agreeing even after the execution leaves the window, without counting the old
+trade again. Reconcile a trade or a lasting quantity change outside the node and open a new
+stream with the corrected list. An unknown holding outside both lists still makes positions incomplete.
+
+A mid-report snapshot can carry `left_out_mismatch`, `left_out_traded`,
+`left_out_mismatch_and_traded`, `duplicate_row_and_traded`, `foreign_scope_and_traded` or
+`currency_and_traded` in the session's existing defect field. These preserve the pending
+defect and whether the trade was already reported. A build lacking a value cannot read a
+snapshot containing it. The snapshot shape and replay revision 4 are unchanged.
+
+`node_app::Status::left_out` shows configured and reported quantities and currencies per
+book and contract. Each process starts with nothing reported yet and updates a book at the
+committed report end. A missing or repeated row never agrees. The line compares the holding
+alone, independently of any account hold. Contract ids and amounts stay out of the finding
+codes and notices.
 
 **What a trade made by hand needs.** An execution of the account that the connector does not tie
 to a place command (it gives no `instrument`: a trade made by hand, a conversion of currency,

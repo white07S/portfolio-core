@@ -244,7 +244,10 @@ impl<S: Strategy, B: Broker> Driver<S, B> {
         let released = node.read(|state| state.get().views().controls.get().startup_released());
         let opening = (!released).then(|| config.opening()).flatten();
         let (wake, commits) = watch::channel(position);
-        let status = watch::Sender::new(crate::Status::default());
+        let status = watch::Sender::new(crate::Status {
+            left_out: config.left_out(),
+            ..crate::Status::default()
+        });
         let (gaps, journalled) = watch::channel(None);
         let inbound = facts.map(|(inbound, attempts)| Bridge::new(Facts::new(inbound, journalled), attempts));
         let dispatcher = Dispatcher::try_new(

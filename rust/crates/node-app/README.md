@@ -676,6 +676,31 @@ start is `Error::Queries`, which names the setting.
   credential or anything from the venue's answer. Both are drained while the node waits, and neither
   affects readiness.
 
+### Holdings outside the book
+
+Read `Running::status()` and display each entry of `status.borrow().left_out` with
+`Display`. There is one line per `orders_client.left_out` entry, grouped by book.
+For example, the same holding can show these lines at successive readings.
+
+```text
+XNAS/main contract 2002 configured -12.5 USD, nothing reported yet
+XNAS/main contract 2002 configured -12.5 USD, reported -12.5 USD, agrees
+XNAS/main contract 2002 configured -12.5 USD, reported -11 USD, differs
+XNAS/main contract 2002 configured -12.5 USD, row missing
+```
+
+Every start, including a restart from a snapshot or journal, begins at
+`LeftOutReport::NotReportedYet`. The previous reading stays visible until the end marker of
+a report requested by this process commits for that book. A report without the contract
+gives `Missing`. For repeated rows the line shows the last one and flags the repetition.
+`LeftOutStatus::agrees()` requires exactly one row with the configured currency code and
+signed quantity. It describes only that holding. Other differences, an incomplete report
+or a trade can still block reconciliation. Notices and findings omit the contract id and amounts.
+
+A `left_out_mismatch` hold requires a later agreeing book report before an operator can
+release it. A `left_out_traded` hold survives restarts and later reports, even when the
+execution leaves the report window. Reconcile the trade outside the node and open a new stream.
+
 ### After a restart
 
 A shutdown or a crash can leave a question unasked or unanswered. The restored execution state

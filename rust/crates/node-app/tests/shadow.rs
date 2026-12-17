@@ -819,6 +819,20 @@ async fn a_started_full_node_runs_its_strategy_and_sends_nothing() {
     let orders = writable().await;
     let mut node = Node::jetstream(30_000).await;
     present(&mut node, &data, &orders).await;
+    node.document["orders_client"]["left_out"] = json!([{
+        "book": account("main"), "conid": 2002, "currency": "USD", "quantity": "5"
+    }]);
+    orders
+        .position(connector_wire::execution::Position {
+            account: "main".into(),
+            conid: 2002,
+            symbol: "OTHER".into(),
+            sec_type: "STK".into(),
+            currency: "USD".into(),
+            quantity: Decimal::from(5),
+            average_cost: Decimal::TEN,
+        })
+        .await;
     let socket = tempfile::tempdir_in("/tmp").unwrap();
     let listener = bind_shadow_session(&mut node, &socket);
 
@@ -921,6 +935,13 @@ async fn a_started_full_node_runs_its_strategy_and_sends_nothing() {
         .unwrap();
 
     let turns = committed(&mut db).await;
+    // A shadow bypass would register a write. Routing the approved place to
+    // the left-out holding instead of ACME would fail even before transport.
+    assert!(status.borrow().left_out[0].agrees());
+    let placed = commands(&turns);
+    assert!(
+        matches!(placed.as_slice(), [orders::Command::Place(place)] if place.instrument == InstrumentId::new("ACME").unwrap())
+    );
     let issued = issued(&turns);
     assert_eq!(issued.len(), 1);
     let [withheld, unknown] = returned(&turns);

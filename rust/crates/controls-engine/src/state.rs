@@ -1144,6 +1144,12 @@ impl ControlsState {
         self.finish_release(id, result, now)
     }
 
+    /// Record a refusal when a prerequisite checked by the caller is missing.
+    /// This produces the same evidence as an internal refusal and never removes a hold.
+    pub fn refuse_release(&mut self, id: HoldId, error: ReleaseError, now: Timestamp) -> ReleaseDecision {
+        self.finish_release(id, Err(error), now)
+    }
+
     fn finish_release(
         &mut self,
         id: HoldId,

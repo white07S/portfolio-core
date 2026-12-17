@@ -491,3 +491,76 @@ async fn an_audit_reading_that_turns_unhealthy_after_the_release_holds_the_node(
     stored.assert_nothing_cleared().await;
     stored.close().await;
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
+async fn left_out_status_starts_fresh_and_tracks_each_books_last_report() {
+    use crate::LeftOutReport::{Missing, NotReportedYet, Repeated};
+    let mut stored = Stored::with(|doc| {
+        second_book(doc);
+        doc["orders_client"]["left_out"] = json!([
+            {"book": shadow::account("main"), "conid": 2002, "quantity": "-12.5", "currency": "USD"},
+            {"book": shadow::account("main"), "conid": 2003, "quantity": "3", "currency": "USD"},
+            {"book": shadow::account("second"), "conid": 2002, "quantity": "5", "currency": "EUR"}
+        ]);
+    })
+    .await;
+    let lines = |stored: &Stored| stored.driver.status.borrow().left_out.clone();
+    let initial = lines(&stored);
+    assert_eq!(initial.len(), 3);
+    assert!(
+        initial
+            .iter()
+            .all(|line| line.reported == NotReportedYet && !line.agrees())
+    );
+    assert_eq!(
+        initial[0].to_string(),
+        "XNAS/main contract 2002 configured -12.5 USD, nothing reported yet"
+    );
+    let row = |index: usize| ReconciliationRow::LeftOut(initial[index].configured);
+    let complete = node::Completeness::ALL;
+    stored
+        .report_of("main", vec![row(0), row(1), cash(10_000)], complete)
+        .await;
+    let agreed = lines(&stored);
+    assert!(agreed[0].agrees() && agreed[1].agrees());
+    assert_eq!(
+        agreed[0].to_string(),
+        "XNAS/main contract 2002 configured -12.5 USD, reported -12.5 USD, agrees"
+    );
+    assert_eq!(agreed[2].reported, NotReportedYet);
+    stored = stored.restart().await;
+    assert!(
+        lines(&stored)
+            .iter()
+            .all(|line| line.reported == NotReportedYet && !line.agrees())
+    );
+    stored
+        .report_of("second", vec![row(2), cash(10_000)], complete)
+        .await;
+    let mut changed = initial[0].configured;
+    changed.quantity = Decimal::from(-11);
+    stored
+        .report_of(
+            "main",
+            vec![ReconciliationRow::LeftOut(changed), cash(10_000)],
+            complete,
+        )
+        .await;
+    let last = lines(&stored);
+    assert_eq!(
+        last[0].to_string(),
+        "XNAS/main contract 2002 configured -12.5 USD, reported -11 USD, differs"
+    );
+    assert_eq!(last[1].reported, Missing);
+    assert!(!last[1].agrees());
+    assert!(last[2].agrees());
+    stored
+        .report_of("main", vec![row(1), row(1), cash(10_000)], complete)
+        .await;
+    let last = lines(&stored);
+    assert_eq!(last[0].reported, Missing);
+    assert_eq!(last[1].reported, Repeated(initial[1].configured));
+    assert!(!last[1].agrees());
+    stored.close().await;
+}

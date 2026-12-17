@@ -179,6 +179,20 @@ impl Config {
         Ok((instruments, cash))
     }
 
+    pub(crate) fn left_out(&self) -> Vec<crate::LeftOutStatus> {
+        self.document
+            .portfolio
+            .books
+            .iter()
+            .flat_map(|book| {
+                let scope = orders::Scope::from_ids(book.venue, book.account);
+                book.left_out
+                    .iter()
+                    .map(move |&entry| crate::LeftOutStatus::new(scope, entry))
+            })
+            .collect()
+    }
+
     /// What the full profile's venue queries are started from. A data-only node asks none.
     pub(crate) fn queries(&self) -> Result<Option<queries::Bindings<'_>>> {
         let d = &self.document;

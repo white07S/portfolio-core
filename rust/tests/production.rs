@@ -48,7 +48,7 @@ use venue_access::Access;
 const TOKEN: &str = "made-up-token";
 
 /// An active node whose orders go to `connector` through the shipped client.
-async fn active(connector: &FakeConnector) -> Process<OrdersClient> {
+async fn active(connector: &FakeConnector) -> (Process<OrdersClient>, OrdersClientSettings) {
     let files = tempfile::tempdir().unwrap();
     let token = files.path().join("connector.token");
     std::fs::write(&token, TOKEN).unwrap();
@@ -61,14 +61,20 @@ async fn active(connector: &FakeConnector) -> Process<OrdersClient> {
         "access": "read_write",
         "query_timeout": 5000,
         "behaviour": behaviour,
+        "contracts": [{"instrument": "ACME", "conid": 1001}],
+        "left_out": [{"book": {"venue": "V1", "account": "A1"}, "conid": 2002, "currency": "USD", "quantity": "5"}],
     }))
     .unwrap();
     let venues: Vec<ListedVenue> =
         serde_json::from_value(json!([{"venue": "V1", "behaviour": behaviour}])).unwrap();
     let client = OrdersClient::connect(&settings, "V1", &venues).await.unwrap();
-    let mut process = Process::with_port(Setup::default(), client);
+    let setup = Setup {
+        left_out: Some(settings.left_out_by_book().unwrap()[&account()][0]),
+        ..Setup::default()
+    };
+    let mut process = Process::with_port(setup, client);
     process.activate();
-    process
+    (process, settings)
 }
 
 /// Proposes order "a", which passes risk and controls and is committed. Its command.
@@ -88,7 +94,7 @@ fn committed_place(process: &mut Process<OrdersClient>) -> CommandData {
 #[tokio::test]
 async fn an_order_is_sent_by_the_orders_client_acknowledged_filled_and_booked() {
     let connector = FakeConnector::start(Access::ReadWrite, TOKEN).await.unwrap();
-    let mut process = active(&connector).await;
+    let (mut process, settings) = active(&connector).await;
     let command = committed_place(&mut process);
     let CommandData::Place {
         command_id,
@@ -133,6 +139,14 @@ async fn an_order_is_sent_by_the_orders_client_acknowledged_filled_and_booked() 
     };
     assert_eq!((*sent_command, *sent_order), (command_id, client_order_id));
     assert_eq!((*venue, *sent_account), (account().venue(), account().account()));
+    // The connector receives instrument ids. Routing the place to an unmapped
+    // id or mapping the accepted instrument to the left-out contract must fail.
+    let contract = settings
+        .contracts
+        .iter()
+        .find(|row| row.instrument == *sent_instrument)
+        .expect("mapped place");
+    assert_ne!(contract.conid, settings.left_out[0].conid);
     assert_eq!(*sent_instrument, instrument("ACME"));
     assert_eq!(*side, Side::Buy);
     assert_eq!((*quantity, *limit_price), (Decimal::ONE, Some(Decimal::TEN)));
@@ -163,7 +177,7 @@ async fn an_order_is_sent_by_the_orders_client_acknowledged_filled_and_booked() 
 #[tokio::test]
 async fn a_place_held_between_its_clearance_and_its_release_never_reaches_the_connector() {
     let connector = FakeConnector::start(Access::ReadWrite, TOKEN).await.unwrap();
-    let mut process = active(&connector).await;
+    let (mut process, _) = active(&connector).await;
     committed_place(&mut process);
 
     let halt = OperatorCommand::Halt { scope: Scope::Node };

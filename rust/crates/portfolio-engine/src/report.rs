@@ -658,6 +658,24 @@ pub fn report_end<O: Output>(
     ledger: &ExecutionLedger,
     out: &mut O,
 ) -> Result<(), O::Error> {
+    report_end_with_trade_hold(state, (request_id, scope), end, false, now, ledger, out)
+}
+
+/// Like [`report_end`], with the account's outstanding left-out trade hold. A later
+/// execution window cannot disprove the trade. Keep comparing the rows, but never
+/// grant agreement or report the old execution as a new finding.
+///
+/// # Errors
+/// The output's. Discard the turn on error.
+pub fn report_end_with_trade_hold<O: Output>(
+    state: &mut PortfolioState,
+    (request_id, scope): (CommandId, Scope),
+    end: ReportEnd,
+    trade_hold: bool,
+    now: Timestamp,
+    ledger: &ExecutionLedger,
+    out: &mut O,
+) -> Result<(), O::Error> {
     let max_age = state.report_max_age;
     let Some((_, held)) = state.find_held(&scope) else {
         return Ok(());
@@ -709,7 +727,7 @@ pub fn report_end<O: Output>(
         late: false,
         expired_through,
         // The trade was reported when it arrived.
-        differs: traded,
+        differs: traded || trade_hold,
         differences: u32::from(traded),
         excluded: 0,
         pre_adopted: 0,
@@ -929,8 +947,10 @@ impl Comparing {
             scope,
             difference,
         })?;
+        // An older trade can already block agreement. Still alert on the
+        // first difference found in this report.
         if let Some(fault) = fault
-            && !self.differs
+            && self.differences == 1
         {
             self.differs = true;
             out.alert(scope, Alert::Report(fault))?;

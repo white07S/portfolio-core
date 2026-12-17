@@ -8,6 +8,7 @@ mod deliveries;
 mod endpoints;
 mod facts;
 mod inbound;
+mod left_out;
 #[cfg(test)]
 #[path = "../tests/support/logon.rs"]
 mod logon;
@@ -35,6 +36,7 @@ pub use config::{
 };
 pub use connector_client::{QueryConnectError, QueryLoad};
 pub use data::{Error as InputError, Fault as InputFault};
+pub use left_out::{LeftOutReport, LeftOutStatus};
 pub use migrate::{MigrationError, Roles, migrate};
 pub use notices::{Error as DeliveryError, NoticePoster};
 pub use outbox::Stall as PublicationStall;

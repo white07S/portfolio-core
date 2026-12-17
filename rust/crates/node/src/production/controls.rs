@@ -6,8 +6,8 @@ use clock::Timestamp;
 use contracts::ClientOrderId;
 use controls_engine::{
     CommandAdmission, CommandContent, ControlsState, Emitter, Fact as Seen, Hold, HoldId, HoldKey, LastRun,
-    Market, OrderFact, PlaceError, Reason as HoldReason, ReasonNumber, ReleaseDecision, ReleaseRule,
-    Restriction as HoldRestriction, RunResult, StartupPrerequisite, SubmitError, WatchError,
+    Market, OrderFact, PlaceError, Reason as HoldReason, ReasonNumber, ReleaseDecision, ReleaseError,
+    ReleaseRule, Restriction as HoldRestriction, RunResult, StartupPrerequisite, SubmitError, WatchError,
 };
 use data_engine::{Cause, DataState};
 use execution_engine::{Command, ExecutionState, Issued, ReportAgreement, SendState, Tracked};
@@ -244,6 +244,16 @@ fn reconciled(portfolio: &PortfolioState, execution: &ExecutionState, since: Tim
 }
 
 impl<S: Strategy> Production<S> {
+    /// Match the holds control as well as the number. Other controls can use
+    /// the same finding numbers for unrelated conditions.
+    pub(super) fn account_finding(&self, account: orders::Scope, code: Code) -> HoldKey {
+        HoldKey::new(
+            self.holds.source(),
+            RiskScope::Account(account),
+            HoldReason::Finding(fault_number(code)),
+        )
+    }
+
     pub(super) fn supervise(
         &mut self,
         received: &ReceivedInput,
@@ -567,16 +577,26 @@ impl<S: Strategy> Production<S> {
         views: &ControlsViews<'_, ProductionChain>,
         out: &mut Out<'_>,
     ) -> Result<(), TurnError> {
-        let Some((reason, placed_last)) = state
+        let Some((key, placed_last)) = state
             .holds()
             .find(|hold| hold.id == id)
-            .map(|hold| (hold.key.reason(), hold.updated_at))
+            .map(|hold| (hold.key, hold.updated_at))
         else {
             return Ok(());
         };
         let principal = input.principal;
         let portfolio = views.portfolio.get();
-        let decision = match reason {
+        if let RiskScope::Account(account) = key.scope()
+            && (key == self.account_finding(account, Code::LeftOutTraded)
+                || (key == self.account_finding(account, Code::LeftOutMismatch)
+                    && !portfolio.reconciled_since(&account, placed_last)))
+        {
+            return released(
+                state.refuse_release(id, ReleaseError::AccountNotReconciled, now),
+                out,
+            );
+        }
+        let decision = match key.reason() {
             HoldReason::Kill => state.release_kill(id, principal, views.execution.get(), now),
             HoldReason::FeeOverdue => {
                 state.release_overdue_fees(id, principal, &BookAccounting(portfolio), now)

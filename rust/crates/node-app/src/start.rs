@@ -63,6 +63,8 @@ pub struct Status {
     /// The node then takes no further arrival from outside and keeps its start-up hold. Always
     /// `None` in a data-only node.
     pub opening_stopped: Option<Code>,
+    /// One line per holding outside the books. Starts afresh after every restart.
+    pub left_out: Vec<crate::LeftOutStatus>,
 }
 
 impl Status {
@@ -93,6 +95,11 @@ impl Status {
                     self.session_connected = applied && *connected;
                 }
             }
+            Input::Venue(fact) if applied => {
+                for entry in &mut self.left_out {
+                    entry.observe(fact);
+                }
+            }
             Input::Market(_)
             | Input::Venue(_)
             | Input::Timer(_)
@@ -100,6 +107,17 @@ impl Status {
             | Input::Approval(_)
             | Input::Lifecycle(_)
             | Input::Accounting(_) => {}
+        }
+        if applied && !self.left_out.is_empty() {
+            for output in turn.outputs() {
+                if let node::OutputData::Fact(node::Fact::VenueQuery(query)) = output.payload()
+                    && let Some((request, scope)) = node::requested_report(query)
+                {
+                    for entry in self.left_out.iter_mut().filter(|entry| entry.book == scope) {
+                        entry.begin(request);
+                    }
+                }
+            }
         }
     }
 

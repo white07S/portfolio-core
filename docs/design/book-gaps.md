@@ -172,7 +172,7 @@ It blocks agreement exactly as `position_mismatch` does.
 | Item | Effect |
 |---|---|
 | Replay revision | **Raise to 4.** The comparison of a report is part of replay: the same manifest and the same report can now give a different result. |
-| Snapshot | Unchanged: no state is kept. The left-out list is in the manifest's `sections`, nothing in a book. |
+| Snapshot | The shape is unchanged. Mid-report, the session's existing defect marker saves a pending mismatch or other row defect and whether a trade was already reported. Its new values are `left_out_mismatch`, `left_out_traded`, `left_out_mismatch_and_traded`, `duplicate_row_and_traded`, `foreign_scope_and_traded` and `currency_and_traded`. A build lacking these values cannot read a snapshot containing one. The account hold persists in controls. The list stays in the manifest's `sections` and status readings are process-local. |
 | Manifest | `orders_client.left_out` is part of `sections`. With an empty or absent list the manifest bytes are unchanged (the rule of `adoptions_sha256`). |
 | Earlier streams | Not resumed: revision 4, shared by A, C and D, with E1 (B is revision 5; see [Effect on existing streams](#effect-on-existing-streams-and-replay)). A stream that uses none of the parts does not keep revision 3 either (Q3): one bump, new streams. |
 | Rollback | Back to a v0.7.0 binary and its own stream; the stream written at revision 4 is refused by it. |

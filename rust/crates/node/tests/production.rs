@@ -13,6 +13,8 @@
 
 mod chain;
 mod connector;
+#[path = "../../node-runtime/tests/harness/mod.rs"]
+mod harness;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1669,6 +1671,44 @@ fn left_out() -> portfolio::LeftOut {
     }
 }
 
+proptest::proptest! {
+    /// Every generated proposal reaches the recording port twice, directly and after
+    /// approval. Routing either place to the excluded contract (or an unmapped
+    /// instrument) must fail even if the other path is correct.
+    #[test]
+    fn no_place_at_the_orders_port_names_a_left_out_contract(
+        other in proptest::bool::ANY, sell in proptest::bool::ANY, size in 1_i64..=40
+    ) {
+        let contracts = [(instrument("ACME"), 1001), (instrument("OTHER"), 1002)];
+        let proposed = contracts[usize::from(other)].0;
+        for each_order in [false, true] {
+            let mut process = harness::Process::activated(Setup {
+                each_order, second: true, sessions: true, left_out: Some(left_out()), ..Setup::default()
+            });
+            let bid = if sell { harness::SELL_SIZE } else { harness::BUY_SIZE };
+            let header = market_data::Header::new(proposed, harness::FEED, ms(200), ms(200));
+            let level = (data::price(bid), Quantity::from_decimal(Decimal::from(size)).unwrap());
+            let quote = market_data::Quote::new(header, Some(level), data::level("10"));
+            let observed = data::record(data_engine::Value::Quote(quote), 7, 2);
+            let outputs = process.step(200, Input::Market(MarketData::Observation(observed)));
+            if each_order {
+                let asked = request(&outputs);
+                process.step(210, Input::Approval(Approval {
+                    request_id: asked.request_id, scope: asked.scope, approved: true,
+                    principal: APPROVER, expires_at: ms(700),
+                }));
+            }
+            assert!(matches!(process.dispatch(), node_runtime::Dispatched::Sent { .. }), "{outputs:?}");
+            assert_eq!(process.dispatch(), node_runtime::Dispatched::Idle);
+            let sent = &process.runner.release_mut().port_mut().sent;
+            let [CommandData::Place { instrument, .. }] = sent.as_slice() else { panic!("{sent:?}") };
+            let (_, conid) = contracts.iter().find(|(id, _)| id == instrument).expect("mapped place");
+            proptest::prop_assert_ne!(*conid, left_out().conid);
+            proptest::prop_assert_eq!(*instrument, proposed);
+        }
+    }
+}
+
 #[test]
 fn left_out_observations_are_checked_by_the_books_and_never_booked() {
     use portfolio_engine::{Difference, ReportResult};
@@ -1735,6 +1775,93 @@ fn left_out_observations_are_checked_by_the_books_and_never_booked() {
                 .read(|state| state.get().views().portfolio.get().revision(&account())),
             Some(0)
         );
+        run.assert_restarts_alike();
+    }
+}
+
+#[test]
+fn only_a_left_out_trade_outlasts_a_later_matching_report() {
+    use portfolio_engine::{Difference, ReportResult};
+    for traded in [false, true] {
+        let mut run = Run::new(Setup {
+            left_out: Some(left_out()),
+            ..Setup::default()
+        });
+        run.start(100);
+        let report = |run: &mut Run, now, first| {
+            let (id, _) = run.ask_report(account(), now);
+            let mut row = left_out();
+            if first && !traded {
+                row.quantity = Decimal::ONE;
+            }
+            let mut rows = vec![
+                ReconciliationRow::LeftOut(row),
+                ReconciliationRow::Cash(Balance::new(Decimal::from(1_000), usd())),
+            ];
+            if first && traded {
+                rows.push(ReconciliationRow::LeftOutTraded);
+            }
+            run.answer_rows(id, account(), rows, now, Completeness::ALL, now)
+        };
+        let first = report(&mut run, 110, true);
+        let expected = if traded {
+            Difference::LeftOutTraded
+        } else {
+            Difference::LeftOutMismatch
+        };
+        assert!(
+            facts(&first).any(|fact| matches!(fact, Fact::BookDifference(row) if row.difference == expected))
+        );
+        let hold = facts(&first)
+            .find_map(|fact| {
+                let Fact::Hold(change) = fact else { return None };
+                (change.placed && change.hold.scope == Scope::Account(account())).then_some(change.hold)
+            })
+            .unwrap();
+        let Reason::Finding {
+            number: Some(number), ..
+        } = hold.reason
+        else {
+            panic!("{hold:?}")
+        };
+        let held = |run: &Run| run.holds().contains(&HoldReason::Finding(number));
+        let release = |run: &mut Run, now| run.release(hold.source, hold.scope, hold.reason, now);
+        let refused = DecisionCode::ReleaseAccountNotReconciled;
+        refused_with(&release(&mut run, 111), refused);
+        assert!(held(&run));
+        let mut run = run.restart();
+        let later = report(&mut run, 120, false);
+        assert!(!facts(&later).any(|fact| matches!(fact, Fact::BookDifference(_))));
+        let result = if traded {
+            ReportResult::Differs
+        } else {
+            ReportResult::Agreed
+        };
+        assert!(facts(&later).any(|fact| matches!(fact, Fact::BookReport(row) if row.result == result)));
+        assert_eq!(
+            run.node.read(|state| state
+                .get()
+                .views()
+                .portfolio
+                .get()
+                .reconciled_since(&account(), ms(110))),
+            !traded
+        );
+        refused_with(
+            &release(&mut run, 121),
+            if traded {
+                refused
+            } else {
+                DecisionCode::HoldReleased
+            },
+        );
+        assert_eq!(held(&run), traded);
+        if traded {
+            // The old trade must not silence a new mismatch.
+            let missing = run.report(account(), 0, 1_000, 130);
+            assert!(facts(&missing).any(|fact| matches!(fact, Fact::Hold(change)
+                if change.placed && change.hold.scope == hold.scope && change.hold.reason != hold.reason)));
+        }
         run.assert_restarts_alike();
     }
 }

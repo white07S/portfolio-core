@@ -73,6 +73,9 @@ pub(crate) const REOPENED_NOW: &str = "9.96";
 /// A buy of [`LARGE`], which costs more than the book's cash.
 pub(crate) const LARGE_NOW: &str = "9.95";
 const LARGE: i64 = 200;
+/// Propose the quoted size, so tests can vary terms through replayable inputs.
+pub(crate) const BUY_SIZE: &str = "9.94";
+pub(crate) const SELL_SIZE: &str = "9.93";
 
 thread_local! {
     /// The last fact about its orders that the strategy was told, by the test's own thread.
@@ -104,13 +107,13 @@ impl Strategy for Quoted {
         let Value::Quote(quote) = admitted.observation.value else {
             return Ok(());
         };
-        let Some((bid, _)) = quote.bid else {
+        let Some((bid, size)) = quote.bid else {
             return Ok(());
         };
         let at = |text: &str| bid == Price::from_decimal(text.parse().unwrap()).unwrap();
-        let (side, phase) = if at(BUY_NOW) || at(LARGE_NOW) {
+        let (side, phase) = if at(BUY_NOW) || at(LARGE_NOW) || at(BUY_SIZE) {
             (OrderSide::Buy, CONTINUOUS)
-        } else if at(SELL_NOW) {
+        } else if at(SELL_NOW) || at(SELL_SIZE) {
             (OrderSide::Sell, CONTINUOUS)
         } else if at(AUCTION_NOW) {
             (OrderSide::Buy, AUCTION)
@@ -126,7 +129,11 @@ impl Strategy for Quoted {
             account: account(),
             instrument: quote.header.instrument,
             side,
-            quantity: Quantity::from_decimal(Decimal::from(if at(LARGE_NOW) { LARGE } else { 1 })).unwrap(),
+            quantity: if at(BUY_SIZE) || at(SELL_SIZE) {
+                size
+            } else {
+                Quantity::from_decimal(Decimal::from(if at(LARGE_NOW) { LARGE } else { 1 })).unwrap()
+            },
             // A sale priced above the reference is not proved to reduce anything.
             limit: Price::from_decimal(Decimal::from(if side == OrderSide::Sell { 9 } else { 10 })).unwrap(),
             phase,
@@ -617,7 +624,17 @@ impl<P: OrdersPort<CommandData>> Process<P> {
                 money::Currency::new("EUR", 2).unwrap(),
             ))
         });
-        let rows: Vec<_> = open.into_iter().chain([cash]).chain(euros).collect();
+        let left_out = self
+            .setup
+            .left_out
+            .filter(|_| scope == account())
+            .map(ReconciliationRow::LeftOut);
+        let rows: Vec<_> = left_out
+            .into_iter()
+            .chain(open)
+            .chain([cash])
+            .chain(euros)
+            .collect();
         let count = rows.len() as u64;
         for row in rows {
             let fact = VenueFact::ReconciliationRow {

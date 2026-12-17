@@ -481,19 +481,19 @@ pub(super) fn execution(
     .map_err(|error| failed(execution_code(&error)))
 }
 
-pub(super) fn portfolio(
+pub(super) fn portfolio<S: strategy_engine::Strategy>(
     received: &ReceivedInput,
     event: Event<'_>,
     mut state: Write<'_, PortfolioState>,
     views: &PortfolioViews<'_, ProductionChain>,
-    revisions: &[data_engine::Revision],
+    production: &Production<S>,
     mut out: PortfolioEmitter<'_, ProductionChain>,
 ) -> Result<(), TurnError> {
     let (state, now) = (state.get_mut(), received.now);
     let execution = views.execution.get();
     match event {
         Event::Input(Input::Accounting(input)) => {
-            let terms = adoption_terms(input, views, revisions);
+            let terms = adoption_terms(input, views, &production.revisions);
             portfolio_engine::accounting(
                 state,
                 input,
@@ -529,16 +529,20 @@ pub(super) fn portfolio(
             rows,
             cutoff,
             complete,
-        })) => portfolio_engine::report_end(
-            state,
-            *request_id,
-            *scope,
-            account_end(*rows, *cutoff, *complete),
-            now,
-            execution.ledger(),
-            &mut out,
-        )
-        .map_err(full),
+        })) => {
+            let key = production.account_finding(*scope, Code::LeftOutTraded);
+            let held = views.controls.get().holds().any(|hold| hold.key == key);
+            portfolio_engine::report_end_with_trade_hold(
+                state,
+                (*request_id, *scope),
+                account_end(*rows, *cutoff, *complete),
+                held,
+                now,
+                execution.ledger(),
+                &mut out,
+            )
+            .map_err(full)
+        }
         Event::Input(Input::Lifecycle(LifecycleInput::ReportContinue { request_id, scope })) => {
             portfolio_engine::report_continue(state, *request_id, *scope, now, execution.ledger(), &mut out)
                 .map_err(full)
