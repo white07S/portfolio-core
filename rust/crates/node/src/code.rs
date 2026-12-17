@@ -64,8 +64,6 @@ pub enum Code {
     ReportStale,
     /// A report's position differs from the book's.
     PositionMismatch,
-    LeftOutMismatch,
-    LeftOutTraded,
     /// A report's cash differs from the book's.
     CashMismatch,
     /// A report lists an execution nothing accounts for.
@@ -95,10 +93,14 @@ pub enum Code {
     HoldReleased,
     /// A registration does not permit decision records.
     RecordDisabled,
+    /// A holding left out of the book is missing or differs from its configuration.
+    LeftOutMismatch,
+    /// A report lists an execution of a contract left out of the book.
+    LeftOutTraded,
 }
 
 impl Code {
-    /// Every code, for decoders and exhaustive checks.
+    /// Every code, for decoders and exhaustive checks. Append only: controls save the index.
     pub const ALL: [Self; 51] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
@@ -135,8 +137,6 @@ impl Code {
         Self::ReportUnaligned,
         Self::ReportStale,
         Self::PositionMismatch,
-        Self::LeftOutMismatch,
-        Self::LeftOutTraded,
         Self::CashMismatch,
         Self::ForeignExecution,
         Self::ReportDuplicateRow,
@@ -151,6 +151,8 @@ impl Code {
         Self::HoldPlaced,
         Self::HoldReleased,
         Self::RecordDisabled,
+        Self::LeftOutMismatch,
+        Self::LeftOutTraded,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.

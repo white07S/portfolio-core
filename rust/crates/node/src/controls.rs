@@ -337,3 +337,63 @@ impl<C: Chain> Output for ControlsEmitter<'_, C> {
         ControlsEmitter::schedule_timer(self, control.0, deadline)
     }
 }
+
+#[test]
+fn existing_fault_holds_keep_their_saved_numbers() {
+    // The order saved before left-out holdings were supported, independent of Code::ALL.
+    let original: [Code; 49] = [
+        Code::InvalidInput,
+        Code::UnknownInstrument,
+        Code::StaleData,
+        Code::IngressGap,
+        Code::CapacityReached,
+        Code::ArithmeticOverflow,
+        Code::DuplicateConflict,
+        Code::ExecutionTooOld,
+        Code::CalendarUnavailable,
+        Code::DeliveryUnknown,
+        Code::InvariantViolation,
+        Code::TimerLate,
+        Code::StrategyScope,
+        Code::UnsupportedIntent,
+        Code::TradingHalted,
+        Code::InvalidTimer,
+        Code::IntentExpired,
+        Code::StrategyNotice,
+        Code::VenueUnreachable,
+        Code::OrderContradiction,
+        Code::UnknownOrder,
+        Code::CommandExpired,
+        Code::Overfill,
+        Code::AccountingNotEffective,
+        Code::AccountingConflict,
+        Code::AccountingEvidenceMissing,
+        Code::DuplicateAccounting,
+        Code::AccountingNothingWaiting,
+        Code::FeeExecutionOverdue,
+        Code::CancelIncomplete,
+        Code::ReportMissing,
+        Code::ReportIncomplete,
+        Code::ReportUnaligned,
+        Code::ReportStale,
+        Code::PositionMismatch,
+        Code::CashMismatch,
+        Code::ForeignExecution,
+        Code::ReportDuplicateRow,
+        Code::ReportForeignScope,
+        Code::ReportCurrency,
+        Code::RiskRefused,
+        Code::StaleClearance,
+        Code::RiskState,
+        Code::AdoptionOutsideOpening,
+        Code::AdoptionPositionHeld,
+        Code::ShadowWithheld,
+        Code::HoldPlaced,
+        Code::HoldReleased,
+        Code::RecordDisabled,
+    ];
+    for (number, code) in (0_u16..).zip(original) {
+        assert_eq!(fault_code(number), code, "saved fault {number}");
+        assert_eq!(fault_number(code), number, "{code:?}");
+    }
+}
