@@ -902,7 +902,7 @@ can safely use this first full profile.
 
 ### Release plan
 
-v0.6.0 and v0.7.0 are released. The last row is a proposed release boundary. Publish a journal compatibility statement for
+v0.6.0 and v0.7.0 are released. The last two rows are proposed releases. Publish a journal compatibility statement for
 **every** release, including patches. Name the replay revision, which earlier streams
 can be read and resumed, schema steps and snapshot compatibility, any changes to
 record counts or limits and the upgrade and rollback procedure. Verify those claims
@@ -912,7 +912,8 @@ with the R fixtures before tagging.
 |---|---|---|
 | v0.6.0, released | R, H, P1, P2a–P2b, F1. Data-only with optional publication | First stamped revision. Refuse all unstamped v0.4 and v0.5 streams, even at a snapshot head. Keep their matching binaries. Document the new event variant and relay grants. |
 | v0.7.0, released | F2–F5 including both query and accounting steps, then F6a. Full shadow | Revision 3, as in v0.6.0: a v0.6.0 data-only stream with a matching manifest resumes. Full shadow starts a new stream. |
-| v0.8.0 | F6b. Explicit live delivery | Preserve compatible data-only and shadow streams in their original modes. Send always starts a separate stream. |
+| v0.8.0, proposed in the [book-gaps design](book-gaps.md#two-boundaries) | D1, C1–C2, E1, A1–A2 | Revision 4. Streams at revision 3 are not resumed: a new stream is started, even for a shadow run. |
+| v0.9.0 | F6b. Explicit live delivery; B1–B3 (revision 5) beside it or after it | Preserve compatible data-only and shadow streams of revision 4 (5 once B ships) in their original modes. Streams of revision 3 are not resumed by v0.8.0 or v0.9.0. Send always starts a separate stream. |
 
 If replay changes, bump the revision and require a new stream even where this table
 expects compatibility. A change to history, publication, strategy, mode or another
