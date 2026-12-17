@@ -1,6 +1,6 @@
 # Holdings left out of a book, conversion orders, lot opening times, a strategy's record and spendable proceeds
 
-**Status: proposed.** No code. This page is the design of five additions that a user meets when
+**Status: accepted** with the answers recorded in [The maintainer's answers](#the-maintainers-answers). No code yet. This page is the design of five additions that a user meets when
 the full profile runs on an account that is already in use. It builds on the
 [node library design](node-library.md), uses its [release plan](node-library.md#release-plan)
 form, and links the entries of [Not built yet](../architecture.md#not-built-yet) that each part
@@ -14,7 +14,7 @@ values.
 | [B](#b-cash-in-another-currency) | Nothing converts cash by an order | A currency pair is an instrument, traded by an ordinary limit order | Slices B1–B3 |
 | [C](#c-how-long-a-lot-has-been-held) | A lot has no time | An opening time on every lot | Slices C1–C2 |
 | [D](#d-what-a-strategy-decided) | A decision leaves no record | A fixed-size record the strategy emits, committed with its turn | Slice D1 |
-| [E](#e-when-proceeds-may-be-spent) | The text is silent on cash between fill and settlement | Document the rule that exists; add a settlement lag only for a venue that needs it | Slice E1 (documents), E2 optional |
+| [E](#e-when-proceeds-may-be-spent) | The text is silent on cash between fill and settlement | Document the rule that exists; add a settlement lag only for a venue that needs it | Slice E1 (documents); E2 is not built now |
 
 The slices are numbered in [Slices and release boundary](#slices-and-release-boundary).
 
@@ -155,8 +155,8 @@ It blocks agreement exactly as `position_mismatch` does.
   matches the configuration, `left_out_mismatch` blocks agreement and the account keeps its
   hold. The way forward is the existing one for a change the book cannot represent: reconcile
   outside the node and **open a new stream with the new quantity** ([New stream procedure](node-library.md#release-plan)).
-  *Maintainer question Q1 asks whether an operator command should instead acknowledge a new
-  quantity inside a stream.*
+  There is no operator command that acknowledges a new quantity inside a stream (Q1): a changed
+  quantity is always a new stream.
 - **The contract appears in an execution:** a wire execution carries its contract id and the
   `instrument` of the place command that made it, if any
   ([`connector-wire/src/execution.rs`](../../rust/crates/connector-wire/src/execution.rs)); the
@@ -176,7 +176,7 @@ It blocks agreement exactly as `position_mismatch` does.
 | Replay revision | **Raise to 4.** The comparison of a report is part of replay: the same manifest and the same report can now give a different result. |
 | Snapshot | Unchanged: no state is kept. The left-out list is in the manifest's `sections`, nothing in a book. |
 | Manifest | `orders_client.left_out` is part of `sections`. With an empty or absent list the manifest bytes are unchanged (the rule of `adoptions_sha256`). |
-| Earlier streams | Not resumed: revision 4, shared by all parts (see [Effect on existing streams](#effect-on-existing-streams-and-replay)). Q3 asks whether a stream that uses none of the parts could keep revision 3. |
+| Earlier streams | Not resumed: revision 4, shared by all parts (see [Effect on existing streams](#effect-on-existing-streams-and-replay)). A stream that uses none of the parts does not keep revision 3 either (Q3): one bump, new streams. |
 | Rollback | Back to a v0.7.0 binary and its own stream; the stream written at revision 4 is refused by it. |
 
 ### Tests
@@ -315,10 +315,10 @@ ordinary instrument, a calendar and a data stream for the pair.
 
 | Item | Effect |
 |---|---|
-| Replay revision | Raise to 4 (shared with A and C); a fill of a pair now changes cash and not a position. |
+| Replay revision | Raise to 5, in the later release (see [Two boundaries](#two-boundaries)); a fill of a pair now changes cash and not a position. |
 | Snapshot | Unchanged shape: the book already keeps conversions and their ids. |
 | Manifest | `base` and `base_scale` are in the instrument definitions; with none present the bytes are unchanged. |
-| Earlier streams | A stream with no pair resumes if the revision rule allows (Q3); otherwise a new stream, as in A. |
+| Earlier streams | Not resumed: a stream at revision 3 or 4 is closed out and a new stream is started (Q3), as in A. |
 | Rollback | As in A. |
 
 ### Tests
@@ -368,7 +368,7 @@ strategy reads it through the book view it already has
   A file without the column, or with an empty cell, adopts the lot with **no known opening
   time**, and a rule that needs one must treat it as unknown (it is the strategy's decision
   whether unknown means old or means refuse; the library does not guess).
-  **Maintainer question Q2** asks whether the column is required from a given release.
+  The column is optional (Q2): an existing adoptions file keeps working.
 - The time is exact to the instant: signed nanoseconds, as the journal already writes them
   ([architecture, journal format](../architecture.md#journal-format-storage-and-delivery)). Only
   what an execution carries is trusted: the node's clock is not substituted. A fill dated ahead
@@ -465,7 +465,7 @@ the turns after the run and compare codes and values.
 | Replay revision | Raise to 4. A new output kind exists. |
 | Snapshot | Unchanged shape. |
 | Records | A new output kind with its own message version; a reader that does not know it refuses it, as the journal's rule says for unknown tags. |
-| Earlier streams | A stream whose strategies emit no record is readable and resumable under the matching revision; see Q3. |
+| Earlier streams | Not resumed, even where no strategy emits a record: revision 4 is shared by all parts (Q3), so a new stream is started, as in A. |
 | Rollback | A binary that does not know the kind refuses a stream that holds one. Rollback needs a new stream. |
 
 ### Tests
@@ -518,7 +518,7 @@ but does not say what a user may rely on. That is the documents' gap.
    book rule: a report value `settled_cash` per currency taken from the connector's account values
    by the contract's own mapping (the contract text names the value; no broker name is in the
    core), and a risk check `settled_cash_limit` that refuses a buy whose debit exceeds it. It is
-   **off unless configured**. Slice E2, built only when a maintainer needs it (Q4).
+   **off unless configured**. Slice E2 is **not built now** (Q4); E1 documents the rule that exists, and E2 is built only when a venue is named for which the ledger cash is not spendable.
 
 | Key (E2 only) | Type | Meaning | Default |
 |---|---|---|---|
@@ -532,7 +532,7 @@ A stale figure refuses the buy (fail closed): the check treats a missing or old 
 | Part | Effect |
 |---|---|
 | E1 | None: documents only. |
-| E2 | A new report row kind and a new refusal code; replay revision raised; snapshot unchanged unless the figure is stored (it is not: it is read in each report); earlier streams without the setting resume if the revision rule allows (Q3). |
+| E2 | A new report row kind and a new refusal code; replay revision raised; snapshot unchanged unless the figure is stored (it is not: it is read in each report); earlier streams are not resumed (Q3). |
 
 ### Tests
 
@@ -545,14 +545,16 @@ A stale figure refuses the buy (fail closed): the check treats a missing or old 
 
 All code changes of A, B, C, D and E (E2) change how the same manifest and input replay, or the
 shape of a snapshot. One bump is better than several: in one release the five parts ship under **one new replay
-revision, 4** (with two releases, see [Two boundaries](#two-boundaries), B ships at revision 5). The replay guard ([R](node-library.md#r-check-replay-rules-before-restore))
+revision, 4**, in a release before sending; B ships later, beside sending or after it, at revision 5
+(see [Two boundaries](#two-boundaries)). The replay guard ([R](node-library.md#r-check-replay-rules-before-restore))
 refuses a stream written under another revision before it loads a snapshot.
 
 | Release | Slices | Existing journals |
 |---|---|---|
 | v0.8.0 (proposed in the [release plan](node-library.md#release-plan) for F6b) | F6b only | Unchanged by this page. |
-| v0.9.0 (proposed here; boundary 1 of [Q7](#questions-for-the-maintainer)) | A1–A2, B1–B3, C1–C2, D1, E1 | Revision 4. With boundary 2, the slices D1, C1–C2, E1 and A1–A2 ship earlier at revision 4 and B1–B3 at revision 5. Streams written at revision 3 are **not resumed**: a stream that must continue stays on its v0.7.0 or v0.8.0 binary until it is closed out, and the new one is started by the [new stream procedure](node-library.md#release-plan) with the same opening cash and adoptions (and, with C, the opening times). Snapshots change shape (C), so no snapshot of revision 3 is read. Rollback is the binary and stream of the earlier release. |
-| later | E2 | A new revision only if E2 is built after v0.9.0. |
+| A release before sending (boundary 2 of [Q7](#the-maintainers-answers)) | D1, C1–C2, E1, A1–A2 | Revision 4. Streams written at revision 3 are **not resumed**: a stream that must continue stays on its v0.7.0 or v0.8.0 binary until it is closed out, and the new one is started by the [new stream procedure](node-library.md#release-plan) with the same opening cash and adoptions (and, with C, the opening times). Snapshots change shape (C), so no snapshot of revision 3 is read. Rollback is the binary and stream of the earlier release. |
+| A release beside sending or after it | B1–B3 | Revision 5, because they change fills and risk outputs. Streams written at revision 3 or 4 are not resumed; the [new stream procedure](node-library.md#release-plan) applies as above. Rollback is the binary and stream of the earlier release. |
+| later | E2 | Not built now (Q4). A new revision only if it is built later. |
 
 **Why not resume.** C changes the shape of a lot, which replay rebuilds from genesis; the
 other parts change outputs and comparisons. No part is neutral for an old journal, and the
@@ -575,19 +577,20 @@ NATS with JetStream, connector tests use fakes.
 | **B1** | — | `base` and `base_scale` on an instrument definition; the pair's spec | `instruments`, `node-app` | — |
 | **B2** | B1 | Risk's cash check on the base currency for a sell; the booking of a fill as a conversion | `risk-engine`, `portfolio`, `portfolio-engine` | — |
 | **B3** | B2 | Simulator, shadow, report rule (no position row for a pair) and the end-to-end test | `sim-venue`, `connector-client`, `adapter-acceptance` | PG, JS |
-| **E2** | E1 | Optional settled-cash check | `connector-wire`, `connector-client`, `risk-engine` | PG |
+| **E2** | E1 | Optional settled-cash check; not built now (Q4) | `connector-wire`, `connector-client`, `risk-engine` | PG |
 
 **Order.** E1, D1, C1 and A1 do not depend on each other and can proceed together. C2 follows
-C1; A2 follows A1; B1 to B3 are a chain. E2 waits for a need.
+C1; A2 follows A1; B1 to B3 are a chain. E2 waits for a venue that needs it (Q4).
 
 ### Two boundaries
 
-A deployment that runs in shadow meets D1, C1, C2, E1 and, for an account that holds a
-left-out contract, A1 to A2 first: they let a shadow run be judged (a strategy's own record, lot
+The maintainer chose boundary 2 ([Q7](#the-maintainers-answers)); boundary 1 is kept below as
+the option that was weighed. A deployment that runs in shadow meets D1, C1, C2, E1 and, for an
+account that holds a left-out contract, A1 to A2 first: they let a shadow run be judged (a strategy's own record, lot
 ages, a book that does not count a contract it does not trade). None of them depends on
 sending. B1 to B3 matter once orders are placed, and so belong beside sending.
 
-| | Boundary 1: one release, after sending | Boundary 2: a release of its own before sending |
+| | Boundary 1: one release, after sending (not chosen) | Boundary 2: a release of its own before sending (chosen) |
 |---|---|---|
 | Releases | v0.8.0 (F6b, sending) unchanged; v0.9.0 takes A1–A2, B1–B3, C1–C2, D1, E1. | A release before sending takes D1, C1, C2, E1, A1–A2. B1–B3 follow beside sending or after it. |
 | Replay revision | v0.9.0 ships revision 4. | The earlier release ships revision 4. B1–B3 ship revision 5 (they change fills and risk outputs), together with sending if sending bumps the revision itself. |
@@ -595,25 +598,29 @@ sending. B1 to B3 matter once orders are placed, and so belong beside sending.
 | New streams for a deployment that never sends | One, at v0.9.0. | Two: the earlier release (revision 4) and the release with B (revision 5). A deployment that skips the first goes through one. |
 | What a user can do after the release that they could not before | After v0.9.0: every part at once, including a conversion order and a left-out holding, after sending is already available. A shadow run is judged on the old rules until then. | After the earlier release: judge a shadow run with a strategy's record, lot opening times and a left-out contract in the book. After the later one: place a conversion order. |
 
-**Recommendation: boundary 2.** The slices a shadow run needs are independent of sending, so
+**Decision: boundary 2.** The slices a shadow run needs are independent of sending, so
 waiting for sending to be built, reviewed and released only delays the judgement they exist
-for. The corrected counts leave the recommendation as it was: for a deployment that shadows, sends and
+for. The counts support the choice: for a deployment that shadows, sends and
 adopts every part, boundary 2 costs the same two streams when B ships with sending (three if
 sending comes first), and one more only for a deployment that never sends; and the
 [new stream procedure](node-library.md#release-plan) already covers each stream; the first
 release also takes the part of the revision bump that C needs (the snapshot shape), so B
-adds only output differences. The page's earlier recommendation of one release is withdrawn
+adds only output differences. The page's earlier recommendation of one release was withdrawn
 for this reason. The smaller alternative, a revision-neutral patch with E1 only, is rejected
 for both: it leaves everything a shadow run needs until after sending.
 
-## Questions for the maintainer
+## The maintainer's answers
 
-| # | Question | Options | Recommendation |
-|---|---|---|---|
-| Q1 | How does an operator accept a changed quantity of a left-out holding? | (a) A new stream with the new configured quantity. (b) An operator command, journalled, that sets the expected quantity inside a stream. | (a) for the first release: it adds no input and no state, and a change to a held contract is rare. Revisit (b) if streams are being replaced for this reason. |
-| Q2 | Is `opened_at` required in the adoptions file? | (a) Optional, empty means unknown. (b) Required from v0.9.0. | (a): an existing opening file keeps working, and a rule that needs a time can refuse an unknown one. |
-| Q3 | Can the revision bump be avoided for a stream that uses none of the five parts? | (a) No: one bump, new streams. (b) Make each part's replay differences conditional on its configuration, so such a stream keeps revision 3. | (a): C changes the snapshot shape for everyone, and conditional replay is a second set of rules to test. |
-| Q4 | Is a settled-cash figure (E2) wanted? | (a) Not built; document E1 only. (b) Build E2 behind its setting. | (a) until a venue is named for which the ledger cash is not spendable. |
-| Q5 | Should a conversion also be allowed as an order that a strategy cannot size in base units (an amount in the quote currency)? | (a) No: quantity is always in base. (b) Add an amount-in-quote form. | (a): one convention, no second path to test. |
-| Q6 | May a pair be registered to a strategy that also trades other instruments? | (a) Yes. (b) A pair needs its own registration. | (a): the pair has no position, so the strategy's views are unaffected. |
-| Q7 | Where is the release boundary? | (a) One release after sending (v0.9.0) for every slice but E2. (b) A release before sending for D1, C1, C2, E1, A1–A2 (revision 4), and B1–B3 beside sending or after (revision 5). | (b): a shadow run needs those slices to be judged and they do not depend on sending; a deployment that shadows, sends and adopts every part goes through two new streams under (a), two under (b) when B ships with sending and three when sending comes first; one under (a) and two under (b) if it never sends. See [Two boundaries](#two-boundaries). |
+The questions below were put to the maintainer with the options and recommendations shown; the
+options and recommendations stay as the record of what was weighed. The answer column is the
+decision, and the rest of the page states it.
+
+| # | Question | Options | Recommendation | Answer |
+|---|---|---|---|---|
+| Q1 | How does an operator accept a changed quantity of a left-out holding? | (a) A new stream with the new configured quantity. (b) An operator command, journalled, that sets the expected quantity inside a stream. | (a) for the first release: it adds no input and no state, and a change to a held contract is rare. Revisit (b) if streams are being replaced for this reason. | (a): a new stream with the new configured quantity. |
+| Q2 | Is `opened_at` required in the adoptions file? | (a) Optional, empty means unknown. (b) Required from v0.9.0. | (a): an existing opening file keeps working, and a rule that needs a time can refuse an unknown one. | (a): optional; empty means unknown. |
+| Q3 | Can the revision bump be avoided for a stream that uses none of the five parts? | (a) No: one bump, new streams. (b) Make each part's replay differences conditional on its configuration, so such a stream keeps revision 3. | (a): C changes the snapshot shape for everyone, and conditional replay is a second set of rules to test. | (a): no; one bump, new streams. |
+| Q4 | Is a settled-cash figure (E2) wanted? | (a) Not built; document E1 only. (b) Build E2 behind its setting. | (a) until a venue is named for which the ledger cash is not spendable. | (a): not built now; E1 is documented. |
+| Q5 | Should a conversion also be allowed as an order that a strategy cannot size in base units (an amount in the quote currency)? | (a) No: quantity is always in base. (b) Add an amount-in-quote form. | (a): one convention, no second path to test. | (a): no; quantity is always in base. |
+| Q6 | May a pair be registered to a strategy that also trades other instruments? | (a) Yes. (b) A pair needs its own registration. | (a): the pair has no position, so the strategy's views are unaffected. | (a): yes. |
+| Q7 | Where is the release boundary? | (a) One release after sending (v0.9.0) for every slice but E2. (b) A release before sending for D1, C1, C2, E1, A1–A2 (revision 4), and B1–B3 beside sending or after (revision 5). | (b): a shadow run needs those slices to be judged and they do not depend on sending; a deployment that shadows, sends and adopts every part goes through two new streams under (a), two under (b) when B ships with sending and three when sending comes first; one under (a) and two under (b) if it never sends. See [Two boundaries](#two-boundaries). | (b): a release before sending for D1, C1, C2, E1 and A1–A2 at replay revision 4; B1–B3 beside sending or after, at revision 5. |
