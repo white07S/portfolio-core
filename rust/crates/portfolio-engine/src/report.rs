@@ -66,6 +66,43 @@ pub enum Defect {
     ForeignScope,
     /// A currency code with two definitions.
     Currency,
+    /// A duplicate row and an already reported left-out trade, in either order.
+    DuplicateRowAndTraded,
+    /// A foreign scope and an already reported left-out trade, in either order.
+    ForeignScopeAndTraded,
+    /// A currency conflict and an already reported left-out trade, in either order.
+    CurrencyAndTraded,
+}
+
+impl Defect {
+    /// Keep the first row defect even when a trade is reported in the same session.
+    fn with_trade(self) -> Self {
+        match self {
+            Self::LeftOutMismatch => Self::LeftOutMismatchAndTraded,
+            Self::DuplicateRow => Self::DuplicateRowAndTraded,
+            Self::ForeignScope => Self::ForeignScopeAndTraded,
+            Self::Currency => Self::CurrencyAndTraded,
+            Self::LeftOutTraded
+            | Self::LeftOutMismatchAndTraded
+            | Self::DuplicateRowAndTraded
+            | Self::ForeignScopeAndTraded
+            | Self::CurrencyAndTraded => self,
+        }
+    }
+
+    /// Separate the pending defect from the trade already reported during staging.
+    fn split_trade(self) -> (Option<Self>, bool) {
+        match self {
+            Self::LeftOutTraded => (None, true),
+            Self::LeftOutMismatchAndTraded => (Some(Self::LeftOutMismatch), true),
+            Self::DuplicateRowAndTraded => (Some(Self::DuplicateRow), true),
+            Self::ForeignScopeAndTraded => (Some(Self::ForeignScope), true),
+            Self::CurrencyAndTraded => (Some(Self::Currency), true),
+            Self::LeftOutMismatch | Self::DuplicateRow | Self::ForeignScope | Self::Currency => {
+                (Some(self), false)
+            }
+        }
+    }
 }
 
 /// How a report ended.
@@ -198,7 +235,7 @@ pub struct Session {
     pub received: u64,
     /// A row did not fit `portfolio.capacity.report_rows`.
     pub overflowed: bool,
-    /// The first defect found.
+    /// The first row defect or pending mismatch, and whether a left-out trade was reported.
     pub defect: Option<Defect>,
     /// `None` until the end marker arrives.
     pub comparing: Option<Comparing>,
@@ -552,12 +589,8 @@ pub fn report_row<O: Output>(
         session.defect = Some(Defect::LeftOutMismatch);
     }
     // A trade is evidence even if another kind fails or the end marker never arrives.
-    if matches!(row, ReportRow::LeftOutTraded)
-        && !matches!(
-            session.defect,
-            Some(Defect::LeftOutTraded | Defect::LeftOutMismatchAndTraded)
-        )
-    {
+    let (pending, traded) = session.defect.map_or((None, false), Defect::split_trade);
+    if matches!(row, ReportRow::LeftOutTraded) && !traded {
         out.report_finding(ReportFinding {
             request_id,
             scope,
@@ -567,11 +600,7 @@ pub fn report_row<O: Output>(
         if let Some(agreement) = &mut reports.agreement {
             agreement.voided = true;
         }
-        session.defect = match session.defect {
-            None => Some(Defect::LeftOutTraded),
-            Some(Defect::LeftOutMismatch) => Some(Defect::LeftOutMismatchAndTraded),
-            other => other,
-        };
+        session.defect = Some(pending.map_or(Defect::LeftOutTraded, Defect::with_trade));
     }
     session.received = session.received.saturating_add(1);
     let defect = match push(&mut reports.rows, row) {
@@ -588,11 +617,8 @@ pub fn report_row<O: Output>(
         Err(SnapshotError::ScopeMismatch) => Defect::ForeignScope,
         Err(SnapshotError::CurrencyMismatch) => Defect::Currency,
     };
-    if matches!(
-        session.defect,
-        None | Some(Defect::LeftOutMismatch | Defect::LeftOutTraded | Defect::LeftOutMismatchAndTraded)
-    ) {
-        session.defect = Some(defect);
+    if matches!(pending, None | Some(Defect::LeftOutMismatch)) {
+        session.defect = Some(if traded { defect.with_trade() } else { defect });
         out.alert(scope, Alert::Report(ReportFault::Defective(defect)))?;
     }
     Ok(())
@@ -645,11 +671,10 @@ pub fn report_end<O: Output>(
     };
     let complete = end.positions_complete && end.cash_complete && end.executions_complete;
     let missing = usize::try_from(session.received).is_ok_and(|n| n < held.left_out.len());
-    let (mismatch, traded) = match session.defect.take() {
-        Some(Defect::LeftOutMismatch) => (true, false),
-        Some(Defect::LeftOutTraded) => (missing, true),
-        Some(Defect::LeftOutMismatchAndTraded) => (true, true),
-        None => (missing, false),
+    let (pending, traded) = session.defect.take().map_or((None, false), Defect::split_trade);
+    let mismatch = match pending {
+        Some(Defect::LeftOutMismatch) => true,
+        None => missing,
         Some(defect) => return conclude(held, session, ReportResult::Defective(defect), out),
     };
     let refused = if !complete

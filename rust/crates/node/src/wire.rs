@@ -1396,6 +1396,9 @@ pub(crate) enum DefectDef {
     DuplicateRow,
     ForeignScope,
     Currency,
+    DuplicateRowAndTraded,
+    ForeignScopeAndTraded,
+    CurrencyAndTraded,
 }
 
 #[derive(Serialize, Deserialize)]

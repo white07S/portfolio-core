@@ -444,6 +444,41 @@ fn a_left_out_trade_voids_agreement_even_before_the_report_ends() {
 }
 
 #[test]
+fn a_left_out_trade_is_reported_once_even_with_a_duplicate_row() {
+    let holding = portfolio::LeftOut {
+        conid: 3003,
+        currency: usd(),
+        quantity: Decimal::ONE,
+    };
+    let mut config = parse(settings(64));
+    config.books[0].left_out.push(holding);
+    for trades_before_duplicate in 0..=3 {
+        let mut subject = Account::new();
+        subject.state = PortfolioState::try_new(&config).unwrap();
+        let mut rows = vec![ReportRow::LeftOut(holding), cash(1_000)];
+        rows.extend(std::iter::repeat_n(ReportRow::LeftOutTraded, 3));
+        rows.insert(2 + trades_before_duplicate, cash(1_000));
+
+        assert_eq!(
+            subject.report(&rows, 10, 11),
+            ReportResult::Defective(Defect::DuplicateRow)
+        );
+        assert_eq!(subject.seen.findings, [Difference::LeftOutTraded]);
+        let trade = (account(), Alert::Report(ReportFault::LeftOutTraded));
+        let duplicate = (
+            account(),
+            Alert::Report(ReportFault::Defective(Defect::DuplicateRow)),
+        );
+        let expected = if trades_before_duplicate == 0 {
+            [duplicate, trade]
+        } else {
+            [trade, duplicate]
+        };
+        assert_eq!(subject.seen.alerts, expected);
+    }
+}
+
+#[test]
 fn a_complete_report_that_matches_the_book_agrees() {
     let mut subject = Account::new();
     subject.fill("exec-1", 5, 5);

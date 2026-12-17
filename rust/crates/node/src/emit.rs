@@ -507,9 +507,9 @@ const fn defect_code(defect: Defect) -> Code {
     match defect {
         Defect::LeftOutMismatch => Code::LeftOutMismatch,
         Defect::LeftOutTraded | Defect::LeftOutMismatchAndTraded => Code::LeftOutTraded,
-        Defect::DuplicateRow => Code::ReportDuplicateRow,
-        Defect::ForeignScope => Code::ReportForeignScope,
-        Defect::Currency => Code::ReportCurrency,
+        Defect::DuplicateRow | Defect::DuplicateRowAndTraded => Code::ReportDuplicateRow,
+        Defect::ForeignScope | Defect::ForeignScopeAndTraded => Code::ReportForeignScope,
+        Defect::Currency | Defect::CurrencyAndTraded => Code::ReportCurrency,
     }
 }
 
