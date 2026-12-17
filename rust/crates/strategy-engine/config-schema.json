@@ -112,7 +112,7 @@
           "default": {}
         },
         "record": {
-          "description": "Whether the strategy may record decisions in the journal.",
+          "description": "Whether the strategy may emit records. A record from a strategy for which it is off is\nrefused as a coded disposition.",
           "type": "boolean",
           "default": false
         },
