@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use clock::Timestamp;
 use contracts::OrderSide;
 use money::{
     Currency, MoneyError, Price,
@@ -15,6 +16,7 @@ use crate::{ApplyError, Balance, Capacity};
 pub(crate) struct Lot {
     quantity: Decimal,
     price: Price,
+    opened_at: Option<Timestamp>,
 }
 
 /// One net position, with FIFO cost basis and realized profit. Long quantities and
@@ -73,9 +75,12 @@ impl Position {
     pub fn open_lots(&self) -> usize {
         self.lots.len()
     }
-    /// The open lots, oldest first: each its unsigned quantity and the price it opened at.
-    pub fn lots(&self) -> impl ExactSizeIterator<Item = (Decimal, Price)> + Clone {
-        self.lots.iter().map(|lot| (lot.quantity, lot.price))
+    /// Open lots in booking order, each with its unsigned quantity, opening price and
+    /// execution time. Adopted lots have no known opening time (`None`).
+    pub fn lots(&self) -> impl ExactSizeIterator<Item = (Decimal, Price, Option<Timestamp>)> + Clone {
+        self.lots
+            .iter()
+            .map(|lot| (lot.quantity, lot.price, lot.opened_at))
     }
 
     /// Whether the position holds the lots of `adopted`, oldest first and of one sign, from its
@@ -93,7 +98,7 @@ impl Position {
     /// positive or do not add up to the quantity, and more than `limit` of them.
     pub(crate) fn basis_of(
         quantity: Decimal,
-        lots: impl IntoIterator<Item = (Decimal, Price)>,
+        lots: impl IntoIterator<Item = (Decimal, Price, Option<Timestamp>)>,
         limit: usize,
     ) -> Result<Decimal, ApplyError> {
         let direction = if quantity.is_sign_negative() {
@@ -103,7 +108,7 @@ impl Position {
         };
         let mut held = Decimal::ZERO;
         let mut basis = Decimal::ZERO;
-        for (index, (lot, price)) in lots.into_iter().enumerate() {
+        for (index, (lot, price, _)) in lots.into_iter().enumerate() {
             if index >= limit {
                 return Err(ApplyError::CapacityReached(Capacity::Lots));
             }
@@ -128,15 +133,12 @@ impl Position {
         basis: Balance,
         realized: Balance,
         filled: bool,
-        lots: impl IntoIterator<Item = (Decimal, Price)>,
+        lots: impl IntoIterator<Item = (Decimal, Price, Option<Timestamp>)>,
     ) {
-        self.quantity = quantity;
-        self.basis = basis;
         self.realized = realized;
         self.filled = filled;
         self.lots.clear();
-        self.lots
-            .extend(lots.into_iter().map(|(quantity, price)| Lot { quantity, price }));
+        self.append(quantity, basis, lots);
     }
 
     /// Add lots, which [`Self::basis_of`] has checked, after the ones held, keeping the realized
@@ -145,12 +147,16 @@ impl Position {
         &mut self,
         quantity: Decimal,
         basis: Balance,
-        lots: impl IntoIterator<Item = (Decimal, Price)>,
+        lots: impl IntoIterator<Item = (Decimal, Price, Option<Timestamp>)>,
     ) {
         self.quantity = quantity;
         self.basis = basis;
         self.lots
-            .extend(lots.into_iter().map(|(quantity, price)| Lot { quantity, price }));
+            .extend(lots.into_iter().map(|(quantity, price, opened_at)| Lot {
+                quantity,
+                price,
+                opened_at,
+            }));
     }
 
     /// Replace this position with `source`, keeping its own lot storage.
@@ -213,6 +219,7 @@ impl Position {
             opened = Some(Lot {
                 quantity: remaining,
                 price: execution.fill.price,
+                opened_at: Some(execution.fill.executed_at),
             });
         }
         Ok(Change {

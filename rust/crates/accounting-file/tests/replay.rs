@@ -384,7 +384,7 @@ fn lots(process: &Process) -> Vec<Decimal> {
         let views = state.get().views();
         let book = views.portfolio.get().book(&account()).unwrap();
         let position = book.position(&common::instrument("ACME")).unwrap();
-        position.lots().map(|(quantity, _)| quantity).collect()
+        position.lots().map(|(quantity, ..)| quantity).collect()
     })
 }
 

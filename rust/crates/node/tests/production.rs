@@ -86,6 +86,8 @@ struct Script {
     told: Vec<OrderFact>,
     /// The attributed position it read at its last observation.
     attributed: Option<Decimal>,
+    /// ACME lots read from the permitted account at the last observation.
+    lots: Vec<(Decimal, Price, Option<clock::Timestamp>)>,
     /// Whether each bar it was handed was current, in order.
     bars_seen: Vec<data_engine::Freshness>,
     /// The close time of every bar it was handed, in order: the window of a strategy that keeps
@@ -118,6 +120,14 @@ impl Strategy for Scripted {
                     }
                 }
                 script.attributed = context.attribution.positions().map(|held| held.quantity).next();
+                script.lots.clear();
+                if let Some(position) = context
+                    .accounts
+                    .book(&account())
+                    .and_then(|book| book.position(&instrument("ACME")))
+                {
+                    script.lots.extend(position.lots());
+                }
             }
             strategy_engine::Event::Order(fact) => script.told.push(fact),
             strategy_engine::Event::Timer { .. }
@@ -267,6 +277,11 @@ impl Engines<ProductionChain> for Chain {
 fn build(setup: Setup, bundle: Option<Emitters>) -> (Node<ProductionChain>, Chain, Scripted) {
     let scripted = Scripted::default();
     scripted.0.borrow_mut().told.reserve(64);
+    scripted
+        .0
+        .borrow_mut()
+        .lots
+        .reserve(setup.lots_per_position.unwrap_or(4));
     let (node, chain) = compose(setup, bundle, scripted.clone());
     let chain = Chain { chain, fail: None };
     (node, chain, scripted)
@@ -3606,6 +3621,30 @@ fn release_with(run: &mut Run, position: i64, now: i64) -> Outputs {
     run.report(other_account(), 0, 1_000, now + 1);
     run.finish_report(other_account(), now + 1);
     run.release_startup(now + 2)
+}
+
+#[test]
+fn a_strategy_reads_adopted_and_filled_lots_with_their_opening_times() {
+    let mut run = adopting();
+    release_with(&mut run, 10, 120);
+    run.propose("a", 5, 200);
+    let mut execution = filled("a", "exec-1", 5, 201);
+    execution.fill.executed_at = ns(201_000_007);
+    run.step(202, Input::Venue(VenueFact::Execution(execution)));
+    run.quote(203);
+    assert_eq!(
+        run.script.0.borrow().lots,
+        [
+            (Decimal::from(6), data::price("10"), None),
+            (Decimal::from(4), data::price("11"), None),
+            (Decimal::from(5), data::price("10"), Some(ns(201_000_007))),
+        ]
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&document(&run.node)).unwrap();
+    let lots = &saved["state"]["portfolio"]["books"][0]["contents"]["lots"];
+    assert_eq!(lots[0].get("opened_at"), Some(&serde_json::Value::Null));
+    assert_eq!(lots[2]["opened_at"], 201_000_007);
+    run.assert_restarts_alike();
 }
 
 #[test]

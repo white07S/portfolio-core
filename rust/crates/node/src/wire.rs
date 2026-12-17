@@ -1537,17 +1537,17 @@ enum FeeStatusDef {
 #[serde(transparent)]
 struct At(#[serde(with = "timestamp")] Timestamp);
 
-mod optional_timestamp {
+pub(crate) mod optional_timestamp {
     use super::*;
 
-    pub(super) fn serialize<S: Serializer>(
+    pub(crate) fn serialize<S: Serializer>(
         value: &Option<Timestamp>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         value.map(At).serialize(serializer)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<Timestamp>, D::Error> {
         Ok(Option::<At>::deserialize(deserializer)?.map(|at| at.0))

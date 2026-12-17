@@ -20,7 +20,7 @@ use journal::wire::{decimal, timestamp};
 
 use crate::wire::{
     ClassificationDef, DefectDef, ExecutionDef, ReportedPositionDef, account, balance, cash_conversion,
-    cash_movement, execution_fee, movement_totals, optional_strategy, price,
+    cash_movement, execution_fee, movement_totals, optional_strategy, optional_timestamp, price,
 };
 use crate::{Persist, StateRefused};
 
@@ -241,6 +241,9 @@ struct SavedLot {
     quantity: Decimal,
     #[serde(with = "price")]
     price: Price,
+    /// Required even when the opening time is unknown (`null`).
+    #[serde(with = "optional_timestamp")]
+    opened_at: Option<Timestamp>,
 }
 
 impl Persist for PortfolioState {
@@ -344,11 +347,12 @@ impl SavedContents {
                 filled: position.filled(),
                 lots: position.open_lots(),
             });
-            self.lots.extend(
-                position
-                    .lots()
-                    .map(|(quantity, price)| SavedLot { quantity, price }),
-            );
+            self.lots
+                .extend(position.lots().map(|(quantity, price, opened_at)| SavedLot {
+                    quantity,
+                    price,
+                    opened_at,
+                }));
         }
         self.fees.extend(book.saved_fees().map(|saved| SavedFee {
             fee: saved.fee,
@@ -383,7 +387,9 @@ impl SavedContents {
     ) -> Result<
         (
             impl Iterator<Item = Balance> + Clone,
-            impl Iterator<Item = RestoredPosition<impl Iterator<Item = (Decimal, Price)> + Clone>> + Clone,
+            impl Iterator<
+                Item = RestoredPosition<impl Iterator<Item = (Decimal, Price, Option<Timestamp>)> + Clone>,
+            > + Clone,
             RestoredAccounting<
                 impl Iterator<Item = RestoredFee> + Clone,
                 impl Iterator<Item = CashMovement> + Clone,
@@ -415,7 +421,7 @@ impl SavedContents {
                     .lots
                     .get(from..*start)?
                     .iter()
-                    .map(|lot| (lot.quantity, lot.price)),
+                    .map(|lot| (lot.quantity, lot.price, lot.opened_at)),
             })
         });
         let cash = self.cash.iter().map(|cash| cash.0);

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use cache::State;
+use clock::Timestamp;
 use ids::FeeId;
 use money::Price;
 use orders::{Booking, FillBook, Scope};
@@ -101,7 +102,7 @@ impl PortfolioState {
     where
         C: IntoIterator<Item = Balance> + Clone,
         P: IntoIterator<Item = RestoredPosition<L>> + Clone,
-        L: IntoIterator<Item = (Decimal, Price)> + Clone,
+        L: IntoIterator<Item = (Decimal, Price, Option<Timestamp>)> + Clone,
         F: IntoIterator<Item = RestoredFee> + Clone,
         M: IntoIterator<Item = CashMovement> + Clone,
         V: IntoIterator<Item = CashConversion> + Clone,

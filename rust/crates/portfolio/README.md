@@ -47,6 +47,9 @@ let Admission::New(new) = ledger.admit(execution.clone(), now)? else {
 new.apply(&mut order, &mut book)?;
 assert!(matches!(ledger.admit(execution.clone(), now)?, Admission::Duplicate));
 assert_eq!(book.cash()[0].amount(), Decimal::from(800));
+let position = book.position(&execution.instrument).ok_or("missing position")?;
+assert_eq!(position.lots().next(),
+    Some((Decimal::from(2), execution.fill.price, Some(execution.fill.executed_at))));
 // Replay goes through a ledger too, with the time each fill was first handled.
 let mut replay = Book::new(scope, limits, opening)?;
 let mut replayed = ExecutionLedger::new(10_000, Duration::from_secs(86_400))?;
@@ -80,8 +83,15 @@ the saved fees that are not waiting, add up to the totals; a refusal changes not
 are taken as saved. `net_income(currency)` is realized profit less applied
 fees plus interest and dividends less charges.
 
-Each instrument nets to one signed quantity. FIFO lots preserve execution prices, and a fill
-crossing zero closes old lots before opening the remainder at the new price. Negative prices
+Each instrument nets to one signed quantity. `Position::lots()` yields
+`(Decimal, Price, Option<Timestamp>)` in booking order. The quantity is unsigned.
+A fill opens a lot at its price and exact `executed_at`, even if that time precedes an
+earlier lot's time or lies ahead of the clock. Adopted lots have an unknown time (`None`).
+A close consumes the oldest lots first and leaves the price and time of any remainder
+intact. A reversal opens the excess at the reversing fill's price and time.
+Pass the same triples to `RestoredPosition::lots` when restoring a book.
+
+Negative prices
 are supported when the supplied `money::Price` allows them. Transfers, corporate actions,
 contract multipliers and tax accounting are outside this API; cash is opening cash plus signed
 price-times-quantity for accepted fills. Instruments must already be normalized into these

@@ -6,6 +6,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Breaking** — `Position::lots()` now yields `(Decimal, Price, Option<Timestamp>)` in
+  booking order. Change `(quantity, price)` to `(quantity, price, opened_at)` or use
+  `(quantity, price, _)`. Supply the same triples in `RestoredPosition::lots`.
+  Fills use their execution time. Adopted lots have an unknown time (`None`).
 - Read each [left-out holding](rust/crates/node-app/README.md#holdings-outside-the-book)
   in the new `Status::left_out` field. Add `left_out: Vec::new()` to exhaustive `Status`
   literals or use `..Status::default()`. Readings start fresh after a restart. A
@@ -28,7 +32,9 @@ no stable API: a minor version may change any public item, and the entry says ho
 - **Breaking** — Replay revision 4 requires a new stream, even for data-only nodes.
   Keep the old binary and configuration to read or finish an earlier stream. Follow the
   [new stream procedure](docs/design/node-library.md#release-plan). For rollback use the
-  earlier binary with its own stream, never the revision 4 stream. Snapshot layout is unchanged.
+  earlier binary with its own stream, never the revision 4 stream. Saved lots now require
+  `opened_at` (Unix nanoseconds or `null`). Start a new stream even when upgrading from
+  an unreleased revision 4 build that wrote lots without this field.
 - **Rust API** — Implement `strategy_engine::Output::record` in custom outputs, set
   `record` in `RegistrationSettings` literals and handle the new strategy record and
   `RecordDisabled` variants in exhaustive matches.

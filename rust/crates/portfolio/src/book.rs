@@ -271,7 +271,7 @@ impl Book {
     where
         C: IntoIterator<Item = Balance> + Clone,
         P: IntoIterator<Item = RestoredPosition<L>> + Clone,
-        L: IntoIterator<Item = (Decimal, Price)> + Clone,
+        L: IntoIterator<Item = (Decimal, Price, Option<Timestamp>)> + Clone,
         F: IntoIterator<Item = RestoredFee> + Clone,
         M: IntoIterator<Item = CashMovement> + Clone,
         V: IntoIterator<Item = CashConversion> + Clone,
@@ -1052,7 +1052,10 @@ impl Book {
             }
             Err(_) => None,
         };
-        let held = adoption.lots().iter().map(|lot| (lot.quantity.abs(), lot.cost));
+        let held = adoption
+            .lots()
+            .iter()
+            .map(|lot| (lot.quantity.abs(), lot.cost, None));
         let (first, total, basis) = match before {
             Some((have, basis, count)) => {
                 if count.saturating_add(adoption.lots().len()) > self.limits.lots_per_position {

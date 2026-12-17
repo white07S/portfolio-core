@@ -123,7 +123,7 @@ fn a_long_adoption_sets_the_lots_and_the_basis_and_nothing_else() {
     assert_eq!(position.cost_basis().amount(), dec("85"));
     assert_eq!(position.realized_profit().amount(), Decimal::ZERO);
     assert_eq!(
-        position.lots().map(|(quantity, _)| quantity).collect::<Vec<_>>(),
+        position.lots().map(|(quantity, ..)| quantity).collect::<Vec<_>>(),
         [dec("10"), dec("5")]
     );
     assert_eq!(book.cash(), [Balance::new(dec("1000"), usd())]);
@@ -237,7 +237,7 @@ fn a_further_adoption_appends_its_lots_after_those_adopted() {
     assert_eq!(position.cost_basis().amount(), dec("37"));
     assert_eq!(position.realized_profit().amount(), Decimal::ZERO);
     assert_eq!(
-        position.lots().map(|(quantity, _)| quantity).collect::<Vec<_>>(),
+        position.lots().map(|(quantity, ..)| quantity).collect::<Vec<_>>(),
         [dec("2"), dec("1"), dec("3")]
     );
     let records = book.adoptions();
@@ -382,7 +382,7 @@ fn a_sale_takes_the_oldest_adopted_lot_first_and_realizes_against_its_cost() {
     assert_eq!(position.quantity(), dec("2"));
     assert_eq!(position.cost_basis().amount(), dec("16"));
     assert_eq!(
-        position.lots().map(|(quantity, _)| quantity).collect::<Vec<_>>(),
+        position.lots().map(|(quantity, ..)| quantity).collect::<Vec<_>>(),
         [dec("1"), dec("1")]
     );
     assert_eq!(book.cash(), [Balance::new(dec("1024"), usd())]);
@@ -475,7 +475,7 @@ fn a_saved_adoption_of_an_instrument_the_book_does_not_hold_is_refused() {
     let mut restored = Book::new(scope(), LIMITS, Vec::new()).unwrap();
     let result = restored.restore(
         [Balance::new(dec("1000"), usd())],
-        Vec::<RestoredPosition<std::vec::IntoIter<(Decimal, Price)>>>::new(),
+        Vec::<RestoredPosition<std::vec::IntoIter<(Decimal, Price, Option<Timestamp>)>>>::new(),
         RestoredAccounting {
             fees: [],
             movements: [],

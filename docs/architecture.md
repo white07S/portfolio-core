@@ -1202,7 +1202,7 @@ turn's time. The payload has its own `message_version` (1) inside the existing j
 envelope. It has no subscribers, delivery destination or effect on the books. Shadow
 and live runs take the same path. Compare codes and values after a run with
 [`Config::open_reader`](../rust/crates/node-app/README.md#read-a-stopped-nodes-journal).
-Replay revision 4 requires a new stream. The snapshot layout is unchanged.
+Replay revision 4 requires a new stream. Recording a decision adds no strategy snapshot fields.
 
 State has a startup capacity and a versioned logical snapshot, with fallible construction,
 bounded `copy_from` and deterministic restore. Copying must include counters and pending
@@ -1785,6 +1785,17 @@ cash and realized profit. Opening cash and initial holdings are explicit manifes
 accounting inputs, never inferred from an absent report. The book takes fees, cash movements, conversions
 and adoptions of positions the account already holds. Corporate actions, multipliers and
 settlement conventions are not silently approximated.
+
+A strategy reads `Position::lots()` through `context.accounts.book(&scope)`. Each item gives
+the unsigned quantity, price and opening time in booking order. A fill opens a lot at its
+execution time, even if it arrives out of order or its time lies ahead of the node clock.
+An adopted lot has no known opening time. A partial close preserves the remaining lot's time.
+A reversal consumes the oldest lots first and opens the excess at the reversing fill's time.
+
+Snapshots save `opened_at` on every lot, including in the frozen book used for reconciliation.
+The value is Unix nanoseconds or an explicit `null` for an unknown time. A missing field
+prevents restore. Replay revision 4 is shared with earlier unreleased builds, so start a new
+stream even when upgrading from such a build.
 
 #### Adopting positions the account already holds
 

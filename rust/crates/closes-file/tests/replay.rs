@@ -557,7 +557,7 @@ fn consumers(runner: &Subject, limit: &str) -> (Result<(), DecisionCode>, [Resul
                 quantity: self::data::decimal("100"),
                 realized: Balance::new(self::data::decimal("0"), usd),
                 filled: false,
-                lots: [(self::data::decimal("100"), self::data::price("90"))],
+                lots: [(self::data::decimal("100"), self::data::price("90"), None)],
             }],
             RestoredAccounting {
                 fees: [],

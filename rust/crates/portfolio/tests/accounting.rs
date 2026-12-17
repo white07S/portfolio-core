@@ -198,6 +198,43 @@ fn fifo_closes_old_lots_then_opens_the_other_side() {
 }
 
 #[test]
+fn lot_times_follow_booking_order_through_closes_and_reversals() {
+    for (open, close) in [
+        (OrderSide::Buy, OrderSide::Sell),
+        (OrderSide::Sell, OrderSide::Buy),
+    ] {
+        let mut book = book();
+        let timed = |id, side, quantity, price, nanos| {
+            let mut fill = execution(id, side, quantity, price);
+            fill.fill.executed_at = Timestamp::from_unix_nanos(nanos);
+            fill
+        };
+        let lot = |quantity, fill: &Execution| (dec(quantity), fill.fill.price, Some(fill.fill.executed_at));
+        let lots = |book: &Tracked| book.position(&instrument()).unwrap().lots().collect::<Vec<_>>();
+
+        // The ledger sees time zero. The first execution lies ahead and the second behind.
+        let first = timed("1", open, "3", "100", 101);
+        let second = timed("2", open, "4", "110", -17);
+        book.apply(&first).unwrap();
+        assert_eq!(lots(&book), [lot("3", &first)]);
+        book.apply(&second).unwrap();
+        assert_eq!(lots(&book), [lot("3", &first), lot("4", &second)]);
+
+        book.apply(&timed("3", close, "1", "120", 33)).unwrap();
+        assert_eq!(lots(&book), [lot("2", &first), lot("4", &second)]);
+        book.apply(&timed("4", close, "3", "120", 44)).unwrap();
+        assert_eq!(lots(&book), [lot("3", &second)]);
+
+        let reversal = timed("5", close, "5", "90", 55);
+        book.apply(&reversal).unwrap();
+        assert_eq!(lots(&book), [lot("2", &reversal)]);
+        let before = book.clone();
+        assert_eq!(book.apply(&reversal), Ok(Outcome::Duplicate));
+        assert_eq!(book, before);
+    }
+}
+
+#[test]
 fn fractional_lots_and_negative_prices_remain_exact() {
     let mut book = book();
     book.apply(&execution("1", OrderSide::Buy, "0.3", "-1.11"))
@@ -931,10 +968,13 @@ fn a_restored_book_holds_the_same_lots_in_every_direction() {
     for history in histories {
         let mut source = book();
         for (index, (side, quantity, price)) in history.iter().enumerate() {
-            source
-                .apply(&execution(&index.to_string(), *side, quantity, price))
-                .unwrap();
+            let mut fill = execution(&index.to_string(), *side, quantity, price);
+            fill.fill.executed_at = Timestamp::from_unix_nanos(101 + index as i64);
+            source.apply(&fill).unwrap();
         }
+        let mut copy = book();
+        copy.book.copy_from(&source.book);
+        assert_eq!(copy.book, source.book);
         let mut restored = book();
         restored
             .apply(&execution("other", OrderSide::Buy, "7", "7"))
@@ -997,7 +1037,7 @@ fn restored_totals_must_be_what_the_fees_and_movements_add_up_to() {
         let before = target.book.clone();
         let result = target.book.restore(
             [cash("0")],
-            std::iter::empty::<RestoredPosition<Vec<(Decimal, money::Price)>>>(),
+            std::iter::empty::<RestoredPosition<Vec<(Decimal, money::Price, Option<Timestamp>)>>>(),
             RestoredAccounting {
                 fees,
                 movements,
@@ -1030,7 +1070,7 @@ fn a_refused_restore_changes_nothing() {
     source.apply(&execution("1", OrderSide::Buy, "2", "100")).unwrap();
     let mut target = limited(1, 1, 1);
     let before = target.book.clone();
-    let lots = vec![(dec("1"), spec().price(dec("100")).unwrap()); 2];
+    let lots = vec![(dec("1"), spec().price(dec("100")).unwrap(), None); 2];
     let position = RestoredPosition {
         instrument: instrument(),
         quantity: dec("2"),
@@ -1098,7 +1138,7 @@ fn a_saved_book_restores_its_conversions_and_their_totals_must_add_up() {
         let before = target.book.clone();
         let result = target.book.restore(
             source.book.cash().iter().copied(),
-            std::iter::empty::<RestoredPosition<Vec<(Decimal, money::Price)>>>(),
+            std::iter::empty::<RestoredPosition<Vec<(Decimal, money::Price, Option<Timestamp>)>>>(),
             RestoredAccounting {
                 fees: [],
                 movements: [],
