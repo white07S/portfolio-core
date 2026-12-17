@@ -445,9 +445,9 @@ emits none leaves its journal as it is: the record is opt-in.
 **Not decisions of the library.** The record is not authority: it books nothing, proves nothing
 and is not an input of any other engine. It is a fact in the journal and nothing else.
 
-| Key | Type | Meaning | Default |
-|---|---|---|---|
-| `strategy.registrations[].record` | boolean | Whether the strategy may emit records. A record from a strategy for which it is off is refused as a coded disposition. | `false` |
+See [Recording a decision](../../rust/crates/strategy-engine/README.md#recording-a-decision)
+and the [configuration schema](../../rust/crates/strategy-engine/config-schema.json) for
+`strategy.registrations[].record`.
 
 This is a **per-registration** setting because the volume of records is a deployment's choice. It
 guards no safety: a record cannot change any decision.

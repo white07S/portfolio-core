@@ -112,7 +112,7 @@
           "default": {}
         },
         "record": {
-          "description": "Whether the strategy may emit records. A record from a strategy for which it is off is\nrefused as a coded disposition.",
+          "description": "Whether the strategy may record decisions in the journal. When off, the callback\nreceives `Refused(RecordDisabled)` and the node commits nothing for that request.",
           "type": "boolean",
           "default": false
         },

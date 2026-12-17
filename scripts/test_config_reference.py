@@ -141,22 +141,6 @@ class ConfigReference(unittest.TestCase):
             "README.md:3: data.streams[].skew: a table of options; link its schema instead"])
         self.assertEqual(self.documented("| Rule | Check |\n|---|---|\n| `data` | x |\n"), [])
 
-    def test_only_the_original_record_row_may_repeat_the_schema(self):
-        path = "docs/design/book-gaps.md"
-        record = {"type": "boolean", "default": False, "description": "Allow\nrecords."}
-        fields = {"record": record, "another": record}
-        registrations = {"type": "array", "items": {"properties": fields}}
-        schemas = {"strategy": {"properties": {"registrations": registrations}}}
-        table = ("| Key | Type | Meaning | Default |\n|---|---|---|---|\n"
-                 "| `strategy.registrations[].record` | boolean | Allow records. | `false` |\n")
-        self.assertEqual(document_problems(path, table, {}, schemas), [])
-        self.assertTrue(document_problems(path, table, {}, {}))
-        self.assertTrue(document_problems("README.md", table, {}, schemas))
-        self.assertTrue(document_problems(path, table.replace(".record", ".another"), {}, schemas))
-        for right, wrong in [("boolean", "integer"), ("Allow", "Deny"), ("false", "true")]:
-            with self.subTest(wrong=wrong):
-                self.assertTrue(document_problems(path, table.replace(right, wrong), {}, schemas))
-
 
 class LoadingSchemas(unittest.TestCase):
     def load(self, crates):

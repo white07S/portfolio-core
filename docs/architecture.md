@@ -50,7 +50,7 @@ Adapters and Base types are the contracts in full, and the other four are short.
 | [The venue link in the slow profile](#the-venue-link-in-the-slow-profile) | the three paths between the node and a connector |
 | [Order of work](#order-of-work) | the order the crates were built in, and the tests that hold each |
 | [Base types](#base-types) | ids, prices and quantities, time, instruments, market-data events and orders |
-| [Not built yet](#not-built-yet) | what is missing in v0.7.0 |
+| [Not built yet](#not-built-yet) | what remains after v0.7.0 |
 
 This page describes [v0.7.0](../CHANGELOG.md#070) and the [unreleased changes](../CHANGELOG.md#unreleased). See [Not built yet](#not-built-yet)
 for the remaining work, including live order delivery in `node-app`.
@@ -3786,7 +3786,8 @@ since moved to version 2 (see [the translation](#the-venue-link-in-the-slow-prof
 
 The following work remains after v0.7.0. The [node library design](design/node-library.md#optional-publication-and-the-full-profile)
 gives the proposed order, tests and release plan. The shadow run of the full profile is released
-in v0.7.0. Strategy decision records are available on the main branch before live delivery.
+in v0.7.0. Strategy decision records are available on the main branch. Sending live orders
+is not built yet.
 See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
 for how the remaining limits affect the first full profile.
 

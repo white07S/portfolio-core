@@ -54,8 +54,8 @@ pub struct RegistrationSettings {
     /// Whether the strategy may propose closing-auction orders.
     #[serde(default)]
     pub closing_auction: bool,
-    /// Whether the strategy may emit records. A record from a strategy for which it is off is
-    /// refused as a coded disposition.
+    /// Whether the strategy may record decisions in the journal. When off, the callback
+    /// receives `Refused(RecordDisabled)` and the node commits nothing for that request.
     #[serde(default)]
     pub record: bool,
     /// Immutable text parameters of the implementation.

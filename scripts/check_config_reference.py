@@ -11,8 +11,8 @@ description in its schema, at the key or at the definition the key refers to.
 The published documents are checked too. A JSON block is an example of settings: its keys are
 manifest sections or, in the README of a crate with a schema, keys of that crate's section. The
 keys it writes replace those of the manifest's section, which must then satisfy the schema.
-`NOT_SETTINGS` names the blocks that show another format. Tables must link to the schema unless
-the original design lists an option whose entire row is checked against the schema below.
+`NOT_SETTINGS` names the blocks that show another format. No table may list an option, as nothing
+would keep it equal to the schema.
 """
 
 import json
@@ -158,24 +158,11 @@ def example_problems(path, text, manifest, schemas):
     return problems
 
 
-def matches_design_row(tokens, index, key, option):
-    """The book design predates the setting. Check all four cells against its schema."""
-    kind, default, schema = option
-    cells = []
-    for token in tokens[index:]:
-        if token.type == "tr_close":
-            break
-        if token.type == "inline":
-            cells.append(token.content)
-    meaning = schema.get("description", "").replace("\n", " ")
-    return cells == [f"`{key}`", kind, meaning, f"`{default}`"]
-
-
 def document_problems(path, text, manifest, schemas):
     """The settings examples that do not satisfy their schema, and the tables of options."""
     # A name without a dot, such as `session`, is also an ordinary word of the documents.
-    known = {key: value for name, schema in schemas.items()
-             for key, value in options(schema, name).items() if "." in key}
+    known = {option for name, schema in schemas.items() for option in options(schema, name)
+             if "." in option}
     tokens = MarkdownIt("commonmark").enable("table").parse(text)
     problems = []
     for index, token in enumerate(tokens):
@@ -184,16 +171,9 @@ def document_problems(path, text, manifest, schemas):
                          example_problems(path, token.content, manifest, schemas)]
         elif token.type == "tr_open":
             first = tokens[index + 2]  # the inline token of the row's first cell
-            for child in first.children or []:
-                key = child.content
-                if child.type != "code_inline":
-                    continue
-                at = f"{path}:{token.map[0] + 1}: {key}"
-                if path == "docs/design/book-gaps.md" and key == "strategy.registrations[].record":
-                    if key not in known or not matches_design_row(tokens, index, key, known[key]):
-                        problems.append(f"{at}: design row differs from the schema")
-                elif key in known:
-                    problems.append(f"{at}: a table of options; link its schema instead")
+            problems += [f"{path}:{token.map[0] + 1}: {child.content}: a table of options; "
+                         "link its schema instead" for child in first.children or []
+                         if child.type == "code_inline" and child.content in known]
     return problems
 
 
