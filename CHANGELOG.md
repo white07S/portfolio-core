@@ -7,8 +7,10 @@ no stable API: a minor version may change any public item, and the entry says ho
 ## [Unreleased]
 
 - Read each [left-out holding](rust/crates/node-app/README.md#holdings-outside-the-book)
-  in `Status::left_out`. Readings start fresh after a restart. A mismatch hold requires a
-  later agreeing report before release. A trade keeps the account halted until a new stream.
+  in the new `Status::left_out` field. Add `left_out: Vec::new()` to exhaustive `Status`
+  literals or use `..Status::default()`. Readings start fresh after a restart. A
+  `left_out_mismatch` hold requires a later agreeing report before release. A trade keeps
+  the account halted until a new stream.
   Builds without the new defect codes cannot read mid-report snapshots containing them.
 - In the full profile, list holdings the node must never trade in
   [`orders_client.left_out`](rust/crates/connector-client/README.md). The default is empty.

@@ -2097,11 +2097,20 @@ check or risk cap. The account's cash is still compared in full.
 A complete report must include one matching position per entry. A missing, repeated or changed
 holding gives `left_out_mismatch`. An execution in that contract gives `left_out_traded` even
 if it has an instrument or its id has a classification. It books nothing. Either finding blocks
-agreement and asks for an account halt. An operator can release the mismatch hold only after
-a later agreeing report for the book. The saved trade hold cannot be released. It keeps later
-comparisons from agreeing even after the execution leaves the window, without counting the old
-trade again. Reconcile a trade or a lasting quantity change outside the node and open a new
-stream with the corrected list. An unknown holding outside both lists still makes positions incomplete.
+agreement and asks for an account halt. An unknown holding outside both lists still makes
+positions incomplete.
+
+An operator can release a `position_mismatch` hold while the report still differs.
+Releasing `left_out_mismatch` requires a later agreeing report for the book because the
+stream has no command to acknowledge a changed quantity for a left-out holding.
+
+The node refuses to release a `left_out_traded` hold with `release_account_not_reconciled`.
+No later report can reconcile that account in the same stream. The saved hold blocks
+agreement even after the execution leaves the window, without counting the old trade again.
+Every book must agree before the node can release its start-up hold or a fault hold.
+With a standing trade hold, restarting in the same stream leaves the whole node halted
+until a new stream opens. Reconcile a trade or a lasting quantity change outside the node
+and open a new stream with the corrected list.
 
 A mid-report snapshot can carry `left_out_mismatch`, `left_out_traded`,
 `left_out_mismatch_and_traded`, `duplicate_row_and_traded`, `foreign_scope_and_traded` or

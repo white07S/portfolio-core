@@ -697,9 +697,15 @@ gives `Missing`. For repeated rows the line shows the last one and flags the rep
 signed quantity. It describes only that holding. Other differences, an incomplete report
 or a trade can still block reconciliation. Notices and findings omit the contract id and amounts.
 
-A `left_out_mismatch` hold requires a later agreeing book report before an operator can
-release it. A `left_out_traded` hold survives restarts and later reports, even when the
-execution leaves the report window. Reconcile the trade outside the node and open a new stream.
+An operator can release a `position_mismatch` hold while the report still differs.
+For `left_out_mismatch`, release requires a later agreeing book report because there is
+no way to acknowledge a changed quantity for a left-out holding within the stream.
+
+The node refuses to release a `left_out_traded` hold with `release_account_not_reconciled`.
+No later report can reconcile that account in the same stream, even after the execution
+leaves the report window. Every book must agree before the node can release its start-up
+hold or a fault hold. After a restart in the same stream, the whole node therefore stays
+halted until you reconcile the trade outside the node and open a new stream.
 
 ### After a restart
 

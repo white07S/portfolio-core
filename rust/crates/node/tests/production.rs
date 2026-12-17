@@ -1672,15 +1672,15 @@ fn left_out() -> portfolio::LeftOut {
 }
 
 proptest::proptest! {
-    /// Every generated proposal reaches the recording port twice, directly and after
-    /// approval. Routing either place to the excluded contract (or an unmapped
-    /// instrument) must fail even if the other path is correct.
+    /// Each proposal reaches the orders port directly and after approval. Either
+    /// path fails this test if the place names an unmapped instrument or a different
+    /// instrument from the one proposed. The connector test checks the contract id.
     #[test]
     fn no_place_at_the_orders_port_names_a_left_out_contract(
         other in proptest::bool::ANY, sell in proptest::bool::ANY, size in 1_i64..=40
     ) {
-        let contracts = [(instrument("ACME"), 1001), (instrument("OTHER"), 1002)];
-        let proposed = contracts[usize::from(other)].0;
+        let mapped = [instrument("ACME"), instrument("OTHER")];
+        let proposed = mapped[usize::from(other)];
         for each_order in [false, true] {
             let mut process = harness::Process::activated(Setup {
                 each_order, second: true, sessions: true, left_out: Some(left_out()), ..Setup::default()
@@ -1702,8 +1702,7 @@ proptest::proptest! {
             assert_eq!(process.dispatch(), node_runtime::Dispatched::Idle);
             let sent = &process.runner.release_mut().port_mut().sent;
             let [CommandData::Place { instrument, .. }] = sent.as_slice() else { panic!("{sent:?}") };
-            let (_, conid) = contracts.iter().find(|(id, _)| id == instrument).expect("mapped place");
-            proptest::prop_assert_ne!(*conid, left_out().conid);
+            proptest::prop_assert!(mapped.contains(instrument), "unmapped place: {:?}", instrument);
             proptest::prop_assert_eq!(*instrument, proposed);
         }
     }
