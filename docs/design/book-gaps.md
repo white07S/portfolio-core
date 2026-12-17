@@ -4,10 +4,9 @@
 the full profile runs on an account that is already in use. It builds on the
 [node library design](node-library.md), uses its [release plan](node-library.md#release-plan)
 form, and links the entries of [Not built yet](../architecture.md#not-built-yet) that each part
-would close. The design describes v0.7.0 as its starting point. All examples use made-up values.
-
-**Implementation update** — [D1](#d-what-a-strategy-decided) is built under replay revision 4.
-It ships before live delivery. See the [roadmap](../guides/roadmap.md) for release status.
+would close. Those entries are not changed by this page. Every statement about what the library
+does today names the file it was read in, at the current `main`. All examples use made-up
+values.
 
 | Part | Gap | Mechanism proposed | Built when |
 |---|---|---|---|
@@ -21,7 +20,7 @@ The slices are numbered in [Slices and release boundary](#slices-and-release-bou
 
 ## What the library does today
 
-The following describes v0.7.0, before the changes on this page.
+These are the facts the five parts start from.
 
 - **The report maps only listed contracts.** `orders_client.contracts` pairs a connector contract
   id with a node instrument ([`ContractSetting`](../../rust/crates/connector-client/src/settings.rs)).
@@ -446,9 +445,9 @@ emits none leaves its journal as it is: the record is opt-in.
 **Not decisions of the library.** The record is not authority: it books nothing, proves nothing
 and is not an input of any other engine. It is a fact in the journal and nothing else.
 
-See [Recording a decision](../../rust/crates/strategy-engine/README.md#recording-a-decision)
-and the [configuration schema](../../rust/crates/strategy-engine/config-schema.json) for
-`strategy.registrations[].record`.
+| Key | Type | Meaning | Default |
+|---|---|---|---|
+| `strategy.registrations[].record` | boolean | Whether the strategy may emit records. A record from a strategy for which it is off is refused as a coded disposition. | `false` |
 
 This is a **per-registration** setting because the volume of records is a deployment's choice. It
 guards no safety: a record cannot change any decision.
