@@ -132,14 +132,14 @@ position or cash: it only keeps a listed execution from being a foreign one.
 
 ## Adoptions
 
-CSV with a header line and the columns `evidence`, `instrument`, `quantity`, `cost` and `owner`,
-one row for each lot, oldest first.
+Use one CSV row per lot, oldest first. The header must name `evidence`, `instrument`,
+`quantity`, `cost` and `owner`. The optional `opened_at` column can appear anywhere.
 
 ```csv
-evidence,instrument,quantity,cost,owner
-holding-1,ACME,10,101.5,
-holding-1,ACME,5,103,
-holding-2,OTHER,-3,20,7
+evidence,instrument,quantity,cost,owner,opened_at
+holding-1,ACME,10,101.5,,2025-01-02T10:00:00.123456789-05:00
+holding-1,ACME,5,103,,
+holding-2,OTHER,-3,20,7,2025-02-03T11:00:00Z
 ```
 
 | Column | Holds |
@@ -149,6 +149,12 @@ holding-2,OTHER,-3,20,7
 | `quantity` | exact decimal text, signed: negative for a short lot; never zero |
 | `cost` | the lot's unit cost, a price |
 | `owner` | a strategy's number, or empty when no strategy owns the position |
+| `opened_at` | optional RFC 3339 instant with `Z` or a numeric offset such as `-05:00` |
+
+Omit the column or leave a cell empty for an unknown opening time. Supply at most nine
+fractional digits. The instant must fit in signed 64-bit Unix nanoseconds. A missing offset,
+leap second, invalid date or unrepresentable time refuses the file with `BadOpenedAt` and
+the line number. Future times are accepted as stated. Times never reorder the rows.
 
 The rows of one `evidence` are one holding of one instrument: they must be together, of one
 instrument, one sign and one owner. The source cuts a holding into adoptions of at most seven

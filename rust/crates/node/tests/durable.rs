@@ -516,6 +516,20 @@ fn inputs() -> Vec<Input> {
         ]
         .map(Input::Lifecycle),
     );
+    let lot = portfolio::AdoptedLot {
+        quantity: Decimal::ONE,
+        cost: price(),
+        opened_at: Some(at(i64::MIN)),
+    };
+    let adoption = portfolio::Adoption::new(
+        account(),
+        InstrumentId::new("EXAMPLE").unwrap(),
+        ids::EvidenceId::new("holding-1").unwrap(),
+        Some(StrategyTag(1)),
+        &[lot; 7],
+    )
+    .unwrap();
+    inputs.push(Input::Accounting(node::AccountingInput::Adoption(adoption)));
     inputs
 }
 

@@ -1275,9 +1275,11 @@ struct AdoptedLotDef {
     quantity: Decimal,
     #[serde(with = "price")]
     cost: Price,
+    #[serde(with = "optional_timestamp")]
+    opened_at: Option<Timestamp>,
 }
 
-/// An adoption, written without copying its lots and read into the type that checks them.
+/// An adoption, written without allocating and read into the type that checks them.
 pub(crate) mod adoption {
     use super::*;
 
@@ -1285,14 +1287,11 @@ pub(crate) mod adoption {
     #[serde(transparent)]
     struct Lot(#[serde(with = "AdoptedLotDef")] AdoptedLot);
 
-    struct Lots<'a>(&'a [AdoptedLot]);
+    struct Lots<'a>(&'a Adoption);
 
     impl Serialize for Lots<'_> {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            #[derive(Serialize)]
-            #[serde(transparent)]
-            struct Out<'a>(#[serde(with = "AdoptedLotDef")] &'a AdoptedLot);
-            serializer.collect_seq(self.0.iter().map(Out))
+            serializer.collect_seq(self.0.lots().map(Lot))
         }
     }
 
@@ -1325,7 +1324,7 @@ pub(crate) mod adoption {
             instrument: value.instrument(),
             evidence: value.evidence(),
             owner: value.owner(),
-            lots: Lots(value.lots()),
+            lots: Lots(value),
         }
         .serialize(serializer)
     }

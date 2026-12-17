@@ -127,6 +127,31 @@ fn opening_cash_has_one_book_each_and_one_scale_per_currency() {
 }
 
 #[test]
+fn the_manifest_hashes_opening_instants_including_explicit_unknowns() {
+    with_examples(|| {
+        let digest = |config: Config| {
+            let manifest: Value = serde_json::from_str(&encoded(&config)).unwrap();
+            serde_json::from_value::<[u8; 32]>(manifest["data"]["configuration"]["adoptions_sha256"].clone())
+                .unwrap()
+        };
+        let with_time = |time: &str| {
+            let csv = format!(
+                "evidence,instrument,quantity,cost,owner,opened_at\n\
+                opening-1,ACME,10,12.50,1,{time}\nopening-1,ACME,5,13,1,\n"
+            );
+            fs::write("adoptions.csv", csv).unwrap();
+            digest(load(&full()).unwrap())
+        };
+        let unknown = digest(with_rows(HELD).unwrap());
+        assert_eq!(unknown, with_time(""));
+        let known = with_time("1970-01-01T01:00:00.123456789+01:00");
+        assert_ne!(known, unknown);
+        assert_eq!(known, with_time("1970-01-01T00:00:00.123456789Z"));
+        assert_ne!(known, with_time("1970-01-01T00:00:00.123456790Z"));
+    });
+}
+
+#[test]
 fn the_manifest_names_the_adoptions_in_file_order() {
     with_examples(|| {
         let rows = format!("{HELD}{OTHER}");

@@ -17,7 +17,7 @@ use portfolio::Adoption;
 use support::*;
 
 /// Every kind of fault, so that none is left out of the checks of its text.
-const KINDS: [Kind; 18] = [
+const KINDS: [Kind; 19] = [
     Kind::Missing,
     Kind::Unreadable,
     Kind::TooLarge,
@@ -31,6 +31,7 @@ const KINDS: [Kind; 18] = [
     Kind::BadQuantity,
     Kind::BadCost,
     Kind::BadOwner,
+    Kind::BadOpenedAt,
     Kind::MixedHolding,
     Kind::ScatteredHolding,
     Kind::TooManyLots,
@@ -102,17 +103,12 @@ fn a_holding_of_fifteen_lots_becomes_adoptions_of_seven_seven_and_one() {
     // The lots are in the file's order, across the adoptions.
     let quantities: Vec<_> = adoptions
         .iter()
-        .flat_map(|adoption| adoption.lots().iter().map(|lot| lot.quantity.to_string()))
+        .flat_map(|adoption| adoption.lots().map(|lot| lot.quantity.to_string()))
         .collect();
     assert_eq!(quantities, (1..=15).map(|n| n.to_string()).collect::<Vec<_>>());
     let costs: Vec<_> = adoptions
         .iter()
-        .flat_map(|adoption| {
-            adoption
-                .lots()
-                .iter()
-                .map(|lot| lot.cost.to_decimal().to_string())
-        })
+        .flat_map(|adoption| adoption.lots().map(|lot| lot.cost.to_decimal().to_string()))
         .collect();
     assert_eq!(costs, (1..=15).map(|n| (100 + n).to_string()).collect::<Vec<_>>());
     assert!(adoptions.iter().all(|adoption| {
@@ -146,15 +142,10 @@ fn holdings_are_adopted_in_order_with_their_own_instrument_owner_and_sign() {
             ("h-2#1".into(), "OTHER".into(), Some(ids::StrategyTag(3)), 1)
         ]
     );
-    assert!(adoptions[1].lots()[0].quantity.is_sign_negative());
+    assert!(adoptions[1].lots().next().unwrap().quantity.is_sign_negative());
     let lots: Vec<_> = adoptions
         .iter()
-        .flat_map(|adoption| {
-            adoption
-                .lots()
-                .iter()
-                .map(|lot| (lot.quantity, lot.cost.to_decimal()))
-        })
+        .flat_map(|adoption| adoption.lots().map(|lot| (lot.quantity, lot.cost.to_decimal())))
         .map(|(quantity, cost)| (quantity.to_string(), cost.to_string()))
         .collect();
     assert_eq!(
@@ -166,11 +157,56 @@ fn holdings_are_adopted_in_order_with_their_own_instrument_owner_and_sign() {
 #[test]
 fn text_that_is_not_normalized_is_adopted_as_its_value() {
     let adoptions = start(&format!("{HEADER}h-1,ACME,5.00,10.500,\n")).unwrap();
-    let lot = adoptions[0].lots()[0];
+    let lot = adoptions[0].lots().next().unwrap();
     assert_eq!(
         (lot.quantity.to_string(), lot.cost.to_decimal().to_string()),
         ("5".into(), "10.5".into())
     );
+}
+
+#[test]
+fn opening_times_are_optional_and_keep_the_exact_instant_in_file_order() {
+    let rows = start(
+        "evidence,opened_at,instrument,quantity,cost,owner\n\
+        h-1,1970-01-01T01:00:00.123456789+01:00,ACME,5,10,7\n\
+        h-1,,ACME,3,11,7\n\
+        h-1,2262-04-11T23:47:16.854775807Z,ACME,2,12,7\n\
+        h-1,1969-12-31t23:00:00.010-01:00,ACME,1,13,7\n\
+        h-1,1970-01-01T00:00:00Z,ACME,1,14,7\n",
+    )
+    .unwrap();
+    let times: Vec<_> = rows[0]
+        .lots()
+        .map(|lot| lot.opened_at.map(clock::Timestamp::unix_nanos))
+        .collect();
+    assert_eq!(
+        times,
+        [Some(123_456_789), None, Some(i64::MAX), Some(10_000_000), Some(0)]
+    );
+    let old = start(&format!("{HEADER}h-1,ACME,3,11,7\n")).unwrap();
+    assert_eq!(old[0].lots().next().unwrap(), rows[0].lots().nth(1).unwrap());
+}
+
+#[test]
+fn an_invalid_opening_time_refuses_the_file_with_only_a_kind_and_line() {
+    let header = "evidence,instrument,quantity,cost,owner,opened_at";
+    assert_eq!(refused(&format!("{header},opened_at\n")), (Kind::Malformed, None));
+    for cell in [
+        "invalid",
+        "2025-02-29T00:00:00Z",
+        "2025-01-01T00:00:00",
+        "2025-01-01T00:00:00.1234567891Z",
+        "2262-04-11T23:47:16.854775808Z",
+        "1677-09-21T00:12:43.145224191Z",
+        "2016-12-31T23:59:60Z",
+        "2025-01-01T00:00Z",
+        "2025-01-01T00:00:00+2400",
+        "2025-01-01T00:00:00+24:00",
+        "2025-01-01T00:00:00Z[UTC]",
+    ] {
+        let file = format!("{header}\nh-1,ACME,3,11,7,\nh-1,ACME,2,12,7,{cell}\n");
+        assert_eq!(refused(&file), (Kind::BadOpenedAt, Some(3)), "{cell}");
+    }
 }
 
 #[test]

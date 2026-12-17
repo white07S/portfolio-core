@@ -773,6 +773,7 @@ fn an_adoptions_journal_form_refuses_what_it_cannot_take() {
     let lot = |quantity: i64| portfolio::AdoptedLot {
         quantity: Decimal::from(quantity),
         cost: money::Price::from_decimal(Decimal::TEN).unwrap(),
+        opened_at: None,
     };
     let adoption = |lots: &[portfolio::AdoptedLot]| {
         portfolio::Adoption::new(
@@ -796,6 +797,19 @@ fn an_adoptions_journal_form_refuses_what_it_cannot_take() {
         assert_ne!(value, written);
         value
     };
+    let missing = edited(&|value| {
+        let lot = &mut value["accounting"]["adoption"]["lots"][1];
+        assert_eq!(
+            lot.as_object_mut().unwrap().remove("opened_at"),
+            Some(serde_json::Value::Null)
+        );
+    });
+    assert!(
+        read(&missing)
+            .unwrap_err()
+            .to_string()
+            .contains("missing field `opened_at`")
+    );
     let unknown = edited(&|value| value["accounting"]["adoption"]["extra"] = serde_json::json!(1));
     assert!(read(&unknown).is_err());
     let none = edited(&|value| value["accounting"]["adoption"]["lots"] = serde_json::json!([]));

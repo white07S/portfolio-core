@@ -9,7 +9,14 @@ no stable API: a minor version may change any public item, and the entry says ho
 - **Breaking** — `Position::lots()` now yields `(Decimal, Price, Option<Timestamp>)` in
   booking order. Change `(quantity, price)` to `(quantity, price, opened_at)` or use
   `(quantity, price, _)`. Supply the same triples in `RestoredPosition::lots`.
-  Fills use their execution time. Adopted lots have an unknown time (`None`).
+  Fills use their execution time.
+- **Breaking** — Add `opened_at: Some(timestamp)` or `opened_at: None` to `AdoptedLot`
+  literals. Iterate over `Adoption::lots()` directly. It now yields values instead of a slice.
+  The [adoptions file](rust/crates/accounting-file/README.md#adoptions) accepts an optional
+  RFC 3339 `opened_at` column. An absent column or empty cell means unknown. Handle
+  `AdoptionsFaultKind::BadOpenedAt` in exhaustive matches. Journal adoption lots require
+  `opened_at` even when unknown (`null`), so the digest changes for any nonempty opening.
+  Start a new stream even from an unreleased revision 4 build with the earlier input format.
 - Read each [left-out holding](rust/crates/node-app/README.md#holdings-outside-the-book)
   in the new `Status::left_out` field. Add `left_out: Vec::new()` to exhaustive `Status`
   literals or use `..Status::default()`. Readings start fresh after a restart. A

@@ -1016,7 +1016,7 @@ impl Book {
         let currency = spec.settlement();
         let sign_negative = adoption
             .lots()
-            .first()
+            .next()
             .map(|lot| lot.quantity.is_sign_negative())
             .ok_or(ApplyError::InvalidAdoption)?;
         let mut quantity = Decimal::ZERO;
@@ -1054,8 +1054,7 @@ impl Book {
         };
         let held = adoption
             .lots()
-            .iter()
-            .map(|lot| (lot.quantity.abs(), lot.cost, None));
+            .map(|lot| (lot.quantity.abs(), lot.cost, lot.opened_at));
         let (first, total, basis) = match before {
             Some((have, basis, count)) => {
                 if count.saturating_add(adoption.lots().len()) > self.limits.lots_per_position {

@@ -657,6 +657,7 @@ mod tests {
         let lot = AdoptedLot {
             quantity: Decimal::ONE,
             cost: Price::from_decimal(Decimal::TEN).unwrap(),
+            opened_at: None,
         };
         let adoption = AccountingInput::Adoption(
             Adoption::new(

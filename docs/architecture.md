@@ -1789,7 +1789,8 @@ settlement conventions are not silently approximated.
 A strategy reads `Position::lots()` through `context.accounts.book(&scope)`. Each item gives
 the unsigned quantity, price and opening time in booking order. A fill opens a lot at its
 execution time, even if it arrives out of order or its time lies ahead of the node clock.
-An adopted lot has no known opening time. A partial close preserves the remaining lot's time.
+An adopted lot carries the stated opening time or `None` if unknown.
+A partial close preserves the remaining lot's time.
 A reversal consumes the oldest lots first and opens the excess at the reversing fill's time.
 
 Snapshots save `opened_at` on every lot, including in the frozen book used for reconciliation.
@@ -1802,11 +1803,18 @@ stream even when upgrading from such a build.
 A new stream starts from its opening cash with no positions. An account that already holds
 positions starts the stream with an **adoption**, an accounting input recorded in the journal like
 a fee or a cash movement. It names the book's scope, one instrument, the lots held (a signed
-quantity and a unit cost each, oldest first, at most seven so that the input keeps its fixed
+quantity, a unit cost and an opening time each, oldest first, at most seven so that the input keeps its fixed
 size), an evidence id for the record that shows the
 holding, and optionally the strategy that owns it. It changes the position and its lots only: no
 cash, no realized profit, no order and no execution. Cash stays the opening cash of the
 configuration; a book that has no balance in the instrument's currency gets one with zero in it.
+
+The [adoptions file](../rust/crates/accounting-file/README.md#adoptions) accepts an optional
+`opened_at` column of RFC 3339 instants with offsets, exact to nanoseconds. An empty cell or
+absent column means unknown. The node respects file order and accepts future instants.
+Each journal adoption lot requires `opened_at` as signed Unix nanoseconds or `null`.
+A change to this value alone conflicts on redelivery and changes the opening digest
+(`adoptions_sha256`), requiring a new stream.
 
 An instrument held in more than seven lots is adopted lot for lot by several adoptions, each with
 its own evidence id: merging lots cannot always keep the cost basis exact (1 at 10 and 2 at 11
@@ -3294,7 +3302,7 @@ account.
 
 **Port.** An `Arrivals` source of adoptions under its **own** source tag, for one book: the
 positions an account already holds when the node's stream opens, read from a CSV file (`evidence`,
-`instrument`, `quantity`, `cost`, `owner`), one row for each lot, oldest first. The adapter is
+`instrument`, `quantity`, `cost`, `owner` and optional `opened_at`), one row per lot, oldest first. The adapter is
 `accounting-file`. The rows of one `evidence` are one holding of one instrument; the source cuts a
 holding into adoptions of at most seven lots, in order, and names them `<evidence>#<part>`.
 

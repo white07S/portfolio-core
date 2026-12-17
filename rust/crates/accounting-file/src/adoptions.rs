@@ -16,6 +16,7 @@ use std::task::{Context, Poll};
 use csv::StringRecord;
 use ids::{EvidenceId, InstrumentId, StrategyTag};
 use instruments::InstrumentSet;
+use jiff::fmt::temporal::{DateTimePrinter, Pieces, PiecesOffset};
 use money::Price;
 use node::{AccountingInput, Input, SourceTag};
 use node_runtime::{Arrivals, External};
@@ -24,7 +25,7 @@ use portfolio::{AdoptedLot, Adoption, ApplyError, Capacity, MAX_ADOPTED_LOTS};
 use portfolio_engine::AccountingKind;
 use rust_decimal::Decimal;
 
-use crate::file::{Common, column, csv_reader, line_of, read};
+use crate::file::{Common, column, csv_reader, line_of, optional_column, read};
 use crate::poll::{NoBook, find_book};
 use crate::settings::AdoptionsSettings;
 
@@ -57,6 +58,8 @@ pub enum AdoptionsFaultKind {
     BadCost,
     #[error("the row's owner is neither empty nor a strategy's number")]
     BadOwner,
+    #[error("the row's opened_at is not an RFC 3339 instant representable in Unix nanoseconds")]
+    BadOpenedAt,
     #[error("the rows of one evidence differ in instrument, in the sign of the quantity or in owner")]
     MixedHolding,
     #[error("the rows of one evidence are not together")]
@@ -225,6 +228,7 @@ struct Columns {
     quantity: usize,
     cost: usize,
     owner: usize,
+    opened_at: Option<usize>,
 }
 
 impl Columns {
@@ -235,6 +239,7 @@ impl Columns {
             quantity: column(header, "quantity")?,
             cost: column(header, "cost")?,
             owner: column(header, "owner")?,
+            opened_at: optional_column(header, "opened_at")?,
         })
     }
 }
@@ -284,7 +289,15 @@ fn adoptions(path: &Path, book: &mut Book<'_>) -> Result<Vec<Adoption>, Refusal>
             .ok()
             .and_then(|cost| Price::from_decimal(cost).ok())
             .ok_or_else(|| refuse(AdoptionsFaultKind::BadCost))?;
-        let lot = AdoptedLot { quantity, cost };
+        let opened_at = match columns.opened_at.map(cell) {
+            None | Some("") => None,
+            Some(text) => Some(opening_time(text).ok_or_else(|| refuse(AdoptionsFaultKind::BadOpenedAt))?),
+        };
+        let lot = AdoptedLot {
+            quantity,
+            cost,
+            opened_at,
+        };
         let short = quantity.is_sign_negative();
         match open.as_mut() {
             Some(holding) if holding.evidence == evidence => {
@@ -321,6 +334,30 @@ fn adoptions(path: &Path, book: &mut Book<'_>) -> Result<Vec<Adoption>, Refusal>
 fn fetched(read: Result<Option<Vec<u8>>, Common>) -> Result<Vec<u8>, Refusal> {
     read.map_err(|common| (AdoptionsFaultKind::read(common), None))?
         .ok_or((AdoptionsFaultKind::Changing, None))
+}
+
+/// Jiff also accepts abbreviated times, annotations and leap seconds mapped to :59.
+/// Require a lossless RFC 3339 round trip at the supplied fractional precision.
+fn opening_time(text: &str) -> Option<clock::Timestamp> {
+    let pieces = Pieces::parse(text).ok()?;
+    let offset = pieces.to_numeric_offset()?;
+    if pieces.time_zone_annotation().is_some() || offset.seconds().unsigned_abs() >= 86_400 {
+        return None;
+    }
+    let width = if pieces.offset() == Some(PiecesOffset::Zulu) {
+        "2000-01-01T00:00:00Z".len()
+    } else {
+        "2000-01-01T00:00:00+00:00".len()
+    };
+    let digits = u8::try_from(text.len().saturating_sub(width).saturating_sub(1)).ok()?;
+    let printer = DateTimePrinter::new().precision(Some(digits));
+    if digits > 9 || !printer.pieces_to_string(&pieces).eq_ignore_ascii_case(text) {
+        return None;
+    }
+    let at = offset
+        .to_timestamp(pieces.date().to_datetime(pieces.time()?))
+        .ok()?;
+    crate::file::timestamp(at)
 }
 
 /// An empty cell is no owner; otherwise the strategy's number, in plain digits.

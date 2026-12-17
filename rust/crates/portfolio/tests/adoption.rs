@@ -50,6 +50,7 @@ fn lot(quantity: &str, cost: &str) -> AdoptedLot {
     AdoptedLot {
         quantity: dec(quantity),
         cost: Price::from_decimal(dec(cost)).unwrap(),
+        opened_at: None,
     }
 }
 /// Books a fill of one whole-unit lot size through the ledger and an order, as a node does.
@@ -194,7 +195,7 @@ fn an_adoption_has_one_to_seven_lots_and_equality_looks_at_them_alone() {
     let seven = Adoption::new(scope(), instrument(), id, None, &eight[..MAX_ADOPTED_LOTS]).unwrap();
     assert_eq!(seven.lots().len(), MAX_ADOPTED_LOTS);
     let few = owned("holding-1", None, &[lot("1", "5"), lot("2", "6")]);
-    assert_eq!(few.lots(), [lot("1", "5"), lot("2", "6")]);
+    assert_eq!(few.lots().collect::<Vec<_>>(), [lot("1", "5"), lot("2", "6")]);
     assert_ne!(few, owned("holding-1", None, &[lot("1", "5")]));
 }
 
@@ -218,7 +219,7 @@ fn an_adoption_keeps_its_quantities_in_normal_form() {
     // must see the quantity the live turn saw.
     let written = lot("5.000000000000000000000000", "5");
     let held = adoption("holding-1", &[written]);
-    assert_eq!(held.lots()[0].quantity.scale(), 0);
+    assert_eq!(held.lots().next().unwrap().quantity.scale(), 0);
     assert_eq!(held, adoption("holding-1", &[lot("5", "5")]));
     let mut book = book();
     assert_eq!(book.adopt(&held, &spec()), Ok(AdoptionDisposition::Applied));
@@ -428,7 +429,12 @@ fn negative_prices_hold_for_adopted_lots() {
 #[test]
 fn an_adopted_book_restores_from_its_saved_form() {
     let mut book = book();
-    let held = owned("holding-1", Some(StrategyTag(7)), &[lot("2", "5"), lot("1", "6")]);
+    let timed = |nanos| AdoptedLot {
+        opened_at: Some(Timestamp::from_unix_nanos(nanos)),
+        ..lot("1", "6")
+    };
+    let holding = |second| owned("holding-1", Some(StrategyTag(7)), &[lot("2", "5"), second]);
+    let held = holding(timed(0));
     book.adopt(&held, &spec()).unwrap();
     let position = book.position(&instrument()).unwrap();
     let mut restored = Book::new(scope(), LIMITS, Vec::new()).unwrap();
@@ -454,6 +460,12 @@ fn an_adopted_book_restores_from_its_saved_form() {
         .unwrap();
     assert_eq!(restored, book);
     assert_eq!(restored.adopt(&held, &spec()), Ok(AdoptionDisposition::Duplicate));
+    for different in [timed(1), lot("1", "6")] {
+        assert_eq!(
+            restored.adopt(&holding(different), &spec()),
+            Err(ApplyError::AccountingConflict)
+        );
+    }
     assert_eq!(
         restored.adopt(
             &owned("holding-2", Some(StrategyTag(7)), &[lot("1", "8")]),

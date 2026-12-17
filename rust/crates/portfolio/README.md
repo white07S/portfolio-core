@@ -86,7 +86,8 @@ fees plus interest and dividends less charges.
 Each instrument nets to one signed quantity. `Position::lots()` yields
 `(Decimal, Price, Option<Timestamp>)` in booking order. The quantity is unsigned.
 A fill opens a lot at its price and exact `executed_at`, even if that time precedes an
-earlier lot's time or lies ahead of the clock. Adopted lots have an unknown time (`None`).
+earlier lot's time or lies ahead of the clock. An adopted lot keeps its recorded time or
+`None` when unknown.
 A close consumes the oldest lots first and leaves the price and time of any remainder
 intact. A reversal opens the excess at the reversing fill's price and time.
 Pass the same triples to `RestoredPosition::lots` when restoring a book.
@@ -107,7 +108,10 @@ settlement boundary. A currency code must keep the same scale throughout a book.
 position without a fill history. An `Adoption` has the book's scope, the instrument, an
 `EvidenceId` for the record that shows the holding, an optional owning `StrategyTag` and the
 lots, oldest first, at most `MAX_ADOPTED_LOTS` (7) so that an input keeps its fixed size: each an
-`AdoptedLot` with a signed quantity and a unit cost, kept in normal form. An instrument held in
+`AdoptedLot` with a signed quantity, a unit cost and `opened_at: Option<Timestamp>`.
+Use `None` if the opening instant is unknown. `Adoption::lots()` yields these values in
+order with normalized quantities. A change to the time alone under the same evidence id
+is a conflict. An instrument held in
 more lots is adopted by several adoptions, each with its own evidence id, each appending its lots
 after those already adopted; merging lots could not keep every cost basis exact, and nothing here
 rounds. It changes the

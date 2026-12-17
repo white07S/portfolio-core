@@ -320,9 +320,14 @@ fn refused_as(outputs: &Outputs, code: Code) -> bool {
 fn fifteen_lots() -> String {
     let rows: String = (1..=15)
         // Written with trailing zeros: the book keeps the normal form, which a replay must see.
-        .map(|n| format!("holding-1,ACME,{n}.00,{}.50,\n", 100 + n))
+        .map(|n| {
+            format!(
+                "holding-1,ACME,{n}.00,{}.50,,1970-01-01T00:00:00.{n:09}Z\n",
+                100 + n
+            )
+        })
         .collect();
-    format!("evidence,instrument,quantity,cost,owner\n{rows}")
+    format!("evidence,instrument,quantity,cost,owner,opened_at\n{rows}")
 }
 
 /// The adoptions the source delivers for the file, as the node would be fed them.
@@ -379,12 +384,15 @@ fn refused(outputs: &Outputs) -> bool {
 }
 
 /// The lots of ACME in the first account's book, oldest first.
-fn lots(process: &Process) -> Vec<Decimal> {
+fn lots(process: &Process) -> Vec<(Decimal, Option<clock::Timestamp>)> {
     process.runner.node().read(|state| {
         let views = state.get().views();
         let book = views.portfolio.get().book(&account()).unwrap();
         let position = book.position(&common::instrument("ACME")).unwrap();
-        position.lots().map(|(quantity, ..)| quantity).collect()
+        position
+            .lots()
+            .map(|(quantity, _, time)| (quantity, time))
+            .collect()
     })
 }
 
@@ -411,12 +419,18 @@ fn release(process: &mut Process, at: i64) {
     );
 }
 
+fn expected_lots() -> Vec<(Decimal, Option<clock::Timestamp>)> {
+    (1..=15)
+        .map(|n| (Decimal::from(n), Some(clock::Timestamp::from_unix_nanos(n))))
+        .collect()
+}
+
 #[test]
 fn a_holding_of_fifteen_lots_is_adopted_in_order_and_a_second_start_is_answered_in_the_opening() {
     let inputs = adoptions(&fifteen_lots());
     assert_eq!(inputs.len(), 3);
     let mut process = opened(&inputs);
-    let expected: Vec<Decimal> = (1..=15).map(Decimal::from).collect();
+    let expected = expected_lots();
     assert_eq!(lots(&process), expected);
 
     // A second start sends them again: the book answers each as a duplicate and changes nothing.
@@ -444,7 +458,7 @@ fn adoptions_from_a_file_replay_alike_from_genesis_and_from_a_snapshot() {
         process
     };
     accepted(history, |process| {
-        assert_eq!(lots(process), (1..=15).map(Decimal::from).collect::<Vec<_>>());
+        assert_eq!(lots(process), expected_lots());
         process.step(500, inputs[1].clone())
     });
 }

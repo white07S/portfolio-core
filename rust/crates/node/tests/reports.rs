@@ -27,8 +27,8 @@ use market_data::SourceTag;
 use money::Currency;
 use node::{
     AccountingInput, BookAccounting, Code, Fact, Input, LifecycleInput, Node, OperatorCommand, OperatorInput,
-    Output, PrincipalTag, Reason, ReceivedInput, ReconciliationRow, Recorder, Scope, Selection, VenueFact,
-    decode_snapshot, decode_turn, received_input,
+    Output, PrincipalTag, Reason, ReceivedInput, ReconciliationRow, Recorder, RestoreError, Scope, Selection,
+    VenueFact, decode_snapshot, decode_turn, received_input,
 };
 use portfolio::{Balance, ReportedPosition};
 use portfolio_engine::{
@@ -368,6 +368,43 @@ fn replays_alike(mut inputs: Vec<ReceivedInput>) {
         again.recycle(repeated);
     }
     assert!(books_equal(&live, &replayed));
+}
+
+#[test]
+fn a_snapshot_with_only_quantity_and_price_on_each_lot_is_refused() {
+    let mut source = reporting_node();
+    run(&mut source, &filled(&execution("exec-1", "ACME", 1, 10)));
+    for input in report() {
+        run(&mut source, &input);
+    }
+    let mut data = source.empty_data();
+    let snapshot = source.snapshot(STREAM, MANIFEST, &mut data).unwrap();
+    let good = serde_json::to_value(snapshot).unwrap();
+    // Remove the field from just one copy at a time.
+    for path in ["/contents/lots", "/reports/view/lots"] {
+        let mut saved = good.clone();
+        let lots = saved["state"]["portfolio"]["books"][0]
+            .pointer_mut(path)
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        assert_eq!(lots.len(), 1);
+        for lot in lots {
+            let fields = lot.as_object_mut().unwrap();
+            assert_eq!(fields.remove("opened_at"), Some(1.into()));
+            assert_eq!(fields.len(), 2);
+        }
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        let mut scratch = vec![0; 65_536];
+        let mut target = reporting_node();
+        let result = decode_snapshot(codec(), &bytes, &mut scratch)
+            .and_then(|snapshot| target.restore(STREAM, MANIFEST, &snapshot));
+        assert!(
+            matches!(result, Err(RestoreError::Codec(journal::CodecError::Json(error)))
+        if error.to_string().contains("missing field `opened_at`"))
+        );
+        assert_eq!(committed(&target).4, 0);
+    }
 }
 
 #[test]

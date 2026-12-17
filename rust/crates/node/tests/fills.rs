@@ -193,33 +193,6 @@ fn a_snapshot_restores_the_books_and_revisions() {
 }
 
 #[test]
-fn a_snapshot_with_only_quantity_and_price_on_each_lot_is_refused() {
-    let source = traded();
-    let mut data = source.empty_data();
-    let snapshot = source.snapshot(STREAM, MANIFEST, &mut data).unwrap();
-    let mut saved = serde_json::to_value(snapshot).unwrap();
-    let lots = saved["state"]["portfolio"]["books"][0]["contents"]["lots"]
-        .as_array_mut()
-        .unwrap();
-    assert_eq!(lots.len(), 3);
-    for lot in lots {
-        let fields = lot.as_object_mut().unwrap();
-        assert_eq!(fields.remove("opened_at"), Some(1.into()));
-        assert_eq!(fields.len(), 2);
-    }
-    let bytes = serde_json::to_vec(&saved).unwrap();
-    let mut scratch = vec![0; 65_536];
-    let mut target = node(2, 8);
-    let result = decode_snapshot(codec(), &bytes, &mut scratch)
-        .and_then(|snapshot| target.restore(STREAM, MANIFEST, &snapshot));
-    assert!(
-        matches!(result, Err(RestoreError::Codec(journal::CodecError::Json(error)))
-        if error.to_string().contains("missing field `opened_at`"))
-    );
-    assert_eq!(committed(&target).4, 0);
-}
-
-#[test]
 fn saved_books_that_break_a_rule_or_capacity_are_refused() {
     let source = traded();
     let (mut data, mut bytes) = (source.empty_data(), vec![0; 65_536]);

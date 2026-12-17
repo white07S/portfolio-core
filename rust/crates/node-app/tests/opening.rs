@@ -14,6 +14,7 @@ fn row(evidence: &str, quantity: i64, lots: usize, owner: u16) -> Adoption {
     let lot = AdoptedLot {
         quantity: Decimal::from(quantity),
         cost: Price::from_decimal(Decimal::from(10)).unwrap(),
+        opened_at: None,
     };
     Adoption::new(
         orders::Scope::new("XNAS", "main").unwrap(),

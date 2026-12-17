@@ -181,6 +181,13 @@ pub(crate) fn optional_column(header: &StringRecord, name: &str) -> Option<Optio
     }
 }
 
+/// Only instants the journal can represent exactly.
+pub(crate) fn timestamp(at: jiff::Timestamp) -> Option<Timestamp> {
+    i64::try_from(at.as_nanosecond())
+        .ok()
+        .map(Timestamp::from_unix_nanos)
+}
+
 /// The line a CSV error is on.
 pub(crate) fn line_of(error: &csv::Error) -> Option<u64> {
     error.position().map(csv::Position::line)

@@ -77,11 +77,18 @@ is `ConfigError::Adoptions`, with the fault and, where one line is at fault, its
 Nothing of a row is shown. An owner must be a registered strategy that trades the row's
 instrument on the book's account.
 
-The manifest holds a SHA-256 digest of the adoptions read, in the file's order, and the rows
-digested are the ones the configuration keeps. **Keep the file with the configuration**:
-loading it again, to reopen the stream or to
-[read it offline](#read-a-stopped-nodes-journal), needs the file. A changed opening (a lot,
-the order of the rows, a balance) needs a new stream.
+Use the optional `opened_at` column to give each lot an RFC 3339 opening time with an
+offset, exact to nanoseconds. An empty cell or absent column means unknown.
+
+The manifest's `adoptions_sha256` hashes the compact JSON array of journal adoption inputs
+in file order. Each lot includes its opening instant as Unix nanoseconds or `null`.
+Adding an empty column leaves the digest unchanged. Adding or changing an instant requires
+a new stream. Even an unchanged file with lots gives a different digest from an unreleased
+build that omitted this field. Keep that binary for its stream and start a new one here.
+
+**Keep the file with the configuration** to reopen the stream or
+[read it offline](#read-a-stopped-nodes-journal). Changing any lot, the order of the rows
+or an opening balance requires a new stream.
 
 The node opens the books in this order:
 

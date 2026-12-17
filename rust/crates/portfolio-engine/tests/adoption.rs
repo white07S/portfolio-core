@@ -72,6 +72,7 @@ fn lot(quantity: i64, cost: i64) -> AdoptedLot {
     AdoptedLot {
         quantity: Decimal::from(quantity),
         cost: Price::from_decimal(Decimal::from(cost)).unwrap(),
+        opened_at: None,
     }
 }
 fn adoption(evidence: &str, owner: Option<StrategyTag>, lots: &[AdoptedLot]) -> AccountingInput {

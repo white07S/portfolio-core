@@ -387,8 +387,5 @@ fn effective_at(text: &str) -> Option<Timestamp> {
     if !text.ends_with('Z') {
         return None;
     }
-    let at: jiff::Timestamp = text.parse().ok()?;
-    i64::try_from(at.as_nanosecond())
-        .ok()
-        .map(Timestamp::from_unix_nanos)
+    crate::file::timestamp(text.parse().ok()?)
 }

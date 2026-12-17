@@ -1,2 +1,2 @@
-evidence,instrument,quantity,cost,owner
-opening-acme,ACME,10,12.50,1
+evidence,instrument,quantity,cost,owner,opened_at
+opening-acme,ACME,10,12.50,1,2025-01-02T10:00:00.123456789-05:00

@@ -827,6 +827,6 @@ fn nothing_allocates_after_construction() {
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn a_queued_input_stays_within_the_envelope_budget() {
-    assert_eq!(size_of::<External>(), 432);
+    assert_eq!(size_of::<External>(), 480);
     assert!(size_of::<External>() <= MAX_ENVELOPE_BYTES);
 }

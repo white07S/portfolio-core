@@ -76,7 +76,7 @@ impl Position {
         self.lots.len()
     }
     /// Open lots in booking order, each with its unsigned quantity, opening price and
-    /// execution time. Adopted lots have no known opening time (`None`).
+    /// opening time (`None` when the adoption record omitted it).
     pub fn lots(&self) -> impl ExactSizeIterator<Item = (Decimal, Price, Option<Timestamp>)> + Clone {
         self.lots
             .iter()
@@ -85,10 +85,15 @@ impl Position {
 
     /// Whether the position holds the lots of `adopted`, oldest first and of one sign, from its
     /// lot number `first` on; later lots may follow.
-    pub(crate) fn holds(&self, first: usize, adopted: &[crate::AdoptedLot]) -> bool {
+    pub(crate) fn holds(
+        &self,
+        first: usize,
+        adopted: impl ExactSizeIterator<Item = crate::AdoptedLot>,
+    ) -> bool {
         self.lots.len() >= first.saturating_add(adopted.len())
             && self.lots.iter().skip(first).zip(adopted).all(|(lot, adopted)| {
                 lot.price == adopted.cost
+                    && lot.opened_at == adopted.opened_at
                     && lot.quantity == adopted.quantity.abs()
                     && self.quantity.is_sign_negative() == adopted.quantity.is_sign_negative()
             })

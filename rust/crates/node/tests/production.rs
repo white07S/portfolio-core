@@ -3550,6 +3550,7 @@ fn lot(quantity: i64, cost: i64) -> AdoptedLot {
     AdoptedLot {
         quantity: Decimal::from(quantity),
         cost: Price::from_decimal(Decimal::from(cost)).unwrap(),
+        opened_at: None,
     }
 }
 
@@ -3567,7 +3568,18 @@ fn adoption_of(
 
 /// The two lots of 6 and 4 that account A1 held before the stream.
 fn adopt_held(evidence: &str) -> Input {
-    adoption_of(account(), evidence, Some(common::ME), &[lot(6, 10), lot(4, 11)])
+    adoption_of(
+        account(),
+        evidence,
+        Some(common::ME),
+        &[
+            lot(6, 10),
+            AdoptedLot {
+                opened_at: Some(ns(7)),
+                ..lot(4, 11)
+            },
+        ],
+    )
 }
 
 fn adopted(outputs: &Outputs) -> Vec<node::AdoptionChange> {
@@ -3636,13 +3648,14 @@ fn a_strategy_reads_adopted_and_filled_lots_with_their_opening_times() {
         run.script.0.borrow().lots,
         [
             (Decimal::from(6), data::price("10"), None),
-            (Decimal::from(4), data::price("11"), None),
+            (Decimal::from(4), data::price("11"), Some(ns(7))),
             (Decimal::from(5), data::price("10"), Some(ns(201_000_007))),
         ]
     );
     let saved: serde_json::Value = serde_json::from_slice(&document(&run.node)).unwrap();
     let lots = &saved["state"]["portfolio"]["books"][0]["contents"]["lots"];
     assert_eq!(lots[0].get("opened_at"), Some(&serde_json::Value::Null));
+    assert_eq!(lots[1]["opened_at"], 7);
     assert_eq!(lots[2]["opened_at"], 201_000_007);
     run.assert_restarts_alike();
 }
@@ -3805,6 +3818,7 @@ fn a_stranger_a_wrong_lot_or_too_many_lots_changes_nothing() {
     let off_grid = AdoptedLot {
         quantity: Decimal::new(15, 1),
         cost: Price::from_decimal(Decimal::TEN).unwrap(),
+        opened_at: None,
     };
     let outputs = run.step(113, adoption_of(other_account(), "holding-7", None, &[off_grid]));
     assert_eq!(refusals(&outputs), [Code::InvalidInput]);

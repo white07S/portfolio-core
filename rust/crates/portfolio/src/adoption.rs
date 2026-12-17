@@ -1,3 +1,4 @@
+use clock::Timestamp;
 use ids::{EvidenceId, InstrumentId, StrategyTag};
 use money::Price;
 use orders::Scope;
@@ -11,6 +12,8 @@ use crate::ApplyError;
 pub struct AdoptedLot {
     pub quantity: Decimal,
     pub cost: Price,
+    /// The opening instant from the record, or `None` if unknown.
+    pub opened_at: Option<Timestamp>,
 }
 
 /// The most lots one [`Adoption`] carries. An accounting input is a fixed-size message, so the
@@ -29,14 +32,16 @@ pub const MAX_ADOPTED_LOTS: usize = 7;
 /// [`MAX_ADOPTED_LOTS`] lots.
 ///
 /// [`Book::adopt`]: crate::Book::adopt
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Adoption {
     scope: Scope,
     instrument: InstrumentId,
     evidence: EvidenceId,
     owner: Option<StrategyTag>,
-    /// The first `count` are the lots; the others repeat the first, so that the array is whole.
-    lots: [AdoptedLot; MAX_ADOPTED_LOTS],
+    // Keep the presence flags together to avoid seven padded Option<Timestamp>s in a
+    // fixed-size input. Every i64 is a valid instant, including zero.
+    lots: [(Decimal, Price, i64); MAX_ADOPTED_LOTS],
+    known: [bool; MAX_ADOPTED_LOTS],
     count: u8,
 }
 
@@ -58,12 +63,15 @@ impl Adoption {
         }
         // A quantity is kept in its normal form, as the journal writes it: exact arithmetic
         // depends on the scale, so a replay must see what the live turn saw.
-        let mut held = [first; MAX_ADOPTED_LOTS];
-        for (slot, lot) in held.iter_mut().zip(lots) {
-            *slot = AdoptedLot {
-                quantity: lot.quantity.normalize(),
-                cost: lot.cost,
-            };
+        let mut held = [(Decimal::ZERO, first.cost, 0); MAX_ADOPTED_LOTS];
+        let mut known = [false; MAX_ADOPTED_LOTS];
+        for ((slot, present), lot) in held.iter_mut().zip(&mut known).zip(lots) {
+            *slot = (
+                lot.quantity.normalize(),
+                lot.cost,
+                lot.opened_at.map_or(0, Timestamp::unix_nanos),
+            );
+            *present = lot.opened_at.is_some();
         }
         Ok(Self {
             scope,
@@ -71,6 +79,7 @@ impl Adoption {
             evidence,
             owner,
             lots: held,
+            known,
             count,
         })
     }
@@ -89,22 +98,18 @@ impl Adoption {
         self.owner
     }
     /// Oldest first.
-    pub fn lots(&self) -> &[AdoptedLot] {
-        self.lots.get(..usize::from(self.count)).unwrap_or_default()
+    pub fn lots(&self) -> impl ExactSizeIterator<Item = AdoptedLot> + Clone {
+        self.lots
+            .iter()
+            .zip(self.known)
+            .take(usize::from(self.count))
+            .map(|(&(quantity, cost, nanos), known)| AdoptedLot {
+                quantity,
+                cost,
+                opened_at: known.then_some(Timestamp::from_unix_nanos(nanos)),
+            })
     }
 }
-
-impl PartialEq for Adoption {
-    fn eq(&self, other: &Self) -> bool {
-        self.scope == other.scope
-            && self.instrument == other.instrument
-            && self.evidence == other.evidence
-            && self.owner == other.owner
-            && self.lots() == other.lots()
-    }
-}
-
-impl Eq for Adoption {}
 
 /// What a book did with an adoption it accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
