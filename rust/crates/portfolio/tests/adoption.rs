@@ -115,6 +115,17 @@ fn owned(evidence: &str, owner: Option<StrategyTag>, lots: &[AdoptedLot]) -> Ado
 }
 
 #[test]
+fn adoption_equality_distinguishes_an_unknown_opening_time_from_epoch_zero() {
+    let unknown = adoption("holding-1", &[lot("1", "10")]);
+    let epoch = AdoptedLot {
+        opened_at: Some(Timestamp::from_unix_nanos(0)),
+        ..lot("1", "10")
+    };
+    assert_ne!(unknown, adoption("holding-1", &[epoch]));
+    assert_eq!(unknown, adoption("holding-1", &[lot("1", "10")]));
+}
+
+#[test]
 fn a_long_adoption_sets_the_lots_and_the_basis_and_nothing_else() {
     let mut book = book();
     let held = adoption("holding-1", &[lot("10", "5.50"), lot("5", "6")]);

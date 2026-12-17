@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 use csv::StringRecord;
 use ids::{EvidenceId, InstrumentId, StrategyTag};
 use instruments::InstrumentSet;
-use jiff::fmt::temporal::{DateTimePrinter, Pieces, PiecesOffset};
+use jiff::fmt::temporal::{DateTimePrinter, Pieces};
 use money::Price;
 use node::{AccountingInput, Input, SourceTag};
 use node_runtime::{Arrivals, External};
@@ -344,13 +344,10 @@ fn opening_time(text: &str) -> Option<clock::Timestamp> {
     if pieces.time_zone_annotation().is_some() || offset.seconds().unsigned_abs() >= 86_400 {
         return None;
     }
-    let width = if pieces.offset() == Some(PiecesOffset::Zulu) {
-        "2000-01-01T00:00:00Z".len()
-    } else {
-        "2000-01-01T00:00:00+00:00".len()
-    };
-    let digits = u8::try_from(text.len().saturating_sub(width).saturating_sub(1)).ok()?;
-    let printer = DateTimePrinter::new().precision(Some(digits));
+    let digits = text.split_once('.').map_or(0, |(_, fraction)| {
+        fraction.bytes().take_while(u8::is_ascii_digit).count()
+    });
+    let printer = DateTimePrinter::new().precision(Some(u8::try_from(digits).ok()?));
     if digits > 9 || !printer.pieces_to_string(&pieces).eq_ignore_ascii_case(text) {
         return None;
     }

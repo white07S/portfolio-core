@@ -172,7 +172,9 @@ fn opening_times_are_optional_and_keep_the_exact_instant_in_file_order() {
         h-1,,ACME,3,11,7\n\
         h-1,2262-04-11T23:47:16.854775807Z,ACME,2,12,7\n\
         h-1,1969-12-31t23:00:00.010-01:00,ACME,1,13,7\n\
-        h-1,1970-01-01T00:00:00Z,ACME,1,14,7\n",
+        h-1,1970-01-01T00:00:00Z,ACME,1,14,7\n\
+        h-1,1970-01-01T00:00:00z,ACME,1,15,7\n\
+        h-1,1970-01-01T00:00:00-00:00,ACME,1,16,7\n",
     )
     .unwrap();
     let times: Vec<_> = rows[0]
@@ -181,7 +183,15 @@ fn opening_times_are_optional_and_keep_the_exact_instant_in_file_order() {
         .collect();
     assert_eq!(
         times,
-        [Some(123_456_789), None, Some(i64::MAX), Some(10_000_000), Some(0)]
+        [
+            Some(123_456_789),
+            None,
+            Some(i64::MAX),
+            Some(10_000_000),
+            Some(0),
+            Some(0),
+            Some(0),
+        ]
     );
     let old = start(&format!("{HEADER}h-1,ACME,3,11,7\n")).unwrap();
     assert_eq!(old[0].lots().next().unwrap(), rows[0].lots().nth(1).unwrap());
@@ -200,11 +210,17 @@ fn an_invalid_opening_time_refuses_the_file_with_only_a_kind_and_line() {
         "1677-09-21T00:12:43.145224191Z",
         "2016-12-31T23:59:60Z",
         "2025-01-01T00:00Z",
+        "+002025-01-01T00:00:00Z",
+        "2025-01-01T00:00:00+01:00:01",
+        "2025-01-01T00:00:00,123Z",
+        "20250101T000000Z",
+        "2025-01-01T00:00:00+00",
+        "2025-01-01T00:00:00+0000",
         "2025-01-01T00:00:00+2400",
         "2025-01-01T00:00:00+24:00",
         "2025-01-01T00:00:00Z[UTC]",
     ] {
-        let file = format!("{header}\nh-1,ACME,3,11,7,\nh-1,ACME,2,12,7,{cell}\n");
+        let file = format!("{header}\nh-1,ACME,3,11,7,\nh-1,ACME,2,12,7,\"{cell}\"\n");
         assert_eq!(refused(&file), (Kind::BadOpenedAt, Some(3)), "{cell}");
     }
 }

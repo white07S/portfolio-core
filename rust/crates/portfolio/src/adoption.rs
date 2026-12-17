@@ -40,6 +40,8 @@ pub struct Adoption {
     owner: Option<StrategyTag>,
     // Keep the presence flags together to avoid seven padded Option<Timestamp>s in a
     // fixed-size input. Every i64 is a valid instant, including zero.
+    // Derived equality can compare both arrays in full because unused slots depend only
+    // on the first lot's cost and an unknown time always stores zero with its flag off.
     lots: [(Decimal, Price, i64); MAX_ADOPTED_LOTS],
     known: [bool; MAX_ADOPTED_LOTS],
     count: u8,
