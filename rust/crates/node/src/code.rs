@@ -29,8 +29,6 @@ pub enum Code {
     InvalidTimer,
     /// A strategy proposed an order whose deadline had passed.
     IntentExpired,
-    /// A registration does not permit decision records.
-    RecordDisabled,
     /// A strategy raised a notice itself.
     StrategyNotice,
     /// No byte of a command reached the venue's connector.
@@ -93,6 +91,8 @@ pub enum Code {
     HoldPlaced,
     /// Controls released a hold.
     HoldReleased,
+    /// A registration does not permit decision records.
+    RecordDisabled,
 }
 
 impl Code {
