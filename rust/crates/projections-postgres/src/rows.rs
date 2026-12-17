@@ -48,6 +48,15 @@ pub(crate) enum Change {
         evidence: String,
         seq: u64,
     },
+    StrategyRecord {
+        seq: u64,
+        at_ns: i64,
+        strategy_tag: u16,
+        code: u16,
+        client_order_id: Option<String>,
+        instrument: Option<String>,
+        values: [Option<i64>; 4],
+    },
     Hold {
         source: &'static str,
         scope: String,
@@ -155,10 +164,18 @@ pub(crate) fn changes(turn: &journal::Turn<InputData, OutputData<serde_json::Val
                 },
                 seq,
             }),
+            OutputData::StrategyRecord(record) => found.push(Change::StrategyRecord {
+                seq,
+                at_ns: turn.input().now().unix_nanos(),
+                strategy_tag: record.strategy.0,
+                code: record.decision.code,
+                client_order_id: record.decision.order.map(|id| id.to_string()),
+                instrument: record.decision.instrument.map(|id| id.to_string()),
+                values: record.decision.values,
+            }),
             OutputData::Fact(_)
             | OutputData::Command(_)
             | OutputData::Notice(_)
-            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => {}
         }
     }

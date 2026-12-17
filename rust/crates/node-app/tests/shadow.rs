@@ -758,6 +758,58 @@ async fn present(node: &mut Node<Jet>, data: &FakeDataConnector, orders: &FakeCo
     node.document["session"]["heartbeat"] = json!(60_000);
 }
 
+fn bind_shadow_session(node: &mut Node<Jet>, socket: &tempfile::TempDir) -> UnixListener {
+    let path = socket.path().join("session.sock");
+    node.document["session"]["endpoint"] = json!(path);
+    // The connector's session runs as this test does.
+    node.document["node"]
+        .as_object_mut()
+        .unwrap()
+        .remove("session_peer_uid");
+    UnixListener::bind(&path).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL with role and schema creation and NATS with JetStream"]
+async fn a_full_shadow_node_projects_a_decision_while_running() {
+    let data = FakeDataConnector::start(TOKEN).await.unwrap();
+    let orders = writable().await;
+    let mut node = Node::jetstream(30_000).await;
+    present(&mut node, &data, &orders).await;
+    let socket = tempfile::tempdir_in("/tmp").unwrap();
+    let listener = bind_shadow_session(&mut node, &socket);
+    node.document["strategy"]["registrations"][0]["record"] = json!(true);
+    let running = crate::start_full_with_poster(node.config(), vec![implementation(1, NoSignal)], Accept)
+        .await
+        .unwrap();
+    let mut status = running.status();
+    let mut db = PgConnection::connect(node.db.url("current").as_str())
+        .await
+        .unwrap();
+    let read = async {
+        let _peer = logon::accept(&listener).await;
+        status.wait_for(crate::Status::ready).await.unwrap();
+        loop {
+            let decision: Option<(i32, i32, String, i64)> = sqlx::query_as(
+                "SELECT strategy_tag, code, instrument, value_1 FROM projection_strategy_record ORDER BY seq LIMIT 1",
+            )
+            .fetch_optional(&mut db)
+            .await
+            .unwrap();
+            if let Some(row) = decision {
+                assert_eq!(row, (1, 7, "ACME".to_owned(), -12));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(LIMIT, running.run_until(read))
+        .await
+        .unwrap()
+        .unwrap();
+    node.close().await;
+}
+
 /// The same run through the public entry point, with the node's own clock, adapters and venue
 /// queries.
 #[tokio::test]
@@ -768,14 +820,7 @@ async fn a_started_full_node_runs_its_strategy_and_sends_nothing() {
     let mut node = Node::jetstream(30_000).await;
     present(&mut node, &data, &orders).await;
     let socket = tempfile::tempdir_in("/tmp").unwrap();
-    let path = socket.path().join("session.sock");
-    node.document["session"]["endpoint"] = json!(path);
-    // The connector's session runs as this test does.
-    node.document["node"]
-        .as_object_mut()
-        .unwrap()
-        .remove("session_peer_uid");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = bind_shadow_session(&mut node, &socket);
 
     let buying = Proposer {
         account: "main",

@@ -167,7 +167,7 @@ async fn check_schema(db: &mut PgConnection) {
     .fetch_one(&mut *db)
     .await
     .unwrap();
-    assert_eq!(state, (3, 3, 8, 18, true));
+    assert_eq!(state, (3, 4, 9, 19, true));
 }
 
 async fn denied(db: &mut PgConnection, sql: &str) {
@@ -212,7 +212,10 @@ async fn check_access(db: &mut PgConnection) {
          INSERT INTO projection_cursor VALUES (repeat('s',16)::bytea, 0);
          UPDATE projection_cursor SET applied_end = 1;
          INSERT INTO projection_position VALUES ('s','v','a','i',1,1);
-         UPDATE projection_position SET quantity = 2",
+         UPDATE projection_position SET quantity = 2;
+         INSERT INTO projection_strategy_record (stream_id, seq, at_ns, strategy_tag, code)
+             VALUES (repeat('s',16)::bytea, 1, 2, 3, 4);
+         SELECT * FROM projection_strategy_record",
     )
     .await
     .unwrap();
@@ -249,6 +252,11 @@ async fn check_access(db: &mut PgConnection) {
         db.execute(format!("SET ROLE {role}").as_str()).await.unwrap();
         denied(db, "UPDATE projection_audit SET detail = 'changed'").await;
         denied(db, "DELETE FROM projection_audit").await;
+        denied(db, "UPDATE projection_strategy_record SET code = 5").await;
+        denied(db, "DELETE FROM projection_strategy_record").await;
+        if role != ROLES.current {
+            denied(db, "INSERT INTO projection_strategy_record DEFAULT VALUES").await;
+        }
         denied(db, "DELETE FROM node_migration").await;
         denied(db, "CREATE TABLE unexpected (id integer)").await;
         if role != ROLES.writer {
@@ -262,7 +270,7 @@ async fn check_access(db: &mut PgConnection) {
             .fetch_one(&mut *db)
             .await
             .unwrap();
-            assert_eq!(read, (3, 1));
+            assert_eq!(read, (4, 1));
         }
     }
     db.execute("SET ROLE node_test_owner").await.unwrap();
@@ -271,24 +279,24 @@ async fn check_access(db: &mut PgConnection) {
 async fn check_upgrade(db: &mut PgConnection) {
     for (change, restore) in [
         (
-            "UPDATE node_migration SET step = 9 WHERE step = 8",
-            "UPDATE node_migration SET step = 8 WHERE step = 9",
+            "UPDATE node_migration SET step = 10 WHERE step = 9",
+            "UPDATE node_migration SET step = 9 WHERE step = 10",
         ),
         (
-            "UPDATE node_migration SET step = 9 WHERE step = 2",
-            "UPDATE node_migration SET step = 2 WHERE step = 9",
+            "UPDATE node_migration SET step = 10 WHERE step = 2",
+            "UPDATE node_migration SET step = 2 WHERE step = 10",
         ),
     ] {
         db.execute(change).await.unwrap();
         assert!(matches!(migrate(db, &ROLES).await, Err(MigrationError::History)));
         db.execute(restore).await.unwrap();
     }
-    for table in ["journal_schema", "projection_schema"] {
-        db.execute(format!("UPDATE {table} SET version = 4").as_str())
+    for (table, version) in [("journal_schema", 3), ("projection_schema", 4)] {
+        db.execute(format!("UPDATE {table} SET version = 5").as_str())
             .await
             .unwrap();
         assert!(matches!(migrate(db, &ROLES).await, Err(MigrationError::Version)));
-        db.execute(format!("UPDATE {table} SET version = 3").as_str())
+        db.execute(format!("UPDATE {table} SET version = {version}").as_str())
             .await
             .unwrap();
     }
@@ -296,7 +304,7 @@ async fn check_upgrade(db: &mut PgConnection) {
     // Recreate the end of the base projection step. Reject the audit upgrade
     // after the fee step has reset the cursor and recorded its new version.
     db.execute(
-        "DROP TABLE projection_audit, projection_audit_head, projection_fee;
+        "DROP TABLE projection_strategy_record, projection_audit, projection_audit_head, projection_fee;
          DELETE FROM node_migration WHERE step > 6;
          UPDATE projection_schema SET version = 1;
          ALTER TABLE projection_schema ADD CONSTRAINT stop_upgrade CHECK (version < 3)",

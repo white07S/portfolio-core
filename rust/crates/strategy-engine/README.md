@@ -72,6 +72,21 @@ fn no_signal<O: Output>(out: &mut Emitter<'_, O>, bars: i64) -> Result<(), Faile
 The node journals an accepted record with the registered tag and the turn's time. It
 creates no order, booking or delivery. Read it as `node::OutputData::StrategyRecord`.
 
+While the node runs, query [the current projection](../projections-postgres/README.md#tables).
+For example, read the latest “no signal” decision for strategy 7 in one stream.
+
+```sql
+SELECT seq, at_ns, code, value_1 AS bars_examined
+FROM projection_strategy_record
+WHERE stream_id = decode('01010101010101010101010101010101', 'hex')
+  AND strategy_tag = 7 AND code = 1
+ORDER BY seq DESC
+LIMIT 1;
+```
+
+The projector follows the journal asynchronously. Check `Status::projection_lag` if a
+recent decision has yet to appear.
+
 ## Timers
 
 A strategy's timer `local` (below `capacity.timers`) is the node timer `timer_number(tag, local)`.

@@ -268,7 +268,8 @@ To upgrade, start a new stream as the
 
 ## Migrations
 
-Stop the node, both projectors and any relay. Start with an empty, dedicated schema.
+Stop the node, both projectors and any relay. For a new installation use an empty, dedicated
+schema. For an upgrade use the existing schema and take a backup before migrating.
 Set the owner's PostgreSQL URL in an environment variable such as `OWNER_URL` and put
 the schema first on the connection's search path, for example with the URL query
 `?options[search_path]=node_data`. Use the same schema for the runtime connections.
@@ -309,7 +310,8 @@ loses schema access and its outbox grants. Even a role with only a column grant
 loses that grant if omitted.
 
 The writer uses the inbox and journal. Both projectors read the journal.
-Only the current projector updates current rows and cursors. The audit role
+Only the current projector updates current rows and cursors. It gets `SELECT` and `INSERT`
+on `projection_strategy_record` to read and append strategy decisions. The audit role
 appends entries and can update heads. Rebuilds require maintenance access. Supplying a
 relay enables writer inserts and relay reads and updates on the outbox.
 
@@ -318,6 +320,14 @@ checksums, forced row security and grants together. Rerun after a lost connectio
 check the outcome. It refuses unknown history, unexplained tables or mismatched journal
 and projection versions. It cannot adopt an existing installation without its history.
 If installation and rollback both fail, the migration returns the installation error.
+
+Startup requires projection schema version 4. To upgrade from version 3, run the new
+`node-migrate` as above with the same roles, then restart with the new binaries. The
+migration clears current cursors so the projector fills in decisions from the journal.
+Check `Status::projection_lag` before relying on the history. The audit chain and its
+cursor are unchanged. To roll back before accepting new writes, restore the pre-upgrade
+backup with its migration history and use the prior binaries. After new commits, preserve
+the journal and fix forward.
 
 ## Run a data-only node
 

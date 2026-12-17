@@ -3023,7 +3023,9 @@ advisory lock per stream and never reconnects: a lost connection ends it. It ref
 with `fsync` or `full_page_writes` off.
 
 **Read-side projections** (`projections-postgres`): tables of current positions, orders,
-executions, fees and holds for people and tools to query. **Why separate:** the journal is the
+executions, fees, holds and strategy decisions for people and tools to query.
+`projection_strategy_record` keeps each committed decision by stream and journal position,
+including during a shadow run. Decisions add no audit entries. **Why separate:** the journal is the
 single authority; a projection is a *derived, rebuildable* read model that a human or a report
 reads, never something an engine reads back. The projector tails committed records by position,
 applies whole turns in one transaction together with its own progress cursor, and can be dropped

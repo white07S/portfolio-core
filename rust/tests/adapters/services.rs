@@ -75,6 +75,7 @@ impl Database {
             projections_postgres::MIGRATION,
             projections_postgres::FEE_MIGRATION,
             projections_postgres::AUDIT_MIGRATION,
+            projections_postgres::STRATEGY_RECORD_MIGRATION,
         ] {
             tx.execute(sqlx::raw_sql(migration)).await.unwrap();
         }

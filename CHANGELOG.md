@@ -8,7 +8,11 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 - Strategies can [record a decision](rust/crates/strategy-engine/README.md#recording-a-decision)
   with its turn, including in shadow. Enable `strategy.registrations[].record` to keep these
-  outputs and read them with `Config::open_reader`.
+  outputs and read them with `Config::open_reader` after shutdown.
+- Read decisions while the node runs in `projection_strategy_record`. **Projection schema 4
+  is required.** Stop the node, projectors and relay, back up the schema, run the new
+  [`node-migrate`](rust/crates/node-app/README.md#migrations) with the existing roles and
+  restart. Current projections replay from the start to backfill earlier decisions.
 - **Breaking** — Replay revision 4 requires a new stream, even for data-only nodes.
   Keep the old binary and configuration to read or finish an earlier stream. Follow the
   [new stream procedure](docs/design/node-library.md#release-plan). For rollback use the

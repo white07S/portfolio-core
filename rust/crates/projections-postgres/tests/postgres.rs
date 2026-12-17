@@ -88,6 +88,7 @@ impl Env {
             projections_postgres::MIGRATION,
             projections_postgres::FEE_MIGRATION,
             projections_postgres::AUDIT_MIGRATION,
+            projections_postgres::STRATEGY_RECORD_MIGRATION,
         ] {
             tx.execute(sqlx::raw_sql(migration)).await.unwrap();
         }
@@ -124,6 +125,7 @@ impl Env {
             "GRANT SELECT, INSERT, UPDATE, DELETE ON projection_position, projection_order, \
              projection_execution, projection_fee, \
              projection_hold, projection_cursor TO projections_test_reader",
+            "GRANT SELECT, INSERT, DELETE ON projection_strategy_record TO projections_test_reader",
             "GRANT SELECT ON projection_schema TO projections_test_reader",
             // The audit log's role, which can only add to the log.
             "GRANT SELECT ON journal_stream, journal_turn, projection_schema TO projections_test_auditor",
@@ -187,6 +189,10 @@ impl Env {
              coalesce(deadline_ns::text, '-'), evidence, seq) FROM projection_fee ORDER BY 1",
             "SELECT concat_ws('|', 'hold', source, scope, placed, reason, restriction, state, seq) FROM \
              projection_hold ORDER BY 1",
+            "SELECT concat_ws('|', 'decision', encode(stream_id, 'hex'), seq, at_ns, strategy_tag, code, \
+             coalesce(client_order_id, '-'), coalesce(instrument, '-'), coalesce(value_1::text, '-'), \
+             coalesce(value_2::text, '-'), coalesce(value_3::text, '-'), coalesce(value_4::text, '-')) \
+             FROM projection_strategy_record ORDER BY seq",
             "SELECT concat_ws('|', 'cursor', applied_end) FROM projection_cursor",
         ] {
             let found: Vec<String> = sqlx::query_scalar(query)
@@ -355,6 +361,119 @@ async fn append(journal: &mut PostgresJournal, turns: &[DurableTurn], expected_e
         })
         .await
         .unwrap();
+}
+
+fn decisions() -> DurableTurn {
+    turn(
+        1,
+        Input::Lifecycle(LifecycleInput::Start),
+        vec![
+            order(Status::Working, 0),
+            OutputData::StrategyRecord(node::StrategyRecord {
+                strategy: ids::StrategyTag(u16::MAX),
+                decision: strategy_engine::DecisionRecord {
+                    code: 7,
+                    order: Some(ClientOrderId::new("order-1").unwrap()),
+                    instrument: Some(InstrumentId::new("ACME").unwrap()),
+                    values: [Some(i64::MIN), Some(-1), Some(0), Some(i64::MAX)],
+                },
+            }),
+            hold(true, TradingState::Halted),
+            OutputData::StrategyRecord(node::StrategyRecord {
+                strategy: ids::StrategyTag(2),
+                decision: strategy_engine::DecisionRecord {
+                    code: u16::MAX,
+                    order: None,
+                    instrument: None,
+                    values: [None, Some(12), None, None],
+                },
+            }),
+        ],
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn strategy_records_keep_their_positions_and_optional_values_on_replay_and_rebuild() {
+    let mut env = Env::new("decisions").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &[decisions()], 0).await;
+    let mut projector = env.projector(10).await.unwrap();
+    assert_eq!(projector.step().await.unwrap(), 1);
+    let once = env.snapshot().await;
+    assert_eq!(
+        once,
+        [
+            "order|order-1|working|0|2",
+            "hold|controls|account:venue1/acct1|t|operator|halt|halted|4",
+            "decision|01010101010101010101010101010101|3|1|65535|7|order-1|ACME|-9223372036854775808|-1|0|9223372036854775807",
+            "decision|01010101010101010101010101010101|5|1|2|65535|-|-|-|12|-|-",
+            "cursor|5",
+        ]
+    );
+    env.admin.execute("DELETE FROM projection_cursor").await.unwrap();
+    assert_eq!(projector.step().await.unwrap(), 1);
+    assert_eq!(env.snapshot().await, once);
+    // Rebuild must remove stale rows even though a repeated insert keeps the original.
+    env.admin
+        .execute("UPDATE projection_strategy_record SET code = 0")
+        .await
+        .unwrap();
+    assert_eq!(projector.rebuild().await.unwrap(), 1);
+    assert_eq!(env.snapshot().await, once);
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn upgrading_from_three_backfills_strategy_records_and_preserves_the_audit_chain() {
+    let mut env = Env::new("decision_upgrade").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &[decisions()], 0).await;
+    let mut audit = env
+        .audit("projections_test_auditor", audit_settings(10, 100))
+        .await;
+    audit.catch_up().await.unwrap();
+    let chain = audit.verify().await.unwrap();
+    // Only the manifest and hold enter the chain.
+    assert!(matches!(chain, Verification::Intact { entries: 2, .. }));
+    env.projector(10).await.unwrap().catch_up().await.unwrap();
+    let expected = env.snapshot().await;
+    // Recreate version 3 with the current cursor already past both decisions.
+    env.admin
+        .execute("DROP TABLE projection_strategy_record; UPDATE projection_schema SET version = 3")
+        .await
+        .unwrap();
+    assert!(matches!(env.projector(10).await, Err(Error::SchemaVersion)));
+    env.admin
+        .execute(projections_postgres::STRATEGY_RECORD_MIGRATION)
+        .await
+        .unwrap();
+    env.admin
+        .execute("GRANT SELECT, INSERT ON projection_strategy_record TO projections_test_reader")
+        .await
+        .unwrap();
+    assert_eq!(env.projector(10).await.unwrap().catch_up().await.unwrap(), 1);
+    assert_eq!(env.snapshot().await, expected);
+    assert_eq!(audit.verify().await.unwrap(), chain);
+    assert_eq!(audit.catch_up().await.unwrap(), 0);
+}
+
+#[tokio::test]
+#[ignore = "needs PROJECTIONS_TEST_DATABASE_URL"]
+async fn missing_strategy_record_rights_roll_back_the_order_and_cursor() {
+    let mut env = Env::new("decision_rights").await;
+    let mut journal = env.journal().await;
+    append(&mut journal, &[decisions()], 0).await;
+    env.admin
+        .execute("REVOKE ALL ON projection_strategy_record FROM projections_test_reader")
+        .await
+        .unwrap();
+    let error = env.projector(10).await.unwrap().step().await.unwrap_err();
+    assert!(
+        error.to_string().contains("projection_strategy_record"),
+        "{error}"
+    );
+    assert!(env.snapshot().await.is_empty());
 }
 
 #[tokio::test]

@@ -22,15 +22,20 @@ pub const MIGRATION: &str = include_str!("../migrations/0001_projections.sql");
 /// projector applies the journal again and fills the table with the fees already recorded.
 pub const FEE_MIGRATION: &str = include_str!("../migrations/0002_fees.sql");
 
-/// The schema version this crate reads and writes.
-const SCHEMA_VERSION: i32 = 3;
+/// Adds strategy decisions and clears current projection cursors for backfill.
+/// Apply atomically after [`AUDIT_MIGRATION`].
+pub const STRATEGY_RECORD_MIGRATION: &str = include_str!("../migrations/0004_strategy_record.sql");
 
-const TABLES: [&str; 6] = [
+/// The schema version this crate reads and writes.
+const SCHEMA_VERSION: i32 = 4;
+
+const TABLES: [&str; 7] = [
     "projection_position",
     "projection_order",
     "projection_execution",
     "projection_hold",
     "projection_fee",
+    "projection_strategy_record",
     "projection_cursor",
 ];
 
@@ -389,6 +394,34 @@ async fn write(stream: StreamId, tx: &mut sqlx::PgConnection, change: &Change) -
             .bind(deadline_ns)
             .bind(evidence)
             .bind(seq_sql(*seq)?)
+            .execute(&mut *tx)
+            .await?;
+        }
+        Change::StrategyRecord {
+            seq,
+            at_ns,
+            strategy_tag,
+            code,
+            client_order_id,
+            instrument,
+            values: [first, second, third, fourth],
+        } => {
+            sqlx::query(
+                "INSERT INTO projection_strategy_record (stream_id, seq, at_ns, strategy_tag, code, \
+                 client_order_id, instrument, value_1, value_2, value_3, value_4) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING",
+            )
+            .bind(stream.as_slice())
+            .bind(seq_sql(*seq)?)
+            .bind(at_ns)
+            .bind(i32::from(*strategy_tag))
+            .bind(i32::from(*code))
+            .bind(client_order_id)
+            .bind(instrument)
+            .bind(first)
+            .bind(second)
+            .bind(third)
+            .bind(fourth)
             .execute(&mut *tx)
             .await?;
         }

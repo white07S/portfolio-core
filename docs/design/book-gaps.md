@@ -458,6 +458,11 @@ A shadow run records exactly as a live one, because the record is an output of t
 command. It is the way to compare a shadow run with an expected decision: read the records of
 the turns after the run and compare codes and values.
 
+While the node runs, [query `projection_strategy_record`](../../rust/crates/strategy-engine/README.md#recording-a-decision)
+by stream and strategy tag. The current projector writes one row per committed decision,
+ordered by journal position (`seq`) when read with `ORDER BY seq`. D2 changes only the
+read side. The journal and audit chain stay unchanged.
+
 ### Effect on the journal
 
 | Item | Effect |
@@ -571,6 +576,7 @@ NATS with JetStream, connector tests use fakes.
 |---|---|---|---|---|
 | **E1** | — | Document cash between a fill and settlement, with a test that pins it | `docs`, `risk-engine` tests | — |
 | **D1** | — | `Emitter::record`, `strategy.registrations[].record`, the new output kind | `strategy-engine`, `node`, `node-app` | PG |
+| **D2** | D1 | Read decisions from `projection_strategy_record` while the node runs | `projections-postgres`, `node-app`, `strategy-engine` docs, `adapter-acceptance` tests | PG, JS |
 | **C1** | — | A time on every `Lot`; `Position::lots` yields it | `portfolio`, `portfolio-engine`, `strategy-engine` views | — |
 | **C2** | C1 | `opened_at` in the adoptions file and `Adoption` | `accounting-file`, `node-app` | PG |
 | **A1** | — | `orders_client.left_out`, the left-out observation, `left_out_mismatch` and `left_out_traded` | `connector-client`, `portfolio-engine`, `node`, `node-app` | PG |

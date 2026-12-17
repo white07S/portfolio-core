@@ -7,9 +7,9 @@ node.
 
 ## Tables
 
-`MIGRATION`, `FEE_MIGRATION` and then `AUDIT_MIGRATION` create these tables in the schema that holds the journal
-tables (apply them after the journal migrations, each atomically, with your migration runner; the
-schema version is 3):
+After the journal migrations, apply `MIGRATION`, `FEE_MIGRATION`, `AUDIT_MIGRATION` and
+`STRATEGY_RECORD_MIGRATION` in order, each atomically in the journal schema. The resulting
+projection schema is version 4.
 
 | Table | One row per | Holds |
 |---|---|---|
@@ -18,12 +18,19 @@ schema version is 3):
 | `projection_execution` | venue, account, execution id | each execution the node booked, with side, quantity, price and venue time |
 | `projection_fee` | venue, account, fee id | the latest change of the fee: execution, currency, amount, status (`waiting`, `overdue` or `applied`), deadline while it waits, evidence |
 | `projection_hold` | source engine, scope and reason | the latest change of the hold; the current holds are those with `placed` |
+| `projection_strategy_record` | stream, journal position | one committed strategy decision, including in shadow |
 | `projection_cursor` | stream | the last journal position applied |
 | `projection_audit` | stream, position in its chain | one control-relevant record: see [Audit log](#audit-log) |
 | `projection_audit_head` | stream | where the audit chain ends, how far the journal is applied to it, and a recorded break |
 
-Quantities and prices are `numeric`, never floating point. Every row carries `seq`, the journal
-position of the record that set it.
+Quantities and prices are `numeric`, never floating point. The journal position of an output is
+its `seq`.
+
+In `projection_strategy_record`, the key is (`stream_id` as 16 bytes, `seq` as `bigint`).
+`at_ns` is the turn's Unix time in nanoseconds (`bigint`). `strategy_tag` and `code` are
+integers. `client_order_id` and `instrument` are text. `value_1` through `value_4` are signed
+`bigint` values in the strategy's slot order. An omitted id, instrument or value is SQL
+`NULL`. The [strategy example](../strategy-engine/README.md#recording-a-decision) shows a query.
 
 The tables and their columns are a versioned public contract; a change to them is a new schema
 version.
@@ -35,6 +42,13 @@ applies the journal again and fills `projection_fee` with the fees already recor
 To move from version 2 to 3, stop the projector, apply `AUDIT_MIGRATION`, and start the new
 projector. The position tables are not touched. The audit log starts empty and, once run, covers
 the journal from its start.
+
+To move from version 3 to 4, stop both projectors, apply `STRATEGY_RECORD_MIGRATION` and grant
+the current projector `SELECT` and `INSERT` on `projection_strategy_record`. Restart both at
+version 4. The migration clears all current cursors so each stream replays from the start
+when its projector runs. Expect lag until earlier decisions have been backfilled. The audit
+log and its head stay in place. For a schema managed by
+[`node-migrate`](../node-app/README.md#migrations), use that command for the entire upgrade.
 
 ## Running the projector
 
@@ -73,9 +87,12 @@ because PostgreSQL reads zero as no limit; `open` refuses more than `2147483647`
 
 ## Database roles
 
-Use a non-owner, non-superuser role without `BYPASSRLS` and without schema rights: `SELECT` on
-`journal_stream` and `journal_turn`, and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the
-`projection_*` tables other than the two of the audit log. Migrations run under an owner role.
+Use a non-owner, non-superuser role without `BYPASSRLS` or schema creation rights.
+The current projector needs `SELECT` on `journal_stream`, `journal_turn` and `projection_schema`,
+and `SELECT` and `INSERT` on its data tables and `projection_cursor`. Grant `UPDATE` on
+the cursor, position, order, fee and hold tables. A rebuild also requires `DELETE` on the
+current data tables (including `projection_strategy_record`) and cursor. Reserve that for
+maintenance. Migrations run under an owner role.
 
 ## Audit log
 

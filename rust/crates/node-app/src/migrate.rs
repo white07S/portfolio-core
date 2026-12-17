@@ -87,6 +87,11 @@ const STEPS: &[Step] = &[
         tables: &["projection_audit", "projection_audit_head"],
         versions: (3, 3),
     },
+    Step {
+        sql: projections_postgres::STRATEGY_RECORD_MIGRATION,
+        tables: &["projection_strategy_record"],
+        versions: (3, 4),
+    },
 ];
 
 /// Apply pending migrations and refresh grants in the owner's current schema.
@@ -298,6 +303,7 @@ impl Roles<'_> {
         ] {
             projector(db, table, &current, true).await?;
         }
+        projector(db, "projection_strategy_record", &current, false).await?;
         projector(db, "projection_audit", &audit, false).await?;
         projector(db, "projection_audit_head", &audit, true).await?;
 
