@@ -30,7 +30,7 @@ pub struct CapacitySettings {
     pub pending: u32,
     /// Timers the strategy owns, not counting the notification timer.
     pub timers: u16,
-    /// Most intents, timer requests and hold requests of one callback.
+    /// Maximum emissions per callback, including notices and decision records.
     pub emissions: u32,
 }
 
@@ -54,6 +54,9 @@ pub struct RegistrationSettings {
     /// Whether the strategy may propose closing-auction orders.
     #[serde(default)]
     pub closing_auction: bool,
+    /// Whether the strategy may record decisions in the journal.
+    #[serde(default)]
+    pub record: bool,
     /// Immutable text parameters of the implementation.
     #[serde(default)]
     pub parameters: BTreeMap<String, String>,
@@ -111,6 +114,7 @@ pub(crate) struct Registration {
     pub(crate) accounts: Box<[Scope]>,
     pub(crate) instruments: Box<[InstrumentId]>,
     pub(crate) closing_auction: bool,
+    pub(crate) record: bool,
     pub(crate) parameters: Parameters,
     pub(crate) emissions: u32,
     pub(crate) state: std::ops::Range<usize>,
@@ -219,6 +223,7 @@ impl Tables {
                 accounts,
                 instruments,
                 closing_auction: registration.closing_auction,
+                record: registration.record,
                 parameters: Parameters(registration.parameters.clone()),
                 emissions: capacity.emissions,
                 state,

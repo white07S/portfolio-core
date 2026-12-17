@@ -59,7 +59,10 @@ fn accepted(history: impl Fn() -> Process, tail: impl Fn(&mut Process) -> Output
 fn facts(outputs: &Outputs) -> impl Iterator<Item = &Fact> {
     outputs.iter().filter_map(|output| match output {
         OutputData::Fact(fact) => Some(fact),
-        OutputData::Command(_) | OutputData::Notice(_) | OutputData::HoldRequest(_) => None,
+        OutputData::Command(_)
+        | OutputData::Notice(_)
+        | OutputData::StrategyRecord(_)
+        | OutputData::HoldRequest(_) => None,
     })
 }
 

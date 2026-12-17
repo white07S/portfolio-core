@@ -157,7 +157,7 @@ fn run(node: &mut Node<Test>, input: &ReceivedInput) -> Seen {
                 };
                 seen.halts.push((request.scope, code));
             }
-            Output::Fact(_) | Output::Command(()) | Output::Notice(_) => {}
+            Output::Fact(_) | Output::Command(()) | Output::Notice(_) | Output::StrategyRecord(_) => {}
         }
     }
     candidate.commit();

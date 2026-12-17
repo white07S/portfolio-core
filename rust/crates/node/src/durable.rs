@@ -76,7 +76,21 @@ pub enum OutputData<C> {
     Command(C),
     Fact(#[serde(with = "FactDef")] Fact),
     Notice(#[serde(with = "NoticeDef")] Notice),
+    StrategyRecord(#[serde(with = "crate::wire::strategy_record")] crate::StrategyRecord),
     HoldRequest(#[serde(with = "HoldRequestDef")] HoldRequest),
+}
+
+impl<C> OutputData<C> {
+    /// Copy an output into its journal form, using the chain's command conversion.
+    pub fn from_output<'a, T>(output: &'a Output<T>, command_data: impl FnOnce(&'a T) -> C) -> Self {
+        match output {
+            Output::Command(command) => Self::Command(command_data(command)),
+            Output::Fact(fact) => Self::Fact(*fact),
+            Output::Notice(notice) => Self::Notice(*notice),
+            Output::StrategyRecord(record) => Self::StrategyRecord(*record),
+            Output::HoldRequest(request) => Self::HoldRequest(*request),
+        }
+    }
 }
 
 /// One turn of a node with command records `C`, as the journal stores it.
@@ -152,12 +166,7 @@ impl<N: Durable> Recorder<N> {
         let mut outputs = self.spare.take().ok_or(RecordError::NotRecycled)?;
         outputs.clear();
         for envelope in candidate.outputs() {
-            let data = match envelope.output() {
-                Output::Command(command) => OutputData::Command(N::command_data(command)),
-                Output::Fact(fact) => OutputData::Fact(*fact),
-                Output::Notice(notice) => OutputData::Notice(*notice),
-                Output::HoldRequest(request) => OutputData::HoldRequest(*request),
-            };
+            let data = OutputData::from_output(envelope.output(), N::command_data);
             let index = u64::from(envelope.index());
             outputs.push(Record::output(&input, index, self.output_source, data)?);
         }

@@ -903,6 +903,43 @@ struct CorrelationDef {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrategyRecordData {
+    message_version: journal::SchemaVersion<1>,
+    #[serde(with = "StrategyTagDef")]
+    strategy: StrategyTag,
+    code: u16,
+    #[serde(deserialize_with = "Option::deserialize")]
+    order: Option<ClientOrderId>,
+    values: [Option<i64>; 4],
+    #[serde(deserialize_with = "Option::deserialize")]
+    instrument: Option<InstrumentId>,
+}
+
+through!(
+    strategy_record,
+    crate::StrategyRecord,
+    StrategyRecordData,
+    |record| StrategyRecordData {
+        message_version: journal::SchemaVersion,
+        strategy: record.strategy,
+        code: record.decision.code,
+        order: record.decision.order,
+        values: record.decision.values,
+        instrument: record.decision.instrument,
+    },
+    |data| Ok(crate::StrategyRecord {
+        strategy: data.strategy,
+        decision: strategy_engine::DecisionRecord {
+            code: data.code,
+            order: data.order,
+            values: data.values,
+            instrument: data.instrument,
+        },
+    })
+);
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "Notice", deny_unknown_fields)]
 pub(crate) struct NoticeDef {
     #[serde(with = "EngineDef")]

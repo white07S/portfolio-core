@@ -462,7 +462,11 @@ pub(crate) fn turn(
         .iter()
         .filter_map(|envelope| match envelope.output() {
             Output::Fact(fact @ (Fact::Order(_) | Fact::Portfolio(_))) => Some(*fact),
-            Output::Fact(_) | Output::Command(()) | Output::Notice(_) | Output::HoldRequest(_) => None,
+            Output::Fact(_)
+            | Output::Command(())
+            | Output::Notice(_)
+            | Output::StrategyRecord(_)
+            | Output::HoldRequest(_) => None,
         })
         .collect();
     candidate.commit();

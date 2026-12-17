@@ -77,7 +77,10 @@ fn committed_place(process: &mut Process<OrdersClient>) -> CommandData {
     assert_eq!(commands(&released), 1);
     let command = released.into_iter().find_map(|output| match output {
         OutputData::Command(command) => Some(command),
-        OutputData::Fact(_) | OutputData::Notice(_) | OutputData::HoldRequest(_) => None,
+        OutputData::Fact(_)
+        | OutputData::Notice(_)
+        | OutputData::StrategyRecord(_)
+        | OutputData::HoldRequest(_) => None,
     });
     command.unwrap()
 }
@@ -227,6 +230,7 @@ fn refusals(outputs: &[OutputData<CommandData>]) -> Vec<(PrincipalTag, RequiredR
             OutputData::Command(_)
             | OutputData::Fact(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => None,
         })
         .collect()
@@ -475,6 +479,7 @@ fn booking_refusals(outputs: &[OutputData<CommandData>]) -> Vec<Code> {
             OutputData::Fact(_)
             | OutputData::Command(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => None,
         })
         .collect()
@@ -628,6 +633,7 @@ fn reported(process: &mut Process, connector: &Connector) -> Vec<ReportResult> {
             OutputData::Fact(_)
             | OutputData::Command(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => None,
         })
         .expect("the node asks the venue");

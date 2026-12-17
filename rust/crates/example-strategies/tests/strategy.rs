@@ -183,6 +183,7 @@ fn on<S: Strategy>(
             | Recorded::Schedule { .. }
             | Recorded::Cancel { .. }
             | Recorded::Hold(..)
+            | Recorded::Decision(..)
             | Recorded::Notice(..)
             | Recorded::Refused(..)) => panic!("{other:?}"),
         })

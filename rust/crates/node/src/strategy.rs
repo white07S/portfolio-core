@@ -8,7 +8,8 @@ use journal::wire::timestamp;
 use orders::Status;
 use serde::{Deserialize, Serialize};
 use strategy_engine::{
-    Hold, Intent, NoticeLevel, OrderFact, Output, Refusal, Saved, StrategyState, StrategyTag, timer_number,
+    DecisionRecord, Hold, Intent, NoticeLevel, OrderFact, Output, Refusal, Saved, StrategyState, StrategyTag,
+    timer_number,
 };
 
 use crate::wire::StatusDef;
@@ -25,6 +26,7 @@ pub const fn refusal_code(refusal: Refusal) -> Code {
         Refusal::TradingHalted => Code::TradingHalted,
         Refusal::InvalidTimer => Code::InvalidTimer,
         Refusal::IntentExpired => Code::IntentExpired,
+        Refusal::RecordDisabled => Code::RecordDisabled,
     }
 }
 
@@ -81,6 +83,10 @@ where
                 ..Correlation::default()
             },
         )
+    }
+
+    fn record(&mut self, strategy: StrategyTag, decision: DecisionRecord) -> Result<(), QueueFull> {
+        self.strategy_record(crate::StrategyRecord { strategy, decision })
     }
 
     fn refused(

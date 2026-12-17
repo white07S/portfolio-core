@@ -55,7 +55,7 @@ pub use message::{
     Evidence, Fact, Finding, HoldChange, HoldRequest, Input, LifecycleInput, MAX_ENVELOPE_ALIGN,
     MAX_ENVELOPE_BYTES, MarketData, Message, Notice, OperatorCommand, OperatorInput, OperatorRefusal,
     OrderChange, Output, OutputEnvelope, PrincipalTag, Reason, ReceivedInput, ReconciliationResult,
-    ReconciliationRow, Restriction, Severity, TimerRequest, TradingState, VenueFact,
+    ReconciliationRow, Restriction, Severity, StrategyRecord, TimerRequest, TradingState, VenueFact,
 };
 pub use portfolio_engine::{
     AccountingId, AccountingInput, AccountingRefusal, AdoptionChange, AdoptionTerms, CashConversion,

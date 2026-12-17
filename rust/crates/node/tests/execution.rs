@@ -431,12 +431,7 @@ fn outputs(node: &mut Node<Test>, input: &ReceivedInput, wired: &mut Wired) -> V
     let outputs = candidate
         .outputs()
         .iter()
-        .map(|envelope| match envelope.output() {
-            node::Output::Command(command) => OutputData::Command(CommandData::from(command)),
-            node::Output::Fact(fact) => OutputData::Fact(*fact),
-            node::Output::Notice(notice) => OutputData::Notice(*notice),
-            node::Output::HoldRequest(request) => OutputData::HoldRequest(*request),
-        })
+        .map(|envelope| OutputData::from_output(envelope.output(), CommandData::from))
         .collect();
     candidate.commit();
     outputs

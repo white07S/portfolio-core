@@ -772,6 +772,7 @@ impl<N: Chain + Partitions> Turn<N> {
                     self.staged.push(Some(command));
                     self.unjudged = true;
                 }
+                Message::StrategyRecord(record) => self.output(received, Output::StrategyRecord(record))?,
                 Message::Notice(notice) => self.output(received, Output::Notice(notice))?,
                 Message::HoldRequest(request) => self.output(received, Output::HoldRequest(request))?,
                 Message::Timer(request) => self.timer(received.now, request, state)?,

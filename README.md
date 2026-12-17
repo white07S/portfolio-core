@@ -320,7 +320,9 @@ passing test of its configured version, is refused.
 
 **strategy-engine** takes the [`strategy` settings](rust/crates/strategy-engine/config-schema.json)
 ([rules](rust/crates/strategy-engine/README.md)). The application supplies the
-implementations; the settings only register them.
+implementations. Set the boolean `strategy.registrations[].record` to `true` to
+[keep a strategy's decisions](rust/crates/strategy-engine/README.md#recording-a-decision)
+in the journal. It defaults to `false` for each registration.
 
 **portfolio-engine** takes the [`portfolio` settings](rust/crates/portfolio-engine/config-schema.json)
 ([rules](rust/crates/portfolio-engine/README.md)).

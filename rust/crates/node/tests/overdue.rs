@@ -1520,6 +1520,7 @@ fn a_breach_report_is_recorded_with_its_cause_and_reads_back() {
             node::Output::Command(_)
             | node::Output::Fact(_)
             | node::Output::Notice(_)
+            | node::Output::StrategyRecord(_)
             | node::Output::HoldRequest(_) => None,
         })
         .collect();

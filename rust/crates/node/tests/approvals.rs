@@ -569,12 +569,7 @@ impl Run {
         let outputs: Vec<OutputData<CommandData>> = candidate
             .outputs()
             .iter()
-            .map(|envelope| match envelope.output() {
-                node::Output::Command(command) => OutputData::Command(CommandData::from(command)),
-                node::Output::Fact(fact) => OutputData::Fact(*fact),
-                node::Output::Notice(notice) => OutputData::Notice(*notice),
-                node::Output::HoldRequest(request) => OutputData::HoldRequest(*request),
-            })
+            .map(|envelope| OutputData::from_output(envelope.output(), CommandData::from))
             .collect();
         candidate.commit();
         // Every output has a journal form that reads back.
@@ -636,6 +631,7 @@ fn request(outputs: &[OutputData<CommandData>]) -> ApprovalFact {
             OutputData::Command(_)
             | OutputData::Fact(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => None,
         })
         .expect("an approval fact")
@@ -806,6 +802,7 @@ fn sweep(outputs: &[OutputData<CommandData>]) -> u32 {
             OutputData::Command(_)
             | OutputData::Fact(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => None,
         })
         .expect("a sweep fact")

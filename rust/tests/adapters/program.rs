@@ -86,7 +86,10 @@ impl Release<CommandData> for Committed {
             match record.payload() {
                 OutputData::Fact(Fact::VenueQuery(query)) => self.questions.push_back(*query),
                 OutputData::Notice(notice) => self.notices.push_back((record.seq(), *notice)),
-                OutputData::Command(_) | OutputData::Fact(_) | OutputData::HoldRequest(_) => {}
+                OutputData::Command(_)
+                | OutputData::Fact(_)
+                | OutputData::StrategyRecord(_)
+                | OutputData::HoldRequest(_) => {}
             }
             self.outputs.push(record.payload().clone());
         }

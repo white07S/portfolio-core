@@ -44,7 +44,7 @@ pub enum Invalid {
 /// Serialized as the explicit integer `N`; never defaulted on a missing field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
-struct SchemaVersion<const N: u32>;
+pub struct SchemaVersion<const N: u32>;
 
 impl<const N: u32> TryFrom<u32> for SchemaVersion<N> {
     type Error = Invalid;

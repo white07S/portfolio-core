@@ -52,7 +52,7 @@ Adapters and Base types are the contracts in full, and the other four are short.
 | [Base types](#base-types) | ids, prices and quantities, time, instruments, market-data events and orders |
 | [Not built yet](#not-built-yet) | what is missing in v0.7.0 |
 
-This page describes [v0.7.0](../CHANGELOG.md#070). See [Not built yet](#not-built-yet)
+This page describes [v0.7.0](../CHANGELOG.md#070) and the [unreleased changes](../CHANGELOG.md#unreleased). See [Not built yet](#not-built-yet)
 for the remaining work, including live order delivery in `node-app`.
 The original design is in [#6](https://github.com/white07S/portfolio-core/issues/6).
 
@@ -454,7 +454,7 @@ processing is a fixed kernel phase, not subscriber registration that can change 
 | Producer | Authority it receives |
 |---|---|
 | Data | accepted data facts and the market-data write handle |
-| Strategy | order intents and hold/notice requests; no command or cache-write constructor |
+| Strategy | order intents, timers, hold and notice requests, and decision records |
 | Risk | the only constructor of move-only `PassedOrder`, after checking an intent |
 | Controls | the only constructor of `ClearedOrder` from a passed order; hold/state changes |
 | Execution | commands from a cleared order, or cancels; order-state and execution facts |
@@ -1152,8 +1152,8 @@ subscriptions: a strategy gets observations of its instruments, fees, movements 
 accounts, and its own timers and order facts. When you assemble `Production` directly, it checks tag order but does not compare the
 implementation name or version with your code. A registration without a pair never
 runs. The `node-app` builder checks the complete list against the registrations,
-including name, version and state schema version. Its public start methods currently
-require an empty list. Registration order is ascending
+including name, version and state schema version. The full profile runs registered strategies in shadow. The data-only profile
+requires an empty list. Registration order is ascending
 strategy tag, fixed in the manifest, so two listeners cannot race for the same limit.
 
 A callback receives a borrowed context: `now`, its tag and immutable parameters; read-only
@@ -1175,7 +1175,7 @@ clearance. Under reduce-only, risk classifies the order and controls enforces th
 classification. Cancels use a separate intent variant and require no exposure proof.
 
 The emitter accepts place/modify/cancel intents, one-shot timer schedule/cancel requests,
-requests for a hold, and coded notices. A place proposal identifies the client order id, account, instrument, side, quantity,
+requests for a hold, coded notices and decision records. A place proposal identifies the client order id, account, instrument, side, quantity,
 required limit price, execution phase and deadline; ownership is the registered strategy tag,
 not a tag supplied by the strategy. The strategy chooses the client order id and must make it
 unique: risk keys the reservation by it, and an id that still has a reservation is refused as
@@ -1189,6 +1189,20 @@ through `PassedOrder`, `ClearedOrder` and the command. Timer ids are allocated w
 strategy's namespace; it cannot cancel another owner's timer. Timer validation reuses `timers`
 (future deadlines, generations and checked arithmetic). A strategy may request a stricter
 hold, never release one or approve itself.
+
+**Decision records.** With `strategy.registrations[].record` enabled, a callback can use
+[`Emitter::record`](../rust/crates/strategy-engine/README.md#recording-a-decision) even when
+it places no order. The strategy defines a `u16` code and up to four signed `i64` values.
+It may include a client order id and an instrument id. Each call spends one emission.
+The setting defaults to false. A disabled call returns `RecordDisabled` only to the
+callback and produces no output. Other requests keep their usual checks.
+
+The node commits the registered tag and decision as a `strategy_record` output with the
+turn's time. The payload has its own `message_version` (1) inside the existing journal
+envelope. It has no subscribers, delivery destination or effect on the books. Shadow
+and live runs take the same path. Compare codes and values after a run with
+[`Config::open_reader`](../rust/crates/node-app/README.md#read-a-stopped-nodes-journal).
+Replay revision 4 requires a new stream. The snapshot layout is unchanged.
 
 State has a startup capacity and a versioned logical snapshot, with fallible construction,
 bounded `copy_from` and deterministic restore. Copying must include counters and pending
@@ -3770,9 +3784,9 @@ since moved to version 2 (see [the translation](#the-venue-link-in-the-slow-prof
 
 ## Not built yet
 
-The following work is outside v0.7.0. The [node library design](design/node-library.md#optional-publication-and-the-full-profile)
+The following work remains after v0.7.0. The [node library design](design/node-library.md#optional-publication-and-the-full-profile)
 gives the proposed order, tests and release plan. The shadow run of the full profile is released
-in v0.7.0; sending is what is not built.
+in v0.7.0. Strategy decision records are available on the main branch before live delivery.
 See [prerequisites for trading](design/node-library.md#prerequisites-for-trading)
 for how the remaining limits affect the first full profile.
 

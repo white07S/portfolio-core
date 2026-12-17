@@ -7,7 +7,9 @@ mod state;
 pub mod testing;
 mod views;
 
-pub use emit::{Disposition, Emitter, Failed, Hold, Intent, NoticeLevel, Output, Proposal, Refusal};
+pub use emit::{
+    DecisionRecord, Disposition, Emitter, Failed, Hold, Intent, NoticeLevel, Output, Proposal, Refusal,
+};
 pub use run::{Context, Error, Event, Inputs, Strategy, StrategyFault, Trading, deliver, record_disposition};
 pub use settings::{
     AccountSettings, CapacitySettings, Parameters, RegistrationSettings, Settings, SettingsError,

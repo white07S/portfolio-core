@@ -259,9 +259,10 @@ where
     fn destination(&self, output: &OutputData<C>) -> Option<Destination> {
         match output {
             OutputData::Command(_) => Some(self.orders),
-            OutputData::Fact(_) | OutputData::Notice(_) | OutputData::HoldRequest(_) => {
-                self.inner.destination(output)
-            }
+            OutputData::Fact(_)
+            | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
+            | OutputData::HoldRequest(_) => self.inner.destination(output),
         }
     }
 

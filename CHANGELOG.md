@@ -6,6 +6,17 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Strategies can [record a decision](rust/crates/strategy-engine/README.md#recording-a-decision)
+  with its turn, including in shadow. Enable `strategy.registrations[].record` to keep these
+  outputs and read them with `Config::open_reader`.
+- **Breaking** — Replay revision 4 requires a new stream, even for data-only nodes.
+  Keep the old binary and configuration to read or finish an earlier stream. Follow the
+  [new stream procedure](docs/design/node-library.md#release-plan). For rollback use the
+  earlier binary with its own stream, never the revision 4 stream. Snapshot layout is unchanged.
+- **Rust API** — Implement `strategy_engine::Output::record` in custom outputs, set
+  `record` in `RegistrationSettings` literals and handle the new strategy record and
+  `RecordDisabled` variants in exhaustive matches.
+
 ## [0.7.0]
 
 `node-app` now runs the full profile in shadow: your strategies run through the whole chain and

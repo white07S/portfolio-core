@@ -249,7 +249,7 @@ emitter!(
     DataEmitter, Data
 );
 emitter!(
-    /// Order intents and its own timers. No proof, command or fact can be emitted through this.
+    /// Order intents, decision records and its own timers. No proof, command or fact can be emitted through this.
     StrategyEmitter, Strategy
 );
 emitter!(
@@ -276,6 +276,10 @@ impl<C: Chain> DataEmitter<'_, C> {
 }
 
 impl<C: Chain> StrategyEmitter<'_, C> {
+    pub(crate) fn strategy_record(&mut self, record: crate::StrategyRecord) -> Result<(), QueueFull> {
+        self.queue.push(Message::StrategyRecord(record))
+    }
+
     pub fn intent(&mut self, intent: C::Intent) -> Result<(), QueueFull> {
         self.queue.push(Message::Intent(intent))
     }

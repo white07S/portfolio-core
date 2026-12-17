@@ -42,9 +42,35 @@ of the account you deliver it to.
 | `request_hold` of `ReduceOnly` or `Halt` | none; a request is never permission to trade |
 
 The registered tag, never one the strategy names, is on every intent. A market price cannot be
-proposed. A refusal is a `Disposition::Refused` the callback may look at, and a coded output;
-it commits. The emitter keeps a failed output or a spent `capacity.emissions` and `deliver` then
+proposed. An order or timer refusal returns `Disposition::Refused` and commits a coded output. The emitter keeps a failed output or a spent `capacity.emissions` and `deliver` then
 returns an `Error`: roll the turn back. So does a callback that returns `StrategyFault`.
+
+## Recording a decision
+
+Set `strategy.registrations[].record` to `true` for each strategy whose decisions you want to
+keep. This boolean defaults to `false`. Each call to `Emitter::record` spends one emission.
+When disabled, it returns `Disposition::Refused(Refusal::RecordDisabled)` to the callback
+and writes nothing, including no refusal notice.
+
+For example, a strategy might define code 1 as “no signal” and use the first slot for the
+number of bars it examined. Document the meaning and units of each code and slot with your strategy.
+
+```rust
+use strategy_engine::{DecisionRecord, Emitter, Failed, Output};
+
+fn no_signal<O: Output>(out: &mut Emitter<'_, O>, bars: i64) -> Result<(), Failed> {
+    out.record(DecisionRecord {
+        code: 1,
+        order: None,
+        values: [Some(bars), None, None, None],
+        instrument: None,
+    })?;
+    Ok(())
+}
+```
+
+The node journals an accepted record with the registered tag and the turn's time. It
+creates no order, booking or delivery. Read it as `node::OutputData::StrategyRecord`.
 
 ## Timers
 

@@ -10,8 +10,8 @@
 | v0.5.1 | `node-app` adds `Config::open_reader` to read a stopped node's committed turns from its validated configuration ([changelog](../../CHANGELOG.md#051)) | released |
 | v0.6.0 | `node-app` refuses a stream written under other replay rules and can [publish a data-only node's facts](../../rust/crates/node-app/README.md#data-publication) as [`node.data`](../../rust/crates/contracts/README.md) events; a daily history of up to 500 bars; local arrivals beside broker deliveries in `node-runtime`; a recovery keeps a missing bar that is past its grace ([changelog and migration notes](../../CHANGELOG.md#060)) | released |
 | v0.7.0 | `node-app` runs the full profile in [shadow](../../rust/crates/node-app/README.md#run-the-full-profile-in-shadow) with `start_full`, which sends no order command: venue facts and signed messages, the two signed endpoints, the venue's read-only queries and their recovery after a restart, the opening of the books with adopted positions, and the movements and classifications files ([changelog and migration notes](../../CHANGELOG.md#070)) | released |
+| Next | [Strategy decision records](../../rust/crates/strategy-engine/README.md#recording-a-decision) in the journal and replay revision 4 | built, unreleased |
 | later | Sending orders from `node-app`, a broker connector and the other items in [Not built yet](../architecture.md#not-built-yet) | planned |
 
-The [release plan](../design/node-library.md#release-plan) proposes v0.8.0 for explicit live
-delivery. The order the crates were built in is
+Decision records ship before live delivery under the [second release boundary](../design/book-gaps.md#two-boundaries). The order the crates were built in is
 in [Order of work](../architecture.md#order-of-work).

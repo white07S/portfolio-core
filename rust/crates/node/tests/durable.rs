@@ -690,12 +690,74 @@ fn every_kind_of_output_reads_back() {
     let outputs = facts.map(OutputData::<u32>::Fact).into_iter().chain([
         OutputData::Command(7),
         OutputData::Notice(notice),
+        OutputData::StrategyRecord(node::StrategyRecord {
+            strategy: StrategyTag(1),
+            decision: strategy_engine::DecisionRecord {
+                code: u16::MAX,
+                order: Some(order_id()),
+                values: [Some(-1), None, Some(0), None],
+                instrument: Some(InstrumentId::new("ACME").unwrap()),
+            },
+        }),
         OutputData::HoldRequest(request),
     ]);
     for output in outputs {
         let text = serde_json::to_string(&output).unwrap();
         assert_eq!(serde_json::from_str::<OutputData<u32>>(&text).unwrap(), output);
     }
+}
+
+#[test]
+fn a_strategy_record_has_a_closed_versioned_payload() {
+    use serde_json::json;
+
+    let output = OutputData::<u32>::StrategyRecord(node::StrategyRecord {
+        strategy: StrategyTag(7),
+        decision: strategy_engine::DecisionRecord {
+            code: 1,
+            order: None,
+            values: [None; 4],
+            instrument: None,
+        },
+    });
+    let wire = serde_json::to_value(&output).unwrap();
+    assert_eq!(
+        wire,
+        json!({"strategy_record": {
+            "message_version": 1, "strategy": 7, "code": 1, "order": null,
+            "values": [null, null, null, null], "instrument": null
+        }})
+    );
+    assert_eq!(
+        serde_json::from_value::<OutputData<u32>>(wire.clone()).unwrap(),
+        output
+    );
+    // A reader with only the previous output tags cannot silently skip this one.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum PreviousOutput {
+        Command(serde::de::IgnoredAny),
+        Fact(serde::de::IgnoredAny),
+        Notice(serde::de::IgnoredAny),
+        HoldRequest(serde::de::IgnoredAny),
+    }
+    assert!(serde_json::from_value::<PreviousOutput>(wire.clone()).is_err());
+    for key in ["message_version", "order", "instrument"] {
+        let mut missing = wire.clone();
+        missing["strategy_record"].as_object_mut().unwrap().remove(key);
+        assert!(serde_json::from_value::<OutputData<u32>>(missing).is_err());
+    }
+    for (field, value) in [
+        ("message_version", json!(2)),
+        ("code", json!(65536)),
+        ("values", json!([1, 2, 3, 4, 5])),
+        ("text", json!("extra")),
+    ] {
+        let mut invalid = wire.clone();
+        invalid["strategy_record"][field] = value;
+        assert!(serde_json::from_value::<OutputData<u32>>(invalid).is_err());
+    }
+    assert!(serde_json::from_value::<OutputData<u32>>(json!({"unknown": wire["strategy_record"]})).is_err());
 }
 
 #[test]

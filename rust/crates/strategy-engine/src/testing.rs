@@ -5,8 +5,8 @@ use clock::Timestamp;
 use ids::ClientOrderId;
 
 use crate::{
-    Context, Emitter, Event, Hold, Intent, NoticeLevel, Output, Proposal, Refusal, Strategy, StrategyFault,
-    StrategyTag,
+    Context, DecisionRecord, Emitter, Event, Hold, Intent, NoticeLevel, Output, Proposal, Refusal, Strategy,
+    StrategyFault, StrategyTag,
 };
 
 /// What a [`Recorder`] saw.
@@ -23,6 +23,7 @@ pub enum Recorded {
         local: u16,
     },
     Hold(StrategyTag, Hold),
+    Decision(StrategyTag, DecisionRecord),
     Notice(StrategyTag, NoticeLevel, Option<ClientOrderId>),
     Refused(StrategyTag, Refusal, Option<ClientOrderId>),
 }
@@ -39,7 +40,7 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    fn record(&mut self, record: Recorded) -> Result<(), Unavailable> {
+    fn push(&mut self, record: Recorded) -> Result<(), Unavailable> {
         if self.limit.is_some_and(|limit| self.records.len() >= limit) {
             return Err(Unavailable);
         }
@@ -52,7 +53,7 @@ impl Output for Recorder {
     type Error = Unavailable;
 
     fn intent(&mut self, intent: Intent) -> Result<(), Unavailable> {
-        self.record(Recorded::Intent(intent))
+        self.push(Recorded::Intent(intent))
     }
 
     fn schedule_timer(
@@ -61,7 +62,7 @@ impl Output for Recorder {
         local: u16,
         deadline: Timestamp,
     ) -> Result<(), Unavailable> {
-        self.record(Recorded::Schedule {
+        self.push(Recorded::Schedule {
             strategy,
             local,
             deadline,
@@ -69,11 +70,11 @@ impl Output for Recorder {
     }
 
     fn cancel_timer(&mut self, strategy: StrategyTag, local: u16) -> Result<(), Unavailable> {
-        self.record(Recorded::Cancel { strategy, local })
+        self.push(Recorded::Cancel { strategy, local })
     }
 
     fn hold(&mut self, strategy: StrategyTag, hold: Hold) -> Result<(), Unavailable> {
-        self.record(Recorded::Hold(strategy, hold))
+        self.push(Recorded::Hold(strategy, hold))
     }
 
     fn notice(
@@ -82,7 +83,11 @@ impl Output for Recorder {
         level: NoticeLevel,
         order: Option<ClientOrderId>,
     ) -> Result<(), Unavailable> {
-        self.record(Recorded::Notice(strategy, level, order))
+        self.push(Recorded::Notice(strategy, level, order))
+    }
+
+    fn record(&mut self, strategy: StrategyTag, decision: DecisionRecord) -> Result<(), Unavailable> {
+        self.push(Recorded::Decision(strategy, decision))
     }
 
     fn refused(
@@ -91,7 +96,7 @@ impl Output for Recorder {
         refusal: Refusal,
         order: Option<ClientOrderId>,
     ) -> Result<(), Unavailable> {
-        self.record(Recorded::Refused(strategy, refusal, order))
+        self.push(Recorded::Refused(strategy, refusal, order))
     }
 }
 

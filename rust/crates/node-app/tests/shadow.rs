@@ -47,6 +47,124 @@ async fn the_connector_counts_and_accepts_a_command_request() {
     assert_eq!(connector.accepted().await.len(), 1);
 }
 
+/// Explain why each of three bars led to no order.
+struct NoSignal;
+
+impl Strategy for NoSignal {
+    fn on_event<O: Output>(
+        &self,
+        context: &StrategyContext<'_>,
+        state: &mut [u8],
+        out: &mut Emitter<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        if let StrategyEvent::Observation(_) = context.event {
+            let code = [7, 2, 9][usize::from(state[0])];
+            state[0] += 1;
+            out.record(strategy_engine::DecisionRecord {
+                code,
+                order: None,
+                values: [Some(-12), Some(0), Some(i64::MAX), Some(i64::MIN)],
+                instrument: Some(InstrumentId::new("ACME").unwrap()),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL database with role and schema creation"]
+async fn three_shadow_decisions_survive_restart_and_replay_byte_for_byte() {
+    let mut node = Node::new().await;
+    node.document["strategy"]["registrations"][0]["record"] = json!(true);
+    node.clock.0.store(57_600_000_000_000, Ordering::SeqCst);
+    let broker = || Memory {
+        stream: node.stream.clone(),
+        observer: None,
+    };
+    let mut driver = node.restore_with(broker(), NoSignal).await;
+    for (open, close, sequence) in [
+        (32_400_000_000_000, 57_600_000_000_000, 1),
+        (118_800_000_000_000, 144_000_000_000_000, 2),
+        (205_200_000_000_000, 230_400_000_000_000, 3),
+    ] {
+        node.clock.0.store(close, Ordering::SeqCst);
+        let observation = bar(open, close, close, 1, sequence);
+        let mut sources = Sources::default();
+        sources
+            .sources
+            .push(local(1, [Input::Market(MarketData::Observation(observation))]));
+        run(&mut driver, &mut sources).await;
+        if sequence == 1 {
+            driver.runner.store_snapshot().await.unwrap();
+        }
+    }
+    let end = *driver.commits.borrow();
+    driver.runner.into_journal().close().await.unwrap();
+    let restarted = node.restore_with(broker(), NoSignal).await;
+    assert_eq!(*restarted.commits.borrow(), end);
+    restarted.runner.into_journal().close().await.unwrap();
+
+    let config = node.config();
+    let mut reader = config
+        .open_reader(store::connect(&config).await.unwrap())
+        .await
+        .unwrap();
+    let mut turns = Vec::new();
+    while let Some(page) = reader.next_page().await.unwrap() {
+        turns.extend(page);
+    }
+    reader.close().await.unwrap();
+    assert!(commands(&turns).is_empty());
+    let mut codes = Vec::new();
+    for turn in &turns {
+        for output in turn.outputs() {
+            if let OutputData::StrategyRecord(record) = output.payload() {
+                assert!(matches!(
+                    turn.input().payload().0,
+                    Input::Market(MarketData::Observation(_))
+                ));
+                assert_eq!(output.now(), turn.input().now());
+                assert_eq!(output.cause_seq(), Some(turn.input().seq()));
+                assert_eq!(record.strategy, StrategyTag(1));
+                assert_eq!(
+                    record.decision.instrument,
+                    Some(InstrumentId::new("ACME").unwrap())
+                );
+                assert_eq!(record.decision.order, None);
+                assert_eq!(
+                    record.decision.values,
+                    [Some(-12), Some(0), Some(i64::MAX), Some(i64::MIN)]
+                );
+                codes.push(record.decision.code);
+            }
+        }
+    }
+    assert_eq!(codes, [7, 2, 9]);
+
+    // Replay from genesis as well, including the turn covered by the snapshot.
+    let stored: Vec<Vec<u8>> = sqlx::query_scalar("SELECT document FROM journal_turn ORDER BY first_seq")
+        .fetch_all(&mut node.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), turns.len());
+    let (mut replay, mut engines) = config.compose(vec![implementation(1, NoSignal)]).unwrap();
+    let runtime = config.drive().unwrap().0;
+    let mut recorder =
+        node::Recorder::try_new(&replay, runtime.stream, runtime.manifest, runtime.source).unwrap();
+    let codec = Codec::new(runtime.limits);
+    let mut bytes = vec![0; runtime.limits.turn_bytes()];
+    for (turn, expected) in turns.iter().zip(stored) {
+        let input = node::received_input(turn.input()).unwrap();
+        let candidate = replay.step(&input, &mut engines);
+        let generated = recorder.record(&candidate).unwrap();
+        let len = codec.encode_turn(&generated, &mut bytes).unwrap();
+        assert_eq!(&bytes[..len], expected);
+        candidate.commit();
+        recorder.recycle(generated);
+    }
+    node.db.close().await;
+}
+
 /// Proposes one order for one account, once its timer fires while it is not halted.
 struct Proposer {
     account: &'static str,

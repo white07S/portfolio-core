@@ -211,6 +211,7 @@ pub(crate) fn entries(turn: &Turn, manifest: &mut Option<String>) -> Result<Vec<
                 | Fact::Sweep { .. },
             )
             | OutputData::Command(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => continue,
         };
         let mut entry = row(record.seq(), record.cause_seq(), kind, record.source().get(), of);

@@ -60,7 +60,17 @@ pub enum NoticeLevel {
     Warning,
 }
 
-/// Why a request was refused. A refusal commits as a coded disposition and proves nothing.
+/// A strategy's explanation of a decision. The strategy defines the code and the units of
+/// each value. Empty slots are distinct from zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecisionRecord {
+    pub code: u16,
+    pub order: Option<ClientOrderId>,
+    pub values: [Option<i64>; 4],
+    pub instrument: Option<InstrumentId>,
+}
+
+/// Why a request was refused. A refusal proves nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Refusal {
     /// An account or instrument the registration does not list.
@@ -73,15 +83,18 @@ pub enum Refusal {
     InvalidTimer,
     /// A deadline that is not after `now`.
     IntentExpired,
+    /// The registration does not allow decision records. Only the callback sees this refusal.
+    RecordDisabled,
 }
 
 impl Refusal {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::StrategyScope,
         Self::UnsupportedIntent,
         Self::TradingHalted,
         Self::InvalidTimer,
         Self::IntentExpired,
+        Self::RecordDisabled,
     ];
 
     /// The stable name under which the refusal is recorded.
@@ -93,6 +106,7 @@ impl Refusal {
             Self::TradingHalted => "trading_halted",
             Self::InvalidTimer => "invalid_timer",
             Self::IntentExpired => "intent_expired",
+            Self::RecordDisabled => "record_disabled",
         }
     }
 }
@@ -118,6 +132,8 @@ pub trait Output {
         level: NoticeLevel,
         order: Option<ClientOrderId>,
     ) -> Result<(), Self::Error>;
+    /// Commit the decision with the turn, without delivering it to another engine.
+    fn record(&mut self, strategy: StrategyTag, decision: DecisionRecord) -> Result<(), Self::Error>;
     /// A request refused, with the order it concerned if there was one.
     fn refused(
         &mut self,
@@ -326,6 +342,18 @@ impl<'a, O: Output> Emitter<'a, O> {
             None => return self.refuse(Refusal::InvalidTimer, None),
         }
         let sent = self.out.cancel_timer(self.tag(), local);
+        self.send(sent)?;
+        Ok(Disposition::Accepted)
+    }
+
+    /// Spend one emission to record a decision. A disabled registration produces no output,
+    /// including no refusal notice.
+    pub fn record(&mut self, decision: DecisionRecord) -> Result<Disposition, Failed> {
+        self.spend()?;
+        if !self.registration.record {
+            return Ok(Disposition::Refused(Refusal::RecordDisabled));
+        }
+        let sent = self.out.record(self.tag(), decision);
         self.send(sent)?;
         Ok(Disposition::Accepted)
     }

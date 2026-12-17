@@ -353,6 +353,7 @@ fn labels(outputs: &[node::OutputEnvelope<execution::Command>]) -> Vec<(&'static
                 }) => ("refused", 0),
                 Output::Fact(_) => ("fact", 0),
                 Output::Notice(_) => ("notice", 0),
+                Output::StrategyRecord(_) => ("strategy_record", 0),
                 Output::HoldRequest(_) => ("hold", 0),
             }
         })

@@ -29,6 +29,8 @@ pub enum Code {
     InvalidTimer,
     /// A strategy proposed an order whose deadline had passed.
     IntentExpired,
+    /// A registration does not permit decision records.
+    RecordDisabled,
     /// A strategy raised a notice itself.
     StrategyNotice,
     /// No byte of a command reached the venue's connector.
@@ -95,7 +97,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 49] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -144,6 +146,7 @@ impl Code {
         Self::ShadowWithheld,
         Self::HoldPlaced,
         Self::HoldReleased,
+        Self::RecordDisabled,
     ];
 
     /// The stable name under which the code is persisted. A new meaning gets a new code.
@@ -167,6 +170,7 @@ impl Code {
             Self::TradingHalted => "trading_halted",
             Self::InvalidTimer => "invalid_timer",
             Self::IntentExpired => "intent_expired",
+            Self::RecordDisabled => "record_disabled",
             Self::StrategyNotice => "strategy_notice",
             Self::VenueUnreachable => "venue_unreachable",
             Self::OrderContradiction => "order_contradiction",

@@ -57,6 +57,10 @@ optional source key and typed payload. Times are signed nanoseconds. Sources reu
 from `ids`, with distinct meanings. Source keys belong to inputs and are scoped by stream and
 source. Nullable fields are required JSON keys with explicit `null` when absent.
 
+A payload can version its own fields with `SchemaVersion<N>`. For example, the node's
+`strategy_record` output requires `message_version` 1 inside the payload. This leaves the
+record envelope and other output encodings unchanged.
+
 The turn document stores its format version, `turn` kind, manifest identity, input, ordered
 outputs and footer in that order. Outputs inherit stream, time and cause from the input; their
 indices start at 0 and their sequences are contiguous. The footer records `applied` or

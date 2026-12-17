@@ -72,6 +72,7 @@ pub(crate) fn changes(turn: &journal::Turn<InputData, OutputData<serde_json::Val
             OutputData::Command(_)
             | OutputData::Fact(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => None,
         })
         .collect();
@@ -157,6 +158,7 @@ pub(crate) fn changes(turn: &journal::Turn<InputData, OutputData<serde_json::Val
             OutputData::Fact(_)
             | OutputData::Command(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => {}
         }
     }

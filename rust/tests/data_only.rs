@@ -290,7 +290,10 @@ fn check_journal(
                         assert!(recovered.replace(turn.footer().end.get()).is_none());
                     }
                 }
-                OutputData::Fact(_) | OutputData::HoldRequest(_) | OutputData::Notice(_) => {}
+                OutputData::Fact(_)
+                | OutputData::StrategyRecord(_)
+                | OutputData::HoldRequest(_)
+                | OutputData::Notice(_) => {}
             }
         }
     }

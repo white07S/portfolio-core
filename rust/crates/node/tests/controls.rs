@@ -361,7 +361,9 @@ fn a_late_finding_stops_a_staged_command() {
                 notices.push(*notice);
                 None
             }
-            other @ (Output::Command(()) | Output::HoldRequest(_)) => panic!("unexpected output {other:?}"),
+            other @ (Output::Command(()) | Output::StrategyRecord(_) | Output::HoldRequest(_)) => {
+                panic!("unexpected output {other:?}")
+            }
         })
         .collect();
     assert_eq!(notices.len(), 2);
@@ -418,7 +420,11 @@ fn a_condition_release_is_published_with_its_evidence() {
         .iter()
         .filter_map(|envelope| match envelope.output() {
             Output::Fact(fact @ (Fact::Hold(_) | Fact::Evidence(_))) => Some(*fact),
-            Output::Fact(_) | Output::Command(()) | Output::Notice(_) | Output::HoldRequest(_) => None,
+            Output::Fact(_)
+            | Output::Command(())
+            | Output::Notice(_)
+            | Output::StrategyRecord(_)
+            | Output::HoldRequest(_) => None,
         })
         .collect();
     let reason = node::Reason::Finding {
@@ -430,7 +436,9 @@ fn a_condition_release_is_published_with_its_evidence() {
         .iter()
         .filter_map(|envelope| match envelope.output() {
             Output::Notice(notice) => Some(*notice),
-            Output::Fact(_) | Output::Command(()) | Output::HoldRequest(_) => None,
+            Output::Fact(_) | Output::Command(()) | Output::StrategyRecord(_) | Output::HoldRequest(_) => {
+                None
+            }
         })
         .collect();
     assert_eq!(notices.len(), 1);

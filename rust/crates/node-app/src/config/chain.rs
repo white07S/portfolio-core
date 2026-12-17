@@ -18,7 +18,7 @@ use super::{Config, Document, Invalid, Orders, Result};
 /// Raise it whenever the same manifest and input can change state, output bytes, order,
 /// disposition or delivery selection, or an old snapshot would no longer mean the same.
 /// The replay fixture in `tests/fixtures/replay` checks this.
-pub(crate) const REPLAY_REVISION: u32 = 3;
+pub(crate) const REPLAY_REVISION: u32 = 4;
 
 pub(crate) type Manifest =
     journal::Manifest<Configuration, Vec<Value>, Vec<Value>, Vec<OpeningBalance>, Vec<Cursor>>;
@@ -454,6 +454,7 @@ mod tests {
                 ("/publication/urls", json!(["nats://127.0.0.1:4223"])),
                 ("/session/source", json!(42)),
                 ("/strategy/registrations/0/version", json!(2)),
+                ("/strategy/registrations/0/record", json!(true)),
                 ("/node/calendars/0/version", json!(2)),
                 ("/data/streams/0/baseline_sequence", json!(9)),
             ] {

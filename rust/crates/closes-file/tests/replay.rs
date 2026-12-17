@@ -410,6 +410,7 @@ fn findings(turns: &[DurableTurn<u32>]) -> Vec<(u16, i64, [Option<String>; 2])> 
             OutputData::Fact(_)
             | OutputData::Command(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => None,
         })
         .map(|finding| {

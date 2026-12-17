@@ -234,9 +234,11 @@ fn given_back(lost: Lost) -> (Process, CommandId) {
             client_order_id,
             ..
         })) if client_order_id.as_str() == "a" => Some(*command_id),
-        OutputData::Command(_) | OutputData::Fact(_) | OutputData::Notice(_) | OutputData::HoldRequest(_) => {
-            None
-        }
+        OutputData::Command(_)
+        | OutputData::Fact(_)
+        | OutputData::Notice(_)
+        | OutputData::StrategyRecord(_)
+        | OutputData::HoldRequest(_) => None,
     });
     let command_id = asked.unwrap_or_else(|| panic!("{lost:?}: no question in {released:?}"));
     assert_eq!(commands(&released), 0);

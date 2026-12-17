@@ -416,12 +416,7 @@ impl Run {
         let outputs: Outputs = candidate
             .outputs()
             .iter()
-            .map(|envelope| match envelope.output() {
-                node::Output::Command(command) => OutputData::Command(CommandData::from(command)),
-                node::Output::Fact(fact) => OutputData::Fact(*fact),
-                node::Output::Notice(notice) => OutputData::Notice(*notice),
-                node::Output::HoldRequest(request) => OutputData::HoldRequest(*request),
-            })
+            .map(|envelope| OutputData::from_output(envelope.output(), CommandData::from))
             .collect();
         candidate.commit();
         // Every output has a journal form that reads back.
@@ -793,7 +788,10 @@ fn commands(outputs: &Outputs) -> Vec<&CommandData> {
         .iter()
         .filter_map(|output| match output {
             OutputData::Command(command) => Some(command),
-            OutputData::Fact(_) | OutputData::Notice(_) | OutputData::HoldRequest(_) => None,
+            OutputData::Fact(_)
+            | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
+            | OutputData::HoldRequest(_) => None,
         })
         .collect()
 }
@@ -801,7 +799,10 @@ fn commands(outputs: &Outputs) -> Vec<&CommandData> {
 fn facts(outputs: &Outputs) -> impl Iterator<Item = &Fact> {
     outputs.iter().filter_map(|output| match output {
         OutputData::Fact(fact) => Some(fact),
-        OutputData::Command(_) | OutputData::Notice(_) | OutputData::HoldRequest(_) => None,
+        OutputData::Command(_)
+        | OutputData::Notice(_)
+        | OutputData::StrategyRecord(_)
+        | OutputData::HoldRequest(_) => None,
     })
 }
 
@@ -810,7 +811,10 @@ fn notices(outputs: &Outputs) -> Vec<node::Notice> {
         .iter()
         .filter_map(|output| match output {
             OutputData::Notice(notice) => Some(*notice),
-            OutputData::Command(_) | OutputData::Fact(_) | OutputData::HoldRequest(_) => None,
+            OutputData::Command(_)
+            | OutputData::Fact(_)
+            | OutputData::StrategyRecord(_)
+            | OutputData::HoldRequest(_) => None,
         })
         .collect()
 }
@@ -858,6 +862,7 @@ fn request(outputs: &Outputs) -> ApprovalFact {
             OutputData::Command(_)
             | OutputData::Fact(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => None,
         })
         .expect("an approval fact")
@@ -1440,9 +1445,11 @@ fn holding() -> Run {
 fn breach(outputs: &Outputs) -> Option<BreachCause> {
     outputs.iter().find_map(|output| match output {
         OutputData::Fact(Fact::Breach { cause, .. }) => Some(*cause),
-        OutputData::Command(_) | OutputData::Fact(_) | OutputData::Notice(_) | OutputData::HoldRequest(_) => {
-            None
-        }
+        OutputData::Command(_)
+        | OutputData::Fact(_)
+        | OutputData::Notice(_)
+        | OutputData::StrategyRecord(_)
+        | OutputData::HoldRequest(_) => None,
     })
 }
 

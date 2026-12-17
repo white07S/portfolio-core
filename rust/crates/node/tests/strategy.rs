@@ -58,6 +58,12 @@ fn the_emitter_maps_every_output_to_one_bus_message_of_the_strategy() {
         .unwrap();
     let tag = StrategyTag(3);
     let order = ClientOrderId::new("o-1").unwrap();
+    let decision = strategy_engine::DecisionRecord {
+        code: 4,
+        order: Some(order),
+        values: [Some(10), None, None, None],
+        instrument: None,
+    };
     {
         let mut out = mailbox.strategy();
         Output::intent(
@@ -73,6 +79,7 @@ fn the_emitter_maps_every_output_to_one_bus_message_of_the_strategy() {
         Output::hold(&mut out, tag, Hold::ReduceOnly).unwrap();
         Output::refused(&mut out, tag, Refusal::IntentExpired, Some(order)).unwrap();
         Output::notice(&mut out, tag, NoticeLevel::Info, None).unwrap();
+        Output::record(&mut out, tag, decision).unwrap();
     }
     let mut messages = Vec::new();
     while let Some(delivery) = mailbox.deliver() {
@@ -89,11 +96,13 @@ fn the_emitter_maps_every_output_to_one_bus_message_of_the_strategy() {
         Message::HoldRequest(hold),
         Message::Notice(notice),
         Message::Notice(raised),
+        Message::StrategyRecord(record),
     ] = messages.as_slice()
     else {
         panic!("{messages:?}");
     };
     assert_eq!((*strategy, *client_order_id), (tag, order));
+    assert_eq!((record.strategy, record.decision), (tag, decision));
     assert_eq!((*id, *deadline), (strategy_timer(timer_number(tag, 1)), at(50)));
     assert_eq!(cancelled, id);
     assert_eq!(

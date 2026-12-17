@@ -582,6 +582,13 @@ pub enum Fact {
     },
 }
 
+/// A journal-only output. The emitter supplies the strategy's registered tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrategyRecord {
+    pub strategy: ids::StrategyTag,
+    pub decision: strategy_engine::DecisionRecord,
+}
+
 /// Everything a turn can produce. `C` is the execution engine's [`Chain::Command`].
 #[expect(
     clippy::large_enum_variant,
@@ -592,6 +599,7 @@ pub enum Output<C> {
     Command(C),
     Fact(Fact),
     Notice(Notice),
+    StrategyRecord(StrategyRecord),
     HoldRequest(HoldRequest),
 }
 
@@ -660,6 +668,7 @@ pub enum Message<C: Chain> {
     Command(C::Command),
     Fact(Fact),
     Notice(Notice),
+    StrategyRecord(StrategyRecord),
     HoldRequest(HoldRequest),
     Timer(TimerRequest),
 }

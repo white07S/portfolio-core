@@ -254,7 +254,7 @@ discards the turn.
   `permit`s or refuses each one, reading its state without changing it. A hold request made there,
   or any later delivery to a subscriber, has them all judged again. A refusal publishes a
   `Fact::Command`. A command for which `Chain::is_cancel` is true is not judged.
-- Outputs are facts, notices and hold requests in delivery order, then the released commands.
+- Outputs are facts, notices, strategy records and hold requests in delivery order, then the released commands.
 
 ## Controls
 

@@ -246,6 +246,10 @@ the same manifest and input can change state, output bytes, order, disposition o
 delivery selection, or an old snapshot would no longer mean the same. The
 [replay fixture](tests/fixtures/replay/README.md) checks this.
 
+The current revision is **4**. Start a new stream even when no strategy records decisions.
+For rollback, use the earlier binary with its matching stream and configuration. It cannot
+read a revision 4 stream.
+
 Startup and [`Config::open_reader`](#read-a-stopped-nodes-journal) refuse a stream with
 no revision, an older one or a newer one, before loading a snapshot or replaying a turn.
 Every stream written by v0.4 and v0.5 has none. Startup returns
@@ -472,6 +476,11 @@ async fn inspect(config: &node_app::Config, connection: sqlx::PgConnection)
     while let Some(page) = reader.next_page().await? {
         for turn in page {
             println!("{:?} at {:?}", turn.input().payload(), turn.footer().end);
+            for output in turn.outputs() {
+                if let node::OutputData::StrategyRecord(record) = output.payload() {
+                    println!("{:?} at {:?} decided {:?}", record.strategy, output.now(), record.decision);
+                }
+            }
         }
     }
     reader.close().await

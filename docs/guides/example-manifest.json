@@ -91,7 +91,7 @@
     "registrations": [
       {"tag": 1, "implementation": "mean-reversion", "version": 1, "state_schema_version": 1,
        "accounts": [{"venue": "XNAS", "account": "main"}], "instruments": ["ACME"],
-       "closing_auction": true, "parameters": {"depth": "5"},
+       "closing_auction": true, "record": true, "parameters": {"depth": "5"},
        "capacity": {"state_bytes": 64, "pending": 8, "timers": 2, "emissions": 8}}
     ]
   },

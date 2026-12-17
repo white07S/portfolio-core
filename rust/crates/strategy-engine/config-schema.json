@@ -41,7 +41,7 @@
       "type": "object",
       "properties": {
         "emissions": {
-          "description": "Most intents, timer requests and hold requests of one callback.",
+          "description": "Maximum emissions per callback, including notices and decision records.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -110,6 +110,11 @@
             "type": "string"
           },
           "default": {}
+        },
+        "record": {
+          "description": "Whether the strategy may record decisions in the journal.",
+          "type": "boolean",
+          "default": false
         },
         "state_schema_version": {
           "description": "Version of the layout of the strategy's state bytes; a snapshot of another version is\nrefused.",

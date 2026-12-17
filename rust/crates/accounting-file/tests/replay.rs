@@ -125,6 +125,7 @@ fn reconcile_listing(
             OutputData::Command(_)
             | OutputData::Fact(_)
             | OutputData::Notice(_)
+            | OutputData::StrategyRecord(_)
             | OutputData::HoldRequest(_) => None,
         })
         .collect();

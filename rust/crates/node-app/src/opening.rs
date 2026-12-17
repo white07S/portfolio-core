@@ -76,7 +76,10 @@ pub(crate) fn outcome(turn: &DurableTurn<CommandData>) -> Option<Result<(), Code
             // A turn that was not applied says why in its notice.
             return match record.payload() {
                 OutputData::Notice(notice) => Some(Err(notice.code)),
-                OutputData::Command(_) | OutputData::Fact(_) | OutputData::HoldRequest(_) => None,
+                OutputData::Command(_)
+                | OutputData::Fact(_)
+                | OutputData::StrategyRecord(_)
+                | OutputData::HoldRequest(_) => None,
             };
         }
         if let OutputData::Fact(Fact::Adoption(_)) = record.payload() {

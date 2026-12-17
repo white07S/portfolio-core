@@ -26,10 +26,10 @@ use portfolio::{
 use rust_decimal::Decimal;
 use strategy_engine::testing::{Probe, Recorded, Recorder};
 use strategy_engine::{
-    AttributedPosition, Context, Disposition, Emitter, Error, Event, Inputs, Intent, NoticeLevel, OrderFact,
-    Output, PlacedOrder, Proposal, Refusal, Saved, Settings, SettingsError, Strategy, StrategyFault,
-    StrategyState, StrategyTag, Trading, Views, deliver, record_disposition, split_timer_number,
-    timer_number,
+    AttributedPosition, Context, DecisionRecord, Disposition, Emitter, Error, Event, Inputs, Intent,
+    NoticeLevel, OrderFact, Output, PlacedOrder, Proposal, Refusal, Saved, Settings, SettingsError, Strategy,
+    StrategyFault, StrategyState, StrategyTag, Trading, Views, deliver, record_disposition,
+    split_timer_number, timer_number,
 };
 
 const SETTINGS: &str = r#"{"registrations":[
@@ -354,6 +354,7 @@ fn refusals(out: &Recorder) -> Vec<Refusal> {
             | Recorded::Schedule { .. }
             | Recorded::Cancel { .. }
             | Recorded::Hold(..)
+            | Recorded::Decision(..)
             | Recorded::Notice(..) => None,
         })
         .collect()
@@ -751,6 +752,9 @@ fn settings_are_checked_at_startup() {
         serde_json::from_str::<Settings>(&SETTINGS.replacen("\"tag\": 2,", "\"tag\": 2, \"extra\": 1,", 1))
             .is_err()
     );
+    let mut invalid: serde_json::Value = serde_json::from_str(SETTINGS).unwrap();
+    invalid["registrations"][0]["record"] = serde_json::json!("true");
+    assert!(serde_json::from_value::<Settings>(invalid).is_err());
     // Observation-only operation is an empty list.
     let empty: Settings = serde_json::from_str(r#"{"registrations": []}"#).unwrap();
     assert_eq!(StrategyState::try_new(&empty).unwrap().strategies().count(), 0);
@@ -773,7 +777,8 @@ fn refusal_codes_are_stable_and_distinct() {
             "unsupported_intent",
             "trading_halted",
             "invalid_timer",
-            "intent_expired"
+            "intent_expired",
+            "record_disabled"
         ]
     );
 }
@@ -784,6 +789,7 @@ fn sizes_are_pinned() {
     assert_eq!(size_of::<Intent>(), 200);
     assert_eq!(size_of::<OrderFact>(), 38);
     assert_eq!(size_of::<StrategyTag>(), 2);
+    assert_eq!(size_of::<DecisionRecord>(), 144);
 }
 
 /// Reads each view once and writes what it saw into its state: byte 0 own orders, byte 1
@@ -904,6 +910,90 @@ fn a_callback_reads_its_own_orders_its_permitted_books_and_its_attribution() {
             Some(order("o-1"))
         )]
     );
+}
+
+#[test]
+fn a_decision_spends_one_emission_even_when_disabled_and_leaves_other_dispositions_alone() {
+    struct Explain(DecisionRecord);
+    impl Strategy for Explain {
+        fn on_event<O: Output>(
+            &self,
+            context: &Context<'_>,
+            _: &mut [u8],
+            out: &mut Emitter<'_, O>,
+        ) -> Result<(), StrategyFault> {
+            assert_eq!(
+                out.schedule_timer(0, context.now)?,
+                Disposition::Refused(Refusal::InvalidTimer)
+            );
+            let expected = if context.tag == StrategyTag(2) {
+                Disposition::Accepted
+            } else {
+                Disposition::Refused(Refusal::RecordDisabled)
+            };
+            assert_eq!(out.record(self.0)?, expected);
+            assert_eq!(out.cancel(order("o-1"))?, Disposition::Accepted);
+            Ok(())
+        }
+    }
+
+    let decision = DecisionRecord {
+        code: u16::MAX,
+        order: Some(order("o-1")),
+        values: [Some(i64::MIN), Some(0), Some(i64::MAX), None],
+        instrument: Some(acme()),
+    };
+    let mut settings = settings();
+    settings.registrations[0].record = true; // tag 2, before sorting
+    for budget in [3, 2] {
+        for registration in &mut settings.registrations {
+            registration.capacity.emissions = budget;
+        }
+        let mut state = StrategyState::try_new(&settings).unwrap();
+        for tag in [StrategyTag(1), StrategyTag(2)] {
+            let inputs = Inputs {
+                now: at(100),
+                trading: Trading::Halted,
+                data: &data(),
+                views: Views::default(),
+            };
+            let observation = admitted("ACME");
+            let mut out = Recorder {
+                records: Vec::with_capacity(3),
+                limit: None,
+            };
+            let info = allocation_counter::measure(|| {
+                let result = deliver(
+                    &mut state,
+                    tag,
+                    &Explain(decision),
+                    &inputs,
+                    Event::Observation(&observation),
+                    &mut out,
+                );
+                assert_eq!(
+                    result,
+                    if budget == 3 {
+                        Ok(())
+                    } else {
+                        Err(Error::OutputBudget)
+                    }
+                );
+            });
+            assert_eq!(info.count_total, 0);
+            let mut expected = vec![Recorded::Refused(tag, Refusal::InvalidTimer, None)];
+            if tag == StrategyTag(2) {
+                expected.push(Recorded::Decision(tag, decision));
+            }
+            if budget == 3 {
+                expected.push(Recorded::Intent(Intent::Cancel {
+                    strategy: tag,
+                    client_order_id: order("o-1"),
+                }));
+            }
+            assert_eq!(out.records, expected);
+        }
+    }
 }
 
 #[test]
