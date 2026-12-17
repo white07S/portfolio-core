@@ -42,6 +42,8 @@ pub enum QueryConnectError {
     BadToken,
     #[error("orders_client.contracts repeats a conid or instrument, or names an unknown instrument")]
     BadContracts,
+    #[error("invalid {0}")]
+    BadLeftOut(&'static str),
     #[error("the HTTP client could not be built")]
     Client,
     #[error("the client must be started inside a Tokio runtime")]
@@ -191,6 +193,21 @@ impl QueryClient {
             return Err(QueryConnectError::BadRetry);
         }
         let contracts = contracts(settings, &instruments)?;
+        let left_out = settings
+            .left_out_by_book()
+            .map_err(QueryConnectError::BadLeftOut)?
+            .into_iter()
+            .map(|(scope, entries)| {
+                (
+                    scope,
+                    entries
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, entry)| (entry.conid, index))
+                        .collect(),
+                )
+            })
+            .collect();
         let authorization = read_token(&settings.auth.token_file)?;
         let time_limit = Duration::from_millis(settings.query_timeout);
         let link = Link {
@@ -201,6 +218,7 @@ impl QueryClient {
             behaviour: Behaviour::from(settings.behaviour),
             instruments,
             contracts,
+            left_out,
             cash_currencies: cash_currencies.to_vec(),
             clock,
         };

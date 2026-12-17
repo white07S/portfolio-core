@@ -96,6 +96,8 @@ pub(crate) struct Setup {
     pub(crate) lots_per_position: Option<usize>,
     /// Each account's book also holds 500 of EUR, beside its 1000 of USD.
     pub(crate) euro_cash: bool,
+    /// An additional contract checked only in reports of A1.
+    pub(crate) left_out: Option<portfolio::LeftOut>,
 }
 
 /// The sources of the two bar streams.
@@ -439,7 +441,7 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
             "accounting_sources": [{"source": 1, "kinds": kinds}]
         })
     };
-    let portfolio = serde_json::from_value(serde_json::json!({
+    let mut portfolio: portfolio_engine::Settings = serde_json::from_value(serde_json::json!({
         "books": [book("A1"), book("A2")],
         "accounting_capacity": 4,
         "waiting_fee_capacity": 2,
@@ -448,6 +450,7 @@ pub(crate) fn state_config(setup: Setup, controls: controls_engine::Config) -> S
         "capacity": {"report_rows": 8, "comparison_step": setup.comparison_step.unwrap_or(8), "foreign_evidence": 4}
     }))
     .unwrap();
+    portfolio.books[0].left_out.extend(setup.left_out);
     let calendars: Vec<Calendar> = setup
         .coverage_end_ms
         .map(|end| Calendar::new(1, span(0, end), Vec::new(), Vec::new()).unwrap())

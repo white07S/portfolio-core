@@ -343,8 +343,12 @@ fn answer(part: node_runtime::QueryAnswer) -> Answer {
                 request_id,
                 execution,
             },
-            ReconciliationRow::Position(_) | ReconciliationRow::Cash(_) => Answer::Holding { request_id },
-            ReconciliationRow::UnattributedExecution { .. } => Answer::Unattributed { request_id },
+            ReconciliationRow::LeftOut(_) | ReconciliationRow::Position(_) | ReconciliationRow::Cash(_) => {
+                Answer::Holding { request_id }
+            }
+            ReconciliationRow::LeftOutTraded | ReconciliationRow::UnattributedExecution { .. } => {
+                Answer::Unattributed { request_id }
+            }
         },
         (
             _,

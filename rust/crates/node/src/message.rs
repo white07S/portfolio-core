@@ -88,6 +88,10 @@ pub enum MarketData {
 /// One row of a venue's report. A report is a sequence of rows and an end marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReconciliationRow {
+    /// Observations precede the other rows in the configured order for this book.
+    LeftOut(portfolio::LeftOut),
+    /// An execution in a contract outside the book. Never eligible for classification.
+    LeftOutTraded,
     Position(ReportedPosition),
     Cash(Balance),
     Order {

@@ -64,6 +64,8 @@ pub enum Code {
     ReportStale,
     /// A report's position differs from the book's.
     PositionMismatch,
+    LeftOutMismatch,
+    LeftOutTraded,
     /// A report's cash differs from the book's.
     CashMismatch,
     /// A report lists an execution nothing accounts for.
@@ -97,7 +99,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, for decoders and exhaustive checks.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 51] = [
         Self::InvalidInput,
         Self::UnknownInstrument,
         Self::StaleData,
@@ -133,6 +135,8 @@ impl Code {
         Self::ReportUnaligned,
         Self::ReportStale,
         Self::PositionMismatch,
+        Self::LeftOutMismatch,
+        Self::LeftOutTraded,
         Self::CashMismatch,
         Self::ForeignExecution,
         Self::ReportDuplicateRow,
@@ -188,6 +192,8 @@ impl Code {
             Self::ReportIncomplete => "report_incomplete",
             Self::ReportUnaligned => "report_unaligned",
             Self::ReportStale => "report_stale",
+            Self::LeftOutMismatch => "left_out_mismatch",
+            Self::LeftOutTraded => "left_out_traded",
             Self::PositionMismatch => "position_mismatch",
             Self::CashMismatch => "cash_mismatch",
             Self::ForeignExecution => "foreign_execution",

@@ -13,6 +13,9 @@ use crate::accounting::AccountingKind;
 /// The sources bound to one book, each with the bits of the kinds it may report.
 pub(crate) type Sources = Box<[(SourceTag, u16)]>;
 
+/// A book with the immutable bindings that follow it into scope order.
+pub(crate) type ConfiguredBook<'a> = (Book, Sources, &'a [portfolio::LeftOut]);
+
 /// The `portfolio` section of a node's manifest. Unknown keys are refused.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -61,6 +64,9 @@ pub struct BookSettings {
     pub account: AccountId,
     /// The cash the book opens with. It must be given; an empty list is zero cash.
     pub opening_cash: Vec<CashSettings>,
+    /// Immutable report expectations supplied by the composition from orders_client.left_out.
+    #[serde(skip)]
+    pub left_out: Vec<portfolio::LeftOut>,
     /// What the book may hold, reserved at startup.
     pub limits: LimitSettings,
     /// Which sources may report which fees, movements, conversions and adoptions of this book, and confirm
@@ -147,7 +153,7 @@ pub enum SettingsError {
 
 impl Settings {
     /// The empty books of these settings with their sources, in scope order.
-    pub(crate) fn books(&self) -> Result<Vec<(Book, Sources)>, SettingsError> {
+    pub(crate) fn books(&self) -> Result<Vec<ConfiguredBook<'_>>, SettingsError> {
         if self.books.is_empty() {
             return Err(SettingsError::NoBooks);
         }
@@ -161,18 +167,18 @@ impl Settings {
         if capacity.report_rows == 0 || capacity.comparison_step == 0 || capacity.foreign_evidence == 0 {
             return Err(SettingsError::ZeroReportCapacity);
         }
-        let mut books: Vec<(Book, Sources)> = Vec::new();
+        let mut books: Vec<ConfiguredBook<'_>> = Vec::new();
         books
             .try_reserve_exact(self.books.len())
             .map_err(|_| SettingsError::Memory)?;
         for (index, settings) in self.books.iter().enumerate() {
             let book = self.book(index, settings)?;
-            if books.iter().any(|(other, _)| other.scope() == book.scope()) {
+            if books.iter().any(|(other, ..)| other.scope() == book.scope()) {
                 return Err(SettingsError::DuplicateBook { book: index });
             }
-            books.push((book, Self::sources(index, settings)?));
+            books.push((book, Self::sources(index, settings)?, &settings.left_out));
         }
-        books.sort_unstable_by_key(|(book, _)| *book.scope());
+        books.sort_unstable_by_key(|(book, ..)| *book.scope());
         Ok(books)
     }
 

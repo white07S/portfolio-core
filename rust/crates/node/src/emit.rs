@@ -492,6 +492,8 @@ impl<C: Chain> PortfolioEmitter<'_, C> {
 /// The code of the halt a report asks for.
 const fn report_fault_code(fault: ReportFault) -> Code {
     match fault {
+        ReportFault::LeftOutMismatch => Code::LeftOutMismatch,
+        ReportFault::LeftOutTraded => Code::LeftOutTraded,
         ReportFault::PositionMismatch => Code::PositionMismatch,
         ReportFault::CashMismatch => Code::CashMismatch,
         ReportFault::ConflictingExecution => Code::DuplicateConflict,
@@ -503,6 +505,8 @@ const fn report_fault_code(fault: ReportFault) -> Code {
 
 const fn defect_code(defect: Defect) -> Code {
     match defect {
+        Defect::LeftOutMismatch => Code::LeftOutMismatch,
+        Defect::LeftOutTraded | Defect::LeftOutMismatchAndTraded => Code::LeftOutTraded,
         Defect::DuplicateRow => Code::ReportDuplicateRow,
         Defect::ForeignScope => Code::ReportForeignScope,
         Defect::Currency => Code::ReportCurrency,

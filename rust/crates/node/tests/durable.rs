@@ -373,6 +373,12 @@ fn inputs() -> Vec<Input> {
         })
     }));
     let rows = [
+        ReconciliationRow::LeftOut(portfolio::LeftOut {
+            conid: 2002,
+            quantity: Decimal::new(-125, 1),
+            currency: usd,
+        }),
+        ReconciliationRow::LeftOutTraded,
         ReconciliationRow::Position(ReportedPosition {
             instrument: InstrumentId::new("EXAMPLE").unwrap(),
             quantity: Decimal::new(-3, 0),
@@ -409,7 +415,7 @@ fn inputs() -> Vec<Input> {
             VenueFact::ReconciliationEnd {
                 request_id: command_id(),
                 scope: account(),
-                rows: 5,
+                rows: 7,
                 cutoff: Timestamp::from_unix_nanos(7),
                 complete: node::Completeness::ALL,
             },

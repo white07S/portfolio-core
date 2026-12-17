@@ -23,6 +23,10 @@ use crate::state::{Held, PortfolioState};
 /// One row of a report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReportRow {
+    /// Observations precede the other rows in the configured order for this book.
+    LeftOut(portfolio::LeftOut),
+    /// An execution in a contract outside the book. Never eligible for classification.
+    LeftOutTraded,
     Position(ReportedPosition),
     Cash(Balance),
     Execution(Execution),
@@ -49,9 +53,13 @@ pub struct ReportEnd {
     pub executions_complete: bool,
 }
 
-/// What makes a report unusable, whatever it says of the book.
+/// A problem detected while staging. Left-out findings use the existing session marker
+/// until the end of the report, when they join the comparison like position differences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Defect {
+    LeftOutMismatch,
+    LeftOutTraded,
+    LeftOutMismatchAndTraded,
     /// An instrument, currency or execution id is listed twice.
     DuplicateRow,
     /// An execution of another venue or account.
@@ -99,6 +107,8 @@ pub struct ReportSummary {
 /// One finding of a comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difference {
+    LeftOutMismatch,
+    LeftOutTraded,
     Position {
         instrument: InstrumentId,
         book: Decimal,
@@ -146,6 +156,8 @@ pub struct ReportFinding {
 /// Why a report asks for a halt of its account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportFault {
+    LeftOutMismatch,
+    LeftOutTraded,
     PositionMismatch,
     CashMismatch,
     ConflictingExecution,
@@ -431,7 +443,7 @@ fn push(snapshot: &mut Snapshot, row: ReportRow) -> Result<(), SnapshotError> {
         ReportRow::Cash(row) => snapshot.push_cash(row),
         ReportRow::Execution(row) => snapshot.push_execution(row),
         ReportRow::Unattributed(row) => snapshot.push_unattributed(row),
-        ReportRow::Other => Ok(()),
+        ReportRow::LeftOut(_) | ReportRow::LeftOutTraded | ReportRow::Other => Ok(()),
     }
 }
 
@@ -526,6 +538,41 @@ pub fn report_row<O: Output>(
     else {
         return Ok(());
     };
+    // The row count doubles as the cursor through the configured prefix. An omitted,
+    // extra or repeated row cannot stand in for another contract.
+    let expected = usize::try_from(session.received)
+        .ok()
+        .and_then(|i| held.left_out.get(i));
+    let mismatch = match (&row, expected) {
+        (ReportRow::LeftOut(observed), Some(expected)) => !expected.agrees(*observed),
+        (ReportRow::LeftOut(_), None) | (_, Some(_)) => true,
+        (_, None) => false,
+    };
+    if mismatch && session.defect.is_none() {
+        session.defect = Some(Defect::LeftOutMismatch);
+    }
+    // A trade is evidence even if another kind fails or the end marker never arrives.
+    if matches!(row, ReportRow::LeftOutTraded)
+        && !matches!(
+            session.defect,
+            Some(Defect::LeftOutTraded | Defect::LeftOutMismatchAndTraded)
+        )
+    {
+        out.report_finding(ReportFinding {
+            request_id,
+            scope,
+            difference: Difference::LeftOutTraded,
+        })?;
+        out.alert(scope, Alert::Report(ReportFault::LeftOutTraded))?;
+        if let Some(agreement) = &mut reports.agreement {
+            agreement.voided = true;
+        }
+        session.defect = match session.defect {
+            None => Some(Defect::LeftOutTraded),
+            Some(Defect::LeftOutMismatch) => Some(Defect::LeftOutMismatchAndTraded),
+            other => other,
+        };
+    }
     session.received = session.received.saturating_add(1);
     let defect = match push(&mut reports.rows, row) {
         Ok(()) => return Ok(()),
@@ -541,7 +588,10 @@ pub fn report_row<O: Output>(
         Err(SnapshotError::ScopeMismatch) => Defect::ForeignScope,
         Err(SnapshotError::CurrencyMismatch) => Defect::Currency,
     };
-    if session.defect.is_none() {
+    if matches!(
+        session.defect,
+        None | Some(Defect::LeftOutMismatch | Defect::LeftOutTraded | Defect::LeftOutMismatchAndTraded)
+    ) {
         session.defect = Some(defect);
         out.alert(scope, Alert::Report(ReportFault::Defective(defect)))?;
     }
@@ -594,9 +644,15 @@ pub fn report_end<O: Output>(
         return Ok(());
     };
     let complete = end.positions_complete && end.cash_complete && end.executions_complete;
-    let refused = if let Some(defect) = session.defect {
-        Some(ReportResult::Defective(defect))
-    } else if !complete
+    let missing = usize::try_from(session.received).is_ok_and(|n| n < held.left_out.len());
+    let (mismatch, traded) = match session.defect.take() {
+        Some(Defect::LeftOutMismatch) => (true, false),
+        Some(Defect::LeftOutTraded) => (missing, true),
+        Some(Defect::LeftOutMismatchAndTraded) => (true, true),
+        None => (missing, false),
+        Some(defect) => return conclude(held, session, ReportResult::Defective(defect), out),
+    };
+    let refused = if !complete
         || session.overflowed
         || session.received != end.rows
         || end.cutoff < session.requested_at
@@ -622,17 +678,28 @@ pub fn report_end<O: Output>(
         .filter(|&executed_at| ledger.is_too_old(executed_at))
         .max()
         .unwrap_or(Timestamp::from_unix_nanos(i64::MIN));
-    session.comparing = Some(Comparing {
+    let mut comparing = Comparing {
         cutoff: end.cutoff,
         revision: held.revision,
         late: false,
         expired_through,
-        differs: false,
-        differences: 0,
+        // The trade was reported when it arrived.
+        differs: traded,
+        differences: u32::from(traded),
         excluded: 0,
         pre_adopted: 0,
         cursor: Comparison::new(),
-    });
+    };
+    if mismatch {
+        comparing.record(
+            request_id,
+            scope,
+            Difference::LeftOutMismatch,
+            Some(ReportFault::LeftOutMismatch),
+            out,
+        )?;
+    }
+    session.comparing = Some(comparing);
     held.reports.session = Some(session);
     report_continue(state, request_id, scope, now, ledger, out)
 }
@@ -799,39 +866,51 @@ fn compare<O: Output>(
             | Finding::Unattributed(..) => {}
         }
         let (difference, fault) = classify(finding);
-        match difference {
-            Difference::Excluded { .. } => comparing.excluded = comparing.excluded.saturating_add(1),
-            Difference::PreAdopted { .. } => comparing.pre_adopted = comparing.pre_adopted.saturating_add(1),
-            Difference::Position { .. }
-            | Difference::Cash { .. }
-            | Difference::PositionCurrency { .. }
-            | Difference::CashCurrency { .. }
-            | Difference::ConflictingExecution { .. }
-            | Difference::Foreign { .. } => {
-                comparing.differences = comparing.differences.saturating_add(1);
-            }
-        }
-        let mut emit = || {
-            out.report_finding(ReportFinding {
-                request_id,
-                scope,
-                difference,
-            })?;
-            // One halt for each report, with the first mismatch's reason.
-            if let Some(fault) = fault
-                && !comparing.differs
-            {
-                comparing.differs = true;
-                out.alert(scope, Alert::Report(fault))?;
-            }
-            Ok(())
-        };
-        failed = emit().err();
+        failed = comparing.record(request_id, scope, difference, fault, out).err();
     });
     comparing.cursor = cursor;
     match failed {
         Some(error) => Err(error),
         None => Ok(progress.ok()),
+    }
+}
+
+impl Comparing {
+    /// Count each finding, requesting just one halt for the first difference.
+    fn record<O: Output>(
+        &mut self,
+        request_id: CommandId,
+        scope: Scope,
+        difference: Difference,
+        fault: Option<ReportFault>,
+        out: &mut O,
+    ) -> Result<(), O::Error> {
+        match difference {
+            Difference::Excluded { .. } => self.excluded = self.excluded.saturating_add(1),
+            Difference::PreAdopted { .. } => self.pre_adopted = self.pre_adopted.saturating_add(1),
+            Difference::LeftOutMismatch
+            | Difference::LeftOutTraded
+            | Difference::Position { .. }
+            | Difference::Cash { .. }
+            | Difference::PositionCurrency { .. }
+            | Difference::CashCurrency { .. }
+            | Difference::ConflictingExecution { .. }
+            | Difference::Foreign { .. } => {
+                self.differences = self.differences.saturating_add(1);
+            }
+        }
+        out.report_finding(ReportFinding {
+            request_id,
+            scope,
+            difference,
+        })?;
+        if let Some(fault) = fault
+            && !self.differs
+        {
+            self.differs = true;
+            out.alert(scope, Alert::Report(fault))?;
+        }
+        Ok(())
     }
 }
 

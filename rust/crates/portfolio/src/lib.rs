@@ -18,8 +18,8 @@ pub use movement::{CashMovement, MovementDisposition, MovementKind, MovementTota
 pub use position::Position;
 pub use reconcile::ComparisonStage;
 pub use reconcile::{
-    Comparison, Difference, Finding, ForeignPolicy, Progress, Reconciliation, Report, ReportedPosition,
-    SavedComparison, Snapshot, SnapshotError, Unattributed,
+    Comparison, Difference, Finding, ForeignPolicy, LeftOut, Progress, Reconciliation, Report,
+    ReportedPosition, SavedComparison, Snapshot, SnapshotError, Unattributed,
 };
 
 use money::{Currency, MoneyError};

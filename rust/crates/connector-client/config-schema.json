@@ -252,6 +252,56 @@
         "refused"
       ]
     },
+    "LeftOutBook": {
+      "description": "A venue and account in portfolio.books.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "Account id.",
+          "type": "string"
+        },
+        "venue": {
+          "description": "Venue id.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "venue",
+        "account"
+      ]
+    },
+    "LeftOutSetting": {
+      "description": "One holding expected outside the book. Unknown keys are refused.",
+      "type": "object",
+      "properties": {
+        "book": {
+          "description": "The configured portfolio book whose account holds the contract.",
+          "$ref": "#/$defs/LeftOutBook"
+        },
+        "conid": {
+          "description": "Positive contract id, unique per book and absent from contracts and data streams.",
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "currency": {
+          "description": "The currency code the venue must report.",
+          "type": "string"
+        },
+        "quantity": {
+          "description": "Signed, nonzero quantity as exact decimal text.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "conid",
+        "book",
+        "currency",
+        "quantity"
+      ]
+    },
     "OrdersClientSettings": {
       "description": "The `orders_client` settings. Unknown keys are refused.",
       "type": "object",
@@ -269,7 +319,7 @@
           "$ref": "#/$defs/BehaviourSetting"
         },
         "contracts": {
-          "description": "The instrument of each contract the account may hold, by which queries name the\nconnector's positions. A holding of a contract not listed leaves a report's positions\nincomplete. A cash balance needs no entry: the scale of its currency is that of the\ninstruments that settle in it, or of the cash currencies the program gives\n`QueryClient::start`.",
+          "description": "The instrument of each contract the account may hold, by which queries name the\nconnector's positions. A holding listed in neither contracts nor left_out leaves a report's positions\nincomplete. A cash balance needs no entry: the scale of its currency is that of the\ninstruments that settle in it, or of the cash currencies the program gives\n`QueryClient::start`.",
           "type": "array",
           "default": [],
           "items": {
@@ -279,6 +329,14 @@
         "endpoint": {
           "description": "Where the connector's order interface is.",
           "type": "string"
+        },
+        "left_out": {
+          "description": "Holdings checked against the venue but never listed or traded. Full profile only.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LeftOutSetting"
+          }
         },
         "query_endpoint": {
           "description": "Where the connector's execution interface, which queries read, is; `endpoint` if absent.",

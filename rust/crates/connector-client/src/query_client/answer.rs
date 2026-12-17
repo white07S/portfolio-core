@@ -91,6 +91,8 @@ pub(super) struct Link {
     pub(super) behaviour: Behaviour,
     pub(super) instruments: Arc<InstrumentSet>,
     pub(super) contracts: BTreeMap<i32, InstrumentId>,
+    /// Contract id to its ordinal in the book's report prefix.
+    pub(super) left_out: BTreeMap<Scope, BTreeMap<i32, usize>>,
     /// The currencies of the program's book, for cash in a currency no instrument settles in.
     pub(super) cash_currencies: Vec<Currency>,
     pub(super) clock: Arc<dyn Clock + Send + Sync>,
@@ -246,18 +248,43 @@ impl Link {
                 .collect()
         });
         let positions = self.list::<Positions>(&url("positions")?).await;
+        let left_out = self.left_out.get(&scope);
+        let mut observations = Vec::new();
         let positions = report.kind(positions, |list| {
             list.positions
                 .iter()
                 // A closed holding is the same as one not listed.
                 .filter(|held| held.account == account && !held.quantity.is_zero())
-                .map(|held| self.position(held).ok_or(QueryFaultKind::LeftOut))
+                .filter_map(|held| {
+                    if let Some(&index) = left_out.and_then(|entries| entries.get(&held.conid)) {
+                        let Ok(currency) = Currency::new(&held.currency, 0) else {
+                            return Some(Err(QueryFaultKind::LeftOut));
+                        };
+                        observations.push((
+                            index,
+                            portfolio::LeftOut {
+                                conid: held.conid,
+                                quantity: held.quantity,
+                                currency,
+                            },
+                        ));
+                        None
+                    } else {
+                        Some(self.position(held).ok_or(QueryFaultKind::LeftOut))
+                    }
+                })
                 .collect()
         });
         let values = self.list::<AccountSummary>(&url("account")?).await;
         let cash = report.kind(values, |summary| self.cash(account, summary));
 
         let mut answered = report.answered;
+        // The books can check the prefix as it arrives, even across a snapshot.
+        observations.sort_by_key(|(index, _)| *index);
+        let prefix = observations
+            .into_iter()
+            .map(|(_, held)| (report.part)(ReconciliationRow::LeftOut(held)));
+        answered.parts.splice(..0, prefix);
         let rows = u64::try_from(answered.parts.len()).map_err(|_| QueryFaultKind::BadAnswer)?;
         answered.parts.push(QueryAnswer {
             query,
@@ -352,9 +379,12 @@ impl Link {
     /// An execution as a report row, or `None` if it lacks what a row needs. The connector
     /// gives the instrument of an execution it ties to a place command: one without it (a trade
     /// made by hand, a conversion of currency, another program's order) is a row of its own that
-    /// carries only its id and time, whatever its client order id and contract, and the books
-    /// judge it. One that lacks its id or its time cannot be listed at all.
+    /// carries only its id and time. A left-out contract takes precedence over both cases.
+    /// Its trade needs no attribution and cannot be excused by an execution id.
     fn execution_row(&self, scope: Scope, wire: &WireExecution) -> Option<ReconciliationRow> {
+        if self.is_left_out(scope, wire.conid) {
+            return Some(ReconciliationRow::LeftOutTraded);
+        }
         if wire.instrument.is_none() {
             return Some(ReconciliationRow::UnattributedExecution {
                 execution_id: ExecutionId::new(&wire.execution_id).ok()?,
@@ -364,8 +394,17 @@ impl Link {
         self.execution(scope, wire).map(ReconciliationRow::Execution)
     }
 
+    fn is_left_out(&self, scope: Scope, conid: i32) -> bool {
+        self.left_out
+            .get(&scope)
+            .is_some_and(|entries| entries.contains_key(&conid))
+    }
+
     /// One execution of the connector's, or `None` if it lacks what a fact needs.
     fn execution(&self, scope: Scope, wire: &WireExecution) -> Option<Execution> {
+        if self.is_left_out(scope, wire.conid) {
+            return None;
+        }
         let instrument = wire.instrument?;
         let currency = self.instruments.get(&instrument)?.spec.settlement();
         Some(Execution {

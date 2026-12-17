@@ -104,8 +104,17 @@ node as an input.
   kind whose read fails is not complete and gives a fault; the others are still reported. In a
   kind that is not complete a missing row does not mean zero, and the node does not agree.
 - A position is named by `orders_client.contracts`, a list of `{conid, instrument}`, empty by
-  default. A holding of a contract not listed, or in another currency than its instrument
+  default. A holding outside both lists, or in another currency than its instrument
   settles in, leaves positions incomplete. A zero quantity gives no row.
+- `orders_client.left_out` defaults to `[]`. Each entry has a positive integer `conid`, a
+  `book` with the `venue` and `account` of a configured book, a `currency` code and a signed
+  nonzero `quantity` as exact decimal text. See the [example manifest](../../../docs/guides/example-manifest.json).
+  Use it only with the full profile. An id may occur once per book and must be absent from
+  `contracts` and all data streams. The query client sends observations of these holdings before
+  other rows, in configuration order. They have no instrument and leave cash reporting unchanged.
+  The portfolio requires one exact match per entry (`left_out_mismatch`). An execution of one
+  gives `left_out_traded` and cannot be classified away or booked. Reconcile changes outside
+  the node and open a new stream with the corrected list.
 - A cash row is one currency's balance from the `ledger` of the account in `/v1/account`: one
   row for each currency with a balance, the ledger's amount exactly as the broker states it
   (no rounding or rescaling, even finer than the currency's unit); the currency's scale only
@@ -119,12 +128,12 @@ node as an input.
   balance of zero in a currency of neither gives no row.
 - An execution of the account that the connector ties to no place command (it gives no
   `instrument`: a trade made by hand, a conversion of currency, another program's order) is a
-  report row of its own, `unattributed_execution`, whatever its client order id and `conid`,
+  report row of its own, `unattributed_execution`, except for a left-out contract,
   with the venue's execution id and the time of the execution and nothing else. It therefore does
   not make the executions incomplete. The books take it as foreign, a difference that halts,
   unless a classification names its id; an id their ledger holds differs whatever is classified.
   It books nothing, and the positions and cash of the report must still agree. A holding in a
-  `conid` that is not in `orders_client.contracts` still leaves the positions incomplete, and no
+  `conid` that is in neither list still leaves the positions incomplete, and no
   input books a trade made by hand in one of the node's instruments.
 - An order or execution that lacks what a fact needs (an order's `phase` or filled amount, a
   client order id, an `executed_at`) is left out with the fault `LeftOut`, and a report that
@@ -372,7 +381,7 @@ let recovery = venue_contract::run_recovery::<ConnectorVenue<MyConnector>>(&setu
 ```
 
 The checks fail on any fault of a report. So your connector's `/v1/account` answer needs the ledger of the account, with the currencies
-the instruments settle in (or the cash currencies given to `QueryClient::start`), and `orders_client.contracts` must name every contract it holds.
+the instruments settle in (or the cash currencies given to `QueryClient::start`), and every holding must appear in `orders_client.contracts` or the book's `orders_client.left_out`.
 
 The write checks see a durable record only as far as `restart` does: it has to kill the
 process, not stop it cleanly. A fault your broker cannot inject skips the checks that need it,

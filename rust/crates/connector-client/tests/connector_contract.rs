@@ -369,6 +369,7 @@ impl<const FINAL: bool, const FORGETS: bool> ConnectorUnderTest for Fake<FINAL, 
             query_limit: node_runtime::DEFAULT_QUERY_LIMIT,
             query_endpoint: None,
             query_retry: RetrySettings::default(),
+            left_out: Vec::new(),
             contracts: Vec::new(),
             behaviour: BehaviourSetting {
                 // What the connector's contract requires of it, whatever its broker does.

@@ -1661,6 +1661,132 @@ fn a_start_up_hold_needs_positions_and_cash_read_whole() {
     }
 }
 
+fn left_out() -> portfolio::LeftOut {
+    portfolio::LeftOut {
+        conid: 2002,
+        currency: usd(),
+        quantity: Decimal::from(-1_000_000),
+    }
+}
+
+#[test]
+fn left_out_observations_are_checked_by_the_books_and_never_booked() {
+    use portfolio_engine::{Difference, ReportResult};
+    for (quantity, currency, traded, finding) in [
+        (-1_000_000, "USD", false, None),
+        (-999_999, "USD", false, Some(Difference::LeftOutMismatch)),
+        (-1_000_000, "EUR", false, Some(Difference::LeftOutMismatch)),
+        (0, "USD", false, Some(Difference::LeftOutMismatch)),
+        (-1_000_000, "USD", true, Some(Difference::LeftOutTraded)),
+    ] {
+        let mut connector = Connector::start();
+        connector.leave_out(left_out());
+        connector.cash("A1", 1_000);
+        if quantity != 0 {
+            connector.holding("A1", 2002, currency, quantity);
+        }
+        let mut run = Run::new(Setup {
+            left_out: Some(left_out()),
+            foreign_evidence: true,
+            ..Setup::default()
+        });
+        run.start(100);
+        if traded {
+            connector.trade("A1", "other", "trade-1", 1, "1970-01-01T00:00:00.101Z", 2002);
+            run.step(
+                105,
+                Input::Accounting(AccountingInput::Classification(Classification {
+                    scope: account(),
+                    execution: ExecutionId::new("trade-1").unwrap(),
+                    class: ForeignClass::Excluded,
+                    evidence: EvidenceId::new("record-1").unwrap(),
+                })),
+            );
+        }
+        let outputs = run.report_from(&connector, account(), 110);
+        let differences = facts(&outputs)
+            .filter_map(|fact| {
+                if let Fact::BookDifference(row) = fact {
+                    Some(row.difference)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            differences,
+            finding.into_iter().collect::<Vec<_>>(),
+            "{outputs:?}"
+        );
+        let result = if finding.is_some() {
+            ReportResult::Differs
+        } else {
+            ReportResult::Agreed
+        };
+        assert!(
+            facts(&outputs).any(
+                |fact| matches!(fact, Fact::BookReport(row) if row.result == result && row.excluded == 0)
+            ),
+            "{outputs:?}"
+        );
+        assert_eq!(position_of(&run), Decimal::ZERO);
+        assert_eq!(
+            run.node
+                .read(|state| state.get().views().portfolio.get().revision(&account())),
+            Some(0)
+        );
+        run.assert_restarts_alike();
+    }
+}
+
+#[test]
+fn left_out_holdings_do_not_change_attribution_reduce_only_or_exposure() {
+    let measure = |holding| {
+        let mut run = Run::new(Setup {
+            left_out: holding,
+            ..Setup::default()
+        });
+        run.start(100);
+        let outputs = run.step(
+            105,
+            adoption_of(account(), "holding-1", Some(common::ME), &[lot(600, 10)]),
+        );
+        let exposure = facts(&outputs).find_map(|fact| {
+            if let Fact::Breach { breach, .. } = fact {
+                (breach.cap == Decimal::from(5_000)).then_some(breach.measured)
+            } else {
+                None
+            }
+        });
+        let mut connector = Connector::start();
+        if let Some(held) = holding {
+            connector.leave_out(held);
+            connector.holding("A1", held.conid, "USD", -1_000_000);
+        }
+        connector.cash("A1", 1_000);
+        connector.position("A1", 600);
+        run.report_from(&connector, account(), 120);
+        run.report(other_account(), 0, 1_000, 121);
+        run.finish_report(other_account(), 121);
+        run.release_startup(122);
+        assert_eq!(run.trading(), TradingState::ReduceOnly);
+        run.quote(150);
+        let attributed = run.script.0.borrow().attributed;
+        let buy = commands(&run.propose("buy-1", 1, 200)).len();
+        let sell = commands(&run.propose("sell-1", -4, 201)).len();
+        // The extra observation advances the journal by a turn. Compare the saved
+        // portfolio itself, independently of the journal position.
+        let saved_book = run.node.read(|state| json(state.get().views().portfolio.get()));
+        ((attributed, exposure, buy, sell), saved_book)
+    };
+    let baseline = measure(None);
+    assert_eq!(
+        baseline.0,
+        (Some(Decimal::from(600)), Some(Decimal::from(6_000)), 0, 1)
+    );
+    assert_eq!(measure(Some(left_out())), baseline);
+}
+
 #[test]
 fn a_funded_book_agrees_with_the_query_clients_report() {
     let connector = Connector::start();

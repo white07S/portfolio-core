@@ -8,6 +8,24 @@ use orders::{Execution, ExecutionLedger, Scope};
 
 use crate::{Balance, Book};
 
+/// A contract checked only in reports. Only the currency code matters, never its scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeftOut {
+    pub conid: i32,
+    pub currency: Currency,
+    pub quantity: Decimal,
+}
+
+impl LeftOut {
+    /// Compare a venue observation with the configured holding.
+    #[must_use]
+    pub fn agrees(self, observed: Self) -> bool {
+        self.conid == observed.conid
+            && self.currency.code() == observed.currency.code()
+            && self.quantity == observed.quantity
+    }
+}
+
 /// One row of an explicit venue position report. Quantity is signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportedPosition {

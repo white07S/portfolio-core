@@ -2086,10 +2086,25 @@ are not themselves differences. An unknown execution is `Foreign` unless a `Clas
 input from a source bound for `foreign_evidence` recorded it as `Excluded` or `PreAdopted`. That
 cannot suppress position or cash differences or conflicting ids, and applies no fill.
 
+**Holdings outside the book.** In the full profile, `orders_client.left_out` names contracts an
+account holds but the node never trades. Each must be absent from the instrument mapping and all
+data streams. For that book the query client sends these observations first in configuration
+order. The portfolio checks each contract id, currency code and exact signed quantity as the
+rows arrive. The session's row count tracks progress and its defect code records pending
+differences across a snapshot. No observation enters a book, strategy position, reduce-only
+check or risk cap. The account's cash is still compared in full.
+
+A complete report must include one matching position per entry. A missing, repeated or changed
+holding gives `left_out_mismatch`. An execution in that contract gives `left_out_traded` even
+if it has an instrument or its id has a classification. It books nothing. Either finding blocks
+agreement and asks for an account halt. Reconcile a trade or changed quantity outside the node
+and open a new stream with the corrected list. There is no in-stream acknowledgement.
+An unknown holding outside both lists still makes positions incomplete.
+
 **What a trade made by hand needs.** An execution of the account that the connector does not tie
 to a place command (it gives no `instrument`: a trade made by hand, a conversion of currency,
 another program's order) is a row of its own, `unattributed_execution`, whatever its client order
-id and contract: the venue's execution id and the time, and nothing else. Without it the execution
+id, except for a left-out contract. It carries the venue's execution id and the time, and nothing else. Without it the execution
 kind could not be complete, and an account that is also traded by hand or converts currency would
 never reconcile. The books look the id up in the ledger first. An id the ledger holds is the
 node's own execution, already booked: the report differs as `Foreign` and halts the account, and
@@ -2101,18 +2116,13 @@ node's, so classify it as `excluded`, outside the accounting scope of the node).
 execution it does not know, but this row it only counts and does not look up. An execution that
 lacks its id or its time is left out with the fault, and the execution kind is then not complete.
 
-Two limits an operator meets:
-
-- A holding of the account in a contract the node does not list (not in
-  `orders_client.contracts`) leaves the positions kind incomplete, so every contract the account
-  holds must be an instrument of the node.
-- No input books a trade made by hand in one of the node's own instruments, so after one the
-  account differs until the position is flat again (and the cash the round trip made or cost is
-  booked). See [Not built yet](#not-built-yet).
+No input books a trade made by hand in one of the node's own instruments, so after one the
+account differs until the position is flat again (and the cash the round trip made or cost is
+booked). See [Not built yet](#not-built-yet).
 
 **Refusals and findings** carry codes for report results and differences (`report_missing`,
 `report_incomplete`, `report_unaligned`, `report_stale`, `report_duplicate_row`,
-`report_foreign_scope`, `report_currency`, `position_mismatch`, `cash_mismatch`,
+`report_foreign_scope`, `report_currency`, `position_mismatch`, `left_out_mismatch`, `left_out_traded`, `cash_mismatch`,
 `foreign_execution`) and for accounting inputs (`accounting_not_effective`,
 `accounting_conflict`, `accounting_evidence_missing`, `duplicate_accounting`,
 `accounting_nothing_waiting`, `fee_execution_overdue`). A waiting fee is a fee fact, not a
@@ -2851,8 +2861,8 @@ What a query does not tell the node:
 
 - A lookup reports no outcome of a cancel or modify command, and no rejection. Only the broker
   statuses that mean accepted, filled or cancelled conclude anything.
-- A record that lacks what a fact needs is left out with a fault. A position is named only
-  through `orders_client.contracts`. A currency's scale is taken from the instruments that
+- A record that lacks what a fact needs is left out with a fault. Positions require a mapping in
+  `orders_client.contracts` or an observation in `orders_client.left_out`. A currency's scale is taken from the instruments that
   settle in it or from the cash currencies the program gives the client; a balance other than
   zero in a currency of neither leaves cash incomplete, with a fault that names the code.
 - A failed question gives no fact, only a `QueryFault`. The fault channel holds 64; further

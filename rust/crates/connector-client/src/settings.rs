@@ -1,9 +1,14 @@
 //! The `orders_client`, `data_client` and `session` sections of a node's manifest.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use connector_wire::data::BarsOf;
-use ids::InstrumentId;
+use ids::{AccountId, InstrumentId, VenueId};
+use money::Currency;
+use orders::Scope;
+use portfolio::LeftOut;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use venue_access::Access;
 use venue_contract::{Behaviour, DuplicateSend};
@@ -83,12 +88,71 @@ pub struct OrdersClientSettings {
     /// What the venue behind the connector guarantees.
     pub behaviour: BehaviourSetting,
     /// The instrument of each contract the account may hold, by which queries name the
-    /// connector's positions. A holding of a contract not listed leaves a report's positions
+    /// connector's positions. A holding listed in neither contracts nor left_out leaves a report's positions
     /// incomplete. A cash balance needs no entry: the scale of its currency is that of the
     /// instruments that settle in it, or of the cash currencies the program gives
     /// `QueryClient::start`.
     #[serde(default)]
     pub contracts: Vec<ContractSetting>,
+    /// Holdings checked against the venue but never listed or traded. Full profile only.
+    #[serde(default)]
+    pub left_out: Vec<LeftOutSetting>,
+}
+
+/// One holding expected outside the book. Unknown keys are refused.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct LeftOutSetting {
+    /// Positive contract id, unique per book and absent from contracts and data streams.
+    #[cfg_attr(test, schemars(range(min = 1)))]
+    pub conid: i32,
+    /// The configured portfolio book whose account holds the contract.
+    pub book: LeftOutBook,
+    /// The currency code the venue must report.
+    pub currency: String,
+    /// Signed, nonzero quantity as exact decimal text.
+    pub quantity: String,
+}
+
+/// A venue and account in portfolio.books.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub struct LeftOutBook {
+    /// Venue id.
+    #[cfg_attr(test, schemars(with = "String"))]
+    pub venue: VenueId,
+    /// Account id.
+    #[cfg_attr(test, schemars(with = "String"))]
+    pub account: AccountId,
+}
+
+impl OrdersClientSettings {
+    /// The holdings in report order for each account. Errors name only the invalid key.
+    pub fn left_out_by_book(&self) -> Result<BTreeMap<Scope, Vec<LeftOut>>, &'static str> {
+        let mut books = BTreeMap::<Scope, Vec<LeftOut>>::new();
+        let mut seen = BTreeSet::new();
+        for entry in &self.left_out {
+            let scope = Scope::from_ids(entry.book.venue, entry.book.account);
+            let conid = entry.conid;
+            if conid <= 0 || !seen.insert((scope, conid)) || self.contracts.iter().any(|c| c.conid == conid) {
+                return Err("orders_client.left_out.conid");
+            }
+            let currency =
+                Currency::new(&entry.currency, 0).map_err(|_| "orders_client.left_out.currency")?;
+            let quantity = Decimal::from_str_exact(&entry.quantity)
+                .ok()
+                .filter(|q| !q.is_zero())
+                .ok_or("orders_client.left_out.quantity")?;
+            books.entry(scope).or_default().push(LeftOut {
+                conid,
+                currency,
+                quantity,
+            });
+        }
+        Ok(books)
+    }
 }
 
 fn query_limit() -> NonZeroUsize {

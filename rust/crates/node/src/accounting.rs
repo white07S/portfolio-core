@@ -90,6 +90,8 @@ pub fn requested_report(query: &Query) -> Option<(CommandId, orders::Scope)> {
 #[must_use]
 pub fn account_row(row: &ReconciliationRow) -> ReportRow {
     match row {
+        ReconciliationRow::LeftOut(row) => ReportRow::LeftOut(*row),
+        ReconciliationRow::LeftOutTraded => ReportRow::LeftOutTraded,
         ReconciliationRow::Position(position) => ReportRow::Position(position.clone()),
         ReconciliationRow::Cash(balance) => ReportRow::Cash(*balance),
         ReconciliationRow::Execution(execution) => ReportRow::Execution(execution.clone()),

@@ -247,7 +247,9 @@
     "query_endpoint": "http://127.0.0.1:9002",
     "query_retry": {"max_attempts": 3, "min_backoff": 1000, "max_backoff": 30000},
     "behaviour": {"duplicate_send": "idempotent", "absence_is_final": false},
-    "contracts": [{"conid": 1001, "instrument": "ACME"}]
+    "contracts": [{"conid": 1001, "instrument": "ACME"}],
+    "left_out": [{"conid": 2002, "book": {"venue": "XNAS", "account": "main"},
+                  "currency": "USD", "quantity": "-12.5"}]
   },
   "data_client": {
     "endpoint": "http://127.0.0.1:9001",

@@ -6,6 +6,12 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- In the full profile, list holdings the node must never trade in
+  [`orders_client.left_out`](rust/crates/connector-client/README.md). The default is empty.
+  A missing or changed holding or a trade blocks agreement. Reconcile outside the node and
+  open a new stream with the updated quantity, removing the entry if the holding is zero.
+  Rust callers should add `left_out: Vec::new()` to `OrdersClientSettings` and `BookSettings`
+  literals and handle the new report rows, findings, faults and codes in exhaustive matches.
 - Strategies can [record a decision](rust/crates/strategy-engine/README.md#recording-a-decision)
   with its turn, including in shadow. Enable `strategy.registrations[].record` to keep these
   outputs and read them with `Config::open_reader` after shutdown.

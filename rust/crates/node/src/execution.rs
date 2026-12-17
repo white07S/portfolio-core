@@ -33,7 +33,9 @@ pub fn report_row(row: &ReconciliationRow) -> Option<ReportRow> {
         // Execution refuses a listed order or execution it does not know. An unattributed one
         // it only counts and does not look up: the books judge it, by the ledger and their
         // classifications.
-        ReconciliationRow::Position(_)
+        ReconciliationRow::LeftOut(_)
+        | ReconciliationRow::LeftOutTraded
+        | ReconciliationRow::Position(_)
         | ReconciliationRow::Cash(_)
         | ReconciliationRow::UnattributedExecution { .. } => None,
         ReconciliationRow::Order {

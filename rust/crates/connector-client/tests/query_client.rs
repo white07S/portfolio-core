@@ -57,6 +57,7 @@ fn settings(endpoint: &str, dir: &TempDir) -> OrdersClientSettings {
             min_backoff: 1,
             max_backoff: 5,
         },
+        left_out: Vec::new(),
         contracts: vec![ContractSetting {
             conid: 1001,
             instrument: InstrumentId::new("ACME").unwrap(),
@@ -603,6 +604,57 @@ async fn a_failed_route_leaves_only_its_own_kind_incomplete() {
         assert_eq!(setup.report_end().await, (rows, expected), "{path}");
         assert_eq!(setup.faults.recv().await.unwrap().kind, QueryFaultKind::Refused);
     }
+}
+
+#[tokio::test]
+async fn left_out_rows_are_complete_in_book_order_without_an_instrument() {
+    let mut setup = setup(|settings| {
+        settings.left_out = serde_json::from_value(serde_json::json!([
+            {"conid":3003,"book":{"venue":"XSIM","account":"ACC-1"},"currency":"EUR","quantity":"1.5"},
+            {"conid":2002,"book":{"venue":"XSIM","account":"ACC-1"},"currency":"USD","quantity":"-4"},
+            {"conid":2002,"book":{"venue":"XSIM","account":"ACC-2"},"currency":"USD","quantity":"7"}
+        ]))
+        .unwrap();
+    })
+    .await;
+    setup.connector.position(position(2002, -4)).await;
+    let mut other = position(3003, 1);
+    other.quantity = Decimal::new(15, 1);
+    other.currency = "EUR".to_owned();
+    setup.connector.position(other).await;
+    let mut trade = execution("");
+    trade.conid = 2002;
+    trade.instrument = None;
+    setup.connector.execution(trade).await;
+    setup.client.ask(report_query());
+    for (conid, quantity, currency) in [
+        (3003, Decimal::new(15, 1), "EUR"),
+        (2002, Decimal::from(-4), "USD"),
+    ] {
+        let VenueFact::ReconciliationRow {
+            row: ReconciliationRow::LeftOut(held),
+            ..
+        } = setup.answer().await.fact
+        else {
+            panic!("expected an observation outside the book");
+        };
+        assert_eq!(
+            (held.conid, held.quantity, held.currency.code()),
+            (conid, quantity, currency)
+        );
+    }
+    assert!(matches!(
+        setup.answer().await.fact,
+        VenueFact::ReconciliationRow {
+            row: ReconciliationRow::LeftOutTraded,
+            ..
+        }
+    ));
+    let VenueFact::ReconciliationEnd { rows, complete, .. } = setup.answer().await.fact else {
+        panic!("no other rows");
+    };
+    assert_eq!(rows, 3);
+    assert!(complete.positions && complete.executions);
 }
 
 #[tokio::test]

@@ -383,6 +383,67 @@ fn held() -> [ReportRow; 2] {
 }
 
 #[test]
+fn left_out_requires_each_contract_once_even_when_quantities_are_equal() {
+    let first = portfolio::LeftOut {
+        conid: 3003,
+        currency: usd(),
+        quantity: Decimal::from(1_000_000),
+    };
+    let second = portfolio::LeftOut { conid: 2002, ..first };
+    let mut config = parse(settings(64));
+    config.books[0].left_out = vec![first, second];
+    let mut subject = Account::new();
+    subject.state = PortfolioState::try_new(&config).unwrap();
+    let a = ReportRow::LeftOut(first);
+    let b = ReportRow::LeftOut(second);
+    assert_eq!(
+        subject.report(&[a.clone(), b, cash(1_000)], 10, 11),
+        ReportResult::Agreed
+    );
+    assert!(subject.reconciled());
+    assert_eq!(
+        subject.report(&[a.clone(), a, cash(1_000)], 20, 21),
+        ReportResult::Differs
+    );
+    assert!(!subject.reconciled());
+    assert_eq!(subject.seen.findings, [Difference::LeftOutMismatch]);
+    assert_eq!(
+        subject.seen.alerts,
+        [(account(), Alert::Report(ReportFault::LeftOutMismatch))]
+    );
+}
+
+#[test]
+fn a_left_out_trade_voids_agreement_even_before_the_report_ends() {
+    let holding = portfolio::LeftOut {
+        conid: 3003,
+        currency: usd(),
+        quantity: Decimal::ONE,
+    };
+    let mut config = parse(settings(64));
+    config.books[0].left_out.push(holding);
+    let mut subject = Account::new();
+    subject.state = PortfolioState::try_new(&config).unwrap();
+    assert_eq!(
+        subject.report(&[ReportRow::LeftOut(holding), cash(1_000)], 10, 11),
+        ReportResult::Agreed
+    );
+    let id = subject.begin(account(), 20);
+    subject.rows(id, account(), &[ReportRow::LeftOutTraded, cash(1_000)]);
+    assert!(!subject.reconciled());
+    assert_eq!(
+        subject.seen.alerts,
+        [(account(), Alert::Report(ReportFault::LeftOutTraded))]
+    );
+    subject.end(id, account(), marker(2, 20), 21);
+    assert_eq!(subject.result(), ReportResult::Differs);
+    assert_eq!(
+        subject.seen.findings,
+        [Difference::LeftOutTraded, Difference::LeftOutMismatch]
+    );
+}
+
+#[test]
 fn a_complete_report_that_matches_the_book_agrees() {
     let mut subject = Account::new();
     subject.fill("exec-1", 5, 5);

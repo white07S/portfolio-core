@@ -96,13 +96,11 @@ New key under `orders_client`, next to `contracts`
 ([`connector-client/src/settings.rs`](../../rust/crates/connector-client/src/settings.rs)). It is
 read by the same strict decoder; unknown keys are refused.
 
-| Key | Type | Meaning | Default |
-|---|---|---|---|
-| `orders_client.left_out` | array of objects | One entry for each contract left out. | `[]` |
-| `left_out[].conid` | integer, positive | The connector's contract id, as in `contracts[].conid`. | required |
-| `left_out[].book` | `{"venue": "...", "account": "..."}` | The book whose account holds it. Must name a configured book. | required |
-| `left_out[].currency` | currency code | The currency the report states for the row. | required |
-| `left_out[].quantity` | exact decimal text, signed | The quantity held, as the report states it. Zero is refused: a contract not held is not left out. | required |
+The [configuration schema](../../rust/crates/connector-client/config-schema.json) defines
+`orders_client.left_out`, an array that defaults to empty. Each entry gives a positive integer
+`conid`, a configured `book` (venue and account), the reported `currency` code and the signed
+`quantity` as exact decimal text. Zero is refused because the account holds no such position.
+See the [example manifest](../guides/example-manifest.json).
 
 **Start-up refuses** (before any task starts, naming the key and no value):
 

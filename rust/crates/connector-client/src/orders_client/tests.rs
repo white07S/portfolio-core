@@ -33,6 +33,7 @@ fn settings(endpoint: &str, token_dir: &TempDir, access: AccessSetting) -> Order
         query_limit: node_runtime::DEFAULT_QUERY_LIMIT,
         query_endpoint: None,
         query_retry: RetrySettings::default(),
+        left_out: Vec::new(),
         contracts: Vec::new(),
         behaviour: BehaviourSetting {
             duplicate_send: DuplicateSendSetting::Idempotent,

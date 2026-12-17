@@ -92,6 +92,15 @@ impl Document {
         }
         let mut sections: BTreeMap<String, Value> =
             serde_json::from_slice(bytes).map_err(|_| Invalid("document"))?;
+        // An explicitly empty list has the same stream identity as the original default.
+        if self
+            .orders_client
+            .as_ref()
+            .is_some_and(|client| client.left_out.is_empty())
+            && let Some(client) = sections.get_mut("orders_client").and_then(Value::as_object_mut)
+        {
+            client.remove("left_out");
+        }
         let node: Definitions = serde_json::from_value(sections.remove("node").ok_or(Invalid("node"))?)
             .map_err(|_| Invalid("node.instruments/calendars"))?;
         let n = &self.node;
@@ -416,6 +425,34 @@ mod tests {
             assert!(config.bind(vec![entry(), second()]).is_ok());
             assert!(config.bind(vec![entry(), entry()]).is_err());
             assert!(config.bind(vec![second(), entry()]).is_err());
+        });
+    }
+
+    #[test]
+    fn left_out_pins_only_nonempty_holdings_at_revision_four() {
+        with_examples(|| {
+            let encode = |doc: &Value| {
+                let config = Config::from_document(&serde_json::to_vec(doc).unwrap()).unwrap();
+                assert_eq!(config.manifest.data().configuration.replay_revision, 4);
+                let mut bytes = vec![0; config.limits.manifest_bytes()];
+                let len = Codec::new(config.limits)
+                    .encode_manifest(&config.manifest, &mut bytes)
+                    .unwrap();
+                bytes.truncate(len);
+                bytes
+            };
+            let mut doc: Value = serde_json::from_slice(FULL).unwrap();
+            let original = encode(&doc);
+            doc["orders_client"]["left_out"] = json!([]);
+            assert_eq!(encode(&doc), original);
+            doc["orders_client"]["left_out"] = json!([{
+                "conid": 2002, "book": {"venue":"XNAS","account":"main"},
+                "currency":"USD", "quantity":"-12.5"
+            }]);
+            let changed = encode(&doc);
+            assert_ne!(changed, original);
+            doc["orders_client"]["left_out"][0]["quantity"] = json!("12.5");
+            assert_ne!(encode(&doc), changed);
         });
     }
 

@@ -765,7 +765,7 @@ impl Sources {
 }
 
 impl Document {
-    fn validate(self, bytes: &[u8]) -> Result<Config> {
+    fn validate(mut self, bytes: &[u8]) -> Result<Config> {
         let n = &self.node;
         if n.stream == n.manifest {
             return Err(Invalid("node.manifest"));
@@ -787,6 +787,26 @@ impl Document {
         sources.bind(n.runtime_source, "node.runtime_source")?;
         sources.bind(n.audit_source, "node.audit_source")?;
         sources.bind(self.session.source, "session.source")?;
+        if let Some(client) = &self.orders_client {
+            if self.strategy.registrations.is_empty() && !client.left_out.is_empty() {
+                return Err(Invalid("orders_client.left_out"));
+            }
+            for (scope, entries) in client.left_out_by_book().map_err(Invalid)? {
+                if entries
+                    .iter()
+                    .any(|entry| self.data_client.streams.iter().any(|s| s.conid == entry.conid))
+                {
+                    return Err(Invalid("orders_client.left_out.conid"));
+                }
+                let book = self
+                    .portfolio
+                    .books
+                    .iter_mut()
+                    .find(|b| orders::Scope::from_ids(b.venue, b.account) == scope)
+                    .ok_or(Invalid("orders_client.left_out.book"))?;
+                book.left_out = entries;
+            }
+        }
         let data = self.validate_data(venue, &mut sources)?;
         let (risk, controls) = self.validate_engines(venue)?;
         self.validate_profile(&controls, &mut sources)?;
@@ -1353,6 +1373,75 @@ mod tests {
             fs::set_permissions(key, fs::Permissions::from_mode(0o644)).unwrap();
         }
         check();
+    }
+
+    #[test]
+    fn left_out_requires_a_disjoint_contract_and_a_book_that_gets_reports() {
+        with_examples(|| {
+            let full = example("full.json", 1);
+            let mut minimal = example("minimal.json", 0);
+            let mut doc = full.clone();
+            let entry = json!({
+                "conid": 2002, "book":{"venue":"XNAS", "account":"main"},
+                "currency":"USD", "quantity":"-12.5"
+            });
+            doc["orders_client"]["left_out"] = json!([entry]);
+            let loaded = Config::from_document(&serde_json::to_vec(&doc).unwrap()).unwrap();
+            let expected = &loaded.document.portfolio.books[0].left_out;
+            assert_eq!(expected.len(), 1);
+            assert_eq!(expected[0].conid, 2002);
+            assert_eq!(expected[0].quantity.to_string(), "-12.5");
+
+            let refuse = |doc: &Value, key| {
+                let bytes = serde_json::to_vec(doc).unwrap();
+                rejected(&bytes, key);
+                assert_eq!(Config::load("bad.json").err(), Some(Invalid(key)));
+            };
+            for (field, value, key) in [
+                ("conid", json!(0), "orders_client.left_out.conid"),
+                ("conid", json!(-5), "orders_client.left_out.conid"),
+                ("conid", json!(1001), "orders_client.left_out.conid"),
+                (
+                    "currency",
+                    json!("private-value"),
+                    "orders_client.left_out.currency",
+                ),
+                ("quantity", json!("-0.00"), "orders_client.left_out.quantity"),
+                (
+                    "quantity",
+                    json!("private-value"),
+                    "orders_client.left_out.quantity",
+                ),
+                (
+                    "book",
+                    json!({"venue":"XNAS","account":"other"}),
+                    "orders_client.left_out.book",
+                ),
+            ] {
+                let mut bad = doc.clone();
+                bad["orders_client"]["left_out"][0][field] = value;
+                refuse(&bad, key);
+            }
+            let mut stream = doc.clone();
+            stream["data_client"]["streams"][0]["conid"] = json!(2002);
+            refuse(&stream, "orders_client.left_out.conid");
+            let mut twice = doc.clone();
+            twice["orders_client"]["left_out"] = json!([entry, entry]);
+            refuse(&twice, "orders_client.left_out.conid");
+            minimal["orders_client"] = doc["orders_client"].clone();
+            refuse(&minimal, "orders_client.left_out");
+            let mut absent = full;
+            absent.as_object_mut().unwrap().remove("orders_client");
+            refuse(&absent, "orders_client");
+            let mut misplaced = absent.clone();
+            misplaced["portfolio"]["books"][0]["left_out"] = json!([entry]);
+            rejected(&serde_json::to_vec(&misplaced).unwrap(), "left_out");
+            absent["left_out"] = json!([entry]);
+            rejected(&serde_json::to_vec(&absent).unwrap(), "left_out");
+            change(&doc, "/orders_client/left_out/0/quantity", json!(12), "quantity");
+            doc["orders_client"]["left_out"][0]["ignore"] = json!("private-value");
+            rejected(&serde_json::to_vec(&doc).unwrap(), "ignore");
+        });
     }
 
     #[test]

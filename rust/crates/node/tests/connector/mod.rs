@@ -59,6 +59,7 @@ impl Connector {
                 min_backoff: 1,
                 max_backoff: 1,
             },
+            left_out: Vec::new(),
             contracts: vec![ContractSetting {
                 conid: CONID,
                 instrument: instrument("ACME"),
@@ -126,13 +127,29 @@ impl Connector {
         });
     }
 
+    pub(crate) fn leave_out(&mut self, held: portfolio::LeftOut) {
+        self.settings.left_out.push(connector_client::LeftOutSetting {
+            conid: held.conid,
+            book: connector_client::LeftOutBook {
+                venue: ids::VenueId::new("V1").unwrap(),
+                account: ids::AccountId::new("A1").unwrap(),
+            },
+            currency: held.currency.code().to_owned(),
+            quantity: held.quantity.to_string(),
+        });
+    }
+
     pub(crate) fn position(&self, account: &str, quantity: i64) {
+        self.holding(account, CONID, "USD", quantity);
+    }
+
+    pub(crate) fn holding(&self, account: &str, conid: i32, currency: &str, quantity: i64) {
         let position = Position {
             account: account.to_owned(),
-            conid: CONID,
+            conid,
             symbol: "ACME".to_owned(),
             sec_type: "STK".to_owned(),
-            currency: "USD".to_owned(),
+            currency: currency.to_owned(),
             quantity: Decimal::from(quantity),
             average_cost: Decimal::TEN,
         };
@@ -141,13 +158,17 @@ impl Connector {
 
     /// A buy of ACME at 10.
     pub(crate) fn execution(&self, account: &str, order: &str, id: &str, quantity: i64, at: &str) {
+        self.trade(account, order, id, quantity, at, CONID);
+    }
+
+    pub(crate) fn trade(&self, account: &str, order: &str, id: &str, quantity: i64, at: &str, conid: i32) {
         let execution = Execution {
             execution_id: id.to_owned(),
             client_order_id: order.to_owned(),
             broker_order_id: 1,
             perm_id: 1,
             account: account.to_owned(),
-            conid: CONID,
+            conid,
             symbol: "ACME".to_owned(),
             side: Some(Side::Buy),
             shares: Decimal::from(quantity),

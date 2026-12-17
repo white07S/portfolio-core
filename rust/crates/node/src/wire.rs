@@ -530,6 +530,16 @@ enum MarketDataDef {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "portfolio::LeftOut", deny_unknown_fields)]
+struct LeftOutDef {
+    conid: i32,
+    #[serde(with = "decimal")]
+    quantity: Decimal,
+    #[serde(with = "currency")]
+    currency: Currency,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "ReportedPosition", deny_unknown_fields)]
 pub(crate) struct ReportedPositionDef {
     instrument: InstrumentId,
@@ -588,6 +598,8 @@ pub(crate) struct ExecutionDef {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "ReconciliationRow", rename_all = "snake_case", deny_unknown_fields)]
 enum ReconciliationRowDef {
+    LeftOut(#[serde(with = "LeftOutDef")] portfolio::LeftOut),
+    LeftOutTraded,
     Position(#[serde(with = "ReportedPositionDef")] ReportedPosition),
     Cash(#[serde(with = "balance")] Balance),
     Order {
@@ -1378,6 +1390,9 @@ pub(crate) struct ClassificationDef {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Defect", rename_all = "snake_case")]
 pub(crate) enum DefectDef {
+    LeftOutMismatch,
+    LeftOutTraded,
+    LeftOutMismatchAndTraded,
     DuplicateRow,
     ForeignScope,
     Currency,
@@ -1414,6 +1429,8 @@ struct ReportSummaryDef {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Difference", rename_all = "snake_case", deny_unknown_fields)]
 enum DifferenceDef {
+    LeftOutMismatch,
+    LeftOutTraded,
     Position {
         instrument: InstrumentId,
         #[serde(with = "decimal")]

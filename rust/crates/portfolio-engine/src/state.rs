@@ -24,6 +24,7 @@ pub(crate) struct Held {
     /// From the settings: it does not change and is not copied.
     pub(crate) sources: Sources,
     pub(crate) reports: Reports,
+    pub(crate) left_out: Box<[portfolio::LeftOut]>,
 }
 
 /// The portfolio engine's partition: one [`Book`] per configured venue and account. The book
@@ -167,7 +168,7 @@ impl State for PortfolioState {
         let mut held = Vec::new();
         held.try_reserve_exact(books.len())
             .map_err(|_| SettingsError::Memory)?;
-        for ((book, sources), (view, _)) in books.into_iter().zip(settings.books()?) {
+        for ((book, sources, left_out), (view, ..)) in books.into_iter().zip(settings.books()?) {
             let reports = Reports::try_new(
                 view,
                 settings.capacity.report_rows,
@@ -175,6 +176,7 @@ impl State for PortfolioState {
             )
             .ok_or(SettingsError::Memory)?;
             held.push(Held {
+                left_out: left_out.into(),
                 book,
                 revision: 0,
                 sources,
