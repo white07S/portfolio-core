@@ -343,9 +343,11 @@ impl Scene<'_> {
         Ok(())
     }
 
-    /// After waiting fees and reservations, a later buy may spend sale proceeds from the turn
-    /// that books each fill into ledger cash, excluding the working remainder and subject to
-    /// the venue's own settlement rules (see “When sale proceeds may be spent” in `docs/architecture.md`).
+    /// Cash must cover the debit after waiting fees and the debits already reserved.
+    /// The proceeds of each sell fill count from the turn that books it, and those of
+    /// the part still working never count. The node does not enforce venue restrictions
+    /// on spending unsettled proceeds. See “When sale proceeds may be spent” in
+    /// `docs/architecture.md`.
     fn cash(&self) -> Result<(), Denial> {
         let debit = match self.proposal.side {
             contracts::OrderSide::Buy => {
