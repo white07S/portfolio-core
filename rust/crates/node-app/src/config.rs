@@ -138,7 +138,7 @@ impl Config {
     fn admitted(&self) -> Result<facts::Admitted> {
         let d = &self.document;
         let [connector, approvals, operators] = inbound::publishers(
-            d.consumer().ok_or(Invalid("facts"))?,
+            d.facts.as_ref().ok_or(Invalid("facts"))?,
             d.approval.as_ref().ok_or(Invalid("approval"))?,
             d.operator.as_ref().ok_or(Invalid("operator"))?,
         )?
@@ -213,7 +213,7 @@ impl Config {
         &self,
         broker: B,
     ) -> Result<(facts_nats::FactsInbound<B, facts::Translate>, NonZeroU32)> {
-        let settings = self.document.consumer().ok_or(Invalid("facts"))?;
+        let settings = self.document.facts.as_ref().ok_or(Invalid("facts"))?;
         let admitted = self.admitted()?;
         let inbound = facts_nats::FactsInbound::new(
             settings,
@@ -229,7 +229,7 @@ impl Config {
     }
 
     /// The full profile's broker settings. A data-only node has none.
-    pub(crate) fn inbound(&self) -> Option<&facts_nats::ReaderSettings> {
+    pub(crate) fn inbound(&self) -> Option<&facts_nats::Settings> {
         self.document.facts.as_ref()
     }
 
@@ -252,7 +252,7 @@ impl Config {
             .publication
             .as_ref()
             .zip(self.publication.as_ref())
-            .map(|(p, (_, subject))| p.settings(subject, d.consumer()))
+            .map(|(p, (_, subject))| p.settings(subject, d.facts.as_ref()))
             .transpose()?;
         let n = &d.node;
         Ok(crate::start::Settings {
@@ -419,7 +419,7 @@ struct Document {
     #[serde(default, deserialize_with = "present")]
     orders_client: Option<connector_client::OrdersClientSettings>,
     #[serde(default, deserialize_with = "present")]
-    facts: Option<facts_nats::ReaderSettings>,
+    facts: Option<facts_nats::Settings>,
     #[serde(default, deserialize_with = "present")]
     approval: Option<approval_http::Settings>,
     #[serde(default, deserialize_with = "present")]
@@ -779,10 +779,6 @@ impl Sources {
 }
 
 impl Document {
-    fn consumer(&self) -> Option<&facts_nats::Settings> {
-        self.facts.as_ref().map(|reader| &reader.settings)
-    }
-
     fn validate(mut self, bytes: &[u8]) -> Result<Config> {
         let n = &self.node;
         if n.stream == n.manifest {
@@ -832,7 +828,7 @@ impl Document {
         let publication = self
             .publication
             .as_ref()
-            .map(|p| p.validate(self.consumer()))
+            .map(|p| p.validate(self.facts.as_ref()))
             .transpose()?;
         self.validate_broker_accounts()?;
         n.writer.check("node.writer")?;
@@ -865,7 +861,7 @@ impl Document {
     /// a connection reads it, since a token names its account by itself. No two have the same
     /// user name.
     fn validate_broker_accounts(&self) -> Result<()> {
-        let facts = self.consumer();
+        let facts = self.facts.as_ref();
         let approval = self.approval.as_ref().map(|a| &a.broker);
         let operator = self.operator.as_ref().map(|o| &o.broker);
         let mut users = BTreeSet::new();
@@ -1045,7 +1041,7 @@ impl Document {
                 controls.policies(),
             )?;
             let connector = inbound::validate(
-                self.consumer().ok_or(Invalid("facts"))?,
+                self.facts.as_ref().ok_or(Invalid("facts"))?,
                 self.approval.as_ref().ok_or(Invalid("approval"))?,
                 self.operator.as_ref().ok_or(Invalid("operator"))?,
                 controls,

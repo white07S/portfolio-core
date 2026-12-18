@@ -54,6 +54,7 @@ pub(crate) fn settings() -> Settings {
         ack_wait: 500,
         user: None,
         secret_file: None,
+        inbox_prefix: None,
     }
 }
 

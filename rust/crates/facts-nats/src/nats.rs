@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio::task::JoinSet;
 
 use crate::inbound::{Broker, Received};
-use crate::settings::{ConfigError, InboxPrefix, ReaderSettings, Settings, requires_tls};
+use crate::settings::{ConfigError, InboxPrefix, Settings, requires_tls};
 
 /// The wait before the consumer is read again after an error.
 const REOPEN_AFTER: Duration = Duration::from_secs(1);
@@ -192,24 +192,10 @@ fn read_secret(path: &str) -> Result<String, ConfigError> {
     Ok(secret.to_owned())
 }
 
-impl ReaderSettings {
-    /// Connect the durable consumer with this reader's reply permissions.
-    pub async fn connect(&self) -> Result<NatsBroker, ConnectError> {
-        NatsBroker::connect_with_inbox_prefix(&self.settings, self.inbox_prefix.as_ref()).await
-    }
-}
-
 impl NatsBroker {
     /// Check the settings, connect, and create or update the durable consumer. The stream must
     /// exist.
     pub async fn connect(settings: &Settings) -> Result<Self, ConnectError> {
-        Self::connect_with_inbox_prefix(settings, None).await
-    }
-
-    async fn connect_with_inbox_prefix(
-        settings: &Settings,
-        inbox_prefix: Option<&InboxPrefix>,
-    ) -> Result<Self, ConnectError> {
         settings.validate()?;
         let (lost_to, lost) = channel(1);
         let disconnected = lost_to.clone();
@@ -217,7 +203,7 @@ impl NatsBroker {
             &settings.urls,
             settings.user.as_deref(),
             settings.secret_file.as_deref(),
-            inbox_prefix,
+            settings.inbox_prefix.as_ref(),
             move |event| {
                 if matches!(event, Event::Disconnected) {
                     // A full channel already holds a loss that has not been read.

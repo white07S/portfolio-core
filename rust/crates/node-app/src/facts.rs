@@ -20,12 +20,12 @@ use crate::{ConfigError, Error, relay};
 
 /// Connect the broker that carries the publishers' deliveries, with its durable consumer. The
 /// errors name the setting at fault and carry neither an address nor a secret.
-pub(crate) async fn connect(reader: &facts_nats::ReaderSettings) -> Result<NatsBroker, Error> {
+pub(crate) async fn connect(settings: &facts_nats::Settings) -> Result<NatsBroker, Error> {
     reach(
-        reader.settings.secret_file.as_deref(),
+        settings.secret_file.as_deref(),
         "facts.secret_file",
         "facts.urls",
-        reader.connect(),
+        NatsBroker::connect(settings),
     )
     .await
 }

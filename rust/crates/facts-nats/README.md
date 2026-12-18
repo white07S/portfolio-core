@@ -11,12 +11,11 @@ what cannot be applied, and stops on a reused identity.
 ## Use
 
 ```rust,no_run
-use facts_nats::{FactsInbound, ReaderSettings};
+use facts_nats::{FactsInbound, NatsBroker, Settings};
 use node_runtime::Bridge;
 
-async fn bridge(reader: &ReaderSettings) -> Result<(), Box<dyn std::error::Error>> {
-    let broker = reader.connect().await?;
-    let settings = &reader.settings;
+async fn bridge(settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
+    let broker = NatsBroker::connect(settings).await?;
     // Your translation of a publisher's envelope into a node input: for a connector's order
     // events, `connector_client::order_event_input`; for approvals,
     // `approval_http::approval_input`. This one refuses everything.

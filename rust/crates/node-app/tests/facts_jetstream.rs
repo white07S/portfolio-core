@@ -253,7 +253,7 @@ impl Node<Jet> {
     /// Deliveries the server still waits for an acknowledgement of, and the last it has one of.
     pub(super) async fn consumer(&self) -> (usize, u64) {
         let stream = self.stream.js.get_stream(&self.stream.name).await.unwrap();
-        let name = self.config().inbound().unwrap().settings.consumer.clone();
+        let name = self.config().inbound().unwrap().consumer.clone();
         let mut consumer: PullConsumer = stream.get_consumer(&name).await.unwrap();
         let info = consumer.info().await.unwrap();
         (info.num_ack_pending, info.ack_floor.stream_sequence)
@@ -623,7 +623,7 @@ async fn failing_acknowledgements_are_spaced_by_the_redelivery_delay() {
 async fn a_broker_that_cannot_be_connected_is_named_without_its_secret() {
     let node = Node::jetstream(3_000).await;
     let settings = node.config().inbound().unwrap().clone();
-    let refused = async |settings: &facts_nats::ReaderSettings| {
+    let refused = async |settings: &facts_nats::Settings| {
         let error = crate::facts::connect(settings).await.err().unwrap();
         error.to_string()
     };
@@ -633,14 +633,14 @@ async fn a_broker_that_cannot_be_connected_is_named_without_its_secret() {
     let link = Link::to(address).await;
     link.cut();
     let mut unreachable = settings.clone();
-    unreachable.settings.urls = vec![format!("nats://127.0.0.1:{}", link.port)];
+    unreachable.urls = vec![format!("nats://127.0.0.1:{}", link.port)];
     assert_eq!(refused(&unreachable).await, "cannot connect to facts.urls");
 
     let mut missing = settings.clone();
-    missing.settings.stream.push_str("-missing");
+    missing.stream.push_str("-missing");
     assert_eq!(refused(&missing).await, "cannot connect to facts.stream");
 
-    let secret = settings.settings.secret_file.as_deref().unwrap();
+    let secret = settings.secret_file.as_deref().unwrap();
     fs::set_permissions(secret, PermissionsExt::from_mode(0o644)).unwrap();
     assert_eq!(
         refused(&settings).await,

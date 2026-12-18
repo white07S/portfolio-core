@@ -66,36 +66,7 @@ impl InboxPrefix {
     }
 }
 
-pub use reader::ReaderSettings;
-
-#[expect(
-    clippy::disallowed_types,
-    reason = "Serde generates float visitors for flattened field names. These settings contain no amounts."
-)]
-mod reader {
-    use super::{Deserialize, InboxPrefix, Settings};
-
-    /// The `facts` section. Unknown keys are refused.
-    #[derive(Debug, Clone, Deserialize)]
-    #[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
-    #[serde(deny_unknown_fields)]
-    pub struct ReaderSettings {
-        #[serde(flatten)]
-        pub settings: Settings,
-        /// Reply subject prefix (omit for `_INBOX`). Use nonempty dot-separated tokens without
-        /// whitespace, control characters, `*` or `>`. Like `urls` and `secret_file`, this belongs
-        /// to the stream manifest. Adding, changing or removing it requires a new stream.
-        #[serde(
-            default,
-            deserialize_with = "InboxPrefix::read",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[cfg_attr(test, schemars(with = "String"))]
-        pub inbox_prefix: Option<InboxPrefix>,
-    }
-}
-
-/// Consumer and delivery settings shared with the in-process bridge.
+/// The `facts` settings. Unknown keys are refused.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema, serde::Serialize))]
 #[serde(deny_unknown_fields)]
@@ -121,6 +92,16 @@ pub struct Settings {
     /// A file holding the password of `user`, or the token. It is read once, on connect, must
     /// be readable by its owner only, and surrounding whitespace is dropped.
     pub secret_file: Option<String>,
+    /// Reply subject prefix (omit for `_INBOX`). Use nonempty dot-separated tokens without
+    /// whitespace, control characters, `*` or `>`. Like `urls` and `secret_file`, this belongs
+    /// to the stream manifest. Adding, changing or removing it requires a new stream.
+    #[serde(
+        default,
+        deserialize_with = "InboxPrefix::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, schemars(with = "String"))]
+    pub inbox_prefix: Option<InboxPrefix>,
 }
 
 /// One publisher the broker authenticates. Give its broker account the right to publish on its
@@ -143,7 +124,7 @@ pub struct Publisher {
 #[serde(deny_unknown_fields)]
 pub struct FactsSettings {
     /// The consumer of a connector's facts.
-    pub facts: ReaderSettings,
+    pub facts: Settings,
 }
 
 fn default_max_deliveries() -> u32 {
@@ -270,6 +251,7 @@ mod tests {
             ack_wait: 30_000,
             user: None,
             secret_file: None,
+            inbox_prefix: None,
         }
     }
 
@@ -382,16 +364,17 @@ mod tests {
     #[test]
     fn the_reader_keeps_the_flat_section_strict_and_omits_an_absent_prefix() {
         let mut section = serde_json::to_value(settings()).unwrap();
-        let reader: super::ReaderSettings = serde_json::from_value(section.clone()).unwrap();
+        assert!(section.get("inbox_prefix").is_none());
+        let reader: Settings = serde_json::from_value(section.clone()).unwrap();
         assert_eq!(serde_json::to_value(reader).unwrap(), section);
         section["unexpected"] = serde_json::json!("value");
-        assert!(serde_json::from_value::<super::ReaderSettings>(section).is_err());
+        assert!(serde_json::from_value::<Settings>(section).is_err());
     }
 
     // The committed schema is what the README's configuration reference is checked against.
     #[test]
     fn the_committed_schema_is_the_schema_of_the_settings() {
-        let schema = schemars::schema_for!(super::ReaderSettings);
+        let schema = schemars::schema_for!(Settings);
         let generated = serde_json::to_string_pretty(&schema).unwrap() + "\n";
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/config-schema.json");
         if std::env::var_os("UPDATE_CONFIG_SCHEMA").is_some() {

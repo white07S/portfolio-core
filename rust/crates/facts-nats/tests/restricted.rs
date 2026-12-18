@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use async_nats::jetstream::{self, context, stream};
 use async_nats::{ConnectOptions, Event};
-use facts_nats::{Broker, ConnectError, ReaderSettings};
+use facts_nats::{Broker, ConnectError, NatsBroker, Settings};
 use futures_util::{FutureExt, StreamExt};
 use serde_json::json;
 use tokio::time::timeout;
@@ -58,8 +58,8 @@ async fn reader_needs_its_own_inbox_for_stream_lookup_delivery_and_ack() {
         "stream": "FACTS", "consumer": "node", "ack_wait": 30000,
         "publishers": [{"name":"connector-a", "subject":"facts.a", "source_tag":7}]
     });
-    let default: ReaderSettings = serde_json::from_value(settings.clone()).unwrap();
-    let Err(ConnectError::Stream(error)) = default.connect().await else {
+    let default: Settings = serde_json::from_value(settings.clone()).unwrap();
+    let Err(ConnectError::Stream(error)) = NatsBroker::connect(&default).await else {
         panic!("expected stream lookup to fail with the default inbox");
     };
     let request = error
@@ -70,8 +70,8 @@ async fn reader_needs_its_own_inbox_for_stream_lookup_delivery_and_ack() {
     assert_eq!(request.kind(), context::RequestErrorKind::TimedOut);
 
     settings["inbox_prefix"] = json!("_INBOX.reader");
-    let reader: ReaderSettings = serde_json::from_value(settings).unwrap();
-    let mut broker = reader.connect().await.unwrap();
+    let reader: Settings = serde_json::from_value(settings).unwrap();
+    let mut broker = NatsBroker::connect(&reader).await.unwrap();
     let payload = b"delivery".to_vec();
     js.publish("facts.a", payload.clone().into())
         .await

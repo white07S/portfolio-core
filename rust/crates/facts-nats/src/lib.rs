@@ -6,6 +6,4 @@ mod settings;
 
 pub use inbound::{Broker, Fact, FactsInbound, Received, UNKNOWN_PUBLISHER};
 pub use nats::{ConnectError, NatsBroker, NatsPublisher, connect_with_token};
-pub use settings::{
-    ConfigError, FactsSettings, InboxPrefix, Publisher, ReaderSettings, Settings, requires_tls,
-};
+pub use settings::{ConfigError, FactsSettings, InboxPrefix, Publisher, Settings, requires_tls};

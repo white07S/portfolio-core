@@ -122,6 +122,7 @@ pub(crate) fn facts_settings(url: &str) -> facts_nats::Settings {
         ack_wait: 5000,
         user: None,
         secret_file: None,
+        inbox_prefix: None,
     }
 }
 
