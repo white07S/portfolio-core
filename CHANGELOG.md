@@ -11,9 +11,16 @@ no stable API: a minor version may change any public item, and the entry says ho
   replies. Omit them all to keep the same behavior and manifest bytes. Like `urls` and
   `secret_file`, each explicit prefix belongs to the stream manifest. Adding, changing or
   removing one requires a new stream. Startup and the offline reader report
-  `ManifestMismatch` for the existing stream. In Rust, `FactsSettings.facts` now holds
-  `ReaderSettings`. Call its `connect()` and pass its `settings` to the bridge. Add
-  `inbox_prefix: None` to existing `BrokerSettings` literals.
+  `ManifestMismatch` for the existing stream.
+- **Additive.** `facts_nats::InboxPrefix` validates a prefix via `TryFrom<String>` or
+  `InboxPrefix::read` during deserialization. `NatsBroker::connect` uses the reader's prefix.
+  Publishers can use `signed_http::BrokerSettings::connect` or pass a prefix directly to
+  `facts_nats::NatsPublisher::connect_with_inbox_prefix`.
+- **Breaking:** `facts_nats::Settings` and `signed_http::BrokerSettings` have a new field
+  `inbox_prefix: Option<InboxPrefix>`. This also affects the `BrokerSettings` re-exports
+  in `approval_http` and `operator_http`.
+  **Migration** Add `inbox_prefix: None` to existing struct literals to keep the default
+  inbox. Include `inbox_prefix` or `..` in exhaustive patterns.
 
 ## [0.8.0]
 
