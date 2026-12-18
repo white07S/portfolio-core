@@ -94,6 +94,9 @@ async fn check_run(timing: Timing, supply_bar: bool) {
         example::Scenario {
             calendar_clock: &SimulatedClock::new(bar_start),
             grace,
+            // Stop must commit before the pending notice can exhaust the
+            // remaining shutdown time. Allow for a slow journal write.
+            shutdown_secs: 10,
             start_at: (timing == Timing::EarlyAttachLateStart).then_some(deadline),
             supply_bar,
         },

@@ -142,7 +142,7 @@ fn document(
     doc["data_client"]["retry"]["max_attempts"] = json!(1);
     doc["data_client"]["streams"][0]["delay"] = json!(0);
     doc["data_client"]["streams"][0]["date_offset_minutes"] = json!(0);
-    doc["node"]["shutdown_secs"] = json!(2);
+    doc["node"]["shutdown_secs"] = json!(scenario.shutdown_secs);
 
     let now = scenario.calendar_clock.now();
     let close = now.plus(BAR_DURATION);
@@ -207,6 +207,7 @@ pub(crate) async fn journal(db: &mut PgConnection) -> Result<Vec<node::DurableTu
 pub(crate) struct Scenario<'a> {
     pub(crate) calendar_clock: &'a dyn Clock,
     pub(crate) grace: Duration,
+    pub(crate) shutdown_secs: u64,
     pub(crate) start_at: Option<Timestamp>,
     pub(crate) supply_bar: bool,
 }
@@ -429,6 +430,7 @@ async fn main() -> Result<()> {
         Scenario {
             calendar_clock: &clock::RealClock::new(),
             grace: GRACE,
+            shutdown_secs: 2,
             start_at: None,
             supply_bar: true,
         },
