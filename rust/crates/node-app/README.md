@@ -83,8 +83,8 @@ offset, exact to nanoseconds. An empty cell or absent column means unknown.
 The manifest's `adoptions_sha256` hashes the compact JSON array of journal adoption inputs
 in file order. Each lot includes its opening instant as Unix nanoseconds or `null`.
 Adding an empty column leaves the digest unchanged. Adding or changing an instant requires
-a new stream. Even an unchanged file with lots gives a different digest from an unreleased
-build that omitted this field. Keep that binary for its stream and start a new one here.
+a new stream. Even an unchanged file with lots gives a different digest from v0.7.0, which omitted
+this field. Keep that binary for its stream and start a new one here.
 
 **Keep the file with the configuration** to reopen the stream or
 [read it offline](#read-a-stopped-nodes-journal). Changing any lot, the order of the rows

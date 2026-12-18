@@ -6,46 +6,222 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
-- Document and test when a buy can spend the proceeds of a full or partial sell fill.
-- **Breaking** — `Position::lots()` now yields `(Decimal, Price, Option<Timestamp>)` in
-  booking order. Change `(quantity, price)` to `(quantity, price, opened_at)` or use
-  `(quantity, price, _)`. Supply the same triples in `RestoredPosition::lots`.
-  Fills use their execution time.
-- **Breaking** — Add `opened_at: Some(timestamp)` or `opened_at: None` to `AdoptedLot`
-  literals. Iterate over `Adoption::lots()` directly. It now yields values instead of a slice.
-  The [adoptions file](rust/crates/accounting-file/README.md#adoptions) accepts an optional
-  RFC 3339 `opened_at` column. An absent column or empty cell means unknown. Handle
-  `AdoptionsFaultKind::BadOpenedAt` in exhaustive matches. Journal adoption lots require
-  `opened_at` even when unknown (`null`), so the digest changes for any nonempty opening.
-  Start a new stream even from an unreleased revision 4 build with the earlier input format.
-- Read each [left-out holding](rust/crates/node-app/README.md#holdings-outside-the-book)
-  in the new `Status::left_out` field. Add `left_out: Vec::new()` to exhaustive `Status`
-  literals or use `..Status::default()`. Readings start fresh after a restart. A
-  `left_out_mismatch` hold requires a later agreeing report before release. A trade keeps
-  the account halted until a new stream.
-  Builds without the new defect codes cannot read mid-report snapshots containing them.
-- In the full profile, list holdings the node must never trade in
-  [`orders_client.left_out`](rust/crates/connector-client/README.md). The default is empty.
-  A missing or changed holding or a trade blocks agreement. Reconcile outside the node and
-  open a new stream with the updated quantity, removing the entry if the holding is zero.
-  Rust callers should add `left_out: Vec::new()` to `OrdersClientSettings` and `BookSettings`
-  literals and handle the new report rows, findings, faults and codes in exhaustive matches.
-- Strategies can [record a decision](rust/crates/strategy-engine/README.md#recording-a-decision)
-  with its turn, including in shadow. Enable `strategy.registrations[].record` to keep these
-  outputs and read them with `Config::open_reader` after shutdown.
-- Read decisions while the node runs in `projection_strategy_record`. **Projection schema 4
-  is required.** Stop the node, projectors and relay, back up the schema, run the new
-  [`node-migrate`](rust/crates/node-app/README.md#migrations) with the existing roles and
-  restart. Current projections replay from the start to backfill earlier decisions.
-- **Breaking** — Replay revision 4 requires a new stream, even for data-only nodes.
-  Keep the old binary and configuration to read or finish an earlier stream. Follow the
-  [new stream procedure](docs/design/node-library.md#release-plan). For rollback use the
-  earlier binary with its own stream, never the revision 4 stream. Saved lots now require
-  `opened_at` (Unix nanoseconds or `null`). Start a new stream even when upgrading from
-  an unreleased revision 4 build that wrote lots without this field.
-- **Rust API** — Implement `strategy_engine::Output::record` in custom outputs, set
-  `record` in `RegistrationSettings` literals and handle the new strategy record and
-  `RecordDisabled` variants in exhaustive matches.
+## [0.8.0]
+
+Strategies can record why they decided as they did, a holding can be left out of a book by
+configuration, every lot carries an opening time, and the rule for spending the proceeds of a sale
+is written down and tested. Replay revision 4 makes every stream of this release a new stream.
+**This release sends nothing.** Sending is a later release.
+
+**1. Every stream is a new stream.** The replay revision is 4
+(`REPLAY_REVISION` in `rust/crates/node-app/src/config/chain.rs`). v0.8.0 neither resumes nor reads
+a stream that v0.7.0 or an earlier release wrote, in any profile, the data-only one included: the
+stored manifest names another revision, so startup returns `RunnerError::ManifestMismatch` and
+`Config::open_reader` returns `ReaderError::ManifestMismatch`, before a snapshot is loaded or a turn
+is replayed. Keep the v0.7.0 binary with the configuration and `adoptions` file that wrote the
+stream, on the schema it used, to read or finish it and to send what it still owes. Start the new
+stream with fresh `node.stream` and `node.manifest` ids, as the
+[new stream procedure](docs/design/node-library.md#release-plan) says, and reconcile before you
+release its start-up hold. [Journal compatibility](#journal-compatibility-of-v080) has the details.
+
+**2. The read-side tables move to schema version 4.** Stop the node, both projectors and any relay,
+and back up the schema. Run the new [`node-migrate`](rust/crates/node-app/README.md#migrations)
+with the same owner URL and the same role names. It applies `STRATEGY_RECORD_MIGRATION`, which
+creates `projection_strategy_record`, gives the current projector `SELECT` and `INSERT` on it,
+clears the current projection cursors and sets the version to 4. Start the new binaries. The
+current projections replay from the start, so expect `Status::projection_lag` until they catch up.
+The audit chain and its cursor stay as they were.
+
+**3. The opening of a book has a new identity, even when its adoptions file is unchanged.** Each
+adopted lot now carries its opening time, and the journal writes it for every lot, as Unix
+nanoseconds or `null` when unknown. The manifest's `adoptions_sha256` hashes those inputs, so the
+digest of any file with lots differs from v0.7.0's, and the stream must be a new one. A saved book
+of an earlier build is refused, not read: its lots have no `opened_at`, which a saved lot requires
+even when it is `null`.
+
+**4. Two new holds, for a holding left out of a book.** A `left_out_mismatch` hold says that the
+venue's report lacks the holding or differs from `orders_client.left_out`. Unlike
+`position_mismatch`, it is released only after a later report agrees. A `left_out_traded` hold says
+that a report lists an execution in a left-out contract. It is never released in its stream: the
+release is refused with `release_account_not_reconciled`, and after a restart in that stream the
+whole node stays held until you reconcile the trade outside the node and open a new stream. No
+operator command acknowledges a changed quantity inside a stream.
+
+**5. Nothing is sent.** The full profile still runs in shadow: a place that clears is committed and
+then withheld, and no setting turns sending on.
+
+### Breaking changes from v0.7.0
+
+Match the items below to the **Breaking:** entries in [Changes in v0.8.0](#changes-in-v080). The
+list is made from the difference of the crates' code between v0.7.0 and this release.
+
+- Every stream written by v0.7.0 or earlier is refused at startup and by `Config::open_reader` with `ManifestMismatch`, in every profile; start a new stream.
+- `portfolio::Position::lots` yields `(Decimal, Price, Option<Timestamp>)` instead of `(Decimal, Price)`.
+- `portfolio::Adoption::lots` returns an iterator of `AdoptedLot` values instead of `&[AdoptedLot]`.
+- `portfolio::AdoptedLot` has the new field `opened_at`.
+- `portfolio::Book::restore`, `portfolio_engine::PortfolioState::restore_book` and `portfolio::RestoredPosition::lots` take lots as `(Decimal, Price, Option<Timestamp>)`.
+- A journal adoption lot and a saved lot require `opened_at`, and the manifest's `adoptions_sha256` changes for any file with lots.
+- `accounting_file::AdoptionsFaultKind` has the new variant `BadOpenedAt`.
+- `connector_client::OrdersClientSettings` has the new field `left_out`.
+- `connector_client::QueryConnectError` has the new variant `BadLeftOut`.
+- `portfolio_engine::BookSettings` has the new field `left_out`.
+- `portfolio_engine::Difference` has the new variants `LeftOutMismatch` and `LeftOutTraded`.
+- `portfolio_engine::ReportRow` has the new variants `LeftOut` and `LeftOutTraded`.
+- `portfolio_engine::ReportFault` has the new variants `LeftOutMismatch` and `LeftOutTraded`.
+- `portfolio_engine::Defect` has the new variants `LeftOutMismatch`, `LeftOutTraded`, `LeftOutMismatchAndTraded`, `DuplicateRowAndTraded`, `ForeignScopeAndTraded` and `CurrencyAndTraded`.
+- `node::ReconciliationRow` has the new variants `LeftOut` and `LeftOutTraded`.
+- `node::Code` has the new variants `RecordDisabled`, `LeftOutMismatch` and `LeftOutTraded`, and `Code::ALL` is `[Code; 51]` instead of `[Code; 48]`.
+- `node::Output`, `node::Message` and `node::OutputData` have the new variant `StrategyRecord`.
+- `strategy_engine::Output` has the new required method `record`.
+- `strategy_engine::RegistrationSettings` has the new field `record`.
+- `strategy_engine::Refusal` has the new variant `RecordDisabled`, and `Refusal::ALL` is `[Refusal; 6]` instead of `[Refusal; 5]`.
+- `strategy_engine::testing::Recorded` has the new variant `Decision`.
+- `node_app::Status` has the new field `left_out`.
+- `node-app` needs projection schema version 4 and refuses version 3.
+- `node-app` refuses a new `orders_client.left_out` that is invalid, naming `orders_client.left_out`, `orders_client.left_out.conid`, `orders_client.left_out.currency`, `orders_client.left_out.quantity` or `orders_client.left_out.book`; a configuration without it loads as before, because it defaults to empty.
+
+### Changes in v0.8.0
+
+- **Additive:** a strategy can [record a decision](rust/crates/strategy-engine/README.md#recording-a-decision)
+  with its turn, including in shadow. Set `strategy.registrations[].record` to keep these
+  outputs; the default is `false`, and a registration that does not record gets
+  `Refusal::RecordDisabled` in its callback and nothing is committed. The record is a journal-only
+  output, `node::OutputData::StrategyRecord`, read after shutdown with `Config::open_reader`. A
+  record spends one of `capacity.emissions`. `strategy_engine` exports `DecisionRecord` and
+  `Emitter::record`, and `node` exports `StrategyRecord`.
+- **Additive:** read decisions while the node runs in `projection_strategy_record`.
+  `projections-postgres` exports `STRATEGY_RECORD_MIGRATION`, and the projection schema is version 4.
+  **Migration** Follow item 2 above. The current projector now needs `SELECT` and `INSERT` on the
+  table, and a rebuild needs `DELETE`; `node-migrate` grants them.
+- **Breaking:** `strategy_engine::Output` has a new required method `record`, and
+  `strategy_engine::testing::Recorded` a new variant `Decision`, `strategy_engine::Refusal` a new
+  variant `RecordDisabled` (and `Refusal::ALL` has six entries), and `RegistrationSettings` a new
+  field `record`. **Migration** Implement `record` in a custom `Output`, set `record` in
+  `RegistrationSettings` literals and add arms for the new variants to exhaustive matches.
+- **Breaking:** `node::Output`, `node::Message` and `node::OutputData` have a new variant
+  `StrategyRecord`, and `node::Code` has `RecordDisabled`, `LeftOutMismatch` and `LeftOutTraded`
+  (`Code::ALL` has 51 entries). **Migration** Add arms to exhaustive matches. The saved numbers of
+  the existing fault codes keep their values: `Code::ALL` is append only.
+- **Additive:** every lot has an opening time. A fill opens its lot at the fill's `executed_at`.
+  An adopted lot has the time from the new optional `opened_at` column of the
+  [adoptions file](rust/crates/accounting-file/README.md#adoptions), an RFC 3339 instant with an
+  offset and at most nine fractional digits; an absent column or an empty cell means unknown. A
+  close takes the oldest lots first and leaves the time of a remainder as it was. Two adoptions of
+  one evidence id that differ only in an opening time conflict.
+- **Breaking:** `Position::lots()` yields `(Decimal, Price, Option<Timestamp>)` in booking order.
+  **Migration** Change `(quantity, price)` to `(quantity, price, opened_at)` or to
+  `(quantity, price, _)`, and supply the same triples to `RestoredPosition::lots`, `Book::restore`
+  and `PortfolioState::restore_book`.
+- **Breaking:** `AdoptedLot` has the field `opened_at`, and `Adoption::lots()` yields `AdoptedLot`
+  values instead of a slice. **Migration** Add `opened_at: Some(timestamp)` or `opened_at: None` to
+  `AdoptedLot` literals and iterate `Adoption::lots()` directly. Handle
+  `AdoptionsFaultKind::BadOpenedAt` in exhaustive matches.
+- **Breaking:** journal adoption lots and saved lots require `opened_at`, as Unix nanoseconds or
+  `null`. **Migration** Start a new stream; see item 3 above.
+- **Additive:** in the full profile, list holdings the node must never trade in
+  [`orders_client.left_out`](rust/crates/connector-client/README.md). The default is empty. Each
+  entry names a `conid`, a configured `book`, a `currency` and a signed nonzero `quantity`. The
+  query client reports them first, in configuration order, and the books require one exact match
+  for each. A missing or changed holding raises `left_out_mismatch`, and an execution in one raises
+  `left_out_traded`; a trade can be neither classified away nor booked. A non-empty list is part of
+  the manifest, so it needs a new stream. `connector_client` exports `LeftOutSetting` and
+  `LeftOutBook`, and `portfolio` exports `LeftOut`.
+- **Breaking:** `OrdersClientSettings`, `BookSettings` and `node_app::Status` have a new field
+  `left_out`, `portfolio_engine`'s `ReportRow`, `Defect`, `Difference` and `ReportFault`,
+  `node::ReconciliationRow` and `connector_client::QueryConnectError` have new variants.
+  **Migration** Add `left_out: Vec::new()` to `OrdersClientSettings` and `BookSettings` literals
+  and `left_out` or `..` to `Status` patterns and literals, and handle the new variants in
+  exhaustive matches.
+- **Additive:** read each [left-out holding](rust/crates/node-app/README.md#holdings-outside-the-book)
+  in `Status::left_out`. One line per entry says what the latest ended report of this process
+  said. The readings **start fresh at every start**, restarts from a snapshot included, with
+  `nothing reported yet`. `node_app` exports `LeftOutStatus` and `LeftOutReport`.
+- **Additive:** a `left_out_mismatch` hold is released only after a later report agrees, unlike
+  `position_mismatch`, which an operator can release while the report still differs. A
+  `left_out_traded` hold is never released in its stream. After a restart in that stream the whole
+  node stays held while it stands, because every book must agree before the start-up hold or a
+  fault hold can be released; reconcile the trade outside the node and open a new stream. There is
+  no acknowledgement of a changed quantity inside a stream.
+  `controls_engine::ControlsState::refuse_release` records such a refusal.
+- **Additive:** `portfolio_engine::report_end_with_trade_hold` ends a report while a trade hold
+  stands; `report_end` calls it without one. `journal::SchemaVersion` is public, and a payload can
+  version its own fields with it.
+- **Additive:** document and test when a buy can spend the proceeds of a full or partial sell
+  fill. A fill's proceeds count from the turn that books it, and those of the part still working
+  never do. The node does not enforce a venue's restrictions on spending unsettled proceeds. See
+  [When sale proceeds may be spent](docs/architecture.md#when-sale-proceeds-may-be-spent).
+
+### Journal compatibility of v0.8.0
+
+**Replay revision.** 4. v0.7.0 and v0.6.0 wrote revision 3.
+
+**Earlier streams.** No stream written by v0.7.0 or an earlier release is read or resumed in any
+profile. This includes the data-only stream that v0.7.0 resumed from v0.6.0. Startup and
+`Config::open_reader` compare the stored manifest with the one the configuration makes before they
+take the stream's lock, load a snapshot or replay a turn, and refuse it with `ManifestMismatch`.
+The refused stream keeps its committed end, snapshot and pending deliveries, and v0.8.0 posts none
+of its pending notices and sends none of its unsent outbox rows. Keep the v0.7.0 binary, its
+configuration and its schema to read or finish it, and to send what it owes first. Streams of v0.4
+and v0.5 stay refused. The full profile writes no sending stream: it runs in shadow.
+
+**What v0.7.0 stored.**
+
+| Stored by v0.7.0 | In v0.8.0 |
+|---|---|
+| A stream and its manifest (data-only or full) | Refused with `ManifestMismatch`. Start a new stream. |
+| Its snapshots, with saved lots | Refused with the stream; never loaded. A saved lot without `opened_at` is not read either. |
+| The inbox, journal, snapshot and delivery tables | Used as they are. No schema step. |
+| The projection, fee and audit tables (schema version 3) | Need step 0004. Run `node-migrate`; `projection_strategy_record` is new. |
+| The outbox table and its rows | Used as they are. Format unchanged. Rows of a refused stream are not sent by v0.8.0; send them with v0.7.0. |
+| The audit chain | Unchanged and kept: the migration does not touch `projection_audit` or its head, and strategy records add no audit entry. |
+| The migration history table | Used as it is; the step is appended. |
+
+**Schema and roles.** One new step: projection schema version 3 to 4, `0004_strategy_record.sql`,
+which creates `projection_strategy_record`, deletes all rows of `projection_cursor` so the current
+projections replay from the start, and sets the version. The audit head has its own cursor and is
+not cleared. The current projector needs `SELECT` and `INSERT` on the new table, and a rebuild
+`DELETE`; `node-migrate` grants them with the roles you already have. v0.8.0 refuses schema
+version 3, and v0.7.0 refuses version 4.
+
+**Snapshot compatibility.** A saved lot has the required field `opened_at` (Unix nanoseconds or
+`null`). A report in progress can now hold the rows `left_out` and `left_out_traded`, the defects
+`left_out_mismatch`, `left_out_traded`, `left_out_mismatch_and_traded`,
+`duplicate_row_and_traded`, `foreign_scope_and_traded` and `currency_and_traded`, and the
+differences `left_out_mismatch` and `left_out_traded`. A build without these values cannot read a
+snapshot that holds them. The fault codes `record_disabled`, `left_out_mismatch` and
+`left_out_traded` extend the saved list at its end: a hold saved before keeps its number.
+
+**Limits and sizes.** No configured limit changed and the manifest's size does not grow for a
+configuration that does not use the new settings, so `node.manifest_bytes` needs no raise for it.
+A decision record spends one `capacity.emissions` of its callback. A journalled adoption is longer
+by one `opened_at` for each of its (at most seven) lots. A report that opens with the left-out rows
+counts them in its rows. `Code::ALL` has 51 entries and `Refusal::ALL` six.
+
+**What a manifest binds.** Besides the revision, a manifest now binds a non-empty
+`orders_client.left_out`, in the order written, and `adoptions_sha256`, which hashes each lot's
+opening time or `null`. A registration's `record` is bound when the configuration states it. An
+empty `left_out` list leaves the manifest as it would be without the key. Apart from the revision,
+a configuration with no `adoptions` lots, no non-empty `left_out` and no `record` makes the same
+manifest bytes as in v0.7.0, and the encodings of the existing journal records, the outbox rows and
+the audit entries are byte for byte the same.
+
+**Upgrade.** Stop the node, both projectors and any relay, and back up the schema. Run
+`node-migrate` as item 2 says. Start v0.8.0 with a new stream: fresh `node.stream` and
+`node.manifest` ids, and the same `adoptions` file or one with `opened_at` filled in. Reconcile
+before you release the start-up hold, and never splice the histories of the two streams.
+
+**Going back.** Stop the node. Restore the pre-upgrade backup, with its migration history, before
+any new write, and start v0.7.0 with its own stream and configuration. v0.7.0 cannot read a stream
+of revision 4 or schema version 4. After v0.8.0 has committed, keep the journal and fix forward.
+
+### Holding left out of a book
+
+A node whose book has a left-out holding shows one status line for it in `Status::left_out`, as
+the [`node-app` README](rust/crates/node-app/README.md#holdings-outside-the-book) shows. A line
+starts at `nothing reported yet` at every start and changes when a report that this process asked
+for ends: `agrees`, `differs`, `row missing`, or `repeated row, last` with the last of them. A line
+that agrees describes only that holding; other differences, an incomplete report or a trade can
+still keep the account halted. The two holds, and what a restart leaves held, are in item 4 above.
 
 ## [0.7.0]
 
@@ -2013,7 +2189,8 @@ First release of the Rust workspace in `rust/`.
 
 Depend on the crates from this repository at this tag (see the README's quick start). Minimum Rust version 1.97.
 
-[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/white07S/portfolio-core/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.8.0
 [0.7.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.7.0
 [0.6.0]: https://github.com/white07S/portfolio-core/releases/tag/v0.6.0
 [0.5.1]: https://github.com/white07S/portfolio-core/releases/tag/v0.5.1

@@ -91,9 +91,7 @@ earlier lot's time or lies ahead of the clock. An adopted lot keeps its recorded
 A close consumes the oldest lots first and leaves the price and time of any remainder
 intact. A reversal opens the excess at the reversing fill's price and time.
 Pass the same triples to `RestoredPosition::lots` when restoring a book.
-
-Negative prices
-are supported when the supplied `money::Price` allows them. Transfers, corporate actions,
+Negative prices are supported when the supplied `money::Price` allows them. Transfers, corporate actions,
 contract multipliers and tax accounting are outside this API; cash is opening cash plus signed
 price-times-quantity for accepted fills. Instruments must already be normalized into these
 units. For each currency, realized profit minus signed open cost basis plus the cost basis

@@ -185,7 +185,10 @@ PROJECTIONS_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres 
 
 They cover the current-state tables, a rebuild equal to the incremental result, a record applied
 twice, a failed batch leaving neither rows nor cursor, an unknown schema version and a role without
-schema rights. For the audit log they cover the listed kinds, a rebuild with identical hashes, a
+schema rights. For the strategy-record table they cover each decision's position and optional values
+kept on replay and on rebuild, an upgrade from version 3 that backfills the decisions and leaves the
+audit chain as it was, and a role without the table's rights, which rolls back the order and the
+cursor. For the audit log they cover the listed kinds, a rebuild with identical hashes, a
 changed, removed or swapped row, the findings, the hold placed and released for each of them,
 the `audit-verify` command on an intact and a
 damaged log, and a replayed run whose log equals the live one.

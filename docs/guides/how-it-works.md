@@ -10,7 +10,7 @@ flowchart LR
   data --> strategy --> risk --> controls --> execution --> portfolio
 ```
 
-In v0.7.0, [`node-app`](../../rust/crates/node-app/README.md) runs this chain for a data-only
+In v0.8.0, [`node-app`](../../rust/crates/node-app/README.md) runs this chain for a data-only
 node, without strategies, which can
 [publish the data facts](../../rust/crates/node-app/README.md#data-publication), and for your
 strategies in [shadow](../../rust/crates/node-app/README.md#run-the-full-profile-in-shadow),

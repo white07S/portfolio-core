@@ -18,6 +18,8 @@ startup and runs the relay. [F1](#f1-merge-local-and-broker-inputs) lets `node-r
 local arrivals beside broker deliveries. In that release the library validated both profiles,
 and startup accepted only data-only configurations.
 
+**Released in v0.8.0:** strategy decision records ([D1](book-gaps.md), with the table they are read from while the node runs, D2), a holding left out of a book (A1–A2), an opening time on every lot (C1–C2) and the rule for spending the proceeds of a sale (E1), at replay revision 4. Every stream is a new stream. Nothing is sent.
+
 **Released in v0.7.0:** the full profile in shadow. It
 [admits venue facts and signed messages](#f2-admit-venue-facts-and-signed-messages),
 [serves both signed endpoints](#f3-serve-both-signed-endpoints),
@@ -82,7 +84,7 @@ no strategy instances. No setting can switch it to the full profile while it run
   independently. Start with `shadow` and read-only queries. Require **both**
   `"orders": "send"` in `node` and `orders_client.access` set to `read_write` to send.
   Reject incomplete combinations, write access in shadow, and sending without a strategy.
-  In v0.7.0 startup runs this profile in shadow only. Sending is not built.
+  In v0.8.0 startup runs this profile in shadow only. Sending is not built.
 
 ### Configuration contract
 
@@ -319,7 +321,7 @@ on the schema and apply these rules before commit.
 
 ## Lifecycle
 
-The following sequence applies to data-only runs in v0.7.0.
+The following sequence applies to data-only runs in v0.8.0.
 
 1. **Check the schema.** Run migrations separately before startup. The running process
    verifies the expected versions and needs no owner credentials or DDL rights.
@@ -387,7 +389,7 @@ ids across retries with PostgreSQL and JetStream.
 
 ## Maintainer decisions
 
-| Decision | v0.7.0 | Reason |
+| Decision | v0.8.0 | Reason |
 |---|---|---|
 | Crate | `node-app` | One place above the adapters keeps their dependencies out of the engines and reusable runtime. |
 | Migrations | Explicit `migrate` library call, also offered as `node-migrate` | Callers can supply the owner connection. The writer never needs the owner's privileges. |
@@ -424,7 +426,7 @@ covers the resulting API and test commands.
 
 ### Optional publication and the full profile
 
-**R, H, P1, P2a, P2b and F1 shipped in v0.6.0, and F2 to F6a in v0.7.0.** F6b is proposed.
+**R, H, P1, P2a, P2b and F1 shipped in v0.6.0, F2 to F6a in v0.7.0, and D1, D2, C1–C2, E1 and A1–A2 in v0.8.0.** F6b is proposed.
 Each row is a separately testable change. Rows with the same prerequisites can proceed
 together. Publication and trading are independent.
 A full node always needs JetStream for incoming facts, even if it publishes nothing.
@@ -902,7 +904,7 @@ can safely use this first full profile.
 
 ### Release plan
 
-v0.6.0 and v0.7.0 are released. The last two rows are proposed releases. Publish a journal compatibility statement for
+v0.6.0, v0.7.0 and v0.8.0 are released. The last row is a proposed release. Publish a journal compatibility statement for
 **every** release, including patches. Name the replay revision, which earlier streams
 can be read and resumed, schema steps and snapshot compatibility, any changes to
 record counts or limits and the upgrade and rollback procedure. Verify those claims
@@ -912,7 +914,7 @@ with the R fixtures before tagging.
 |---|---|---|
 | v0.6.0, released | R, H, P1, P2a–P2b, F1. Data-only with optional publication | First stamped revision. Refuse all unstamped v0.4 and v0.5 streams, even at a snapshot head. Keep their matching binaries. Document the new event variant and relay grants. |
 | v0.7.0, released | F2–F5 including both query and accounting steps, then F6a. Full shadow | Revision 3, as in v0.6.0: a v0.6.0 data-only stream with a matching manifest resumes. Full shadow starts a new stream. |
-| v0.8.0, proposed in the [book-gaps design](book-gaps.md#two-boundaries) | D1, C1–C2, E1, A1–A2 | Revision 4. Streams at revision 3 are not resumed: a new stream is started, even for a shadow run. |
+| v0.8.0, released ([book-gaps design](book-gaps.md#two-boundaries)) | D1, D2, C1–C2, E1, A1–A2 | Revision 4. Streams at revision 3 are not resumed: a new stream is started, even for a shadow run. |
 | v0.9.0 | F6b. Explicit live delivery; B1–B3 (revision 5) beside it or after it | Preserve compatible data-only and shadow streams of revision 4 (5 once B ships) in their original modes. Streams of revision 3 are not resumed by v0.8.0 or v0.9.0. Send always starts a separate stream. |
 
 If replay changes, bump the revision and require a new stream even where this table

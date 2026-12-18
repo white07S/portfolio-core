@@ -1,7 +1,7 @@
 # The crates
 
 A **crate** is one Rust library or program of this project. All of those below are part of
-v0.7.0. [How it works](how-it-works.md) shows how they fit together.
+v0.8.0. [How it works](how-it-works.md) shows how they fit together.
 
 ## Trading words used here
 

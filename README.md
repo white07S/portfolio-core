@@ -10,11 +10,12 @@ and configuration.
 It is a set of libraries, not a ready-made trading program. The strategies it ships are examples,
 and the crates are not on crates.io.
 
-**v0.7.0** includes the node, its six engines, a simulated venue with backtests and
+**v0.8.0** includes the node, its six engines, a simulated venue with backtests and
 adapters. [`node-app`](rust/crates/node-app/README.md) runs a data-only node with PostgreSQL,
 which can publish its data facts to NATS JetStream. It also runs the full profile in
 [shadow](rust/crates/node-app/README.md#run-the-full-profile-in-shadow): your strategies run and
-no order command is sent.
+no order command is sent. Strategies can record their decisions, a holding can be left out of a book
+by configuration and every lot has an opening time. Every stream of this release is a new stream.
 There is no stable API before 1.0. [The crates](docs/guides/crates.md) lists what you can use, and
 [Not built yet](docs/architecture.md#not-built-yet) what is missing.
 
@@ -59,21 +60,20 @@ The crates are not on crates.io. Depend on them by release tag, and use the same
 
 ```toml
 [dependencies]
-money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.7.0" }
-instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.7.0" }
-session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.7.0" }
+money = { git = "https://github.com/white07S/portfolio-core", tag = "v0.8.0" }
+instruments = { git = "https://github.com/white07S/portfolio-core", tag = "v0.8.0" }
+session = { git = "https://github.com/white07S/portfolio-core", tag = "v0.8.0" }
 rust_decimal = "1.43"
 ```
 
-**Upgrading from v0.6.0:** a data-only node keeps its stream when its configuration is
-unchanged, and a node of the full profile starts a new one. `node-app` can now refuse a
-configuration that v0.6.0 took, and its API has breaking changes. Read the
-[v0.7.0 notes](CHANGELOG.md#070) first.
+**Upgrading from v0.7.0:** every stream is a new stream, in every profile, and the read-side
+tables move to schema version 4. The API has breaking changes. Read the
+[v0.8.0 notes](CHANGELOG.md#080) first.
 
 From an earlier version, read the notes of each release in between, oldest first:
 the [price and quantity changes](CHANGELOG.md#price-and-quantity-migration-from-v010)
 from v0.1.0, then [v0.3.0](CHANGELOG.md#030), [v0.4.0](CHANGELOG.md#040),
-[v0.5.0](CHANGELOG.md#050), [v0.6.0](CHANGELOG.md#060) and [v0.7.0](CHANGELOG.md#070).
+[v0.5.0](CHANGELOG.md#050), [v0.6.0](CHANGELOG.md#060), [v0.7.0](CHANGELOG.md#070) and [v0.8.0](CHANGELOG.md#080).
 
 Price an order and start a session:
 
