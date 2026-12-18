@@ -94,8 +94,10 @@ async fn check_run(timing: Timing, supply_bar: bool) {
         example::Scenario {
             calendar_clock: &SimulatedClock::new(bar_start),
             grace,
-            // Stop must commit before the pending notice can exhaust the
-            // remaining shutdown time. Allow for a slow journal write.
+            // The shutdown budget first covers committing any pending turn,
+            // a waiting gap and Stop. Only then does the drain run. On the first
+            // run it uses all the time left because the poster never acknowledges.
+            // Ten seconds allow for a slow journal write.
             shutdown_secs: 10,
             start_at: (timing == Timing::EarlyAttachLateStart).then_some(deadline),
             supply_bar,
