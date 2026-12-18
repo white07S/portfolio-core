@@ -22,8 +22,8 @@ use contracts::{ClientOrderId, OrderSide};
 use data_engine::Value;
 use ids::{ExecutionPhase, InstrumentId, PhaseId, SessionId, StrategyTag};
 use journal::MemoryStore;
-use money::Quantity;
-use node::{AccountingInput, Fact, Input, OutputData, ReconciliationRow, VenueFact};
+use money::{Price, Quantity};
+use node::{AccountingInput, CommandData, Fact, Input, OutputData, ReconciliationRow, VenueFact};
 use node_runtime::RestoreFrom;
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -62,20 +62,60 @@ impl Strategy for Trader {
             "10.50" | "10.5" => ("sell", OrderSide::Sell, bid),
             _ => return Ok(()),
         };
-        out.place(Proposal {
-            client_order_id: ClientOrderId::new(id).unwrap(),
-            account: orders::Scope::new("V1", "A1").unwrap(),
-            instrument: InstrumentId::new("ACME").unwrap(),
-            side,
-            quantity: Quantity::from_decimal(Decimal::ONE).unwrap(),
-            limit,
-            phase: PhaseId {
-                session: SessionId::new(1),
-                occurrence: 1,
-                phase: ExecutionPhase::Continuous,
-            },
-            deadline: clock::Timestamp::from_unix_nanos(8 * SECOND),
-        })?;
+        out.place(proposal(id, side, 1, limit))?;
+        Ok(())
+    }
+}
+
+fn proposal(id: &str, side: OrderSide, units: i64, limit: Price) -> Proposal {
+    Proposal {
+        client_order_id: ClientOrderId::new(id).unwrap(),
+        account: orders::Scope::new("V1", "A1").unwrap(),
+        instrument: InstrumentId::new("ACME").unwrap(),
+        side,
+        quantity: Quantity::from_decimal(Decimal::from(units)).unwrap(),
+        limit,
+        phase: PhaseId {
+            session: SessionId::new(1),
+            occurrence: 1,
+            phase: ExecutionPhase::Continuous,
+        },
+        deadline: clock::Timestamp::from_unix_nanos(8 * SECOND),
+    }
+}
+
+/// Place a sell above the bid and try the same buy when the sell starts working and when it fills.
+struct SellThenBuy {
+    buy: i64,
+}
+
+impl Strategy for SellThenBuy {
+    fn on_event<O: strategy_engine::Output>(
+        &self,
+        context: &Called<'_>,
+        _: &mut [u8],
+        out: &mut Emitter<'_, O>,
+    ) -> Result<(), StrategyFault> {
+        let limit = price("10.50");
+        match context.event {
+            Event::Observation(admitted) => {
+                if let Value::Quote(quote) = admitted.observation.value
+                    && quote.bid.is_some_and(|(bid, _)| bid == price("10"))
+                {
+                    out.place(proposal("sell", OrderSide::Sell, 2, limit))?;
+                }
+            }
+            Event::Order(order) if order.client_order_id.as_str() == "sell" => {
+                let id = match order.status {
+                    orders::Status::Working => "working",
+                    orders::Status::PartiallyFilled => "partial",
+                    orders::Status::Filled => "filled",
+                    _ => return Ok(()),
+                };
+                out.place(proposal(id, OrderSide::Buy, self.buy, limit))?;
+            }
+            _ => {}
+        }
         Ok(())
     }
 }
@@ -110,7 +150,7 @@ fn try_run(
     setup: &NodeSetup,
     settings: &RunSettings,
 ) -> Result<Finished<MemoryStore>, DriverError> {
-    run_of(&read_recording(&fixture(name)).unwrap(), setup, settings)
+    run_of(&read_recording(&fixture(name)).unwrap(), setup, settings, Trader)
 }
 
 /// A run over the quotes of the `accounting` fixture with these accounting files.
@@ -145,20 +185,26 @@ fn try_written(
     for (name, header, rows) in files {
         std::fs::write(directory.path().join(name), format!("{header}\n{rows}\n")).unwrap();
     }
-    run_of(&read_recording(directory.path()).unwrap(), setup, settings)
+    run_of(
+        &read_recording(directory.path()).unwrap(),
+        setup,
+        settings,
+        Trader,
+    )
 }
 
 fn run_of(
     recording: &Recording,
     setup: &NodeSetup,
     settings: &RunSettings,
+    strategy: impl Strategy,
 ) -> Result<Finished<MemoryStore>, DriverError> {
     block_on(run(Backtest {
         recording,
         node: setup,
         settings,
         script: Script::new(),
-        strategies: vec![(StrategyTag(1), Trader)],
+        strategies: vec![(StrategyTag(1), strategy)],
         detectors: &[],
         journal: store(setup),
         runtime: runtime(),
@@ -336,6 +382,80 @@ fn a_run_adopts_a_position_takes_cash_at_its_times_and_trades() {
     });
     assert_eq!(cash, Decimal::from_str_exact("1104.96").unwrap());
     assert_eq!(held, Decimal::from(3));
+}
+
+/// Pins the cash check sentences in “When sale proceeds may be spent” in `docs/architecture.md`.
+/// A later buy can spend each fill's proceeds from the booking turn. It can never spend
+/// the proceeds of the working remainder.
+#[test]
+fn a_buy_can_spend_only_the_booked_part_of_a_sell() {
+    let mut setup = bound(setup());
+    setup.settings.portfolio["books"][0]["opening_cash"][0]["amount"] = json!("0");
+    let mut recording = read_recording(&fixture("accounting")).unwrap();
+    recording.accounting.movements = None;
+    let mut settings = settings(&["ACME"]);
+    settings.fees.per_unit = Decimal::ZERO;
+    // Leave the very next turn to the sell's order notification.
+    settings.fees.timing = backtest::FeeTimingSettings::After(100);
+
+    // Only the last bid reaches the sell limit. Its size determines how much fills.
+    for (filled, buy, status, expected) in [
+        (2, 2, "filled", Ok(())),
+        (1, 2, "partial", Err("cash_limit")),
+        (1, 1, "partial", Ok(())),
+    ] {
+        let backtest::Event::Quote(last) = &mut recording.events.last_mut().unwrap().event else {
+            panic!("expected a closing quote")
+        };
+        let (_, bid_size) = last.bid.as_mut().unwrap();
+        let quantity = Quantity::from_decimal(Decimal::from(filled)).unwrap();
+        *bid_size = quantity;
+        let mut finished = run_of(&recording, &setup, &settings, SellThenBuy { buy }).unwrap();
+        assert_eq!(finished.not_applied, 0);
+        let turns = turns_of(&mut finished.journal);
+        let mut booked = None;
+        let mut buys = Vec::new();
+        for (index, turn) in turns.iter().enumerate() {
+            for output in turn.outputs() {
+                match output.payload() {
+                    OutputData::Fact(Fact::Portfolio(change)) if change.side == OrderSide::Sell => {
+                        assert_eq!(change.filled, quantity);
+                        assert_eq!(
+                            change.cash.amount(),
+                            Decimal::new(1050, 2) * Decimal::from(filled)
+                        );
+                        booked = Some(index);
+                    }
+                    OutputData::Fact(Fact::RiskRefused {
+                        client_order_id,
+                        refusal,
+                        ..
+                    }) => {
+                        buys.push((index, client_order_id.as_str(), Err(refusal.check.code())));
+                    }
+                    OutputData::Command(CommandData::Place {
+                        client_order_id,
+                        side: OrderSide::Buy,
+                        ..
+                    }) => {
+                        buys.push((index, client_order_id.as_str(), Ok(())));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let booked = booked.expect("sell booked");
+        let [(before, id, result), after] = buys.as_slice() else {
+            panic!("expected two buy decisions, got {buys:?}")
+        };
+        assert!(*before < booked);
+        assert_eq!((*id, *result), ("working", Err("cash_limit")));
+        assert_eq!(
+            *after,
+            (booked + 1, status, expected),
+            "filled {filled}, buy {buy}"
+        );
+    }
 }
 
 #[test]

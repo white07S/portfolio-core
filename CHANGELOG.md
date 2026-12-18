@@ -6,6 +6,7 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- Document and test when a buy can spend the proceeds of a full or partial sell fill.
 - **Breaking** — `Position::lots()` now yields `(Decimal, Price, Option<Timestamp>)` in
   booking order. Change `(quantity, price)` to `(quantity, price, opened_at)` or use
   `(quantity, price, _)`. Supply the same triples in `RestoredPosition::lots`.

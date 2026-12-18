@@ -1251,12 +1251,17 @@ price change, evaluate the complete proposed order, not just its delta.
 |---|---|---|
 | Instrument and order kind | Configured membership, limit-order kind and allowed execution phase; definition/revision matches; reuse instrument price, lot, tick and minimum-notional validation | `InstrumentNotAllowed`, `OrderTypeNotAllowed`, `PhaseNotAllowed`, `InstrumentRule` |
 | Position policy | `LongOnly` requires the worst possible position after all open sells to remain nonnegative; every rule also caps the absolute position at `max_position` | `PositionRule` |
-| No borrowing | Book cash per currency minus known waiting-fee amounts and reserved worst-case cash debits must cover this order's debit; do not credit unsettled proceeds of another working order | `CashLimit` |
+| No borrowing | Book cash per currency minus known waiting-fee amounts and reserved worst-case cash debits must cover this order's debit. Only [booked fills](#when-sale-proceeds-may-be-spent) contribute sale proceeds. | `CashLimit` |
 | Per-order quantity and notional | Quantity and absolute price-times-quantity are at most each applicable cap | `OrderSize` |
 | Per-period size | Exact rolling window `(now - window, now]` of previously risk-admitted quantities per instrument and absolute notionals per currency, plus this admission | `PeriodSize` |
 | Price collar | Required reference satisfies data's eligibility predicate, independently of continuity mode. Limit price must lie in `[reference - distance, reference + distance]`, with checked arithmetic; absolute distance works for zero or negative prices | `ReferenceUnavailable`, `PriceCollar` |
 | Order rate | Count risk admissions in the same explicitly configured rolling-window convention, including modifications | `OrderRate` |
 | Exposure | Include filled positions and all outstanding reservations, including pending approval, unsent, unknown and cancel-pending orders; compare the worst case with every applicable cap | `ExposureLimit` |
+
+The cash check lets a later buy spend sale proceeds from the turn that books the fill.
+It never credits the part of a sell that is still working. The book records cash at each
+fill and matches the venue's ledger cash when the report agrees. Operators must apply any
+venue restrictions on spending unsettled proceeds separately.
 
 For each instrument, let `p` be the signed booked position, `b` outstanding buy quantity and
 `s` outstanding sell quantity. The possible filled-position interval is `[p - s, p + b]`;
@@ -1797,6 +1802,20 @@ Snapshots save `opened_at` on every lot, including in the frozen book used for r
 The value is Unix nanoseconds or an explicit `null` for an unknown time. A missing field
 prevents restore. Replay revision 4 is shared with earlier unreleased builds, so start a new
 stream even when upgrading from such a build.
+
+#### When sale proceeds may be spent
+
+The book updates cash at each fill. When the report agrees, book cash equals the venue's
+ledger cash. From the turn that books a sell fill, the cash check lets a later buy spend
+that fill's proceeds. A buy can never spend the expected proceeds of the part of a sell
+that is still working. The node does not enforce venue restrictions on spending unsettled
+proceeds. The operator must follow the venue's rules separately.
+
+For example, start with no cash and sell two units at a limit of 10.50 USD with no fees.
+While both units are working, a buy for 21 USD fails with `cash_limit`. If both fill at
+10.50 USD, the same buy passes on the very next turn. If only one fills, a buy for
+10.50 USD passes on that turn and a buy for 21 USD still fails. The simulator test
+`a_buy_can_spend_only_the_booked_part_of_a_sell` runs this example.
 
 #### Adopting positions the account already holds
 

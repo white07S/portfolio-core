@@ -343,8 +343,9 @@ impl Scene<'_> {
         Ok(())
     }
 
-    /// Cash must cover the debit after waiting fees and the debits already reserved. Proceeds
-    /// of another working order are not credited.
+    /// After waiting fees and reservations, a later buy may spend sale proceeds from the turn
+    /// that books each fill into ledger cash, excluding the working remainder and subject to
+    /// the venue's own settlement rules (see “When sale proceeds may be spent” in `docs/architecture.md`).
     fn cash(&self) -> Result<(), Denial> {
         let debit = match self.proposal.side {
             contracts::OrderSide::Buy => {
