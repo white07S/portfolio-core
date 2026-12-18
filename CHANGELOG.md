@@ -18,8 +18,11 @@ is written down and tested. Replay revision 4 makes every stream of this release
 a stream that v0.7.0 or an earlier release wrote, in any profile, the data-only one included: the
 stored manifest names another revision, so startup returns `RunnerError::ManifestMismatch` and
 `Config::open_reader` returns `ReaderError::ManifestMismatch`, before a snapshot is loaded or a turn
-is replayed. Keep the v0.7.0 binary with the configuration and `adoptions` file that wrote the
-stream, on the schema it used, to read or finish it and to send what it still owes. Start the new
+is replayed. To read or finish a stream, and to send what it still owes, keep the binary that
+wrote it with its configuration, `adoptions` file and schema: v0.7.0 for a stream it wrote or
+resumed, as its notes below say. Let it send what is owed before you run `node-migrate`, because
+v0.7.0 refuses schema version 4, and because a relay of v0.8.0 sends every unsent row of the
+outbox table, whatever stream wrote it. Start the new
 stream with fresh `node.stream` and `node.manifest` ids, as the
 [new stream procedure](docs/design/node-library.md#release-plan) says, and reconcile before you
 release its start-up hold. [Journal compatibility](#journal-compatibility-of-v080) has the details.
@@ -60,6 +63,7 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
 - `portfolio::Adoption::lots` returns an iterator of `AdoptedLot` values instead of `&[AdoptedLot]`.
 - `portfolio::AdoptedLot` has the new field `opened_at`.
 - `portfolio::Book::restore`, `portfolio_engine::PortfolioState::restore_book` and `portfolio::RestoredPosition::lots` take lots as `(Decimal, Price, Option<Timestamp>)`.
+- An `adoptions` file that carries a second `opened_at` header, or an `opened_at` cell that is not an RFC 3339 instant, was ignored by v0.7.0 and is now refused at load (`AdoptionsFaultKind::Malformed` or `BadOpenedAt`, reported as a configuration error); remove or correct the column.
 - A journal adoption lot and a saved lot require `opened_at`, and the manifest's `adoptions_sha256` changes for any file with lots.
 - `accounting_file::AdoptionsFaultKind` has the new variant `BadOpenedAt`.
 - `connector_client::OrdersClientSettings` has the new field `left_out`.
@@ -92,7 +96,8 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
 - **Additive:** read decisions while the node runs in `projection_strategy_record`.
   `projections-postgres` exports `STRATEGY_RECORD_MIGRATION`, and the projection schema is version 4.
   **Migration** Follow item 2 above. The current projector now needs `SELECT` and `INSERT` on the
-  table, and a rebuild needs `DELETE`; `node-migrate` grants them.
+  table; `node-migrate` grants them. No runtime role gets `DELETE` on it, so a rebuild of the
+  table is made by its owner.
 - **Breaking:** `strategy_engine::Output` has a new required method `record`, and
   `strategy_engine::testing::Recorded` a new variant `Decision`, `strategy_engine::Refusal` a new
   variant `RecordDisabled` (and `Refusal::ALL` has six entries), and `RegistrationSettings` a new
@@ -160,9 +165,13 @@ profile. This includes the data-only stream that v0.7.0 resumed from v0.6.0. Sta
 `Config::open_reader` compare the stored manifest with the one the configuration makes before they
 take the stream's lock, load a snapshot or replay a turn, and refuse it with `ManifestMismatch`.
 The refused stream keeps its committed end, snapshot and pending deliveries, and v0.8.0 posts none
-of its pending notices and sends none of its unsent outbox rows. Keep the v0.7.0 binary, its
-configuration and its schema to read or finish it, and to send what it owes first. Streams of v0.4
-and v0.5 stay refused. The full profile writes no sending stream: it runs in shadow.
+of its pending notices and does not read it. It does not choose rows by stream, though: a relay
+that a new publishing stream starts sends every unsent row of the outbox table in sequence order,
+including rows a refused stream left. Keep the binary that wrote the stream, with its configuration
+and schema, to read or finish it and to send what it owes first, and do that before `node-migrate`.
+That is v0.7.0 for a stream it wrote or resumed; it refuses unstamped v0.4 and v0.5 streams and
+some v0.6.0 configurations, as its own notes say, so those stay with the release that can read
+them. Streams of v0.4 and v0.5 stay refused by v0.8.0. The full profile writes no sending stream: it runs in shadow.
 
 **What v0.7.0 stored.**
 
@@ -172,27 +181,33 @@ and v0.5 stay refused. The full profile writes no sending stream: it runs in sha
 | Its snapshots, with saved lots | Refused with the stream; never loaded. A saved lot without `opened_at` is not read either. |
 | The inbox, journal, snapshot and delivery tables | Used as they are. No schema step. |
 | The projection, fee and audit tables (schema version 3) | Need step 0004. Run `node-migrate`; `projection_strategy_record` is new. |
-| The outbox table and its rows | Used as they are. Format unchanged. Rows of a refused stream are not sent by v0.8.0; send them with v0.7.0. |
+| The outbox table and its rows | Used as they are. Format unchanged. Send the rows of a refused stream with v0.7.0 before the upgrade: a v0.8.0 relay sends every unsent row, whatever its stream. |
 | The audit chain | Unchanged and kept: the migration does not touch `projection_audit` or its head, and strategy records add no audit entry. |
 | The migration history table | Used as it is; the step is appended. |
 
 **Schema and roles.** One new step: projection schema version 3 to 4, `0004_strategy_record.sql`,
 which creates `projection_strategy_record`, deletes all rows of `projection_cursor` so the current
 projections replay from the start, and sets the version. The audit head has its own cursor and is
-not cleared. The current projector needs `SELECT` and `INSERT` on the new table, and a rebuild
-`DELETE`; `node-migrate` grants them with the roles you already have. v0.8.0 refuses schema
+not cleared. The current projector needs `SELECT` and `INSERT` on the new table, which
+`node-migrate` grants with the roles you already have; it grants no runtime role `DELETE`, so a
+rebuild of the table is made by its owner. v0.8.0 refuses schema
 version 3, and v0.7.0 refuses version 4.
 
 **Snapshot compatibility.** A saved lot has the required field `opened_at` (Unix nanoseconds or
-`null`). A report in progress can now hold the rows `left_out` and `left_out_traded`, the defects
-`left_out_mismatch`, `left_out_traded`, `left_out_mismatch_and_traded`,
-`duplicate_row_and_traded`, `foreign_scope_and_traded` and `currency_and_traded`, and the
-differences `left_out_mismatch` and `left_out_traded`. A build without these values cannot read a
-snapshot that holds them. The fault codes `record_disabled`, `left_out_mismatch` and
+`null`). A report in progress can now hold the defects `left_out_mismatch`, `left_out_traded`,
+`left_out_mismatch_and_traded`, `duplicate_row_and_traded`, `foreign_scope_and_traded` and
+`currency_and_traded`. A build without these values cannot read a snapshot that holds them. The
+left-out rows and the new difference kinds are not saved: a snapshot keeps the count of differences
+and the reconstructed rows hold no left-out row. The fault codes `record_disabled`, `left_out_mismatch` and
 `left_out_traded` extend the saved list at its end: a hold saved before keeps its number.
 
 **Limits and sizes.** No configured limit changed and the manifest's size does not grow for a
-configuration that does not use the new settings, so `node.manifest_bytes` needs no raise for it.
+configuration that does not use the new settings. A configuration with `adoptions` lots does
+change: the digest differs and is written as 32 decimal bytes, so its encoded length can change by a
+few bytes (114 became 116 for a file of one lot with no opening time). If `node.manifest_bytes` was
+set to the exact old length, raise it. On a 64-bit target the sizes of `Input` grow from 360 to
+408 bytes, `ReceivedInput` from 448 to 496 and `External` from 432 to 480, as the tests
+`message_sizes_are_pinned` and `a_queued_input_stays_within_the_envelope_budget` pin.
 A decision record spends one `capacity.emissions` of its callback. A journalled adoption is longer
 by one `opened_at` for each of its (at most seven) lots. A report that opens with the left-out rows
 counts them in its rows. `Code::ALL` has 51 entries and `Refusal::ALL` six.
