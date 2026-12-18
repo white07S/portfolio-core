@@ -11,11 +11,12 @@ what cannot be applied, and stops on a reused identity.
 ## Use
 
 ```rust,no_run
-use facts_nats::{FactsInbound, NatsBroker, Settings};
+use facts_nats::{FactsInbound, ReaderSettings};
 use node_runtime::Bridge;
 
-async fn bridge(settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
-    let broker = NatsBroker::connect(settings).await?;
+async fn bridge(reader: &ReaderSettings) -> Result<(), Box<dyn std::error::Error>> {
+    let broker = reader.connect().await?;
+    let settings = &reader.settings;
     // Your translation of a publisher's envelope into a node input: for a connector's order
     // events, `connector_client::order_event_input`; for approvals,
     // `approval_http::approval_input`. This one refuses everything.
@@ -85,10 +86,35 @@ Addresses other than loopback need `tls://`, with a certificate the system's roo
 Servers that the broker advertises are not followed. The password or token is read once, from a
 file only its owner can read. The crate logs nothing.
 
+For users sharing a NATS account, give each user its own reply prefix. For instance,
+set `facts.inbox_prefix` to `_INBOX.reader` for the reader below. The client adds the dot
+and the rest of the reply subject. Set `approval.broker.inbox_prefix` and
+`operator.broker.inbox_prefix` separately for the publishers. The client uses `_INBOX`
+when a prefix is omitted. Like `urls` and `secret_file`, a supplied prefix belongs to the
+stream manifest. Adding, changing or removing one requires a new stream.
+
+[The test broker](tests/users.conf) grants the following subjects for stream `FACTS`,
+durable consumer `node` and a publisher of approvals. Substitute your own names and
+give each additional publisher its own subject and reply prefix.
+
+| User | Publish on | Purpose |
+|---|---|---|
+| reader | `$JS.API.STREAM.INFO.FACTS` | Look up the stream |
+| reader | `$JS.API.CONSUMER.CREATE.FACTS.node` | Create or update the durable consumer |
+| reader | `$JS.API.CONSUMER.INFO.FACTS.node` | Check consumer state on reconnect |
+| reader | `$JS.API.CONSUMER.MSG.NEXT.FACTS.node` | Pull a delivery |
+| reader | `$JS.ACK.FACTS.node.>` | Acknowledge a delivery |
+| publisher | `facts.approvals` | Publish an approval |
+
+The reader subscribes only to `_INBOX.reader.>` and the publisher only to
+`_INBOX.publisher.>`. These carry API responses, deliveries and confirmations.
+The example's unrestricted `setup` user is only for provisioning and test messages.
+
 ## Tests
 
-`cargo test -p facts-nats` runs the bridge against an in-process broker. The tests of
-`NatsBroker` need a server:
+`cargo test -p facts-nats` runs the bridge against an in-process broker. Run
+`just database-tests` at the repository root to exercise both servers. The restricted tests
+skip when `FACTS_TEST_RESTRICTED_NATS_URL` is absent. To run only the unrestricted tests:
 
 ```sh
 docker run -d --rm -p 127.0.0.1:54222:4222 nats:2 -js

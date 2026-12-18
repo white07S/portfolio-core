@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use contracts::{Source, Subject};
+use facts_nats::{ConnectError, InboxPrefix, NatsPublisher};
 use risk_engine::{RiskScope, ScopeKind, scope_of};
 use serde::{Deserialize, Serialize};
 
@@ -146,6 +147,29 @@ pub struct BrokerSettings {
     pub user: Option<String>,
     /// A file holding the password of `user`, or the token, readable by its owner only.
     pub secret_file: Option<String>,
+    /// Reply subject prefix (omit for `_INBOX`). Use nonempty dot-separated tokens without
+    /// whitespace, control characters, `*` or `>`. Like `urls` and `secret_file`, this belongs
+    /// to the stream manifest. Adding, changing or removing it requires a new stream.
+    #[serde(
+        default,
+        deserialize_with = "InboxPrefix::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
+    pub inbox_prefix: Option<InboxPrefix>,
+}
+
+impl BrokerSettings {
+    /// Connect the endpoint's publisher with its own reply permissions.
+    pub async fn connect(&self) -> Result<NatsPublisher, ConnectError> {
+        NatsPublisher::connect_with_inbox_prefix(
+            &self.urls,
+            self.user.as_deref(),
+            self.secret_file.as_deref(),
+            self.inbox_prefix.as_ref(),
+        )
+        .await
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

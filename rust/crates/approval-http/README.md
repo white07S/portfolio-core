@@ -62,13 +62,9 @@ makes the same envelope with the same id, which the inbox admits once.
 ```rust,no_run
 use approval_http::{Endpoint, Settings};
 use clock::RealClock;
-use facts_nats::NatsPublisher;
 
 async fn run(settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
-    let broker = &settings.broker;
-    let publisher =
-        NatsPublisher::connect(&broker.urls, broker.user.as_deref(), broker.secret_file.as_deref())
-            .await?;
+    let publisher = settings.broker.connect().await?;
     let endpoint = Endpoint::new(settings, publisher, RealClock::new())?;
     let listener = tokio::net::TcpListener::bind(endpoint.listen()).await?;
     endpoint.serve(listener, std::future::pending()).await?;

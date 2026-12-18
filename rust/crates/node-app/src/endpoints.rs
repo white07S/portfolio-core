@@ -48,9 +48,7 @@ async fn publisher(
     secret: &'static str,
     urls: &'static str,
 ) -> Result<NatsPublisher, Error> {
-    let file = broker.secret_file.as_deref();
-    let connecting = NatsPublisher::connect(&broker.urls, broker.user.as_deref(), file);
-    facts::reach(file, secret, urls, connecting).await
+    facts::reach(broker.secret_file.as_deref(), secret, urls, broker.connect()).await
 }
 
 impl<P: Publish> Bound<P> {

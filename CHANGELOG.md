@@ -6,6 +6,15 @@ no stable API: a minor version may change any public item, and the entry says ho
 
 ## [Unreleased]
 
+- **Additive.** Set `facts.inbox_prefix`, `approval.broker.inbox_prefix` and
+  `operator.broker.inbox_prefix` independently when each broker user can read only its own
+  replies. Omit them all to keep the same behavior and manifest bytes. Like `urls` and
+  `secret_file`, each explicit prefix belongs to the stream manifest. Adding, changing or
+  removing one requires a new stream. Startup and the offline reader report
+  `ManifestMismatch` for the existing stream. In Rust, `FactsSettings.facts` now holds
+  `ReaderSettings`. Call its `connect()` and pass its `settings` to the bridge. Add
+  `inbox_prefix: None` to existing `BrokerSettings` literals.
+
 ## [0.8.0]
 
 Strategies can record why they decided as they did, a holding can be left out of a book by

@@ -294,6 +294,7 @@
     "publisher": "approvals",
     "subject": "facts.approvals",
     "broker": {"urls": ["nats://127.0.0.1:4222"], "user": "approvals",
+               "inbox_prefix": "_INBOX.approvals",
                "secret_file": "/srv/example/approvals.secret"},
     "publish_timeout": 5000
   },
@@ -312,6 +313,7 @@
     "publisher": "operators",
     "subject": "facts.operators",
     "broker": {"urls": ["nats://127.0.0.1:4222"], "user": "operators",
+               "inbox_prefix": "_INBOX.operators",
                "secret_file": "/srv/example/operators.secret"},
     "publish_timeout": 5000
   },
@@ -324,6 +326,7 @@
     "max_deliveries": 5,
     "ack_wait": 30000,
     "user": "node",
+    "inbox_prefix": "_INBOX.node",
     "secret_file": "/srv/example/facts.secret"
   },
   "closes": {

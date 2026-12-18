@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Settings",
-  "description": "The `facts` settings. Unknown keys are refused.",
+  "title": "ReaderSettings",
+  "description": "The `facts` section. Unknown keys are refused.",
   "type": "object",
   "properties": {
     "ack_wait": {
@@ -12,6 +12,10 @@
     },
     "consumer": {
       "description": "The durable consumer's name. It is created, or its settings updated, on connect.",
+      "type": "string"
+    },
+    "inbox_prefix": {
+      "description": "Reply subject prefix (omit for `_INBOX`). Use nonempty dot-separated tokens without\nwhitespace, control characters, `*` or `>`. Like `urls` and `secret_file`, this belongs\nto the stream manifest. Adding, changing or removing it requires a new stream.",
       "type": "string"
     },
     "max_deliveries": {

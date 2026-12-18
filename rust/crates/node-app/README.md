@@ -527,6 +527,18 @@ The broker is the [JetStream consumer](../facts-nats/README.md) of the `facts` s
 be connected is an error that names `facts.urls`, `facts.stream` or `facts.consumer`, never a
 run without the inbound.
 
+If the broker limits subscriptions to each user's own replies, set `facts.inbox_prefix`,
+`approval.broker.inbox_prefix` and `operator.broker.inbox_prefix` independently. For a grant of
+`_INBOX.reader.>`, use `_INBOX.reader`. Use nonempty dot-separated tokens without whitespace,
+control characters, `*` or `>`. Omission leaves that connection on the client's `_INBOX`
+prefix. See [Broker setup](../facts-nats/README.md#broker-setup) for the grants.
+
+Like `urls` and `secret_file`, each supplied prefix is part of the stream manifest, even
+an explicit `_INBOX`. Keep the original settings to resume or read an existing stream.
+Adding, removing or changing a prefix requires a new stream. With the old stream ID,
+startup returns `RunnerError::ManifestMismatch` and the offline reader returns
+`ReaderError::ManifestMismatch`.
+
 The publisher is the one whose subject tree the delivery arrived on, and the envelope's
 `source` must be its name. Its `source_tag` then chooses what is admitted:
 

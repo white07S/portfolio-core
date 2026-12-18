@@ -428,19 +428,43 @@ mod tests {
         });
     }
 
+    fn encode(doc: &Value) -> Vec<u8> {
+        let config = Config::from_document(&serde_json::to_vec(doc).unwrap()).unwrap();
+        assert_eq!(config.manifest.data().configuration.replay_revision, 4);
+        let mut bytes = vec![0; config.limits.manifest_bytes()];
+        let len = Codec::new(config.limits)
+            .encode_manifest(&config.manifest, &mut bytes)
+            .unwrap();
+        bytes.truncate(len);
+        bytes
+    }
+
+    #[test]
+    fn only_explicit_inbox_prefixes_enter_the_full_manifest() {
+        use sha2::{Digest, Sha256};
+
+        with_examples(|| {
+            let full: Value = serde_json::from_slice(FULL).unwrap();
+            let original = encode(&full);
+            // Encoded from full.json at d8b1578 before inbox prefixes were supported.
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&original)),
+                "0a7c99d2f3f5abbdf5dd7022400f96bc51af51355f25c37a2821744d7f85b3aa"
+            );
+            for section in ["/facts", "/approval/broker", "/operator/broker"] {
+                let mut doc = full.clone();
+                doc.pointer_mut(section).unwrap()["inbox_prefix"] = json!("_INBOX");
+                let explicit = encode(&doc);
+                assert_ne!(explicit, original, "{section}");
+                doc.pointer_mut(section).unwrap()["inbox_prefix"] = json!("_INBOX.reader");
+                assert_ne!(encode(&doc), explicit, "{section}");
+            }
+        });
+    }
+
     #[test]
     fn left_out_pins_only_nonempty_holdings_at_revision_four() {
         with_examples(|| {
-            let encode = |doc: &Value| {
-                let config = Config::from_document(&serde_json::to_vec(doc).unwrap()).unwrap();
-                assert_eq!(config.manifest.data().configuration.replay_revision, 4);
-                let mut bytes = vec![0; config.limits.manifest_bytes()];
-                let len = Codec::new(config.limits)
-                    .encode_manifest(&config.manifest, &mut bytes)
-                    .unwrap();
-                bytes.truncate(len);
-                bytes
-            };
             let mut doc: Value = serde_json::from_slice(FULL).unwrap();
             let original = encode(&doc);
             doc["orders_client"]["left_out"] = json!([]);

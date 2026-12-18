@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio::task::JoinSet;
 
 use crate::inbound::{Broker, Received};
-use crate::settings::{ConfigError, Settings, requires_tls};
+use crate::settings::{ConfigError, InboxPrefix, ReaderSettings, Settings, requires_tls};
 
 /// The wait before the consumer is read again after an error.
 const REOPEN_AFTER: Duration = Duration::from_secs(1);
@@ -37,22 +37,24 @@ async fn connect(
     urls: &[String],
     user: Option<&str>,
     secret_file: Option<&str>,
+    inbox_prefix: Option<&InboxPrefix>,
     on_event: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Client, ConnectError> {
     let secret = secret_file.map(read_secret).transpose()?;
-    dial(urls, user, secret, on_event).await
+    dial(urls, user, secret, inbox_prefix, on_event).await
 }
 
 /// A client under this crate's connection rules (TLS unless loopback, no discovered servers),
 /// for a caller that holds the token itself. A connection that fails is an error, not retried.
 pub async fn connect_with_token(urls: &[String], token: Option<&str>) -> Result<Client, ConnectError> {
-    dial(urls, None, token.map(str::to_owned), |_| {}).await
+    dial(urls, None, token.map(str::to_owned), None, |_| {}).await
 }
 
 async fn dial(
     urls: &[String],
     user: Option<&str>,
     secret: Option<String>,
+    inbox_prefix: Option<&InboxPrefix>,
     on_event: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Client, ConnectError> {
     let tls = requires_tls(urls)?;
@@ -61,6 +63,10 @@ async fn dial(
         (None, Some(token)) => ConnectOptions::with_token(token),
         (Some(_), None) => return Err(ConfigError::UserWithoutSecret.into()),
         (None, None) => ConnectOptions::new(),
+    };
+    let options = match inbox_prefix {
+        Some(prefix) => options.custom_inbox_prefix(prefix.as_str()),
+        None => options,
     };
     options
         .require_tls(tls)
@@ -89,7 +95,17 @@ impl NatsPublisher {
         user: Option<&str>,
         secret_file: Option<&str>,
     ) -> Result<Self, ConnectError> {
-        let client = connect(urls, user, secret_file, |_| {}).await?;
+        Self::connect_with_inbox_prefix(urls, user, secret_file, None).await
+    }
+
+    /// As [`Self::connect`], with a connection-specific prefix for publish confirmations.
+    pub async fn connect_with_inbox_prefix(
+        urls: &[String],
+        user: Option<&str>,
+        secret_file: Option<&str>,
+        inbox_prefix: Option<&InboxPrefix>,
+    ) -> Result<Self, ConnectError> {
+        let client = connect(urls, user, secret_file, inbox_prefix, |_| {}).await?;
         Ok(Self {
             context: jetstream::new(client),
         })
@@ -176,10 +192,24 @@ fn read_secret(path: &str) -> Result<String, ConfigError> {
     Ok(secret.to_owned())
 }
 
+impl ReaderSettings {
+    /// Connect the durable consumer with this reader's reply permissions.
+    pub async fn connect(&self) -> Result<NatsBroker, ConnectError> {
+        NatsBroker::connect_with_inbox_prefix(&self.settings, self.inbox_prefix.as_ref()).await
+    }
+}
+
 impl NatsBroker {
     /// Check the settings, connect, and create or update the durable consumer. The stream must
     /// exist.
     pub async fn connect(settings: &Settings) -> Result<Self, ConnectError> {
+        Self::connect_with_inbox_prefix(settings, None).await
+    }
+
+    async fn connect_with_inbox_prefix(
+        settings: &Settings,
+        inbox_prefix: Option<&InboxPrefix>,
+    ) -> Result<Self, ConnectError> {
         settings.validate()?;
         let (lost_to, lost) = channel(1);
         let disconnected = lost_to.clone();
@@ -187,6 +217,7 @@ impl NatsBroker {
             &settings.urls,
             settings.user.as_deref(),
             settings.secret_file.as_deref(),
+            inbox_prefix,
             move |event| {
                 if matches!(event, Event::Disconnected) {
                     // A full channel already holds a loss that has not been read.

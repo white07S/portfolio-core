@@ -120,14 +120,10 @@ Give a command the shortest `expires_at_ms` that suits it.
 
 ```rust,no_run
 use clock::RealClock;
-use facts_nats::NatsPublisher;
 use operator_http::{Endpoint, Settings};
 
 async fn run(settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
-    let broker = &settings.broker;
-    let publisher =
-        NatsPublisher::connect(&broker.urls, broker.user.as_deref(), broker.secret_file.as_deref())
-            .await?;
+    let publisher = settings.broker.connect().await?;
     let endpoint = Endpoint::new(settings, publisher, RealClock::new())?;
     let listener = tokio::net::TcpListener::bind(endpoint.listen()).await?;
     endpoint.serve(listener, std::future::pending()).await?;

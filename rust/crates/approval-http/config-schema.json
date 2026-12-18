@@ -62,6 +62,10 @@
       "description": "How to reach the message broker; for [`facts_nats::NatsPublisher::connect`].",
       "type": "object",
       "properties": {
+        "inbox_prefix": {
+          "description": "Reply subject prefix (omit for `_INBOX`). Use nonempty dot-separated tokens without\nwhitespace, control characters, `*` or `>`. Like `urls` and `secret_file`, this belongs\nto the stream manifest. Adding, changing or removing it requires a new stream.",
+          "type": "string"
+        },
         "secret_file": {
           "description": "A file holding the password of `user`, or the token, readable by its owner only.",
           "type": [
