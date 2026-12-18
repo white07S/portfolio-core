@@ -63,7 +63,7 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
 - `portfolio::Adoption::lots` returns an iterator of `AdoptedLot` values instead of `&[AdoptedLot]`.
 - `portfolio::AdoptedLot` has the new field `opened_at`.
 - `portfolio::Book::restore`, `portfolio_engine::PortfolioState::restore_book` and `portfolio::RestoredPosition::lots` take lots as `(Decimal, Price, Option<Timestamp>)`.
-- An `adoptions` file that carries a second `opened_at` header, or an `opened_at` cell that is not an RFC 3339 instant, was ignored by v0.7.0 and is now refused at load (`AdoptionsFaultKind::Malformed` or `BadOpenedAt`, reported as a configuration error); remove or correct the column.
+- An `adoptions` file is read by v0.7.0 with any column named `opened_at` ignored. v0.8.0 refuses the file at load when that header stands twice (`AdoptionsFaultKind::Malformed`) or when a cell of it is neither empty nor an RFC 3339 instant (`BadOpenedAt`), reported as a configuration error; an empty cell means unknown. Remove or correct the column.
 - A journal adoption lot and a saved lot require `opened_at`, and the manifest's `adoptions_sha256` changes for any file with lots.
 - `accounting_file::AdoptionsFaultKind` has the new variant `BadOpenedAt`.
 - `connector_client::OrdersClientSettings` has the new field `left_out`.
@@ -127,9 +127,10 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
   values instead of a slice. **Migration** Add `opened_at: Some(timestamp)` or `opened_at: None` to
   `AdoptedLot` literals and iterate `Adoption::lots()` directly. Handle
   `AdoptionsFaultKind::BadOpenedAt` in exhaustive matches.
-- **Breaking:** an `adoptions` file with a second `opened_at` header, or an `opened_at` cell that
-  is not an RFC 3339 instant, was ignored by v0.7.0 and is refused at load
-  (`AdoptionsFaultKind::Malformed` or `BadOpenedAt`, reported as a configuration error).
+- **Breaking:** v0.7.0 read an `adoptions` file and ignored any column named `opened_at`. v0.8.0
+  refuses the file at load when that header stands twice (`AdoptionsFaultKind::Malformed`) or when
+  a cell of it is neither empty nor an RFC 3339 instant (`BadOpenedAt`), reported as a
+  configuration error; an empty cell means unknown.
   **Migration** Remove or correct the column.
 - **Breaking:** journal adoption lots and saved lots require `opened_at`, as Unix nanoseconds or
   `null`. The digest in the manifest is written as 32 decimal bytes, so the manifest's encoded
