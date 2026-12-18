@@ -22,7 +22,7 @@ is replayed. To read or finish a stream, and to send what it still owes, keep th
 wrote it with its configuration, `adoptions` file and schema: v0.7.0 for a stream it wrote or
 resumed, as its notes below say. Let it send what is owed before you run `node-migrate`, because
 v0.7.0 refuses schema version 4, and because a relay of v0.8.0 sends every unsent row of the
-outbox table, whatever stream wrote it. Start the new
+outbox table, whatever stream wrote it ([`node-app` README, "Data publication"](rust/crates/node-app/README.md#data-publication) says how the relay sends and how a stalled row shows). Start the new
 stream with fresh `node.stream` and `node.manifest` ids, as the
 [new stream procedure](docs/design/node-library.md#release-plan) says, and reconcile before you
 release its start-up hold. [Journal compatibility](#journal-compatibility-of-v080) has the details.
@@ -81,6 +81,7 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
 - `strategy_engine::Refusal` has the new variant `RecordDisabled`, and `Refusal::ALL` is `[Refusal; 6]` instead of `[Refusal; 5]`.
 - `strategy_engine::testing::Recorded` has the new variant `Decision`.
 - `node_app::Status` has the new field `left_out`.
+- A configuration with `adoptions` lots writes a manifest whose encoded length can differ from v0.7.0's by a few bytes, so one set just within `node.manifest_bytes` is refused at startup, naming `node.manifest_bytes`; raise the limit.
 - `node-app` needs projection schema version 4 and refuses version 3.
 - `node-app` refuses a new `orders_client.left_out` that is invalid, naming `orders_client.left_out`, `orders_client.left_out.conid`, `orders_client.left_out.currency`, `orders_client.left_out.quantity` or `orders_client.left_out.book`; a configuration without it loads as before, because it defaults to empty.
 
@@ -96,8 +97,8 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
 - **Additive:** read decisions while the node runs in `projection_strategy_record`.
   `projections-postgres` exports `STRATEGY_RECORD_MIGRATION`, and the projection schema is version 4.
   **Migration** Follow item 2 above. The current projector now needs `SELECT` and `INSERT` on the
-  table; `node-migrate` grants them. No runtime role gets `DELETE` on it, so a rebuild of the
-  table is made by its owner.
+  table; `node-migrate` grants them. No runtime role gets `DELETE` on it. A rebuild needs `DELETE`, which is reserved for
+  maintenance, as the [`projections-postgres` README](rust/crates/projections-postgres/README.md#database-roles) says.
 - **Breaking:** `strategy_engine::Output` has a new required method `record`, and
   `strategy_engine::testing::Recorded` a new variant `Decision`, `strategy_engine::Refusal` a new
   variant `RecordDisabled` (and `Refusal::ALL` has six entries), and `RegistrationSettings` a new
@@ -122,7 +123,10 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
   `AdoptedLot` literals and iterate `Adoption::lots()` directly. Handle
   `AdoptionsFaultKind::BadOpenedAt` in exhaustive matches.
 - **Breaking:** journal adoption lots and saved lots require `opened_at`, as Unix nanoseconds or
-  `null`. **Migration** Start a new stream; see item 3 above.
+  `null`. The digest in the manifest is written as 32 decimal bytes, so the manifest's encoded
+  length can change by a few bytes, and a `node.manifest_bytes` set to the old length can refuse
+  the opening, naming `node.manifest_bytes`. **Migration** Start a new stream; see item 3 above,
+  and raise `node.manifest_bytes` if startup names it.
 - **Additive:** in the full profile, list holdings the node must never trade in
   [`orders_client.left_out`](rust/crates/connector-client/README.md). The default is empty. Each
   entry names a `conid`, a configured `book`, a `currency` and a signed nonzero `quantity`. The
@@ -167,7 +171,7 @@ take the stream's lock, load a snapshot or replay a turn, and refuse it with `Ma
 The refused stream keeps its committed end, snapshot and pending deliveries, and v0.8.0 posts none
 of its pending notices and does not read it. It does not choose rows by stream, though: a relay
 that a new publishing stream starts sends every unsent row of the outbox table in sequence order,
-including rows a refused stream left. Keep the binary that wrote the stream, with its configuration
+including rows a refused stream left, as the [`node-app` README](rust/crates/node-app/README.md#data-publication) says. Keep the binary that wrote the stream, with its configuration
 and schema, to read or finish it and to send what it owes first, and do that before `node-migrate`.
 That is v0.7.0 for a stream it wrote or resumed; it refuses unstamped v0.4 and v0.5 streams and
 some v0.6.0 configurations, as its own notes say, so those stay with the release that can read
@@ -189,8 +193,8 @@ them. Streams of v0.4 and v0.5 stay refused by v0.8.0. The full profile writes n
 which creates `projection_strategy_record`, deletes all rows of `projection_cursor` so the current
 projections replay from the start, and sets the version. The audit head has its own cursor and is
 not cleared. The current projector needs `SELECT` and `INSERT` on the new table, which
-`node-migrate` grants with the roles you already have; it grants no runtime role `DELETE`, so a
-rebuild of the table is made by its owner. v0.8.0 refuses schema
+`node-migrate` grants with the roles you already have; it grants no runtime role `DELETE`. A rebuild needs `DELETE`, which is reserved for maintenance, as
+the [`projections-postgres` README](rust/crates/projections-postgres/README.md#database-roles) says. v0.8.0 refuses schema
 version 3, and v0.7.0 refuses version 4.
 
 **Snapshot compatibility.** A saved lot has the required field `opened_at` (Unix nanoseconds or
@@ -207,7 +211,9 @@ change: the digest differs and is written as 32 decimal bytes, so its encoded le
 few bytes (114 became 116 for a file of one lot with no opening time). If `node.manifest_bytes` was
 set to the exact old length, raise it. On a 64-bit target the sizes of `Input` grow from 360 to
 408 bytes, `ReceivedInput` from 448 to 496 and `External` from 432 to 480, as the tests
-`message_sizes_are_pinned` and `a_queued_input_stays_within_the_envelope_budget` pin.
+`message_sizes_are_pinned` and `a_queued_input_stays_within_the_envelope_budget` pin. All stay
+within the fixed `MAX_ENVELOPE_BYTES` of 512; no configured limit counts in these sizes, so no
+setting needs a change for them.
 A decision record spends one `capacity.emissions` of its callback. A journalled adoption is longer
 by one `opened_at` for each of its (at most seven) lots. A report that opens with the left-out rows
 counts them in its rows. `Code::ALL` has 51 entries and `Refusal::ALL` six.
