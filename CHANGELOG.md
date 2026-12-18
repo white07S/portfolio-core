@@ -83,10 +83,13 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
 - `node_app::Status` has the new field `left_out`.
 - A configuration with `adoptions` lots writes a manifest whose encoded length can differ from v0.7.0's by a few bytes, so one set just within `node.manifest_bytes` is refused at startup, naming `node.manifest_bytes`; raise the limit.
 - `node-app` needs projection schema version 4 and refuses version 3.
-- `node-app` refuses a new `orders_client.left_out` that is invalid, naming `orders_client.left_out`, `orders_client.left_out.conid`, `orders_client.left_out.currency`, `orders_client.left_out.quantity` or `orders_client.left_out.book`; a configuration without it loads as before, because it defaults to empty.
 
 ### Changes in v0.8.0
 
+- **Breaking:** the replay revision is 4, so every stream is a new stream in every profile, the
+  data-only one included: a stream written by v0.7.0 or earlier is refused at startup and by
+  `Config::open_reader` with `ManifestMismatch`. **Migration** Follow item 1 above: start a new
+  stream, and keep the binary that wrote the old one to read or finish it.
 - **Additive:** a strategy can [record a decision](rust/crates/strategy-engine/README.md#recording-a-decision)
   with its turn, including in shadow. Set `strategy.registrations[].record` to keep these
   outputs; the default is `false`, and a registration that does not record gets
@@ -94,10 +97,12 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
   output, `node::OutputData::StrategyRecord`, read after shutdown with `Config::open_reader`. A
   record spends one of `capacity.emissions`. `strategy_engine` exports `DecisionRecord` and
   `Emitter::record`, and `node` exports `StrategyRecord`.
+- **Breaking:** `node-app` needs projection schema version 4 and refuses version 3. **Migration**
+  Follow item 2 above: run `node-migrate` before you start the new binaries.
 - **Additive:** read decisions while the node runs in `projection_strategy_record`.
-  `projections-postgres` exports `STRATEGY_RECORD_MIGRATION`, and the projection schema is version 4.
-  **Migration** Follow item 2 above. The current projector now needs `SELECT` and `INSERT` on the
-  table; `node-migrate` grants them. No runtime role gets `DELETE` on it. A rebuild needs `DELETE`, which is reserved for
+  `projections-postgres` exports `STRATEGY_RECORD_MIGRATION`, and the projection schema is version 4
+  (see the entry above for the migration). The current projector now needs `SELECT` and `INSERT` on
+  the table; `node-migrate` grants them. No runtime role gets `DELETE` on it. A rebuild needs `DELETE`, which is reserved for
   maintenance, as the [`projections-postgres` README](rust/crates/projections-postgres/README.md#database-roles) says.
 - **Breaking:** `strategy_engine::Output` has a new required method `record`, and
   `strategy_engine::testing::Recorded` a new variant `Decision`, `strategy_engine::Refusal` a new
@@ -122,6 +127,10 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
   values instead of a slice. **Migration** Add `opened_at: Some(timestamp)` or `opened_at: None` to
   `AdoptedLot` literals and iterate `Adoption::lots()` directly. Handle
   `AdoptionsFaultKind::BadOpenedAt` in exhaustive matches.
+- **Breaking:** an `adoptions` file with a second `opened_at` header, or an `opened_at` cell that
+  is not an RFC 3339 instant, was ignored by v0.7.0 and is refused at load
+  (`AdoptionsFaultKind::Malformed` or `BadOpenedAt`, reported as a configuration error).
+  **Migration** Remove or correct the column.
 - **Breaking:** journal adoption lots and saved lots require `opened_at`, as Unix nanoseconds or
   `null`. The digest in the manifest is written as 32 decimal bytes, so the manifest's encoded
   length can change by a few bytes, and a `node.manifest_bytes` set to the old length can refuse
@@ -133,7 +142,10 @@ list is made from the difference of the crates' code between v0.7.0 and this rel
   query client reports them first, in configuration order, and the books require one exact match
   for each. A missing or changed holding raises `left_out_mismatch`, and an execution in one raises
   `left_out_traded`; a trade can be neither classified away nor booked. A non-empty list is part of
-  the manifest, so it needs a new stream. `connector_client` exports `LeftOutSetting` and
+  the manifest, so it needs a new stream. An invalid entry is refused at startup, naming
+  `orders_client.left_out`, `orders_client.left_out.conid`, `orders_client.left_out.currency`,
+  `orders_client.left_out.quantity` or `orders_client.left_out.book`; no configuration that loads
+  today is affected, because the key defaults to empty. `connector_client` exports `LeftOutSetting` and
   `LeftOutBook`, and `portfolio` exports `LeftOut`.
 - **Breaking:** `OrdersClientSettings`, `BookSettings` and `node_app::Status` have a new field
   `left_out`, `portfolio_engine`'s `ReportRow`, `Defect`, `Difference` and `ReportFault`,
